@@ -88,10 +88,14 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
     keys.push(store::heard_pref_key(t.address))
     keys.push("memberships:" + t.address)
   }
-  // Targets already carry canonical addresses. A failed batch leaves each read on its normal path.
-  for ws in by_workspace.keys() {
-    let _ = store::preload_workspace_prefs(sess.db, ws, by_workspace.get(ws).unwrap_or([]))
+  // Workspace marks also read preferences for workspaces without a station.
+  for ws in sess.core.membership.known_workspaces() {
+    if !by_workspace.contains(ws) && sess.core.can_read_workspace(ws) {
+      by_workspace.set(ws, sync::workspace_marks_start_keys())
+    }
   }
+  // Targets already carry canonical addresses. A failed batch leaves each read on its normal path.
+  let _ = store::preload_workspace_prefs_many(sess.db, by_workspace)
   let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {
     // (one the host connected itself since, `station.connect`, is the host's: forgotten here, never let go)

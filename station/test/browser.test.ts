@@ -225,7 +225,7 @@ test("a view laid out for the viewer's phone: its size and scale on the view's o
   const cdp = new FakeCdp();
   const v = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
   await v.start({ maxWidth: 1920, maxHeight: 1080, codecs: ["jpeg"], fit: { width: 390, height: 844, scale: 3 } });
-  assert.deepEqual(cdp.of("Emulation.setDeviceMetricsOverride").map((x) => [x.params, x.sessionId]), [[{ width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, "S"]]);
+  assert.deepEqual(cdp.of("Emulation.setDeviceMetricsOverride").map((x) => [x.params, x.sessionId]), [[{ width: 390, height: 844, deviceScaleFactor: 2, mobile: false }, "S"]]);
   const cast = cdp.of("Page.startScreencast")[0]!.params;
   assert.deepEqual([cast.maxWidth, cast.maxHeight], [780, 1688], "as large as the phone shows it, at most twice its CSS pixels");
   // A tap lands where it is on the phone's page.

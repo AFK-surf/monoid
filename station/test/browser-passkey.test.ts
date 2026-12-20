@@ -389,3 +389,281 @@ test("cross-origin and sandwiched iframes are ignored, while vault passkeys in s
   v.stop();
   await p.settle();
 });
+
+test("watchPasskey avoids Runtime.enable and re-adds its binding on top-frame navigation", async () => {
+  const sent: { method: string; params?: any }[] = [];
+  const listeners = new Set<(e: CdpEvent) => void>();
+  const cdp: Cdp = {
+    send(method, params) {
+      sent.push({ method, params });
+      if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.resolve({ identifier: "pk-1" });
+      return Promise.resolve({});
+    },
+    on(f) {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+  const stop = view.watchPasskey(() => {});
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.some((s) => s.method === "Page.enable"), true, "watchPasskey idempotently enables Page for Page.frameNavigated");
+  assert.equal(sent.some((s) => s.method === "Runtime.enable"), false, "watchPasskey must not call Runtime.enable");
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 1);
+
+  for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/next" } } });
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 2, "top-frame navigation re-installs binding without Runtime.enable");
+  assert.equal(sent.some((s) => s.method === "Runtime.enable"), false);
+
+  stop();
+  view.close();
+});
+
+test("watchClipboard idempotently enables Page, avoids Runtime.enable, and re-adds binding on top-frame navigation", async () => {
+  const sent: { method: string; params?: any }[] = [];
+  const listeners = new Set<(e: CdpEvent) => void>();
+  const cdp: Cdp = {
+    send(method, params) {
+      sent.push({ method, params });
+      if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.resolve({ identifier: "cp-1" });
+      return Promise.resolve({});
+    },
+    on(f) {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+  const stop = view.watchClipboard(() => {});
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.some((s) => s.method === "Page.enable"), true, "watchClipboard idempotently enables Page for Page.frameNavigated");
+  assert.equal(sent.some((s) => s.method === "Runtime.enable"), false, "watchClipboard must not call Runtime.enable");
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 1);
+
+  for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/next" } } });
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 2, "top-frame navigation re-installs clipboard binding without Runtime.enable");
+  assert.equal(sent.some((s) => s.method === "Runtime.enable"), false);
+
+  stop();
+  view.close();
+});
+
+test("watchPasskey and watchClipboard clean up partial registrations if stopped mid-setup", async () => {
+  for (const mode of ["passkey", "clipboard"] as const) {
+    const sent: { method: string; params?: any }[] = [];
+    let releaseScript!: (v: any) => void;
+    const cdp: Cdp = {
+      send(method, params) {
+        sent.push({ method, params });
+        if (method === "Page.addScriptToEvaluateOnNewDocument") {
+          return new Promise((resolve) => (releaseScript = resolve));
+        }
+        return Promise.resolve({});
+      },
+      on() {
+        return () => {};
+      },
+      closed: new Promise(() => {}),
+      close() {},
+    };
+    const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+    const stop = mode === "passkey" ? view.watchPasskey(() => {}) : view.watchClipboard(() => {});
+    // Advance until Page.addScriptToEvaluateOnNewDocument is in flight.
+    await new Promise<void>((r) => setImmediate(r));
+    assert.ok(sent.some((s) => s.method === "Page.addScriptToEvaluateOnNewDocument"));
+
+    // Stop BEFORE addScriptToEvaluateOnNewDocument resolves.
+    stop();
+    releaseScript({ identifier: `${mode}-script-99` });
+    await new Promise<void>((r) => setImmediate(r));
+
+    const removedScripts = sent.filter((s) => s.method === "Page.removeScriptToEvaluateOnNewDocument");
+    assert.equal(removedScripts.length, 1, `${mode}: orphan script must be removed after late resolve`);
+    assert.equal(removedScripts[0]!.params.identifier, `${mode}-script-99`);
+    assert.ok(sent.some((s) => s.method === "Runtime.removeBinding"), `${mode}: binding must be removed`);
+    assert.equal(sent.filter((s) => s.method === "Runtime.evaluate" && !String(s.params?.expression ?? "").includes("false")).length, 0, `${mode}: must not evaluate hook after stop`);
+    view.close();
+  }
+});
+
+test("watchPasskey and watchClipboard stay active when Runtime.evaluate is interrupted by navigation", async () => {
+  for (const mode of ["passkey", "clipboard"] as const) {
+    const sent: { method: string; params?: any }[] = [];
+    const listeners = new Set<(e: CdpEvent) => void>();
+    const cdp: Cdp = {
+      send(method, params) {
+        sent.push({ method, params });
+        if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.resolve({ identifier: `${mode}-nav-1` });
+        if (method === "Runtime.evaluate") return Promise.reject(new Error("Execution context was destroyed"));
+        return Promise.resolve({});
+      },
+      on(f) {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+      closed: new Promise(() => {}),
+      close() {},
+    };
+    const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+    const stop = mode === "passkey" ? view.watchPasskey(() => {}) : view.watchClipboard(() => {});
+    await new Promise<void>((r) => setImmediate(r));
+
+    assert.equal(sent.some((s) => s.method === "Runtime.removeBinding"), false, `${mode}: navigation error in evaluate must not remove binding`);
+    assert.equal(sent.some((s) => s.method === "Page.removeScriptToEvaluateOnNewDocument"), false, `${mode}: navigation error in evaluate must keep new-document script`);
+
+    for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/next" } } });
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 2, `${mode}: watcher remains active and re-adds binding on navigation`);
+
+    stop();
+    await new Promise<void>((r) => setImmediate(r));
+    if (mode === "passkey") {
+      assert.ok(
+        sent.some((s) => s.method === "Runtime.evaluate" && String(s.params?.expression ?? "").includes("__stillfailPasskeyWatch") && String(s.params?.expression ?? "").includes("false")),
+        "watchPasskey stop() still unregisters page owner when addScriptToEvaluateOnNewDocument succeeded despite failed initial Runtime.evaluate",
+      );
+    }
+    view.close();
+  }
+});
+
+test("watchPasskey and watchClipboard fully stop and clean up when addScriptToEvaluateOnNewDocument fails", async () => {
+  for (const mode of ["passkey", "clipboard"] as const) {
+    const sent: { method: string; params?: any }[] = [];
+    const listeners = new Set<(e: CdpEvent) => void>();
+    const cdp: Cdp = {
+      send(method, params) {
+        sent.push({ method, params });
+        if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.reject(new Error("CDP target error"));
+        return Promise.resolve({});
+      },
+      on(f) {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+      closed: new Promise(() => {}),
+      close() {},
+    };
+    const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+    const stop = mode === "passkey" ? view.watchPasskey(() => {}) : view.watchClipboard(() => {});
+    await new Promise<void>((r) => setImmediate(r));
+
+    assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 1, `${mode}: binding installed before failure must be removed`);
+    const countBeforeNav = sent.length;
+    for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/next" } } });
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sent.length, countBeforeNav, `${mode}: unsubscribed listener must emit zero commands on later navigation`);
+
+    stop();
+    view.close();
+  }
+});
+
+test("stopped watchClipboard A never removes newer watchClipboard B's binding when A's Page.enable resolves late", async () => {
+  const sent: { method: string; params?: any }[] = [];
+  let enableCalls = 0;
+  let releaseEnableA!: () => void;
+  const cdp: Cdp = {
+    send(method, params) {
+      sent.push({ method, params });
+      if (method === "Page.enable") {
+        enableCalls++;
+        if (enableCalls === 1) return new Promise<Record<string, never>>((resolve) => (releaseEnableA = () => resolve({})));
+      }
+      if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.resolve({ identifier: "clip-b-1" });
+      return Promise.resolve({});
+    },
+    on() {
+      return () => {};
+    },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+  const stopA = view.watchClipboard(() => {});
+  // A is still waiting on Page.enable when stopped.
+  stopA();
+  // B starts and completes setup.
+  const stopB = view.watchClipboard(() => {});
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 1, "B installed COPY_BINDING");
+
+  // A's Page.enable now resolves late: A must NOT emit Runtime.removeBinding or touch B's binding.
+  releaseEnableA();
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 0, "stale A must not remove B's binding");
+
+  stopB();
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 1, "stopping B removes B's own binding once");
+  view.close();
+});
+
+test("watchClipboard stopped while Runtime.addBinding is in flight removes orphan binding once it resolves with no replacement", async () => {
+  const sent: { method: string; params?: any }[] = [];
+  let releaseAddBinding!: () => void;
+  const cdp: Cdp = {
+    send(method, params) {
+      sent.push({ method, params });
+      if (method === "Runtime.addBinding") return new Promise<Record<string, never>>((resolve) => (releaseAddBinding = () => resolve({})));
+      return Promise.resolve({});
+    },
+    on() {
+      return () => {};
+    },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+  const stop = view.watchClipboard(() => {});
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 1);
+
+  // Stop while addBinding is still in flight and no replacement watcher attaches.
+  stop();
+  assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 0);
+
+  releaseAddBinding();
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 1, "orphan COPY_BINDING must be removed when addBinding resolves late");
+  view.close();
+});
+
+test("watchClipboard and watchPasskey remove binding installed via early Page.frameNavigated while Page.enable was pending", async () => {
+  for (const mode of ["passkey", "clipboard"] as const) {
+    const sent: { method: string; params?: any }[] = [];
+    const listeners = new Set<(e: CdpEvent) => void>();
+    let releaseEnable!: () => void;
+    const cdp: Cdp = {
+      send(method, params) {
+        sent.push({ method, params });
+        if (method === "Page.enable") return new Promise<Record<string, never>>((resolve) => (releaseEnable = () => resolve({})));
+        return Promise.resolve({});
+      },
+      on(f) {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+      closed: new Promise(() => {}),
+      close() {},
+    };
+    const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+    const stop = mode === "passkey" ? view.watchPasskey(() => {}) : view.watchClipboard(() => {});
+    // Trigger top-frame navigation while Page.enable is still pending -> addBinding succeeds early.
+    for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/early" } } });
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 1, `${mode}: early navigation installed binding`);
+
+    stop();
+    releaseEnable();
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(sent.filter((s) => s.method === "Runtime.removeBinding").length, 1, `${mode}: stop() must remove early-installed binding`);
+    view.close();
+  }
+});

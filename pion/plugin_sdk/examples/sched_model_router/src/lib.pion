@@ -7,7 +7,7 @@ fn full(a : sdk::SchedRow) -> Bool {
 
 fn usable(r : sdk::SchedDecideRequest, a : sdk::SchedRow) -> Bool {
   let runtime = r.want("runtime")
-  !a.flag("borrowedCopy") && (runtime == "" || a.field("runtime") == runtime) && a.serves(r.want("model")) &&
+  (runtime == "" || a.field("runtime") == runtime) && a.serves(r.want("model")) &&
   a.health_field("circuit") != "open" && !a.health_flag("quotaExhausted") && !a.health_flag("quotaUnavailable")
 }
 
@@ -20,7 +20,7 @@ fn local_choice(r : sdk::SchedDecideRequest, current : String) -> Option[sdk::Sc
   let mut free = ""
   let mut queued = ""
   for a in r.accounts {
-    if a.field("hostStationId") != current || !usable(r, a) { continue }
+    if !a.runs_on(current) || !usable(r, a) { continue }
     let id = a.field("id")
     let preferred = id == r.want("currentAccountId")
     if full(a) {
@@ -57,9 +57,9 @@ pub fn decide(r : sdk::SchedDecideRequest) -> sdk::SchedDecision {
     for t in r.targets {
       let id = t.field("id")
       let matches = if explicit != "" { id == explicit } else { t.label("pool") == pool }
-      if !matches || !online(t) || (moving && (id == current || r.excluded(id))) { continue }
+      if !matches || !online(t) || r.excluded(id) || (moving && id == current) { continue }
       for a in r.accounts {
-        if a.field("hostStationId") == id && usable(r, a) && full(a) == queued {
+        if a.runs_on(id) && usable(r, a) && full(a) == queued {
           if moving { return sdk::SchedDecision::handoff(id, "model available") }
           return sdk::SchedDecision::place(id, "model pool", account_id=a.field("id"))
         }

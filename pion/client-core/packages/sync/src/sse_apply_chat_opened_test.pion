@@ -10,6 +10,7 @@ import "shell"
 import "sql"
 import "sqlite_shell"
 import "wire"
+import "store"
 
 fn oct_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -263,7 +264,26 @@ fn oct_pair(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String)
 
 fn oct_dump(db : sql::Sql) -> String {
   let out = [csh_dump(db)]
-  for r in mt_rows(db, "SELECT * FROM chat_opened ORDER BY station, id, archived") { out.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  for r in mt_rows(db, "SELECT * FROM chat_opened ORDER BY station, id, archived") {
+    let items = match ocs_plain_array(sql::col_text(r, 3)) { Some(base_codec::Json::Arr(xs)) => xs; _ => panic("bad base") }
+    if store::has_chat_opened_delta(db) {
+      let q = "SELECT ord,item FROM chat_opened_delta WHERE station=? AND id=? AND archived=? ORDER BY ord"
+      let edits = match db.all(q, params=[r[0], r[1], r[2]]) { sql::SqlResult::Ok(rows) => rows; _ => panic("bad edits") }
+      let mut size = items.length()
+      for e in edits {
+        let i = sql::col_int(e, 0)
+        let text = sql::col_text(e, 1)
+        if i == -1 {
+          size = text.to_int().unwrap_or(-1)
+          oct_must(size >= 0, "length")
+          while items.length() > size { let _ = items.pop() }
+        } else if i == items.length() { items.push(nr_json(text)) } else { items[i] = nr_json(text) }
+      }
+      oct_must(items.length() == size, "complete")
+    }
+    r[3] = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items)))
+    out.push(base_codec::json_stringify(base_codec::json_arr(r)))
+  }
   for r in mt_rows(db, "SELECT * FROM chat_opened_named ORDER BY station, req_id") {
     out.push(base_codec::json_stringify(base_codec::json_arr(r)) + "\n")
   }
@@ -376,9 +396,11 @@ test "sse apply chat opened: two stations' bursts hold across each other's, and 
   p.held("a after named", 0, 0, 0)
   // (the big one's opened moving: read apart, then taken as held again)
   p.step("one more", csh_burst([csh_shared(oct_row(1, 46, "o1", oct_opened(601)))]))
+  p.wrote_opened("one more", 0)
   p.step("one more again", csh_burst([csh_shared(oct_row(1, 47, "o2", oct_opened(601)))]))
   p.held("one more again", 0, 0, 0)
   p.step("one byte", csh_burst([csh_shared(oct_row(1, 48, "o3", oct_opened(601, extra="y")))]))
+  p.wrote_opened("one byte", 0)
   // (told again as it is: nothing written)
   p.step("same", csh_burst([csh_shared(oct_row(1, 48, "o3", oct_opened(601, extra="y")))]))
   p.held("same", 0, 0, 0)
@@ -449,7 +471,7 @@ test "sse apply chat opened: a big opened written again only where its row may h
   for k in 0..<3 {
     let moved = oct_opened(501 + k)
     p.step("other moves " + k.to_string(), csh_burst([csh_shared(oct_row(3, 20 + k, "o" + k.to_string(), moved))]))
-    p.wrote_opened("other moves " + k.to_string(), 1)
+    p.wrote_opened("other moves " + k.to_string(), 0)
     p.step("first after " + k.to_string(), csh_burst([csh_shared(oct_row(1, 20 + k, "f" + k.to_string(), opened)), csh_shared(csh_row(2, 20 + k, "t" + k.to_string(), "running"))]))
     p.wrote_opened("first after " + k.to_string(), 0)
     p.step("b " + k.to_string(), oct_burst_b([csh_shared(csh_row(400, 20 + k, "b" + k.to_string(), "idle"))]))
@@ -493,7 +515,7 @@ test "sse apply chat opened: cross-station chat_opened writes keep other station
   p.wrote_opened("b new", 1)
   for k in 0..<3 {
     p.step("b opened " + k.to_string(), oct_burst_b([csh_shared(oct_row(401, 20 + k, "bm" + k.to_string(), oct_opened(31 + k)))]))
-    p.wrote_opened("b opened " + k.to_string(), 1)
+    p.wrote_opened("b opened " + k.to_string(), 0)
     p.step("a after b " + k.to_string(), csh_burst([csh_shared(oct_row(1, 20 + k, "sa" + k.to_string(), opened))]))
     p.wrote_opened("a after b " + k.to_string(), 0)
   }

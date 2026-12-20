@@ -255,14 +255,14 @@ pub let STATION_CHAT_GPUS_SQL : String = chat_gpus_sql("NULL")
 
 /// `STATION_CHAT_GPUS_SQL`, `slim` what it reads of a part kept slim (none, `NULL`, where `station_profile` is not known made).
 fn chat_gpus_sql(slim : String) -> String {
-  "SELECT profiles IS NOT NULL" + (if slim == "NULL" { "" } else { " OR coalesce(profiles_rev IS NOT NULL AND " + cold_slim("station_part_profiles") + ",0)" }) + ", CASE WHEN profiles IS NULL THEN " + slim + " " +
-  "WHEN instr(profiles, '\"machines\"') = 0 THEN '{}' " +
-  "WHEN instr(profiles, '\\u') > 0 THEN profiles " +
-  "WHEN NOT json_valid(profiles) THEN profiles " +
-  "WHEN json_type(profiles) <> 'object' THEN profiles " +
-  "ELSE coalesce((SELECT json_group_object(p.key, CASE " +
-  "WHEN p.type <> 'object' THEN json('{}') ELSE " + chat_gpus_profile_sql("p.value") + " END) FROM json_each(profiles) AS p), '{}') END " +
-  "FROM station_part_profiles WHERE address = ?1"
+  "SELECT " + chat_gpus_expr("station_part_profiles", slim) + " FROM station_part_profiles WHERE address = ?1"
+}
+
+fn chat_gpus_expr(t : String, slim : String) -> String {
+  let v = t + ".profiles"
+  "CASE WHEN " + v + " IS NULL THEN " + slim + " WHEN instr(" + v + ", '\"machines\"') = 0 THEN '{}' " +
+  "WHEN instr(" + v + ", '\\u') > 0 THEN " + v + " WHEN NOT json_valid(" + v + ") THEN " + v + " WHEN json_type(" + v + ") <> 'object' THEN " + v +
+  " ELSE coalesce((SELECT json_group_object(x.key, CASE WHEN x.type <> 'object' THEN json('{}') ELSE " + chat_gpus_profile_sql("x.value") + " END) FROM json_each(" + v + ") AS x), '{}') END"
 }
 
 /// One profile's value as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), of `v` its JSON.
@@ -281,14 +281,16 @@ fn chat_gpus_profile_sql(v : String) -> String {
 /// those without machines: a later slot with the same id can replace an earlier one.
 /// Slots not as many as its `profiled` names, or one not JSON, read none (`NULL`): `station_chat_gpus_source` then reads
 /// the overview whole, never part of the slots.
-let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(
-  "CASE WHEN profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
-  " THEN (SELECT CASE WHEN cnt = json_extract(station_part_profiles.profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' " +
-  "ELSE (SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + chat_gpus_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
-  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g) END END " +
+fn chat_gpus_slim(t : String, machines : String) -> String {
+  "CASE WHEN " + t + ".profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim(t) +
+  " THEN (SELECT CASE WHEN cnt = json_extract(" + t + ".profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
   "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
-  "FROM station_profile c WHERE c.address = ?1)) END END",
-)
+  "FROM station_profile c WHERE c.address = " + t + ".address)) END END"
+}
+
+let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(chat_gpus_slim("station_part_profiles",
+  "(SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + chat_gpus_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
+  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)"))
 
 /// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
 /// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
@@ -298,11 +300,37 @@ pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResu
   if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
   let stmt = if db.verified_tables.contains("station_profile") { STATION_CHAT_GPUS_SLIM_SQL } else { STATION_CHAT_GPUS_SQL }
   // (kept, and read: a part kept slim whose slots could not all be read reads none, the overview read whole instead)
-  match row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Bool, String) { (r.col_int(0) == 1 && r.col_opt_text(1).is_some(), r.col_text(1)) }) {
-    sql::SqlResult::Ok(Some((true, text))) => sql::SqlResult::Ok((Some(text), true))
+  match row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Ok(Some(Some(text))) => sql::SqlResult::Ok((Some(text), true))
     sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
+}
+
+// Only objects or text containing "machines" can come back whole. M asks for a bound, single-station list.
+let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
+let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_expr("p", "NULL") + GPU_FROM
+let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_expr("p", chat_gpus_slim("p", "'M'")) + GPU_FROM
+
+pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, (Option[String], Bool)]] {
+  let out : Map[String, (Option[String], Bool)] = Map::new()
+  let machines : Map[String, Bool] = Map::new()
+  for st in addresses { machines.set(st, false) }
+  let uniq = machines.keys()
+  let batch = db.verified_tables.contains("station_part") && uniq.length() > 1
+  if batch {
+    let stmt = if db.verified_tables.contains("station_profile") { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_BATCH_SQL }
+    match db.query_each(stmt, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) { Some("M") => machines.set(r.col_text(0), true); Some(t) => out.set(r.col_text(0), (Some(t), true)); None => () }
+      true
+    }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  }
+  for st in uniq {
+    if out.contains(st) { continue }
+    let got = if !batch || machines.get(st).unwrap_or(false) { station_chat_gpus_source(db, st) } else { station_part_source(db, st, "profiles") }
+    match got { sql::SqlResult::Ok(v) => out.set(st, v); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// `station_part_source(db, st, column)` of each of `stations` (a column of either table, no profile), in one

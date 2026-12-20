@@ -170,7 +170,7 @@ test "a chat the policy placed here after a station refused it, refused here too
     here: "st-a", ws: "w1", connect_id: "c1", kind: "feishu", existing_target: "", is_message: true, is_mention: true, auto_mode: true,
     raw_allow: [], route_key: thread_route_key("c1", "C1", "3.1"), routed_ts: "3.1", request: "null", local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()), ev: ev, on_done: None, groups: None, plugins: None,
     policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
-    unconfirmed: false, hand_to: "st-b", attempt: 1, next: RouteNext::Policy([("st-a", "null")], ["st-a", "st-b"]), dropping: true,
+    unconfirmed: false, hand_to: "st-b", attempt: 1, next: RouteNext::Policy([("st-a", "null")], ["st-a", "st-b"], []), dropping: true,
   }
   let why = CONNECT_REFUSED + CONNECT_FULL + " (no profile to run on)"
   let again = connect_placed_job(kept, why)

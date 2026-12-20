@@ -49,7 +49,7 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
     Null | Str("chat") | Str("chat_placement") => ()
     _ => return Err("only a chat is placed here: request.kind is \"chat\"")
   }
-  let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("requester",base_codec::json_str(v.email))]
+  let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("event",base_codec::json_str("place")),("requester",base_codec::json_str(v.email))]
   for f in SCHED_PLACE_FIELDS {
     match prop(asked,f) { Str(s) if s != "" => out.push((f,base_codec::json_str(s))); _ => () }
   }

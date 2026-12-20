@@ -1,5 +1,5 @@
-// Tokens of Pion, C and Rust sources, for the checks that read code rather than text (scripts/station-pion-sync.ts,
-// scripts/test-sleeps.ts): comments gone, whitespace only between tokens (a C line spliced by `\` too), each string,
+// Tokens of Pion, C and Rust sources, for the checks that read code rather than text (scripts/test-sleeps.ts):
+// comments gone, whitespace only between tokens (a C line spliced by `\` too), each string,
 // char or raw string one literal token kept byte for byte (its whitespace is its own), each run of word characters one
 // word, and each other character a token of its own (so `f(x)` and `f( x )` are the same code).
 // - C: `//` and `/* */` comments, `"…"` and `'…'` literals, neither spanning a line.

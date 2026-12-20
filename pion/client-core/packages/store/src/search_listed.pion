@@ -40,6 +40,22 @@ pub fn sql_search_picker_recent() -> String {
   )
 }
 
+/// Apply the same five exclusions as shareIn's index before limiting either side of chat_recent.
+pub fn sql_search_share_recent() -> String {
+  sql_search_recent_with(
+    "coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
+    " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND json_type(c.json, '$.hidden') IS NOT 'true'" +
+    " AND (json_type(c.json, '$.origin') IS NULL OR json_type(c.json, '$.origin') = 'null')" +
+    " AND (json_type(c.json, '$.outside') IS NOT 'text' OR json_extract(c.json, '$.outside') = '')",
+  )
+}
+
+pub fn search_share_recent(db : sql::Sql, stations : Array[String], limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
+  rows_typed(db, sql_search_share_recent(), [
+    search_words_json(stations), sql::SqlParam::Text(""), sql::SqlParam::Int(limit),
+  ], search_chat_hit_of)
+}
+
 pub fn sql_search_chat_target() -> String {
   "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
 }

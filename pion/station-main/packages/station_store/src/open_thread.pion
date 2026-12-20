@@ -24,7 +24,7 @@ fn open_thread_in(
   home : Option[String],
 ) -> Result[Int64, sql_db::SqlError] {
   let surf = own_name(surface)
-  let _ = t.run(THREAD_INSERT_IF_ABSENT, [
+  let inserted = t.all_outflow_threads(THREAD_INSERT_IF_ABSENT + " RETURNING id", [
     base_codec::json_str(surf),
     base_codec::json_str(channel),
     base_codec::json_str(thread_ts),
@@ -33,6 +33,7 @@ fn open_thread_in(
     sql_db::int64_to_json(at),
     opt_str_to_json(home),
   ])?
+  if inserted.length() == 1 { return Ok(row_i64(inserted[0], "id", 0L)) }
   match t.first(THREAD_AT, [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(thread_ts)])? {
     Some(r) => Ok(row_i64(r, "id", 0L))
     None => Err(sql_db::sql_error(1, "thread " + surf + " " + channel + "/" + thread_ts + " not made"))

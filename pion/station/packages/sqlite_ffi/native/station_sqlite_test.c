@@ -41,6 +41,8 @@ struct sqlite3 {
     int (*busy)(void *, int);
     void *busy_arg;
     int cache_misses;
+    int cache_writes;
+    int write_status;
     int errcode;
     int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
     int released;
@@ -103,6 +105,11 @@ int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     // (what it holds: its page cache, a schema of 2 KiB and what it grew by, no statements' worth counting)
     if (op == 2) {
         db->schema_reads++;
+    }
+    if (op == 9) {
+        *cur = db->cache_writes;
+        *hiwtr = 0;
+        return db->write_status;
     }
     *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 + db->schema_grown : 0;
     *hiwtr = 0;
@@ -638,6 +645,11 @@ static void test_budgets(void) {
     REQUIRE(stq_budget_disarm(waits) == 0);
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 400);
     REQUIRE(stq_close(waits) == 0);
+    conn->cache_writes = 42;
+    REQUIRE(stq_cache_writes(db) == 42);
+    conn->write_status = 1;
+    REQUIRE(stq_cache_writes(db) == -1);
+    conn->write_status = 0;
     conn->cache_misses = 7;
     REQUIRE(stq_cache_misses(db) == 7);
     // The meter: a fingerprint's entry, statements counted to it (the connection's cache misses from its open: the
@@ -718,6 +730,7 @@ static void test_budgets(void) {
     REQUIRE(stq_budget_arm(db, 1, -1, 0) == 21);
     REQUIRE(stq_budget_disarm(db) == 0);
     REQUIRE(stq_cache_misses(db) == 0);
+    REQUIRE(stq_cache_writes(db) == 0);
 }
 
 // A stop word (`stq_stop_on`): looked at as a budget is, armed or not, every statement and every wait for a lock given

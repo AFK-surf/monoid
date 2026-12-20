@@ -213,7 +213,7 @@ fn card_standing(
 /// (store.ts `closeStrandedCard`).
 fn close_stranded_card(db : sql_db::Db, card : WaitingCard, now_ms : Int64) -> Bool {
   match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    t.run("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_int64(card.thread), base_codec::json_int64(card.n), base_codec::json_str(card.author), base_codec::json_int64(now_ms)])
+    t.run_thread_entry("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_int64(card.thread), base_codec::json_int64(card.n), base_codec::json_str(card.author), base_codec::json_int64(now_ms)], card.thread)
   }) {
     Ok(n) => n > 0
     Err(_) => false

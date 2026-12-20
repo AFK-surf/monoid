@@ -84,7 +84,7 @@ def candidates(root, report):
 def trim(target, part):
     parent = target / "native"
     root = parent / part
-    if root.parent != parent or not re.fullmatch(r"shell(-station)?|(mesh|rescue)-(linux|win32)-(x64|arm64)", part):
+    if root.parent != parent or not re.fullmatch(r"shell(-station|-apple-(darwin|ios|ios-sim)-arm64)?|(mesh|rescue)-(linux|win32)-(x64|arm64)", part):
         raise ValueError("invalid native part")
     reports = list(parent.glob(f"{part}.*.jsonl"))
     # No build (a prebuilt part), or several invocations with different graphs.

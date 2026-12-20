@@ -32,6 +32,7 @@ fn wc_watch(db : sql_db::Db, counts : Map[String, Int]) -> Unit {
     if sql.starts_with("SELECT json FROM") { wc_count(counts, "point") }
     if sql.starts_with("SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN") { wc_count(counts, "batch") }
     if sql.starts_with("SELECT rowid AS id FROM") { wc_count(counts, "rowid") }
+    if sql.starts_with("INSERT INTO stats_index") && sql.contains(" RETURNING rowid") { wc_count(counts, "returning") }
     if sql.starts_with("INSERT INTO comma_stats_age (id, generation, kind, day, station)") { wc_count(counts, "step") }
   }))
 }
@@ -223,7 +224,7 @@ test "comma-index-write-cache: stations built in turn each keep their scope, and
   for i in 1500..<1510 { fresh.push((wc_key("st-B", i), "usage", wc_body("st-B", i, 0))) }
   fresh.push((wc_key("st-A", 9000), "usage", wc_body("st-A", 9000, 0)))
   let cb = wc_build(x, fresh, [], b)
-  debug_assert(wc_n(cb, "rowid") > 0, "the new rows' places looked up")
+  debug_assert(wc_n(cb, "rowid") == 0 && wc_n(cb, "returning") > 0, "the new rows' places said by the write, none looked up: " + wc_said(cb))
   // st-A's build gives its new row none: it is tombstoned from the scope it was taken into, read by its key alone.
   let ca2 = wc_build(x, wc_rows("st-A", 0, 1500, Map::new()), [], a)
   debug_assert(wc_n(ca2, "cands") == 0 && wc_n(ca2, "point") == 0 && wc_n(ca2, "batch") == 1, "rows not given read by one statement: " + wc_said(ca2))
@@ -438,7 +439,7 @@ test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k lim
   wc_done(x)
 }
 
-test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alternate without eviction" (w : World) {
+test "comma-index-write-cache: all and scoped builds exceeding 16k combined alternate on one scope without eviction" (w : World) {
   station_sys::set_world(w)
   let x = wc_new("wc-all-scoped", IndexDbWriteCache::new())
   let base_a = wc_rows("st-A", 0, 10000, Map::new())
@@ -467,8 +468,9 @@ test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alte
   let c3 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(4)), [], Some(["st-A"]))
   cands.push(wc_n(c3, "cands").to_string())
   debug_assert(wc_n(c3, "diff:stats") == 0 && wc_n(c3, "point") == 0, "scoped warm: " + wc_said(c3))
-  debug_assert(cands.join(",") == "1,1,0,0", "cands sequence: " + cands.join(","))
-  debug_assert(x.cache.stats.scopes.length() == 2 && x.cache.stats.rows == 28000, "both scopes retained without eviction")
+  // (the scoped build walks the scope of every station it is held by: no scope of its own)
+  debug_assert(cands.join(",") == "1,0,0,0", "cands sequence: " + cands.join(","))
+  debug_assert(x.cache.stats.scopes.length() == 1 && x.cache.stats.rows == 18000, "the one scope of every station retained")
   wc_done(x)
 }
 

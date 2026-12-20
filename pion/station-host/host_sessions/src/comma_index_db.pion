@@ -302,6 +302,9 @@ fn RevIndex::diff_active(self : RevIndex, rows : Array[(String, String)]) -> Res
 // body never read. The tombstones go after that read, in its order, so revisions, counts and errors are as when every
 // row was read before any write.
 //
+// The rows changed are written a few statements a batch (`put_rows`), the tombstones a few for all (`tombstone`),
+// each statement writing a key once: a key changed twice in a batch is written twice, in its order.
+//
 // With `cache` (a build's on its kept connection, comma_index_write_cache.pion), a key it keeps a digest of is compared
 // with that digest, never asked; it is kept true of every row written or tombstoned here.
 fn RevIndex::write(
@@ -324,6 +327,9 @@ fn RevIndex::write(
     None => ()
   }
   let keys : Map[String, Bool] = Map::new()
+  // (rows changed, waiting to be written a few statements at a time, each key once among them)
+  let puts : Array[IndexPut] = []
+  let put_keys : Map[String, Bool] = Map::new()
   let mut off = 0
   while off < given.length() {
     let end = if off + INDEX_LOOKUP_BATCH < given.length() { off + INDEX_LOOKUP_BATCH } else { given.length() }
@@ -383,11 +389,17 @@ fn RevIndex::write(
         continue
       }
       rev = rev + 1L
-      let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
+      // (a key already waiting goes first: one statement never writes a key twice)
+      if puts.length() >= INDEX_WRITE_MOST || put_keys.contains(hex) { self.put_rows(puts, cache)?; puts.clear(); put_keys.clear() }
+      puts.push(IndexPut::{ key, hex, kind, rev, json, digest: sums.get(i) })
+      put_keys.set(hex, true)
       if known.contains(hex) { known.set(hex, json) }
-      match cache { Some(c) => c.wrote(self.db, self.name, key, hex, json, sums.get(i))?; None => () }
       changed = changed + 1
     }
+    // (written before the next batch is compared with what the index keeps)
+    self.put_rows(puts, cache)?
+    puts.clear()
+    put_keys.clear()
     off = end
   }
   let to_drop : Array[String] = []
@@ -420,14 +432,127 @@ fn RevIndex::write(
   }
   match first_err { Some(e) => return Err(e); None => () }
   match cache { Some(c) => c.removed(to_drop); None => () }
-  for hex in to_drop {
-    rev = rev + 1L
-    // (the key as its bytes are kept: a text bound from here would stop at a NUL)
-    let _ = ix(self.db.run("UPDATE " + self.name + " SET removed = 1, rev = ?1 WHERE key = CAST(x'" + hex + "' AS TEXT)", [sql_db::int64_to_json(rev)]))?
-    changed = changed + 1
-  }
+  self.tombstone(to_drop, rev)?
+  rev = rev + to_drop.length().to_int64()
+  changed = changed + to_drop.length()
   if changed > 0 { self.set_meta("rev", rev.to_string())? }
   Ok(changed)
+}
+
+// At most this many rows a statement writes or tombstones; a run of rows goes in the largest of 64, 16, 4 and 1 rows
+// it fills, so few statements are prepared and none is padded.
+let INDEX_WRITE_MOST : Int = 64
+
+fn index_write_size(n : Int) -> Int {
+  let most = if n < INDEX_WRITE_MOST { n } else { INDEX_WRITE_MOST }
+  if most >= 64 { 64 } else if most >= 16 { 16 } else if most >= 4 { 4 } else { 1 }
+}
+
+// A row changed, to be written active (`RevIndex::put_rows`); `digest` its body's when the cache gave one.
+struct IndexPut {
+  key : String
+  hex : String
+  kind : String
+  rev : Int64
+  json : String
+  digest : Option[BodyDigest]
+}
+
+// One statement writing `n` rows active, each key once; with `ids` it says each row's rowid and key's hex.
+fn index_put_sql(name : String, n : Int, ids : Bool) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("INSERT INTO ")
+  sb.write_string(name)
+  sb.write_string(" (key, source, kind, rev, json, removed) VALUES ")
+  for i in 0..<n {
+    let b = i * 5
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("(?" + (b + 1).to_string() + ", ?" + (b + 2).to_string() + ", ?" + (b + 3).to_string() + ", ?" + (b + 4).to_string() + ", ?" + (b + 5).to_string() + ", 0)")
+  }
+  sb.write_string(" ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0")
+  if ids { sb.write_string(" RETURNING rowid, lower(hex(CAST(key AS BLOB)))") }
+  sb.to_string()
+}
+
+// One statement tombstoning `n` rows, each key once given as its bytes' hex (a key's NULs kept) with its revision.
+fn index_tombstone_sql(name : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("UPDATE ")
+  sb.write_string(name)
+  sb.write_string(" SET removed = 1, rev = d.column2 FROM (VALUES ")
+  for i in 0..<n {
+    let b = i * 2
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("(CAST(unhex(?" + (b + 1).to_string() + ") AS TEXT), ?" + (b + 2).to_string() + ")")
+  }
+  sb.write_string(") AS d WHERE ")
+  sb.write_string(name)
+  sb.write_string(".key = d.column1")
+  sb.to_string()
+}
+
+// The rows `rows` (each key once) written active in their order, a few statements for all; with `cache`, each told it
+// was written, with the rowid the statement said where a scope may need it (none asked again).
+fn RevIndex::put_rows(self : RevIndex, rows : Array[IndexPut], cache : Option[TableWriteCache]) -> Result[Unit, String] {
+  let mut at = 0
+  while at < rows.length() {
+    let n = index_write_size(rows.length() - at)
+    let params : Array[base_codec::Json] = []
+    for i in at..<(at + n) {
+      let r = rows[i]
+      params.push(base_codec::json_str(r.key))
+      params.push(base_codec::json_str(COMMA_SOURCE))
+      params.push(base_codec::json_str(r.kind))
+      params.push(sql_db::int64_to_json(r.rev))
+      params.push(base_codec::json_str(r.json))
+    }
+    let want_ids = match cache { Some(c) => c.scopes.length() > 0; None => false }
+    let ids : Map[String, Int64] = Map::new()
+    if want_ids {
+      let mut got = 0
+      ix(self.db.each_row(index_put_sql(self.name, n, true), params, fn(cur : sql_db::RowCursor) -> Unit {
+        got = got + 1
+        ids.set(cur.str(1), cur.raw_i64(0))
+      }))?
+      // (a row per row given, each of its own key: else the cache cannot be kept true)
+      if got != n || ids.length() != n { return Err("the index write said " + got.to_string() + " rows of " + n.to_string()) }
+    } else {
+      let _ = ix(self.db.run(index_put_sql(self.name, n, false), params))?
+    }
+    match cache {
+      Some(c) => {
+        for i in at..<(at + n) {
+          let r = rows[i]
+          c.wrote(self.db, self.name, r.key, r.hex, r.json, r.digest, known_rowid=ids.get(r.hex))?
+        }
+      }
+      None => ()
+    }
+    at = at + n
+  }
+  Ok(())
+}
+
+// The rows of keys `hexes` tombstoned in their order, the first at revision `rev` + 1, a few statements for all.
+fn RevIndex::tombstone(self : RevIndex, hexes : Array[String], rev : Int64) -> Result[Unit, String] {
+  let mut at = 0
+  while at < hexes.length() {
+    // (a run of keys each once: a key given again starts the next)
+    let seen : Map[String, Bool] = Map::new()
+    let mut end = at
+    while end < hexes.length() && end - at < INDEX_WRITE_MOST && !seen.contains(hexes[end]) { seen.set(hexes[end], true); end = end + 1 }
+    while at < end {
+      let n = index_write_size(end - at)
+      let params : Array[base_codec::Json] = []
+      for i in at..<(at + n) {
+        params.push(base_codec::json_str(hexes[i]))
+        params.push(sql_db::int64_to_json(rev + (i + 1).to_int64()))
+      }
+      let _ = ix(self.db.run(index_tombstone_sql(self.name, n), params))?
+      at = at + n
+    }
+  }
+  Ok(())
 }
 
 // ── the pages a reader sends (stats.ts `probePage`, `readNextPage`, `IndexSync`) ──────────────────────────────────

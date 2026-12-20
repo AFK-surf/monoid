@@ -375,7 +375,6 @@ exit 0
       put("scripts/pion-station-words.allow", "");
       copy("pion/app/scripts/check-hygiene.sh");
       put("scripts/agents-paths.ts", "process.exit(0);\n");
-      put("scripts/legacy-names.ts", "process.exit(0);\n");
       put("scripts/features-check.ts", "process.exit(0);\n");
       put("scripts/front-generation.ts", "process.exit(0);\n");
       put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");

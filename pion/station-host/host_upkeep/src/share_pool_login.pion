@@ -709,14 +709,18 @@ fn Sharing::pool_said_role(self : Sharing) -> Unit {
   }
   let want : Option[String] = if pool { Some("pool") } else { None }
   let mode = self.pool_profile_mode()
+  let has_cfg = match jget(self.pool, "revision") { Num(n, _) => n > 0.0; _ => false }
+  let want_cfg : Option[String] = if has_cfg { Some("1") } else { None }
   let changed = self.slots_view.with_lock(fn(view) {
     let role_changed = view.get("pool:role") != want
     let mode_changed = view.get("pool:profile_mode") != Some(mode)
+    let cfg_changed = view.get("pool:has_config") != want_cfg
     if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
     view.set("pool:profile_mode", mode)
+    if has_cfg { view.set("pool:has_config", "1") } else { let _ = view.remove("pool:has_config") }
     view.set("pool:left_gen", left.to_string())
-    if role_changed || mode_changed { view.set(SLOTS_CHANGED, "1") }
-    role_changed || mode_changed
+    if role_changed || mode_changed || cfg_changed { view.set(SLOTS_CHANGED, "1") }
+    role_changed || mode_changed || cfg_changed
   })
   if changed { self.wake_sessions() }
 }
@@ -731,6 +735,13 @@ pub fn ShareHandle::profile_mode(self : ShareHandle) -> String {
 // Whether this station is locked to Monoid Console-managed pool profiles only.
 pub fn ShareHandle::profile_mode_console_only(self : ShareHandle) -> Bool {
   self.profile_mode() == "console_only"
+}
+
+// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+pub fn ShareHandle::has_console_pool_config(self : ShareHandle) -> Bool {
+  self.slots_view.with_lock(fn(view) {
+    view.get("pool:has_config") == Some("1")
+  })
 }
 
 // Whether this station is a pool now, as the share actor said it last (`pool_said_role`).

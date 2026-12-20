@@ -279,6 +279,20 @@ pub struct Db {
   mut pending_job_ws_write : Bool
   mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
+  /// What this connection wrote that may change the live projects and tags and has not told: everything, or the
+  /// threads and sessions its writes named; the one the statement running names; whether the statement running tells
+  /// what it wrote by its rows (1: each one's `key`, 2: each one's `id`) and touched them; a commit of them under way
+  /// (`begin_projects_live_commit`).
+  mut pending_projects_live_all : Bool
+  pending_projects_live_touches : Array[ProjectsLiveTouch]
+  mut projects_live_touch : Option[ProjectsLiveTouch]
+  mut projects_live_returning : Int
+  mut projects_live_returning_hit : Bool
+  mut answers_returning : Int
+  mut answers_returning_hit : Bool
+  mut outflow_returning : Int
+  mut outflow_returning_hit : Bool
+  mut committing_projects_live : Bool
   mut pending_opened_view_write : Bool
   mut pending_opened_view_all : Bool
   pending_opened_view_touches : Array[OpenedViewTouch]
@@ -303,6 +317,10 @@ pub struct Db {
   mut read_snap_thread_project_gen : Option[Int]
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
+  pending_profile_status_touches : Array[ProfileStatusTouch]
+  mut profile_status_touch : ProfileStatusTouch
+  mut pending_profile_status_write : Bool
+  mut committing_profile_status : Bool
   mut pending_pending_cards_write : Bool
   mut committing_pending_cards : Bool
   mut pending_jobs_added_write : Bool
@@ -357,17 +375,13 @@ pub struct Db {
   mut in_read_snapshot : Bool
   mut read_snap_ext_token : Option[(String, Int)]
   mut tx_before_tc : Int64
+  mut tx_before_cw : Int64
   mut tx_had_write : Bool
   mut tx_untracked_write : Bool
   mut file_commit_active : Bool
   mut file_commit_key : String
-  mut file_commit_sole : Bool
-  mut file_commit_pre_has : Bool
-  mut file_commit_pre_w0 : Int64
-  mut file_commit_pre_w1 : Int64
-  mut file_commit_pre_w2 : Int64
-  mut file_commit_pre_w3 : Int64
   mut file_commit_before_tc : Int64
+  mut file_commit_before_cw : Int64
   mut file_commit_untracked : Bool
 }
 
@@ -812,6 +826,16 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_projects_live_all: false,
+    pending_projects_live_touches: [],
+    projects_live_touch: None,
+    projects_live_returning: 0,
+    projects_live_returning_hit: false,
+    answers_returning: 0,
+    answers_returning_hit: false,
+    outflow_returning: 0,
+    outflow_returning_hit: false,
+    committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
@@ -829,6 +853,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_touches: [],
+    profile_status_touch: ProfileStatusTouch::All,
+    pending_profile_status_write: false,
+    committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
     pending_jobs_added_write: false,
@@ -862,17 +890,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
+    tx_before_cw: 0L,
     tx_had_write: false,
     tx_untracked_write: false,
     file_commit_active: false,
     file_commit_key: "",
-    file_commit_sole: false,
-    file_commit_pre_has: false,
-    file_commit_pre_w0: 0L,
-    file_commit_pre_w1: 0L,
-    file_commit_pre_w2: 0L,
-    file_commit_pre_w3: 0L,
     file_commit_before_tc: 0L,
+    file_commit_before_cw: 0L,
     file_commit_untracked: false,
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -946,6 +970,16 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_projects_live_all: false,
+    pending_projects_live_touches: [],
+    projects_live_touch: None,
+    projects_live_returning: 0,
+    projects_live_returning_hit: false,
+    answers_returning: 0,
+    answers_returning_hit: false,
+    outflow_returning: 0,
+    outflow_returning_hit: false,
+    committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
     pending_opened_view_touches: [],
@@ -963,6 +997,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_profile_status_touches: [],
+    profile_status_touch: ProfileStatusTouch::All,
+    pending_profile_status_write: false,
+    committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
     pending_jobs_added_write: false,
@@ -996,17 +1034,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
+    tx_before_cw: 0L,
     tx_had_write: false,
     tx_untracked_write: false,
     file_commit_active: false,
     file_commit_key: "",
-    file_commit_sole: false,
-    file_commit_pre_has: false,
-    file_commit_pre_w0: 0L,
-    file_commit_pre_w1: 0L,
-    file_commit_pre_w2: 0L,
-    file_commit_pre_w3: 0L,
     file_commit_before_tc: 0L,
+    file_commit_before_cw: 0L,
     file_commit_untracked: false,
   }
 }
@@ -1038,12 +1072,14 @@ pub fn Db::close(self : Db) -> Unit {
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.end_opened_view_commit()
+  self.end_projects_live_commit()
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
   self.end_thread_project_commit()
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
+  self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
@@ -1382,16 +1418,22 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
   if was_auto && is_begin_or_savepoint_word(sql) {
     self.tx_before_tc = self.raw.total_changes()
+    self.tx_before_cw = self.raw.cache_writes()
     self.tx_had_write = false
     self.tx_untracked_write = false
   } else if !is_tx_control_sql(sql) && was_auto {
     let untracked = self.note_file_write_sql(sql)
-    self.begin_file_commit(self.raw.total_changes(), untracked)
+    self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
     let touches = match sql_write_target_table(sql) {
       Some(tbl) => opened_view_write_touches(tbl, sql)
       None => true
     }
     if touches { self.begin_opened_view_commit() }
+    let plive = match sql_write_target_table(sql) {
+      Some(tbl) => projects_live_write_touches(tbl, sql)
+      None => true
+    }
+    if plive { self.begin_projects_live_commit() }
     let answers = match sql_write_target_table(sql) {
       Some(tbl) => answers_write_touches(tbl, sql)
       None => true
@@ -1407,6 +1449,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if rig_adds { self.begin_rig_adds_commit() }
+    let profile_status = match sql_write_target_table(sql) {
+      Some(tbl) => tbl == "profile_status"
+      None => true
+    }
+    if profile_status { self.begin_profile_status_commit() }
     let pending_cards = match sql_write_target_table(sql) {
       Some(tbl) => pending_cards_write_touches(tbl, sql)
       None => true
@@ -1434,12 +1481,14 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
     if self.tx_had_write {
-      self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+      self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
     }
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
+    if self.pending_projects_live_write { self.begin_projects_live_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+    if self.pending_profile_status_write { self.begin_profile_status_commit() }
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }
@@ -1751,6 +1800,16 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 
 /// Execute a non-query statement with parameters; returns number of changed rows.
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
+  self.run_with_profile_touch(sql, params, ProfileStatusTouch::All)
+}
+
+/// Only for statements whose rows and triggers all name this one profile.
+pub fn Db::run_profile_status_profile(self : Db, sql : String, params : Array[base_codec::Json], profile : String) -> Result[Int, SqlError] {
+  if !is_profile_status_profile_sql(sql) { return self.run(sql, params) }
+  self.run_with_profile_touch(sql, params, ProfileStatusTouch::Profile(profile))
+}
+
+fn Db::run_with_profile_touch(self : Db, sql : String, params : Array[base_codec::Json], touch : ProfileStatusTouch) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
   let ms0 = self.meter_start()
   let t0 = self.timing_t0(ms0)
@@ -1766,7 +1825,9 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
       return Err(e)
     }
   }
+  self.profile_status_touch = touch
   self.schema_note(sql, kept.reads_only)
+  self.profile_status_touch = ProfileStatusTouch::All
   let rc = kept.stmt.step()
   let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
@@ -1829,11 +1890,15 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
   }
   self.usage_range_session = Some(session_key)
   if is_plain_insert_sessions_sql(sql) {
+    self.outflow_session = Some(session_key)
     self.opened_view_touch = Some(OpenedViewTouch::SessionInserted(session_key))
+    self.projects_live_touch = Some(ProjectsLiveTouch::Session(session_key))
   }
   let out = self.run(sql, params)
+  self.outflow_session = None
   self.usage_range_session = None
   self.opened_view_touch = None
+  self.projects_live_touch = None
   out
 }
 
@@ -1929,8 +1994,12 @@ pub fn Db::run_opened_view_session(
     return self.run(sql, params)
   }
   self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
+  self.projects_live_touch = if session_key.contains("\u{0}") { None } else { Some(ProjectsLiveTouch::Session(session_key)) }
+  if affects_waiting && session_key.length() > 0 && !session_key.contains("\u{0}") && is_plain_delete_sql(sql, "sessions") { self.outflow_session = Some(session_key) }
   let out = self.run(sql, params)
+  self.outflow_session = None
   self.opened_view_touch = None
+  self.projects_live_touch = None
   out
 }
 
@@ -1948,14 +2017,83 @@ pub fn Db::all_opened_view_sessions(
     return self.all(sql, params)
   }
   self.opened_view_returning_sessions = Some(affects_waiting)
+  self.projects_live_returning = 1
   let out = self.all(sql, params)
   self.opened_view_returning_sessions = None
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
+}
+
+/// `Db::run` of one write of thread `thread_id`'s rows alone (`is_projects_live_thread_sql`): its `threads` row
+/// (`UPDATE` not moving its `id`, `DELETE`) or its members (`thread_sessions`: an `INSERT [OR IGNORE]`, its
+/// `ON CONFLICT (thread, session)` moving neither, an `UPDATE` moving neither, a `DELETE`). What it may change of the
+/// live projects and tags is `ProjectsLiveTouch::Thread(thread_id)`; any other statement runs as `Db::run` runs it,
+/// everything taken as moved.
+pub fn Db::run_projects_live_thread(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  thread_id : Int64,
+) -> Result[Int, SqlError] {
+  if !is_projects_live_thread_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.projects_live_touch = Some(ProjectsLiveTouch::Thread(thread_id))
+  if is_outflow_thread_sql(sql) { self.outflow_thread = Some(thread_id) }
+  if is_plain_delete_sql(sql, "threads") { self.answers_thread = Some(thread_id) }
+  let out = self.run(sql, params)
+  self.outflow_thread = None
+  self.answers_thread = None
+  self.projects_live_touch = None
+  out
+}
+
+/// `Db::all` of a plain `UPDATE threads SET ... RETURNING id, ...` not moving its `id`
+/// (`is_projects_live_threads_returning_sql`): each row returned tells `ProjectsLiveTouch::Thread(id)` (none for no
+/// row; everything for a row with no integer `id`, more than `PROJECTS_LIVE_TOUCHES_MOST` or a failed step). Any other
+/// statement runs as `Db::all` runs it, everything taken as moved.
+pub fn Db::all_projects_live_threads(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_projects_live_threads_returning_sql(sql) {
+    return self.all(sql, params)
+  }
+  self.projects_live_returning = 2
+  if outflow_returning_mode(sql) == 1 { self.outflow_returning = 1 }
+  let out = self.all(sql, params)
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
+}
+
+/// `Db::run` of one write of session `session_key`'s rows alone (`is_projects_live_session_sql`): its members
+/// (`thread_sessions`: an `UPDATE` moving neither `thread` nor `session`, a `DELETE`), its `handed_over` row (an
+/// `INSERT [OR IGNORE | OR REPLACE]`, its `ON CONFLICT (session)` moving no `session`, a `DELETE`) or its `sessions` row
+/// (an `UPDATE` not moving its `key`). What it may change of the live projects and tags is
+/// `ProjectsLiveTouch::Session(session_key)`; any other statement runs as `Db::run` runs it, everything taken as moved.
+pub fn Db::run_projects_live_session(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  session_key : String,
+) -> Result[Int, SqlError] {
+  if session_key.length() == 0 || session_key.contains("\u{0}") || !is_projects_live_session_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.projects_live_touch = Some(ProjectsLiveTouch::Session(session_key))
+  let out = self.run(sql, params)
+  self.projects_live_touch = None
   out
 }
 
 /// `Db::run` of one write of thread `thread`'s rows alone (`is_thread_entry_sql`: an `INSERT [OR IGNORE] INTO`
-/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a `DELETE FROM
-/// entries`): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
+/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a delete from
+/// any of the three tables): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
 /// names the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every thread taken as
 /// changed.
 pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
@@ -1988,10 +2126,11 @@ fn outflow_thread_of(thread : base_codec::Json) -> Option[Int64] {
   }
 }
 
-/// `Db::run` of one write of thread `thread`'s rows of `reads` or `outflow_chat_order` alone (`is_outflow_thread_sql`):
+/// `Db::run` of one write of thread `thread`'s rows alone (`is_outflow_thread_sql`):
 /// what it may change of an outflowChats answer is that chat's alone (`outflow_chats_touched_since`). The caller names
 /// the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
 pub fn Db::run_outflow_thread(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
+  if is_plain_delete_sql(sql, "threads") { return self.run_projects_live_thread(sql, params, thread) }
   if !is_outflow_thread_sql(sql) {
     return self.run(sql, params)
   }
@@ -2036,12 +2175,12 @@ pub fn Db::all_outflow_thread(self : Db, sql : String, params : Array[base_codec
   }
 }
 
-/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: an `INSERT INTO turns` or
+/// `Db::run` of one write of session `session_key`'s turns alone (`is_outflow_session_sql`: a delete, an insert or
 /// an `UPDATE turns` moving no turn to another session): what it may change of an outflowChats answer is what its
 /// chats read of that session's latest turn (`outflow_chats_touched_since`). The caller names the session every turn
 /// it writes is of. Any other statement runs as `Db::run` runs it, every chat taken as changed.
 pub fn Db::run_outflow_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
-  if !is_outflow_session_sql(sql) {
+  if session_key.length() == 0 || !is_outflow_session_sql(sql) {
     return self.run(sql, params)
   }
   self.outflow_session = Some(session_key)
@@ -2142,6 +2281,15 @@ fn Db::all_timed(
       if !kept.reads_only && self.opened_view_returning_sessions is Some(_) {
         self.note_opened_view_returning_failed()
       }
+      if !kept.reads_only && self.projects_live_returning != 0 {
+        self.note_projects_live_returning_failed()
+      }
+      if !kept.reads_only && self.answers_returning != 0 {
+        self.note_answers_returning_failed()
+      }
+      if !kept.reads_only && self.outflow_returning != 0 {
+        self.note_outflow_returning_failed()
+      }
       self.flush_shared_writes_with(false)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
@@ -2153,6 +2301,15 @@ fn Db::all_timed(
   match self.opened_view_returning_sessions {
     Some(aw) if !kept.reads_only => self.note_opened_view_returning_rows(rows, aw)
     _ => ()
+  }
+  if !kept.reads_only && self.projects_live_returning != 0 {
+    self.note_projects_live_returning_rows(rows)
+  }
+  if !kept.reads_only && self.answers_returning != 0 {
+    self.note_answers_returning_rows(rows)
+  }
+  if !kept.reads_only && self.outflow_returning != 0 {
+    self.note_outflow_returning_rows(rows)
   }
   self.flush_shared_writes()
   match self.observer {
@@ -2870,4 +3027,26 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     Some(p) => Within::Out(p)
     None => Within::Done(res)
   }
+}
+
+/// Return the actual id of each thread written, or thread for membership and delivery writes.
+/// Callers must return the unmodified column for every affected row.
+pub fn Db::all_outflow_threads(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  let mode = outflow_returning_mode(sql)
+  if mode == 0 { return self.all(sql, params) }
+  if is_projects_live_threads_returning_sql(sql) { return self.all_projects_live_threads(sql, params) }
+  self.outflow_returning = mode
+  if sql_write_target_table(sql) == Some("thread_sessions") {
+    self.projects_live_returning = 3
+  } else {
+    self.answers_returning = mode
+  }
+  let out = self.all(sql, params)
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
+  self.answers_returning = 0
+  self.answers_returning_hit = false
+  self.projects_live_returning = 0
+  self.projects_live_returning_hit = false
+  out
 }

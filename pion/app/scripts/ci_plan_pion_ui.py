@@ -51,8 +51,13 @@ Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shad
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
+import fnmatch
 from functools import cache
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -812,13 +817,82 @@ def checkouts(text: str) -> dict[str, list[str]]:
     return out
 
 
+@cache
+def _glob_re(pat: str) -> re.Pattern[str]:
+    """Translate a gitignore-style glob (`*` / `?` stay inside a path segment; `**` crosses `/`) to a full-match regex."""
+    out: list[str] = ["^"]
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pat[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
 def visible(path: str, sparse: list[str] | None) -> bool:
-    """Whether a cone-mode sparse checkout of these entries (actions/checkout's) holds the path: what is under an
-    entry, and the files beside each directory on the way to one (the root's too). None: a whole checkout."""
+    """Whether a sparse checkout of these entries holds the path: cone mode (what is under an entry, plus files beside
+    each ancestor directory) or non-cone mode when any entry starts with `/` or `!` (last-match-wins gitignore rules).
+    None: a whole checkout."""
     if sparse is None:
         return True
+    if any(e.startswith(("/", "!")) for e in sparse):
+        matched = False
+        base = path.rsplit("/", 1)[-1]
+        for e in sparse:
+            neg = e.startswith("!")
+            pat = (e[1:] if neg else e).rstrip("/")
+            if not pat:
+                continue
+            has_glob = any(ch in pat for ch in "*?[")
+            if pat.startswith("/"):
+                p = pat[1:]
+                if has_glob:
+                    hit = bool(_glob_re(p).match(path))
+                else:
+                    hit = path == p or path.startswith(p + "/")
+            elif has_glob:
+                hit = bool(_glob_re(pat).match(path)) or fnmatch.fnmatchcase(base, pat)
+            else:
+                hit = path == pat or path.startswith(pat + "/")
+            if hit:
+                matched = not neg
+        return matched
     d = path.rsplit("/", 1)[0] if "/" in path else ""
     for e in sparse:
+        e = e.rstrip("/")
         if path == e or path.startswith(e + "/"):
             return True
         parts = e.split("/")
@@ -943,8 +1017,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
-    "scripts/legacy-names.allow",
-    "scripts/legacy-names.ts",
     "scripts/mac-feeds.sh",
     "scripts/mac-natives-matrix.sh",
     "scripts/mesh-base.ts",
@@ -970,10 +1042,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan.sh",
-    "scripts/pq-identity-guard.ts",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
-    "scripts/pq-vault-guard.ts",
     "scripts/promote-web.py",
     "scripts/release-deltas.ts",
     "scripts/release-drop.ts",
@@ -994,7 +1064,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/stable-published.ts",
     "scripts/station-bundle.sh",
     "scripts/station-host-macos-cleanup.sh",
-    "scripts/station-pion-sync.ts",
     "scripts/station-slice.sh",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
@@ -1133,6 +1202,67 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
     return out, why
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
     for attempt in range(2):
         left = deadline - time.monotonic()
@@ -1144,8 +1274,7 @@ def _gh(api: str, path: str, token: str, deadline: float) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
-                return json.load(r)
+            return _read_json(req, timeout=min(10.0, max(1.0, left)))
         except urllib.error.HTTPError as e:
             if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
                 raise
@@ -1518,6 +1647,15 @@ def _list_merge_group_runs(api: str, repo: str, token: str, deadline: float, log
     return cands[:MG_RUNS_LOOKED_AT]
 
 
+def _commit_tree(api: str, repo: str, token: str, deadline: float, sha: str) -> str | None:
+    # Queue commits often already exist in main's history. Never fetch missing objects here.
+    try:
+        return _git("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify", f"{sha}^{{tree}}").decode().strip()
+    except (OSError, subprocess.SubprocessError):
+        obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
+        return (obj.get("tree") or {}).get("sha")
+
+
 def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs_of, deadline: float, log):
     tree_cache: dict[str, str | None] = {}
     jobs_cache: dict[int, tuple[list[dict], dict[str, str | None]] | None] = {}
@@ -1528,9 +1666,15 @@ def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs
                 break
             mg_sha = r["head_sha"]
             if mg_sha not in tree_cache:
+                # A listing can rule out this target, never prove a match. Keep
+                # the candidate available for subsequent ancestor lookups.
+                commit = r.get("head_commit")
+                if isinstance(commit, dict) and commit.get("id") == mg_sha:
+                    listed = commit.get("tree_id")
+                    if isinstance(listed, str) and re.fullmatch(r"[0-9a-f]{40}", listed) and listed != target_tree:
+                        continue
                 try:
-                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{mg_sha}", token, deadline)
-                    tree_cache[mg_sha] = (commit_obj.get("tree") or {}).get("sha")
+                    tree_cache[mg_sha] = _commit_tree(api, repo, token, deadline, mg_sha)
                 except Exception as e:
                     log(f"merge_group commit {mg_sha[:12]} lookup skipped ({type(e).__name__}: {e})")
                     tree_cache[mg_sha] = None
@@ -1718,6 +1862,7 @@ def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
+@_github_session()
 def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S

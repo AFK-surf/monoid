@@ -78,7 +78,11 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.inputCardHint" => "输入卡片 · Enter 回复"
       "tui.ui.chat.loading" => "正在读取对话…"
       "tui.ui.chat.loginCardHint" => "登录卡片 · Enter 打开"
+      "tui.ui.chat.newBelow" => "↓ {n} 条新消息 (G)"
+      "tui.ui.chat.newBelow#one" => "↓ {n} 条新消息 (G)"
       "tui.ui.chat.notSent" => "未发送"
+      "tui.ui.chat.pasted" => "[已粘贴 #{id} · {n} 行]"
+      "tui.ui.chat.pasted#one" => "[已粘贴 #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "选择对话"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  对话列表   Ctrl+X n  新建对话"
       "tui.ui.chat.rename" => "重命名"
@@ -781,7 +785,11 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.inputCardHint" => "輸入卡片 · Enter 回覆"
       "tui.ui.chat.loading" => "正在讀取對話…"
       "tui.ui.chat.loginCardHint" => "登入卡片 · Enter 開啟"
+      "tui.ui.chat.newBelow" => "↓ {n} 則新訊息 (G)"
+      "tui.ui.chat.newBelow#one" => "↓ {n} 則新訊息 (G)"
       "tui.ui.chat.notSent" => "未傳送"
+      "tui.ui.chat.pasted" => "[已貼上 #{id} · {n} 行]"
+      "tui.ui.chat.pasted#one" => "[已貼上 #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "選擇對話"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  對話清單   Ctrl+X n  新增對話"
       "tui.ui.chat.rename" => "重新命名"
@@ -1484,7 +1492,11 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.inputCardHint" => "入力カード · Enter で返信"
       "tui.ui.chat.loading" => "チャットを読み込み中…"
       "tui.ui.chat.loginCardHint" => "サインインカード · Enter で開く"
+      "tui.ui.chat.newBelow" => "↓ 新着メッセージ {n} 件（G）"
+      "tui.ui.chat.newBelow#one" => "↓ 新着メッセージ {n} 件（G）"
       "tui.ui.chat.notSent" => "未送信"
+      "tui.ui.chat.pasted" => "[貼り付け #{id} · {n} 行]"
+      "tui.ui.chat.pasted#one" => "[貼り付け #{id} · {n} 行]"
       "tui.ui.chat.pickChat" => "チャットを選択"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  チャット一覧   Ctrl+X n  新規チャット"
       "tui.ui.chat.rename" => "名前を変更"
@@ -2187,7 +2199,11 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.inputCardHint" => "입력 카드 · Enter 답장"
       "tui.ui.chat.loading" => "대화를 읽는 중…"
       "tui.ui.chat.loginCardHint" => "로그인 카드 · Enter 열기"
+      "tui.ui.chat.newBelow" => "↓ 새 메시지 {n}개 (G)"
+      "tui.ui.chat.newBelow#one" => "↓ 새 메시지 {n}개 (G)"
       "tui.ui.chat.notSent" => "보내지 않음"
+      "tui.ui.chat.pasted" => "[붙여넣기 #{id} · {n}줄]"
+      "tui.ui.chat.pasted#one" => "[붙여넣기 #{id} · {n}줄]"
       "tui.ui.chat.pickChat" => "대화 선택"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  대화 목록   Ctrl+X n  새 대화"
       "tui.ui.chat.rename" => "이름 바꾸기"
@@ -2890,7 +2906,11 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.chat.inputCardHint" => "Input card · Enter to reply"
       "tui.ui.chat.loading" => "Reading the chat…"
       "tui.ui.chat.loginCardHint" => "Login card · Enter to open"
+      "tui.ui.chat.newBelow" => "↓ {n} new messages (G)"
+      "tui.ui.chat.newBelow#one" => "↓ {n} new message (G)"
       "tui.ui.chat.notSent" => "Not sent"
+      "tui.ui.chat.pasted" => "[Pasted #{id} · {n} lines]"
+      "tui.ui.chat.pasted#one" => "[Pasted #{id} · {n} line]"
       "tui.ui.chat.pickChat" => "Choose a chat"
       "tui.ui.chat.pickChatHint" => "Ctrl+X b  Chats   Ctrl+X n  New chat"
       "tui.ui.chat.rename" => "Rename"
@@ -3598,7 +3618,11 @@ fn all_keys() -> Array[String] {
     "tui.ui.chat.inputCardHint",
     "tui.ui.chat.loading",
     "tui.ui.chat.loginCardHint",
+    "tui.ui.chat.newBelow",
+    "tui.ui.chat.newBelow#one",
     "tui.ui.chat.notSent",
+    "tui.ui.chat.pasted",
+    "tui.ui.chat.pasted#one",
     "tui.ui.chat.pickChat",
     "tui.ui.chat.pickChatHint",
     "tui.ui.chat.rename",

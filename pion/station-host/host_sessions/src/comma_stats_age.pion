@@ -42,6 +42,37 @@ let STATS_AGE_CANDIDATES_SCOPED : String = "SELECT s.rowid AS id, lower(hex(CAST
 " AND a.station IN (SELECT value FROM json_each(?2)) AND a.day >= ?1" +
 " ) AND s.removed = 0 ORDER BY s.rowid"
 
+let STATS_ALL_ACTIVE : String = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid"
+
+// The candidates' statements with each row's age beside it (`stats_age_candidates_sql`).
+let STATS_AGE_OF_ROW : String = ", CASE WHEN a.kind IN (1, 4) AND a.station IS NOT NULL THEN 1 ELSE 0 END AS has_age, COALESCE(a.day, '') AS age_day, COALESCE(a.station, '') AS age_station" +
+" FROM stats_index s LEFT JOIN comma_stats_age a ON a.id = s.rowid AND a.generation = " + AGE_GENERATION_SQL
+
+let STATS_ALL_ACTIVE_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.removed = 0 ORDER BY s.rowid"
+
+let STATS_AGE_CANDIDATES_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.rowid IN (" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (0, 3)" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4) AND a2.day >= ?1" +
+" ) AND s.removed = 0 ORDER BY s.rowid"
+
+let STATS_AGE_CANDIDATES_SCOPED_WITH_AGE : String = "SELECT s.rowid AS id, lower(hex(CAST(s.key AS BLOB))) AS k, s.json AS json" + STATS_AGE_OF_ROW +
+" WHERE s.rowid IN (" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_day" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (0, 3)" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_station" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4) AND a2.station IS NULL" +
+" UNION ALL" +
+" SELECT a2.id FROM comma_stats_age a2 INDEXED BY comma_stats_age_station" +
+" WHERE a2.generation = " + AGE_GENERATION_SQL + " AND a2.kind IN (1, 4)" +
+" AND a2.station IN (SELECT value FROM json_each(?2)) AND a2.day >= ?1" +
+" ) AND s.removed = 0 ORDER BY s.rowid"
+
 fn age_json_i64(v : base_codec::Json) -> Option[Int64] {
   match v {
     base_codec::Json::Num(d, repr) => {
@@ -346,6 +377,24 @@ fn stats_age_probe(db : sql_db::Db, day : String, names : Array[String], large :
 // The statement (and its parameters) reading the active rows a usage build may tombstone, chosen by what
 // `comma_stats_age` holds before any of the build's writes: id, key hex and body, in rowid order.
 fn stats_age_candidates_query(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[(String, Array[base_codec::Json]), String] {
+  let (which, params) = stats_age_candidates_choice(db, from_day, stations)?
+  Ok((stats_age_candidates_sql(which, false), params))
+}
+
+// Statement `which` of `stats_age_candidates_choice`; `with_age`: its rows each with the age the age index files it
+// under (`has_age` 1, `age_day`, `age_station` for `STATS_AGE_STRING` or `STATS_AGE_LARGE_STRING` with its station
+// known; else 0), joined by its rowid, as a usage build keeps them as its scope (`TableWriteCache::load_scope`).
+fn stats_age_candidates_sql(which : Int, with_age : Bool) -> String {
+  if with_age {
+    if which == 0 { STATS_ALL_ACTIVE_WITH_AGE } else if which == 1 { STATS_AGE_CANDIDATES_WITH_AGE } else { STATS_AGE_CANDIDATES_SCOPED_WITH_AGE }
+  } else {
+    if which == 0 { STATS_ALL_ACTIVE } else if which == 1 { STATS_AGE_CANDIDATES } else { STATS_AGE_CANDIDATES_SCOPED }
+  }
+}
+
+// Which statement reads a usage build's candidates (0: every active row; 1: `STATS_AGE_CANDIDATES`; 2: its scoped
+// form), and its parameters.
+fn stats_age_candidates_choice(db : sql_db::Db, from_day : String, stations : Option[Array[String]]) -> Result[(Int, Array[base_codec::Json]), String] {
   let day = stats_age_day_key(from_day)
   let selected = stats_age_scope(stations)
   let omitted = match selected {
@@ -364,15 +413,15 @@ fn stats_age_candidates_query(db : sql_db::Db, from_day : String, stations : Opt
     }
   }
   if !omitted {
-    return Ok(("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", []))
+    return Ok((0, []))
   }
   match selected {
-    None => Ok((STATS_AGE_CANDIDATES, [base_codec::json_str(day)]))
+    None => Ok((1, [base_codec::json_str(day)]))
     Some(names) => {
       let items : Array[base_codec::Json] = []
       for name in names { items.push(base_codec::json_str(name)) }
       let encoded = base_codec::json_stringify(base_codec::json_arr(items))
-      Ok((STATS_AGE_CANDIDATES_SCOPED, [base_codec::json_str(day), base_codec::json_str(encoded)]))
+      Ok((2, [base_codec::json_str(day), base_codec::json_str(encoded)]))
     }
   }
 }
@@ -500,7 +549,7 @@ fn comma_prepare_and_apply_stats(
         let sc = if usage {
           let (walk, each) = if use_age {
             match cache {
-              Some(c) => stats_scope_each(t, stats, c.stats, from_day, usage_scope)?
+              Some(c) => stats_scope_each(t, stats, c.stats, from_day, usage_scope, unread)?
               None => (None, Some(stats_age_each_candidate(t, from_day, stations=usage_scope)?))
             }
           } else { (None, None) }
@@ -611,8 +660,10 @@ fn comma_prepare_and_apply_stats(
   Ok(None)
 }
 
-// The rows a usage build of `from_day` and `usage_scope` looks at for tombstones: `cache`'s scope's walk when it keeps
-// one; else read once now, before any write (each body's digest kept, so the rows given are compared with them, never
+// The rows a usage build of `from_day` and `usage_scope` looks at for tombstones: `cache`'s walk of its own scope or of
+// one holding it (`covering_scope`), passing over unread each row whose kept age says it is no build's to look at (a
+// day before `from_day`, a station not of `usage_scope`, or, of every station, one `unread`: its body would be kept
+// as it is); else read once now, before any write (each body's digest kept, so the rows given are compared with them, never
 // asked; the rows kept as its scope when they fit), or, more than fit, streamed after the writes as
 // `stats_age_each_candidate` does (the second).
 fn stats_scope_each(
@@ -621,17 +672,35 @@ fn stats_scope_each(
   cache : TableWriteCache,
   from_day : String,
   usage_scope : Option[Array[String]],
+  unread : Array[String],
 ) -> Result[(Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], Option[((String, () -> String) -> Unit) -> Result[Unit, String]]), String] {
   let selected = stats_age_scope(usage_scope)
   let key = index_scope_key(from_day, selected)
-  match cache.scope_of(key) {
-    Some(s) => return Ok((Some(cache.each_of(t, stats.name, s)), None))
+  let day_key = stats_age_day_key(from_day)
+  // (as the age index's statements choose, `stats_age_candidates_query`, and as `look` would keep it)
+  let skip = fn(day : String, station : String) -> Bool {
+    if day < day_key { return true }
+    match selected { Some(names) => if !names.contains(station) { return true }; None => () }
+    match usage_scope { None => unread.contains(station); Some(_) => false }
+  }
+  // (its own scope holds only rows its statement gave or it may need: ages pass over rows only of an unread station)
+  let own = cache.scopes.contains(key)
+  match cache.covering_scope(key, day_key, selected) {
+    Some(s) => {
+      if own && (usage_scope is Some(_) || unread.length() == 0) { return Ok((Some(cache.each_of(t, stats.name, s)), None)) }
+      return Ok((Some(cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key))), None))
+    }
     None => ()
   }
-  let (sql, params) = stats_age_candidates_query(t, from_day, stations=usage_scope)?
+  // (the statement chosen once: with ages for a scope kept, without for rows past the room)
+  let (which, params) = stats_age_candidates_choice(t, from_day, usage_scope)?
+  let sql = stats_age_candidates_sql(which, false)
   if !cache.is_overflow_scope(key) {
-    if cache.load_scope(t, sql, params, key, false, selected, stats_age_day_key(from_day))? {
-      match cache.scope_of(key) { Some(s) => return Ok((Some(cache.each_of(t, stats.name, s)), None)); None => () }
+    if cache.load_scope(t, stats_age_candidates_sql(which, true), params, key, false, selected, day_key, track_stats_age=true)? {
+      match cache.scope_of(key) {
+        Some(s) => return Ok((Some(if usage_scope is None && unread.length() > 0 { cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key)) } else { cache.each_of(t, stats.name, s) }), None))
+        None => ()
+      }
     }
   }
   Ok((None, Some(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {

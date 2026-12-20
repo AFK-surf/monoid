@@ -608,15 +608,14 @@ fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldo
   for tid in conv.threads {
     let (last_e, last_l) = conv.max_n.get(tid.to_string()).unwrap_or((0L, 0L))
     keep_evicted_paths(db, tid, (last_e, last_l))?
-    let _ = db.run("DELETE FROM entries WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(last_e)])?
+    let _ = db.run_thread_entry("DELETE FROM entries WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(last_e)], tid)?
     let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(last_l)])?
   }
   for m in conv.members {
-    let _ = db.run(
+    let _ = db.run_outflow_session(
       "DELETE FROM turns WHERE session_key = ?1 AND rowid <> COALESCE((SELECT rowid FROM turns INDEXED BY turns_by_session " +
       "WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1), -1)",
-      [base_codec::json_str(m.key)],
-    )?
+      [base_codec::json_str(m.key)], m.key)?
   }
   let now_j = sql_db::int64_to_json(now)
   let _ = db.run("UPDATE threads SET cloud_evicted_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))", [caw_json_i64_list(conv.threads), now_j])?

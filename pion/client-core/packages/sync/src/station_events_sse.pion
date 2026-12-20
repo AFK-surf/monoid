@@ -273,6 +273,14 @@ fn StationEvents::apply_sse_session_removed(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+    } else if g.0 == 1 {
+      // Removal by id may also retire a different session alias.
+      match store::row_typed(b.db, "SELECT session FROM chat WHERE station = ? AND archived = 1 AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(g.1)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(Some(sess))) => self.note_archived_key(sess)
+        sql::SqlResult::Ok(Some(None)) => ()
+        sql::SqlResult::Ok(None) => self.rows_told_archived.all = true
+      }
     }
   }
   // (a chat deleted: nothing of it kept for its links, `chat_linked_meta`)

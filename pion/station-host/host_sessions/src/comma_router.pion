@@ -669,9 +669,9 @@ fn comma_router_say_in_db(
               let at_j = sql_db::int64_to_json(now)
               let chosen_j = base_codec::json_str(chosen_label)
               let who_j = base_codec::json_str(author)
-              let _ = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j])?
+              let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j], tid)?
               let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?5,?6,?7)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), base_codec::json_str(pauthor), pts, who_j, chosen_j, at_j])?
-              let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)])?
+              let _ = t.run_outflow_session("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)], pauthor)?
               pn
             }
             None => return Err(reject("stale_card: choice does not match pending card"))
@@ -683,9 +683,9 @@ fn comma_router_say_in_db(
             let at_j = sql_db::int64_to_json(now)
             let chosen_j = base_codec::json_str(chosen_label)
             let who_j = base_codec::json_str(author)
-            let _ = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j])?
+            let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j], tid)?
             let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?5,?6,?7)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), base_codec::json_str(pauthor), pts, who_j, chosen_j, at_j])?
-            let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)])?
+            let _ = t.run_outflow_session("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)], pauthor)?
             pn
           }
           _ => 0L

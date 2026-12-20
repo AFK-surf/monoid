@@ -264,6 +264,9 @@ fn build_connect_described(
     ("botUserId", base_codec::json_str(bot_user_id)),
   ]
   // (a Telegram bot's id too, as Node's `describe` says it)
+  // A peer placing the next handoff needs the same station boundary as the host.
+  let allowed = connect_allowlist_of(entry)
+  if allowed.length() > 0 { described_fields.push(("stations",strs_json(allowed))) }
   if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
   described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
   described_fields.push(("identity", parts.identity))

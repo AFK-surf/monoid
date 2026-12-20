@@ -495,7 +495,7 @@ fn ProfileDoor::recheck_borrowed(self : ProfileDoor, w_opt : Option[World], host
 fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
   let (_, stored_q) = status_of(db, id)
   if stored_is_restricted_blocked(stored_q) {
-    let _ = db.run("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)])
+    let _ = db.run_profile_status_profile("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)], id)
     self.login_cooldown.clear(id)
   }
   self.submit_ask_host_limited(id, false, None, allow_unrestrict=true)

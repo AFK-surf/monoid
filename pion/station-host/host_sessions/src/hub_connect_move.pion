@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
@@ -244,11 +245,16 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   if !is_hub_connect_id(hub_id) { return Err(refusal(400,"Invalid Hub connector ID")) }
   let online = match job.plane { Some(p) => p.has_hub_connectors(); None => false }
   if !online && stage != "import" { return Err(refusal(503,"The workspace Hub is unavailable")) }
+  let paged_export_stage = stage == "routes" || stage == "feishu-threads"
   let current = match job.plane {
-    Some(p) if online => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
+    Some(p) if online && !paged_export_stage => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
     _ => base_codec::json_null()
   }
-  let list = match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  let list = if paged_export_stage {
+    []
+  } else {
+    match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  }
   let mut record = base_codec::json_null()
   for row in list {
     if !(prop(row,"leaseHeld") is Bool(_)) || (!(prop(row,"enabled") is Bool(_)) && field(row,"state") == "") || field(row,"fingerprint") == "" { return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
@@ -272,33 +278,21 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   let token = field(pending,"token")
   let active = hub_move_active(list,fp)
   if stage == "prepare" {
-    if host_upkeep::connect_busy(w,job.data,id) || active { return Err(refusal(409,"Stop the matching Hub connector before preparing this move")) }
-    if fp == "" || !hub_has_required_credentials(kind,own) { return Err(refusal(400,"This connector is missing its credentials")) }
-    let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
-    let transfer = if token != "" { pending } else {
-      let nonce = host_upkeep::random_hex(16)
-      if nonce == "" { return Err(refusal(503,"Could not prepare a connector move")) }
-      let desc = hub_move_description(entry,ws,kind)
-      base_codec::json_obj([("token",base_codec::json_str(nonce)), ("enabled",base_codec::json_bool(!(prop(entry,"enabled") is Bool(false)))), ("described",desc)])
-    }
     let here = here_of(plane).0
-    let _ = hub_move_routes(job.data,id,here,mode)?
-    let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
-    hub_move_update(w,job.data,id,Some(entry),Some(paused))?
-    let reply : Channel[Bool] = Channel::new(1)
-    if !job.box.send(Request::ConnectsPause(id,reply)) { return Err(refusal(503,"The Station is stopping")) }
-    wake()
-    if reply.recv_timeout(30000L) != Ok(Some(true)) { return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
-    match remote_connect_learn(job.data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
-    let routes = hub_move_routes(job.data,id,here,mode)?
-    hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes)
-    let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
-    if kind == "feishu" {
-      match host_upkeep::feishu_threads_snapshot(job.data,id) { Ok(Some(snap)) => fields.push(("feishuThreads",snap)); Ok(None) => (); Err(e) => return Err(refusal(503,e)) }
-    }
-    return Ok(route_answer(base_codec::json_obj(fields),"",true))
+    return hub_move_prepare(w,job.data,job.box,ws,id,hub_id,entry,kind,own,fp,pending,token,active,here,input,fn(extra_peers : Array[String], routes : base_codec::Json) -> Unit {
+      hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes,extra_peers=extra_peers)
+    })
   }
   let here = here_of(plane).0
+  if stage == "routes" {
+    hub_move_paged_token_check(token, input)?
+    let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+    return hub_move_routes_page_answer(job.data,id,hub_id,here,mode,input)
+  }
+  if stage == "feishu-threads" {
+    hub_move_paged_token_check(token, input)?
+    return hub_move_feishu_threads_page_answer(job.data,id,hub_id,kind,input)
+  }
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
     if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
     hub_move_tell_peers(plane,ws,here,id,here)
@@ -318,6 +312,84 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   if stage == "finish" { hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id) }
   else { hub_move_tell_peers(plane,ws,here,id,here) }
   Ok(hub_move_answer(hub_id,local_id=id))
+}
+
+fn hub_move_prepare(
+  w : World,
+  data : String,
+  box : host_runtime::Mailbox[Request],
+  ws : String,
+  id : String,
+  hub_id : String,
+  entry : base_codec::Json,
+  kind : String,
+  own : base_codec::Json,
+  fp : String,
+  pending : base_codec::Json,
+  token : String,
+  active : Bool,
+  here : String,
+  input : base_codec::Json,
+  tell_peers : (Array[String], base_codec::Json) -> Unit,
+) -> Result[Answered, Refusal] {
+  if host_upkeep::connect_busy(w,data,id) || active { return Err(refusal(409,"Stop the matching Hub connector before preparing this move")) }
+  if fp == "" || !hub_has_required_credentials(kind,own) { return Err(refusal(400,"This connector is missing its credentials")) }
+  let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+  let paged = prop(input,"paged") is Bool(true)
+  let transfer = if token != "" { pending } else {
+    let nonce = host_upkeep::random_hex(16)
+    if nonce == "" { return Err(refusal(503,"Could not prepare a connector move")) }
+    let desc = hub_move_description(entry,ws,kind)
+    base_codec::json_obj([("token",base_codec::json_str(nonce)), ("enabled",base_codec::json_bool(!(prop(entry,"enabled") is Bool(false)))), ("described",desc)])
+  }
+  if !paged {
+    let _ = hub_move_routes(data,id,here,mode)?
+  } else {
+    let _ = hub_move_route_peers(data,id)?
+    if kind == "feishu" {
+      match host_upkeep::feishu_threads_snapshot(data,id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
+    }
+  }
+  let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
+  hub_move_update(w,data,id,Some(entry),Some(paused))?
+  let rollback_prepare = fn() -> Unit {
+    if token == "" {
+      let _ = remote_hub_forget(data,id)
+      let _ = hub_move_update(w,data,id,Some(paused),Some(entry))
+      if box.send(Request::ConnectsResumeOne(id)) { wake() }
+    }
+  }
+  let reply : Channel[Bool] = Channel::new(1)
+  if !box.send(Request::ConnectsPause(id,reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
+  wake()
+  if reply.recv_timeout(30000L) != Ok(Some(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
+  match remote_connect_learn(data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+  if paged {
+    let route_peers = match hub_move_route_peers(data,id) { Ok(ps) => ps; Err(r) => { rollback_prepare(); return Err(r) } }
+    let has_feishu_threads = if kind == "feishu" {
+      match host_upkeep::feishu_threads_snapshot(data,id) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+    } else {
+      false
+    }
+    tell_peers(route_peers,base_codec::json_null())
+    let fields = [
+      ("id",base_codec::json_str(hub_id)),
+      ("localId",base_codec::json_str(id)),
+      ("token",prop(transfer,"token")),
+      ("config",hub_move_export(entry,here,kind)),
+      ("threads",base_codec::json_arr([])),
+      ("paged",base_codec::json_bool(true)),
+      ("hasFeishuThreads",base_codec::json_bool(has_feishu_threads)),
+    ]
+    return Ok(route_answer(base_codec::json_obj(fields),"",true))
+  }
+  let routes = match hub_move_routes(data,id,here,mode) { Ok(rs) => rs; Err(r) => { rollback_prepare(); return Err(r) } }
+  let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
+  if kind == "feishu" {
+    match host_upkeep::feishu_threads_snapshot(data,id) { Ok(Some(snap)) => fields.push(("feishuThreads",snap)); Ok(None) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+  }
+  tell_peers([],routes)
+  Ok(route_answer(base_codec::json_obj(fields),"",true))
 }
 
 fn hub_move_answer(id : String, local_id : String = "") -> Answered {
@@ -565,6 +637,7 @@ fn hub_move_tell_peers(
   station : String,
   hub_connect_id : String = "",
   routes : base_codec::Json = base_codec::json_null(),
+  extra_peers : Array[String] = [],
 ) -> Unit {
   if ws == "" || here == "" || local_id == "" { return }
   let (cid, origin) = connect_known_of(local_id, here)
@@ -580,6 +653,10 @@ fn hub_move_tell_peers(
   let peers : Array[String] = []
   for p in stations_in(plane, ws) {
     if p != "" && p != here && !peers.contains(p) { peers.push(p) }
+  }
+  for raw_p in extra_peers {
+    let st = hub_bare_station_id(raw_p)
+    if st != "" && st != here && !peers.contains(st) { peers.push(st) }
   }
   match routes {
     Arr(items) => {

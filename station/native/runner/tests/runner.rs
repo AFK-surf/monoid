@@ -662,3 +662,84 @@ fn a_second_runner_for_a_live_id_is_refused() {
     assert!(alive(runner.pid("pid")));
     assert_eq!(runner.files().len(), 4);
 }
+
+#[test]
+fn draining_client_acks_does_not_deadlock_while_stdout_tx_is_backpressured() {
+    // Emit 1 MiB of stdout and let the child finish with zero acks so the entire 1 MiB sits ready
+    // in the runner's log; reattaching then immediately backpressures tx without any sleep.
+    let runner = Runner::start("fullduplex", "dd if=/dev/zero bs=4096 count=256 2>/dev/null | tr '\\0' 'a'");
+    let mut warm = runner.connect();
+    warm.send(json!({"op": "attach"}));
+    let (got, _) = warm.until_exit([0, 0]);
+    assert_eq!(got[0].len(), 1_048_576);
+    warm.leave();
+
+    let mut stream = UnixStream::connect(runner.info["socket"].as_str().unwrap()).unwrap();
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    stream.write_all(b"{\"op\":\"attach\"}\n").unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let attached: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(attached["op"], "attached");
+
+    // Read the first replayed stdout frame to confirm replay is underway and capture a non-zero offset.
+    let first_end = loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["op"] == "out" && frame["stream"] == "out" {
+            let n = B64.decode(frame["data"].as_str().unwrap()).unwrap().len();
+            break frame["at"].as_u64().unwrap() + n as u64;
+        }
+    };
+    assert!(first_end > 1);
+
+    // Blast >64 KiB of ack lines (8x macOS's 8 KiB Unix socket buffer) while stdout replay is
+    // backpressured, advancing to `first_end` only on the very last line before half-closing.
+    let small_ack = b"{\"op\":\"ack\",\"out\":1,\"err\":0}\n";
+    for _ in 0..2399 {
+        stream.write_all(small_ack).unwrap();
+    }
+    let final_ack = format!("{{\"op\":\"ack\",\"out\":{first_end},\"err\":0}}\n");
+    stream.write_all(final_ack.as_bytes()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+
+    // Drain until EOF: every frame delivered before close must remain valid JSON (no truncation).
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert!(frame["op"].is_string(), "expected valid frame: {frame}");
+    }
+    drop(reader);
+    drop(stream);
+
+    // Reconnect and verify the non-zero ack sent before half-close was processed, not dropped,
+    // and that all remaining stdout bytes + exit arrive intact from that offset.
+    let mut second = UnixStream::connect(runner.info["socket"].as_str().unwrap()).unwrap();
+    second.write_all(b"{\"op\":\"attach\"}\n").unwrap();
+    let mut second_reader = BufReader::new(second);
+    line.clear();
+    second_reader.read_line(&mut line).unwrap();
+    let reattached: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reattached["op"], "attached");
+    assert_eq!(reattached["out"].as_u64(), Some(first_end));
+
+    let mut resumed = first_end as usize;
+    loop {
+        line.clear();
+        assert!(second_reader.read_line(&mut line).unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        match frame["op"].as_str() {
+            Some("out") if frame["stream"] == "out" => {
+                resumed += B64.decode(frame["data"].as_str().unwrap()).unwrap().len();
+            }
+            Some("exit") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(resumed, 1_048_576);
+}

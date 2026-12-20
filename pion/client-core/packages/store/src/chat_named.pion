@@ -554,13 +554,55 @@ pub fn chat_named_many(
   read_named_many(db, targets, archived_records, columns_only, false, opened_meta, archived_agents~)
 }
 
+/// Read only the running range of each station in the covering list index.
+pub fn sql_chat_running_listed() -> String {
+  "SELECT c.station, c.id FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND c.state = 'run' LIMIT ?2"
+}
+
+fn chat_running_listed_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_listed")
+}
+
 /// Which of the listed chats `targets` names (`[station, id]` pairs) have their agent at work now (`state` 'run'), each
-/// `station \u{1} id`: what an open job's chat is said to be doing (`longJobs` `chat.working`). One statement of the
-/// chats asked alone, each by its key, however many chats a station keeps.
+/// `station \u{1} id`: what an open job's chat is said to be doing (`longJobs` `chat.working`). Use point reads for
+/// small sets and dense stations. A covering scan reads at most two entries per distinct target plus one overflow row.
 pub fn chat_running_of(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, Bool]] {
   let out : Map[String, Bool] = Map::new()
   if targets.length() == 0 {
     return sql::SqlResult::Ok(out)
+  }
+  if targets.length() >= 4 && chat_running_listed_ready(db) {
+    let wanted : Map[String, Bool] = Map::new()
+    let seen_st : Map[String, Bool] = Map::new()
+    let stations : Array[base_codec::Json] = []
+    for t in targets {
+      wanted.set(t.0 + "\u{1}" + t.1, true)
+      if !seen_st.contains(t.0) {
+        seen_st.set(t.0, true)
+        stations.push(base_codec::json_str(t.0))
+      }
+    }
+    if wanted.length() >= 4 {
+      let cap = wanted.length() * 2
+      let mut seen = 0
+      let mut overflow = false
+      let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations))), sql::SqlParam::Int(cap + 1)]
+      match db.query_each(sql_chat_running_listed(), params, fn(r : sql::SqlRow) -> Bool {
+        seen += 1
+        if seen > cap {
+          overflow = true
+          return false
+        }
+        let k = r.col_text(0) + "\u{1}" + r.col_text(1)
+        if wanted.contains(k) { out.set(k, true) }
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      if !overflow { return sql::SqlResult::Ok(out) }
+      out.clear()
+    }
   }
   let pairs : Array[base_codec::Json] = []
   for t in targets {

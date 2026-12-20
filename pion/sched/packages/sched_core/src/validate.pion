@@ -296,7 +296,7 @@ fn Checker::matcher(self : Checker, v : form::Json, path : String) -> form::Json
         while j < xs.length() {
           if !has_choice(workloads, xs[j]) {
             self.err(p, "E_UNKNOWN_KIND", "unknown workload '" + xs[j] +
-              "' (chat_placement, turn_account_route, compute_task)")
+              "' (chat_placement, turn_account_route, compute_task, session_handoff)")
           }
           j = j + 1
         }

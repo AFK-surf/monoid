@@ -320,77 +320,6 @@ fn project_card(
   (base_codec::json_obj(out), opts)
 }
 
-fn build_message_by(
-  fields : EntryFields,
-  author_kind : String,
-  author : String,
-  lang : String = "zh",
-  legacy_sender : Option[String] = None,
-  session : Option[(String, String, Option[String])] = None,
-) -> base_codec::Json {
-  if author_kind == "agent" {
-    return message_agent_by(fields, author, session, lang)
-  }
-  let mut name = match fields.author_name {
-    Some(n) => n
-    None => if author.length() > 0 { author } else { author_kind }
-  }
-  if author_kind == "person" {
-    match legacy_sender {
-      Some(ls) if cmft_view_is_generic_channel_author(author) || name.starts_with("channel:") => {
-        name = ls
-      }
-      _ => {
-        if name.starts_with("channel:") {
-          name = cmft_view_channel_author_name(name)
-        }
-      }
-    }
-  }
-  let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
-  push_opt_str(out, "picture", fields.author_picture)
-  base_codec::json_obj(out)
-}
-
-/// `shownMessage` reads an entry's own identity before the session's current model and runtime.
-fn message_agent_by(
-  fields : EntryFields,
-  author : String,
-  session : Option[(String, String, Option[String])],
-  lang : String,
-) -> base_codec::Json {
-  let (session_name, session_runtime, session_model) = session.unwrap_or(("", "", None))
-  let identity = fields.agent_identity
-  let historical = match identity { base_codec::Json::Null => false; _ => true }
-  let said_model = fields.author_model
-  let said_runtime = fields.author_runtime
-  let said_name = fields.author_name
-  let runtime = j_opt_str(identity, "runtime").unwrap_or(said_runtime.unwrap_or(session_runtime))
-  let other_runtime = session.is_some() && said_runtime.is_some() && said_runtime.unwrap_or("") != session_runtime
-  let (name, model) = if historical {
-    let model = j_opt_str(identity, "model")
-    (format_agent_label(model, j_opt_str(identity, "effort"), lang=lang), model)
-  } else if other_runtime {
-    let label = match said_model {
-      Some(_) => format_agent_label(said_model, None, lang=lang)
-      None => runtime_label(runtime)
-    }
-    (said_name.unwrap_or(label), said_model)
-  } else if session.is_some() {
-    (session_name, session_model)
-  } else {
-    (said_name.unwrap_or("agent"), said_model)
-  }
-  let by = [("name", base_codec::json_str(name))]
-  if session.is_some() { by.push(("agent", base_codec::json_str(author))) }
-  match maker_of_model(model.unwrap_or(""), lang=lang) {
-    Some((id, _)) => by.push(("maker", base_codec::json_obj([("id", base_codec::json_str(id))])))
-    None => ()
-  }
-  if runtime.length() > 0 { by.push(("runtime", base_codec::json_str(runtime))) }
-  base_codec::json_obj(by)
-}
-
 fn is_system_author(author_kind : String) -> Bool {
   author_kind == "system" || author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
 }
@@ -868,14 +797,22 @@ pub fn project_chat(
   for agent in thread_agents {
     match j_opt_str(agent, "session") { Some(key) => thread_keys.set(key, true); None => () }
   }
-  let message_agents : Map[String, (String, String, Option[String])] = Map::new()
+  let message_agents : Map[String, (String, String, Option[String], base_codec::Json, Option[(String, String)])] = Map::new()
   for i in 0..<chat_agents_out.length() {
     let shown = chat_agents_out[i]
     let key = shown.key()
     if key.length() > 0 && message_agents.get(key).is_none() {
       // The renderer has a runtime label for old summaries even where the station did not say the runtime.
       let runtime = j_str(chat_agents_raw[i].as_json(), "runtime")
-      message_agents.set(key, (shown.agent_text(), runtime, shown.model()))
+      let shown_session = base_codec::json_get(shown.as_json(), "session").unwrap_or(base_codec::Json::Null)
+      let shown_maker = match base_codec::json_get(shown_session, "maker") {
+        Some(maker) => match j_opt_str(maker, "id") {
+          Some(id) => Some((id, j_opt_str(maker, "name").unwrap_or("")))
+          None => None
+        }
+        None => None
+      }
+      message_agents.set(key, (shown.agent_text(), runtime, shown.model(), chat_agents_raw[i].as_json(), shown_maker))
     }
   }
 
@@ -969,7 +906,14 @@ pub fn project_chat(
       }
     }
 
-    let message_agent = if author_kind == "agent" { message_agents.get(author) } else { None }
+    let message_agent_detail = if author_kind == "agent" { message_agents.get(author) } else { None }
+    let (message_agent, message_agent_session) = match message_agent_detail {
+      Some((name, runtime, model, raw_session, maker)) => (
+        Some((name, runtime, model)),
+        Some((name, runtime, model, raw_session, maker)),
+      )
+      None => (None, None)
+    }
     let sent = if author_kind == "agent" && message_agent.is_none() && !thread_keys.contains(author) { (reads.sent_message)(raw, text) } else { None }
     match sent {
       Some((_, _, false)) => continue
@@ -1038,7 +982,7 @@ pub fn project_chat(
           let person = if author_kind == "person" && legacy_sender.is_none() && !author.starts_with("channel:") { (reads.person_by)(raw) } else { None }
           match person {
             Some(byline) => byline
-            None => build_message_by(fields, author_kind, author, lang=lang, legacy_sender=legacy_sender, session=message_agent)
+            None => build_message_by(fields, author_kind, author, lang=lang, legacy_sender=legacy_sender, session=message_agent_session, model_display=reads.model_display)
           }
         }
       }

@@ -15,11 +15,41 @@ pub enum ThreadCommand {
   Clear
 }
 
-// What a message alone asks of the sessions of its thread, after mentions (`<@id>`, `id` of letters and digits alone);
+fn thread_at_end(text : String) -> Int {
+  if !text.starts_with("<at id=") { return -1 }
+  let end = text.index_of("></at>")
+  if end <= 7 { return -1 }
+  for i in 7..<end {
+    let c = text.code_unit_at(i)
+    if c == 60 || c == 62 || jscase::is_space(c) { return -1 }
+  }
+  end + 6
+}
+
+// Strip only leading Slack and Feishu mentions.
 // None for a message for its agent.
 fn thread_command(text : String) -> Option[ThreadCommand] {
   let mut rest = jscase::trim(text)
-  while rest.starts_with("<@") {
+  while true {
+    if rest.starts_with("@") {
+      let mut i = 1
+      while i < rest.length() && !jscase::is_space(rest.code_unit_at(i)) { i += 1 }
+      if i == 1 || i == rest.length() { return None }
+      rest = jscase::trim_start(rest.slice(i,rest.length()))
+      if rest.starts_with("(<at id=") {
+        let end = thread_at_end(rest.slice(1,rest.length())) + 1
+        if end <= 0 || end >= rest.length() || rest.code_unit_at(end) != 41 { return None }
+        rest = jscase::trim_start(rest.slice(end + 1,rest.length()))
+      }
+      continue
+    }
+    if rest.starts_with("<at id=") {
+      let end = thread_at_end(rest)
+      if end < 0 { return None }
+      rest = jscase::trim_start(rest.slice(end,rest.length()))
+      continue
+    }
+    if !rest.starts_with("<@") { break }
     let after = rest.slice(2, rest.length())
     let end = after.index_of(">")
     if end < 0 { return None }
@@ -33,6 +63,12 @@ fn thread_command(text : String) -> Option[ThreadCommand] {
     "-clear" => Some(Clear)
     _ => None
   }
+}
+
+// A parked turn can still be stopped while its handoff is in flight.
+// An explicit station move keeps all deliveries for its final sync.
+fn thread_command_ready(owner : TurnOwner, key : String, cmd : ThreadCommand) -> Bool {
+  !station_moving_here(owner,key) && (cmd is Stop || !owner.failover.handoff_in_flight.contains(key))
 }
 
 fn thread_command_id(id : String) -> Bool {

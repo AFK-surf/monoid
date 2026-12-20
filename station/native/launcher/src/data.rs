@@ -665,7 +665,7 @@ mod tests {
         let dir = temp("engine-breaker");
         let record = EngineCircuitBreakerRecord {
             tripped_at_ms: 1_795_977_600_000,
-            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
             crashes: vec![
                 BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
                 BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },

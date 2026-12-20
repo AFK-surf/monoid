@@ -51,7 +51,7 @@ fn search_sim_eligible(c : SimChatRow, doc : base_codec::Json, exclude : String,
 }
 
 fn SimAccountDb::sim_search_listed_chats(
-  self : SimAccountDb, p : Array[base_codec::Json], recent : Bool, picker_eligible : Bool = false,
+  self : SimAccountDb, p : Array[base_codec::Json], recent : Bool, picker_eligible : Bool = false, share_eligible : Bool = false,
 ) -> Array[base_codec::Json] {
   let station = p_str(p, 0)
   let stations = if recent {
@@ -74,7 +74,16 @@ fn SimAccountDb::sim_search_listed_chats(
       Some(op) => present::cj_true(op, "led")
       None => false
     }
-    if picker_eligible && (present::cj_true(doc, "hidden") || is_led) {
+    if share_eligible {
+      match base_codec::json_get(doc, "pending") {
+        Some(base_codec::Json::Num(n, _)) if n == 1.0 => continue
+        _ => ()
+      }
+    }
+    if share_eligible && !present::share_row_open(doc) {
+      continue
+    }
+    if (picker_eligible || share_eligible) && (present::cj_true(doc, "hidden") || is_led) {
       continue
     }
     if search_sim_eligible(c, doc, exclude) {

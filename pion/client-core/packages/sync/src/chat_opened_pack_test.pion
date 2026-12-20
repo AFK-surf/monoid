@@ -214,7 +214,7 @@ test "opened pack leaves chat triggers alone and adds constant work to an unrela
   s.dispose()
 }
 
-test "queued opened packs survive reads and unrelated writes but stop at changed or uncertain children" {
+test "queued opened packs carry known changes and stop at uncertain writes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   for mode in ["read", "other", "local", "parent", "child", "unknown", "loose"] {
@@ -247,19 +247,24 @@ test "queued opened packs survive reads and unrelated writes but stop at changed
     }
     om_must(if mode == "parent" { db.table_generation("chat_opened") > parents } else { db.table_generation("chat") > before }, "write " + mode)
     c.flush_all_md_stores()
-    let safe = mode != "child" && mode != "unknown" && mode != "loose"
+    let safe = mode != "unknown"
     om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == (if safe { 1 } else { 0 }), "flush " + mode)
-    let cold = om_core_again(rt, s, name)
+    if safe { carry_edges(c, raw.length(), if mode == "child" { [3] } else { [] }) }
+    let calls : Array[String] = []
+    let cold = pack_traced(rt, s, name, calls)
     let start = s.ran.length()
     let shown = pack_show(cold, raw)
-    if safe {
+    if safe && mode != "child" {
       om_must(shown == expected && co_ran(s, start, "FROM chat_opened_pack") == 1, "cold " + mode)
       for stmt in ["FROM moved", "chat_opened_named", "FROM chat ", "JOIN chat "] {
         om_must(co_ran(s, start, stmt) == 0, mode + " read " + stmt)
       }
     } else {
       om_must(shown == pack_full(rt, s, name, raw), "fresh " + mode)
-      if mode == "child" { om_must(shown.contains("New title"), "updated title") }
+      if mode == "child" {
+        om_must(shown.contains("New title"), "updated title")
+        carry_queries(calls, [3])
+      }
     }
   }
   s.dispose()
@@ -359,7 +364,7 @@ test "opened pack counts appended children and metadata edits together and saves
   s.dispose()
 }
 
-test "opened pack retries the first fill after a child write invalidates it" {
+test "opened pack saves a stale first fill and clears its dirty edge on cold repair" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = co_open(rt, s, "pack-retry", 0, fresh_schema=true)
@@ -369,10 +374,13 @@ test "opened pack retries the first fill after a child write invalidates it" {
   let entry = oi_entry(c)
   pack_update(c, 1, 1, 1)
   c.flush_all_md_stores()
-  om_must(!entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 0, "skip stale fill")
-  let _ = pack_show(c, raw)
-  c.flush_all_md_stores()
-  om_must(entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 1, "retry on patch")
+  om_must(entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 1, "save stale fill")
+  carry_edges(c, 32, [1])
+  let cold = om_core_again(rt, s, "pack-retry")
+  om_must(pack_show(cold, raw) == pack_full(rt, s, "pack-retry", raw), "repair")
+  cold.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 2, "save repair")
+  carry_edges(cold, 32, [])
   s.dispose()
 }
 

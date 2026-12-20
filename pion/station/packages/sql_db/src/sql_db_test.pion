@@ -627,6 +627,47 @@ test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing ba
   expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
 }
 
+test "profile_status_write_gen tracks profile_status writes, DDL and rollbacks alone with committing barrier" {
+  let db = Db::mock_for_test(43L)
+  for sql in [
+    "INSERT INTO profile_status (profile, check_json) VALUES ('p', '{}')",
+    "INSERT OR REPLACE INTO profile_status (profile, quota_json) VALUES ('p', '{}')",
+    "UPDATE profile_status SET check_json = '{}' WHERE profile = 'p'",
+    "DELETE FROM profile_status WHERE profile = 'p'",
+    "CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)",
+    "DROP TABLE IF EXISTS profile_status",
+    "INSERT INTO sessions (key) VALUES ('a'); DELETE FROM profile_status",
+  ] {
+    let before = profile_status_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(profile_status_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "INSERT INTO turns (id, session_key) VALUES ('t', 'a')",
+    "INSERT INTO usage (id, at, session) VALUES ('u', 1, 'a')",
+    "INSERT INTO jobs (id, session_key) VALUES ('j', 'a')",
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+  ] {
+    let before = profile_status_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(profile_status_write_gen() == before, "stays: " + sql)
+  }
+  // (a transaction's write to it rolled back moves it too: what a reader kept meanwhile may be what was rolled back)
+  let br = profile_status_write_gen()
+  db.note_table_write("ROLLBACK", true)
+  db.publish_shared_writes()
+  expect(profile_status_write_gen() == br + 1, "a rollback advances it")
+  let bc = profile_status_write_gen()
+  db.begin_profile_status_commit()
+  expect(profile_status_committing() && profile_status_write_gen() == bc + 1, "held while committing")
+  db.end_profile_status_commit()
+  expect(!profile_status_committing() && profile_status_write_gen() == bc + 2, "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
@@ -761,7 +802,7 @@ test "usage_15m_hist_gen moves for usage, the 15-minute tables and the columns o
     "INSERT OR REPLACE INTO usage(id) VALUES('a')", "INSERT INTO usage_15m(scope) VALUES('')", "UPDATE usage_15m SET scope='w'",
     "DELETE FROM usage_15m", "UPDATE usage_15m_meta SET since=1", "INSERT INTO usage_quarter_totals(scope) VALUES('')",
     "DELETE FROM usage_scope_totals", "DELETE FROM usage_15m_replace", "INSERT INTO sessions(key) VALUES(?1)",
-    "DELETE FROM sessions WHERE key=?1", "REPLACE INTO sessions(key) VALUES(?1)", "UPDATE sessions SET ws=?1 WHERE key=?2",
+    "DELETE FROM sessions WHERE key=?1 -- x", "REPLACE INTO sessions(key) VALUES(?1)", "UPDATE sessions SET ws=?1 WHERE key=?2",
     "UPDATE sessions SET key=?1 WHERE key=?2", "UPDATE sessions SET rowid=5", "UPDATE sessions SET title=?1, ws=?2",
     // not read for certain: taken as touching
     "UPDATE OR REPLACE sessions SET last_active_at=1", "UPDATE sessions AS s SET running=1", "UPDATE sessions SET \"ws\"=1",
@@ -782,7 +823,7 @@ test "usage_15m_hist_gen moves for usage, the 15-minute tables and the columns o
     "INSERT INTO entries(thread) VALUES(1)", "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET state=1",
     "INSERT INTO job_runs(id) VALUES(1)", "DELETE FROM opened_chats", "UPDATE usage_files SET speed=1", "INSERT INTO usage_totals(k) VALUES(1)",
     "INSERT INTO usage_contexts(k) VALUES(1)", "DELETE FROM usage_cache_15m", "INSERT INTO usage_chat_dirty(k) VALUES(1)",
-    "SELECT * FROM usage", "SELECT * FROM usage_15m",
+    "SELECT * FROM usage", "SELECT * FROM usage_15m", "DELETE FROM sessions WHERE key=?1",
   ]
   for sql in stays {
     let gen = usage_15m_hist_gen()
@@ -1012,7 +1053,7 @@ test "answers: a thread's own write tells that thread alone, any other write tha
   let every = [
     "UPDATE entries SET thread = ?1 WHERE thread = ?2", "UPDATE entries SET rowid = 9", "UPDATE OR REPLACE entries SET text = 1",
     "INSERT OR REPLACE INTO entries (thread, n) VALUES (1, 2)", "REPLACE INTO deliveries (thread, n) VALUES (1, 2)",
-    "DELETE FROM closed_cards WHERE thread = 1", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
+    "DELETE FROM closed_cards WHERE thread = 1 -- comment", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
     "UPDATE card_post_scopes SET phase = 2", "DELETE FROM legacy_edit_dirty", "INSERT INTO legacy_closed_scopes (thread) VALUES (1)",
     "UPDATE threads SET surface = 'chat' WHERE id = 1", "INSERT INTO threads (id) VALUES (1)", "DELETE FROM threads WHERE id = 1",
     "ROLLBACK", "CREATE INDEX x ON entries(n)", "INSERT INTO entries (thread) VALUES (1); DELETE FROM entries",
@@ -1118,7 +1159,7 @@ test "usage_15m_sessions: a session made beside any other write of usage, or pas
       writer.usage_range_session = None
     }
   }
-  for sql in ["INSERT INTO usage (id) VALUES (?1)", "UPDATE sessions SET ws = ?1 WHERE key = ?2", "DELETE FROM sessions WHERE key = ?1", "UPDATE usage_15m SET scope = 'w'", "ROLLBACK"] {
+  for sql in ["INSERT INTO usage (id) VALUES (?1)", "UPDATE sessions SET ws = ?1 WHERE key = ?2", "REPLACE INTO sessions (key) VALUES (?1)", "UPDATE usage_15m SET scope = 'w'", "ROLLBACK"] {
     for first in [true, false] {
       let h = usage_15m_hist_gen()
       let s = usage_15m_sess_gen()
@@ -1143,6 +1184,47 @@ test "usage_15m_sessions: a session made beside any other write of usage, or pas
     writer.publish_shared_writes()
   }
   expect(usage_15m_sessions_since(s3) == None, "past the most across commits")
+}
+
+test "usage_15m_hist: a plain DELETE FROM sessions moves no usage_15m_hist_gen nor lets go of the sessions made beside it" {
+  let writer = Db::mock_for_test(25L)
+  let del = "DELETE FROM sessions WHERE key = ?1"
+  let h = usage_15m_hist_gen()
+  let s = usage_15m_sess_gen()
+  writer.note_table_write(del, false)
+  expect(!writer.pending_usage_15m_hist_write && writer.pending_usage_15m_sessions.length() == 0, "nothing pending")
+  writer.publish_shared_writes()
+  expect(usage_15m_hist_gen() == h && usage_15m_sess_gen() == s, "nothing moved")
+  for first in [true, false] {
+    let h1 = usage_15m_hist_gen()
+    let s1 = usage_15m_sess_gen()
+    if first { writer.note_table_write(del, false) }
+    writer.usage_range_session = Some("chat:d")
+    writer.note_table_write("INSERT INTO sessions (key, ws) VALUES (?1, ?2)", false)
+    writer.usage_range_session = None
+    if !first { writer.note_table_write(del, false) }
+    expect(!writer.pending_usage_15m_hist_write && writer.pending_usage_15m_sessions.length() == 1, "the session made still pending")
+    writer.publish_shared_writes()
+    expect(usage_15m_hist_gen() == h1 && usage_15m_sess_gen() == s1 + 1, "told by its key alone")
+    expect(usage_15m_sessions_since(s1) == Some(["chat:d"]), "the one made")
+  }
+  // (a delete with a comment, a CTE, a second statement, `OR`, or a name not plain: every past usage group)
+  for sql in [
+    "DELETE FROM sessions WHERE key = ?1 -- why", "/* why */ DELETE FROM sessions WHERE key = ?1", "DELETE FROM sessions WHERE key = ?1; DELETE FROM usage WHERE session = ?1",
+    "WITH x AS (SELECT 1) DELETE FROM sessions WHERE key = ?1", "DELETE FROM main.sessions WHERE key = ?1", "DELETE FROM \"sessions\" WHERE key = ?1",
+  ] {
+    let h2 = usage_15m_hist_gen()
+    writer.note_table_write(sql, false)
+    expect(writer.pending_usage_15m_hist_write, "pending: " + sql)
+    writer.publish_shared_writes()
+    expect(usage_15m_hist_gen() == h2 + 1, "moved: " + sql)
+  }
+  // (what is kept of past quarters for the pace read is still told by every delete of a session)
+  expect(usage_range_kinds("sessions", del) == USAGE_RANGE_SESSIONS, "usage_range still told")
+  let g = usage_range_gen()
+  writer.note_table_write(del, false)
+  writer.publish_shared_writes()
+  expect(usage_range_gen() == g + 1 && usage_range_touched(g, USAGE_RANGE_SESSIONS, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST), "a session's every quarter")
 }
 
 test "usage_15m_sessions: what is asked of since before the kept commits is none" {
@@ -1215,6 +1297,11 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     "UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", "DELETE FROM outflow_chat_order WHERE thread = ?1",
     "UPDATE outflow_chat_order SET at = (SELECT 1 FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1",
     "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, 'H', 0 FROM thread_sessions m WHERE m.thread = ?1",
+    "UPDATE threads SET title = 'x' WHERE id = 3", "UPDATE threads SET auto_title = 'x', hidden_at = 1, home = 'a' WHERE id = 3",
+    "DELETE FROM threads WHERE id = 3", "INSERT OR IGNORE INTO thread_sessions(thread,session) VALUES(3,'s')",
+    "UPDATE thread_sessions SET left_at=1 WHERE thread=3", "DELETE FROM thread_sessions WHERE thread=3",
+    "DELETE FROM closed_cards WHERE thread=3", "DELETE FROM deliveries WHERE thread=3",
+    "DELETE FROM comma_router_connects WHERE thread=3", "DELETE FROM comma_task_participants WHERE thread=3",
   ]
   for sql in own_threads {
     let (g, _) = og()
@@ -1225,6 +1312,7 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     expect(outflow_chats_write_gen() == g + 1, "moves once: " + sql)
   }
   let own_sessions = [
+    "DELETE FROM turns WHERE session_key = ?1",
     "INSERT INTO turns (id, session_key, kind, started_at) VALUES (?1, ?2, ?3, ?4)",
     "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key",
     "UPDATE turns SET ended_at = ?2, outcome = 'aborted' WHERE session_key = ?1 AND ended_at IS NULL",
@@ -1246,10 +1334,10 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
     ("UPDATE OR REPLACE reads SET n = 1", OutflowTouch::Thread(3L)), ("INSERT INTO reads (viewer) VALUES (1); DELETE FROM reads", OutflowTouch::Thread(3L)),
     ("WITH x AS (SELECT 1) INSERT INTO reads (viewer) SELECT 1 FROM x", OutflowTouch::Thread(3L)), ("INSERT INTO outflow_chat_progress (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("INSERT INTO thread_people (thread, author) VALUES (1, 'a')", OutflowTouch::Thread(3L)), ("UPDATE turns SET session_key = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
-    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")), ("DELETE FROM turns WHERE session_key = ?1", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
     ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
     ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
-    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)), ("UPDATE threads SET title = 'x' WHERE id = 1", OutflowTouch::Thread(3L)),
+    ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("UPDATE threads SET home = ?1 WHERE home = ?2", OutflowTouch::All),
     ("INSERT INTO thread_sessions (thread, session) VALUES (1, 's')", OutflowTouch::All), ("UPDATE sessions SET ws = 'w'", OutflowTouch::All),
     ("INSERT INTO pending_system_cards (thread, n) VALUES (1, 2)", OutflowTouch::All), ("INSERT INTO comma_router_connects (thread) VALUES (1)", OutflowTouch::All),
@@ -1778,29 +1866,34 @@ test "pending_cards_write_gen tracks card tables, threads.surface, exec/DDL alon
   expect(pending_cards_write_gen() == b_all + 1, "bump_all_shared_writes advances pending_cards_write_gen")
 }
 
-test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
+test "file_stamp helpers: stamp_stepped_by and untracked SQL detection" {
   // Mode 1 (Rollback): +1 accepted, +0 and +2 rejected, wrap-around 0xFFFFFFFF -> 0 accepted.
   let r0 = FileStamp::{ w0: (1L << 32L) | 10L, w1: 0L, w2: 0L, w3: 0L }
   let r1 = FileStamp::{ w0: (1L << 32L) | 11L, w1: 0L, w2: 0L, w3: 0L }
   let r2 = FileStamp::{ w0: (1L << 32L) | 12L, w1: 0L, w2: 0L, w3: 0L }
-  expect(stamp_stepped_by_one(r0, r1), "rollback +1")
-  expect(!stamp_stepped_by_one(r0, r0), "rollback +0 rejected")
-  expect(!stamp_stepped_by_one(r0, r2), "rollback +2 rejected")
+  expect(stamp_stepped_by(r0, r1, 1), "rollback +1")
+  expect(!stamp_stepped_by(r0, r0, 1), "rollback +0 rejected")
+  expect(!stamp_stepped_by(r0, r2, 1), "rollback +2 rejected")
   let mask32 = (1L << 32L) - 1L
   let rw0 = FileStamp::{ w0: (1L << 32L) | mask32, w1: 0L, w2: 0L, w3: 0L }
   let rw1 = FileStamp::{ w0: (1L << 32L) | 0L, w1: 0L, w2: 0L, w3: 0L }
-  expect(stamp_stepped_by_one(rw0, rw1), "rollback 32-bit wrap +1")
+  expect(stamp_stepped_by(rw0, rw1, 1), "rollback 32-bit wrap +1")
 
   // Mode 2 (WAL): +1 with mxFrame > 0 accepted; mxFrame == 0 rejected; mode switch rejected.
   let w0 = FileStamp::{ w0: (2L << 32L) | 5L, w1: (1L << 32L) | 10L, w2: 1L, w3: 2L }
   let w1 = FileStamp::{ w0: (2L << 32L) | 6L, w1: (2L << 32L) | 10L, w2: 3L, w3: 2L }
   let w1_zero = FileStamp::{ w0: (2L << 32L) | 6L, w1: 10L, w2: 3L, w3: 2L }
   let w2 = FileStamp::{ w0: (2L << 32L) | 7L, w1: (3L << 32L) | 10L, w2: 4L, w3: 2L }
-  expect(stamp_stepped_by_one(w0, w1), "wal +1 with mxFrame>0")
-  expect(!stamp_stepped_by_one(w0, w1_zero), "wal +1 with mxFrame==0 rejected")
-  expect(!stamp_stepped_by_one(w0, w2), "wal +2 rejected")
-  expect(!stamp_stepped_by_one(r0, w1), "mode switch rejected")
+  expect(stamp_stepped_by(w0, w1, 1), "wal +1 with mxFrame>0")
+  expect(!stamp_stepped_by(w0, w1_zero, 1), "wal +1 with mxFrame==0 rejected")
+  expect(!stamp_stepped_by(w0, w2, 1), "wal +2 rejected")
+  expect(!stamp_stepped_by(r0, w1, 1), "mode switch rejected")
 
+  expect(stamp_stepped_by(w0, w0, 0) && !stamp_stepped_by(w0, w1, 0), "zero requires identical stamp")
+  expect(stamp_stepped_by(w0, w2, 2), "two pages written by separate commits")
+  expect(!stamp_stepped_by(w0, w1, -1), "negative")
+  expect(stamp_stepped_by(w0, FileStamp::{ ..w0, w0: w0.w0 + 256L }, 256), "limit")
+  expect(!stamp_stepped_by(w0, FileStamp::{ ..w0, w0: w0.w0 + 257L }, 257), "over limit")
   // Untracked SQL detection
   expect(sql_creates_temp_or_attach("CREATE TEMP TABLE t(x INT)"), "create temp")
   expect(sql_creates_temp_or_attach("CREATE TEMPORARY TABLE t(x INT)"), "create temporary")
@@ -1816,4 +1909,370 @@ test "file_stamp helpers: stamp_stepped_by_one and untracked SQL detection" {
   expect(!file_stamp_eligible_path(":memory:"), "memory not eligible")
   expect(!file_stamp_eligible_path("file:memdb1?mode=memory"), "uri not eligible")
   expect(!file_stamp_eligible_path(""), "empty not eligible")
+}
+
+fn pl_touch_eq(a : ProjectsLiveTouch, b : ProjectsLiveTouch) -> Bool {
+  match (a, b) {
+    (ProjectsLiveTouch::All, ProjectsLiveTouch::All) => true
+    (ProjectsLiveTouch::Session(x), ProjectsLiveTouch::Session(y)) => x == y
+    (ProjectsLiveTouch::Thread(x), ProjectsLiveTouch::Thread(y)) => x == y
+    _ => false
+  }
+}
+
+fn pl_seq() -> Int {
+  match capture_projects_live_gens() {
+    Some((_, s)) => s
+    None => panic("no commit under way")
+  }
+}
+
+fn pl_told(writer : Db, writes : Array[(String, Option[ProjectsLiveTouch])]) -> Option[Array[ProjectsLiveTouch]] {
+  let since = pl_seq()
+  for w in writes {
+    writer.projects_live_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.projects_live_touch = None
+  }
+  writer.publish_shared_writes()
+  projects_live_touched_since(since)
+}
+
+test "projects_live: a thread made naming neither project nor tags moves nothing, one naming either still does" {
+  let unclassified = [
+    "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM threads WHERE surface = ?1)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (4, 'chat', 'CHAT', 'ts-4', 1000)",
+    "insert into Threads(surface,channel) values(1,2)",
+  ]
+  for sql in unclassified {
+    expect(is_unclassified_thread_insert_sql(sql), "unclassified: " + sql)
+    expect(!projects_live_write_touches("threads", sql), "moves nothing: " + sql)
+  }
+  let classified = [
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, project) VALUES (4, 'chat', 'CHAT', 'ts-4', 1000, 'delta')",
+    "INSERT INTO threads (id, tags) VALUES (4, '[]')", "INSERT INTO threads (id, PROJECT) VALUES (4, 'p')",
+    "INSERT OR REPLACE INTO threads (id, title) VALUES (4, 't')", "REPLACE INTO threads (id, title) VALUES (4, 't')",
+    "INSERT INTO threads VALUES (4, 'x')", "INSERT INTO threads DEFAULT VALUES", "INSERT INTO threads (\"project\") VALUES (1)",
+    "INSERT INTO threads (title) VALUES (1) ON CONFLICT DO UPDATE SET project = 'p'", "INSERT INTO threads (title) VALUES (1) -- x",
+    "WITH c AS (SELECT 1) INSERT INTO threads (title) SELECT 1 FROM c", "INSERT INTO threads (title) VALUES (1); UPDATE threads SET project=1",
+    "INSERT INTO threads (title, [project]) VALUES (1, 2)", "INSERT INTO threads (title VALUES (1)",
+  ]
+  for sql in classified {
+    expect(!is_unclassified_thread_insert_sql(sql), "classified: " + sql)
+    expect(projects_live_write_touches("threads", sql) || sql_write_target_table(sql) != Some("threads"), "moves: " + sql)
+  }
+  let writer = Db::mock_for_test(91L)
+  let gen = projects_live_write_gen()
+  writer.note_table_write(unclassified[0], false)
+  writer.publish_shared_writes()
+  expect(projects_live_write_gen() == gen, "an unclassified thread made moves no generation")
+}
+
+test "projects_live touches: whitelisted writers tell their thread or session, any other write everything" {
+  let writer = Db::mock_for_test(92L)
+  match pl_told(writer, [
+    ("UPDATE threads SET project = ?1, tags = ?2 WHERE id = ?3", Some(ProjectsLiveTouch::Thread(7L))),
+    ("INSERT INTO thread_sessions (thread, session) VALUES (?1, ?2)", Some(ProjectsLiveTouch::Thread(8L))),
+    ("UPDATE sessions SET archived_at = ?1 WHERE key = ?2", Some(ProjectsLiveTouch::Session("s1"))),
+    ("UPDATE threads SET title = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(9L))),
+  ]) {
+    Some(arr) => {
+      expect(arr.length() == 3, "3 touches (a title moves nothing): " + arr.length().to_string())
+      expect(pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(7L)), "thread 7")
+      expect(pl_touch_eq(arr[1], ProjectsLiveTouch::Thread(8L)), "thread 8")
+      expect(pl_touch_eq(arr[2], ProjectsLiveTouch::Session("s1")), "session s1")
+    }
+    None => panic("expected touches")
+  }
+  expect(
+    pl_told(writer, [
+      ("UPDATE threads SET project = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(7L))),
+      ("UPDATE threads SET project = ?1", None),
+    ]).is_none(),
+    "a write naming none tells everything",
+  )
+  let since = pl_seq()
+  writer.note_table_write("ROLLBACK", true)
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(since).is_none(), "a rollback tells everything")
+  // Past the most one commit names, or the ring keeps.
+  let many : Array[(String, Option[ProjectsLiveTouch])] = []
+  for i in 0..<PROJECTS_LIVE_TOUCHES_MOST {
+    many.push(("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(i.to_int64()))))
+  }
+  match pl_told(writer, many) {
+    Some(arr) => expect(arr.length() == PROJECTS_LIVE_TOUCHES_MOST, "64 kept")
+    None => panic("64 kept")
+  }
+  many.push(("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(99L))))
+  expect(pl_told(writer, many).is_none(), "65 tell everything")
+  let from = pl_seq()
+  for i in 0..<(PROJECTS_LIVE_RING_MOST + 3) {
+    let _ = pl_told(writer, [("UPDATE threads SET tags = ?1 WHERE id = ?2", Some(ProjectsLiveTouch::Thread(i.to_int64())))])
+  }
+  expect(projects_live_touched_since(from).is_none(), "let go of: none")
+  let now = pl_seq()
+  match projects_live_touched_since(now - 2) {
+    Some(arr) => expect(arr.length() == 2, "the newest two")
+    None => panic("the newest two")
+  }
+  match projects_live_touched_since(now) {
+    Some(arr) => expect(arr.length() == 0, "none since now")
+    None => panic("none since now")
+  }
+  expect(projects_live_touched_since(now + 1).is_none(), "a seq not told yet: none")
+}
+
+test "projects_live touches: the shapes each whitelisted writer takes" {
+  // run_projects_live_thread
+  let thread_ok = [
+    "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE id = ?3", "DELETE FROM threads WHERE id = ?1",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL",
+    "INSERT OR IGNORE INTO thread_sessions (thread, session) VALUES (?1, ?2)", "INSERT INTO thread_sessions (thread, session) VALUES (?1, ?2) ON CONFLICT (session, thread) DO NOTHING",
+    "UPDATE thread_sessions SET left_at = ?1 WHERE thread = ?2", "DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2",
+  ]
+  for sql in thread_ok { expect(is_projects_live_thread_sql(sql), "thread ok: " + sql) }
+  let thread_bad = [
+    "UPDATE threads SET id = ?1 WHERE id = ?2", "UPDATE threads SET rowid = 5", "UPDATE OR REPLACE threads SET title = 1",
+    "INSERT INTO threads (title) VALUES (1)", "REPLACE INTO thread_sessions (thread, session) VALUES (1, 's')",
+    "INSERT OR REPLACE INTO thread_sessions (thread, session) VALUES (1, 's')",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread, session) DO UPDATE SET session = 'x'",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT DO UPDATE SET left_at = NULL",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread) DO UPDATE SET left_at = NULL",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL ON CONFLICT DO NOTHING",
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, 's') -- x", "UPDATE thread_sessions SET thread = 2 WHERE thread = 1",
+    "UPDATE thread_sessions SET session = 'x'", "DELETE FROM threads WHERE id = 1 -- x", "WITH c AS (SELECT 1) DELETE FROM threads",
+    "UPDATE sessions SET archived_at = 1", "DELETE FROM handed_over",
+  ]
+  for sql in thread_bad { expect(!is_projects_live_thread_sql(sql), "thread refused: " + sql) }
+  // all_projects_live_threads
+  expect(is_projects_live_threads_returning_sql("UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE home = ?3 RETURNING id"), "returning ok")
+  expect(!is_projects_live_threads_returning_sql("UPDATE threads SET id = id + 1 RETURNING id"), "returning moving id refused")
+  expect(!is_projects_live_threads_returning_sql("DELETE FROM threads RETURNING id"), "returning delete refused")
+  // run_projects_live_session
+  let session_ok = [
+    "DELETE FROM thread_sessions WHERE session = ?1", "UPDATE thread_sessions SET left_at = 1 WHERE session = ?1",
+    "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
+    "INSERT OR REPLACE INTO handed_over (session, station, at) VALUES (?1, ?2, ?3)", "INSERT OR IGNORE INTO handed_over (session, station, at) VALUES (?1, ?2, ?3)",
+    "DELETE FROM handed_over WHERE session = ?1", "UPDATE sessions SET archived_at = ?1, ws = ?2 WHERE key = ?3",
+  ]
+  for sql in session_ok { expect(is_projects_live_session_sql(sql), "session ok: " + sql) }
+  let session_bad = [
+    "INSERT INTO thread_sessions (thread, session) VALUES (1, ?1)", "UPDATE thread_sessions SET session = ?1",
+    "INSERT INTO handed_over (session, station, at) VALUES (?1, ?2, ?3) ON CONFLICT (session) DO UPDATE SET session = 'x'",
+    "INSERT INTO handed_over (session, station, at) VALUES (?1, ?2, ?3) ON CONFLICT (station) DO NOTHING",
+    "UPDATE sessions SET key = ?1 WHERE key = ?2", "UPDATE sessions SET oid = 1", "DELETE FROM sessions WHERE key = ?1",
+    "INSERT INTO sessions (key) VALUES (?1)", "UPDATE threads SET project = 1", "UPDATE OR IGNORE sessions SET archived_at = 1",
+  ]
+  for sql in session_bad { expect(!is_projects_live_session_sql(sql), "session refused: " + sql) }
+}
+
+test "projects_live touches: rows returned tell their keys or ids, none for none, everything for a bad row or a failed step" {
+  let writer = Db::mock_for_test(93L)
+  let seq0 = pl_seq()
+  let gen0 = projects_live_write_gen()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(pl_seq() == seq0 && projects_live_write_gen() == gen0, "no row: nothing told")
+  let t1 : Map[String, base_codec::Json] = Map::new()
+  t1.set("id", int64_to_json(11L))
+  let t2 : Map[String, base_codec::Json] = Map::new()
+  t2.set("id", int64_to_json(12L))
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([t1, t2])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  match projects_live_touched_since(seq0) {
+    Some(arr) => expect(arr.length() == 2 && pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(11L)) && pl_touch_eq(arr[1], ProjectsLiveTouch::Thread(12L)), "ids told")
+    None => panic("ids told")
+  }
+  // A returning write that touches no column read: its rows tell nothing.
+  let seq1 = pl_seq()
+  writer.projects_live_returning = 1
+  writer.note_table_write("UPDATE sessions SET title = ?1 WHERE key = ?2 RETURNING key", false)
+  let s1 : Map[String, base_codec::Json] = Map::new()
+  s1.set("key", base_codec::json_str("s-ret"))
+  writer.note_projects_live_returning_rows([s1])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(pl_seq() == seq1, "a title returning keys tells nothing")
+  // Keys told.
+  writer.projects_live_returning = 1
+  writer.note_table_write("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", false)
+  writer.note_projects_live_returning_rows([s1])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  match projects_live_touched_since(seq1) {
+    Some(arr) => expect(arr.length() == 1 && pl_touch_eq(arr[0], ProjectsLiveTouch::Session("s-ret")), "key told")
+    None => panic("key told")
+  }
+  // A row with no id, or a failed step: everything.
+  let bad : Map[String, base_codec::Json] = Map::new()
+  bad.set("id", base_codec::json_str("x"))
+  let seq2 = pl_seq()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_rows([t1, bad])
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(seq2).is_none(), "a bad row tells everything")
+  let seq3 = pl_seq()
+  writer.projects_live_returning = 2
+  writer.note_table_write("UPDATE threads SET hidden_at = ?1 WHERE home = ?2 RETURNING id", false)
+  writer.note_projects_live_returning_failed()
+  writer.projects_live_returning = 0
+  writer.publish_shared_writes()
+  expect(projects_live_touched_since(seq3).is_none(), "a failed step tells everything")
+}
+
+test "projects_live touches: a commit held as committing gives no generation, told with the generation as one" {
+  let writer = Db::mock_for_test(94L)
+  let (g0, s0) = match capture_projects_live_gens() {
+    Some(p) => p
+    None => panic("expected gens before commit")
+  }
+  writer.projects_live_touch = Some(ProjectsLiveTouch::Thread(5L))
+  writer.note_table_write("UPDATE threads SET project = ?1 WHERE id = ?2", false)
+  writer.projects_live_touch = None
+  writer.begin_projects_live_commit()
+  writer.begin_projects_live_commit()
+  expect(projects_live_committing(), "committing")
+  expect(capture_projects_live_gens() == None, "none while committing")
+  writer.publish_shared_writes()
+  expect(capture_projects_live_gens() == None, "still none until it ends")
+  writer.end_projects_live_commit()
+  writer.end_projects_live_commit()
+  expect(!projects_live_committing(), "no longer committing")
+  expect(capture_projects_live_gens() == Some((g0 + 2, s0 + 1)), "moved before and after, told once")
+  match projects_live_touched_since(s0) {
+    Some(arr) => expect(arr.length() == 1 && pl_touch_eq(arr[0], ProjectsLiveTouch::Thread(5L)), "the touch told")
+    None => panic("the touch told")
+  }
+}
+
+test "outflow touches: accept only stable identities and plain thread inserts" {
+  for col in ["id", "surface", "channel", "thread_ts", "created_at", "rowid", "_rowid_", "oid"] {
+    let sql = "UPDATE threads SET " + col + " = 1 RETURNING id"
+    expect(!is_outflow_thread_sql(sql) && outflow_returning_mode(sql) == 0, "unsafe thread " + col)
+  }
+  for col in ["thread", "session", "rowid", "_rowid_", "oid"] {
+    let sql = "UPDATE thread_sessions SET " + col + " = 1 RETURNING thread"
+    expect(!is_outflow_thread_sql(sql) && outflow_returning_mode(sql) == 0, "unsafe member " + col)
+  }
+  for sql in ["INSERT OR REPLACE INTO threads(id) VALUES(1)", "INSERT INTO threads(id) VALUES(1) ON CONFLICT DO NOTHING",
+    "INSERT INTO threads(id) VALUES(1) -- comment", "INSERT OR REPLACE INTO thread_sessions(thread,session) VALUES(1,'a')",
+    "DELETE FROM turns; DELETE FROM turns", "DELETE FROM deliveries -- comment", "DELETE FROM closed_cards /* comment */",
+    "UPDATE sessions SET model='m'", "UPDATE sessions SET ws='w'", "UPDATE sessions SET runtime='r'"] {
+    expect(!is_outflow_thread_sql(sql) && !is_outflow_session_sql(sql) && !is_thread_entry_sql(sql) && outflow_returning_mode(sql) == 0, sql)
+  }
+  expect(outflow_returning_mode("INSERT OR IGNORE INTO threads(title) VALUES('x') RETURNING id") == 1, "insert")
+  expect(outflow_returning_mode("DELETE FROM thread_sessions WHERE session=?1 RETURNING thread") == 2, "members")
+}
+
+test "outflow touches: returning holds the commit before rows, no rows tell nothing, bad rows and failures tell all" {
+  let db = Db::mock_for_test(95L)
+  db.outflow_returning = 2
+  db.answers_returning = 2
+  let sql = "DELETE FROM deliveries WHERE session=?1 RETURNING thread"
+  let (g, seq) = og()
+  let aq = answers_told_seq()
+  db.note_table_write(sql, false)
+  db.guard_outflow_commit(false, true)
+  expect(outflow_chats_committing() && capture_outflow_gen() == None, "returning barrier before step")
+  db.note_outflow_returning_rows([])
+  db.note_answers_returning_rows([])
+  db.publish_shared_writes()
+  db.end_outflow_commit()
+  expect(og() == (g, seq) && answers_told_seq() == aq, "zero rows tell nothing")
+  let rows : Array[Map[String, base_codec::Json]] = []
+  for i in 0..<(OUTFLOW_TOUCH_MAX_PER_COMMIT + 1) {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("thread", base_codec::json_int(i))
+    rows.push(row)
+  }
+  db.note_table_write(sql, false)
+  db.note_outflow_returning_rows([rows[1], rows[1], rows[2]])
+  db.note_answers_returning_rows([rows[1], rows[1], rows[2]])
+  db.publish_shared_writes()
+  expect(outflow_chats_touched_since(seq) == Some((seq + 1, [1L, 2L], [])), "distinct threads")
+  expect(answers_touched_since(aq) == Some((aq + 1, [1L, 2L])), "distinct answers")
+  let missing : Map[String, base_codec::Json] = Map::new()
+  let bad : Map[String, base_codec::Json] = Map::new()
+  bad.set("thread", base_codec::Json::Num(1.5, ""))
+  for batch in [[missing], [bad], rows, []] {
+    let before = og().1
+    let answers = answers_told_seq()
+    db.note_table_write(sql, false)
+    if batch.length() == 0 {
+      db.note_outflow_returning_failed()
+      db.note_answers_returning_failed()
+    } else {
+      db.note_outflow_returning_rows(batch)
+      db.note_answers_returning_rows(batch)
+    }
+    db.publish_shared_writes()
+    expect(outflow_chats_touched_since(before).is_none() && answers_touched_since(answers).is_none(), "invalid returning must tell all")
+  }
+}
+test "outflow touches: only named thread creation and deletion share the project barrier" {
+  let db = Db::mock_for_test(96L)
+  let add = "INSERT INTO threads(title) VALUES('a') RETURNING id"
+  let drop = "DELETE FROM threads WHERE id=1"
+  let edit = "UPDATE threads SET project='a' WHERE id=1"
+  let g = thread_project_write_gen()
+  db.outflow_returning = 1
+  db.note_table_write(add, false)
+  db.note_outflow_returning_rows([])
+  db.outflow_returning = 0
+  db.outflow_thread = Some(1L)
+  db.note_table_write(drop, false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g, "named insert and delete")
+  db.note_table_write(edit, false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g + 1, "named project update")
+  db.outflow_thread = None
+  for sql in [add, drop, edit] {
+    let before = thread_project_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(thread_project_write_gen() == before + 1, sql)
+  }
+}
+
+test "profile_status precise writes require stable keys" {
+  for sql in ["DELETE FROM profile_status WHERE profile=?1", "UPDATE profile_status SET quota_json=?2 WHERE profile=?1", "REPLACE INTO profile_status(profile) VALUES(?)", "INSERT OR IGNORE INTO profile_status(profile) VALUES(?)", "INSERT INTO profile_status(profile) VALUES(?) ON CONFLICT(profile) DO UPDATE SET check_json=NULL"] {
+    expect(is_profile_status_profile_sql(sql), sql)
+  }
+  for sql in ["UPDATE profile_status SET profile=?", "UPDATE OR IGNORE profile_status SET quota_json=?", "UPDATE profile_status SET oid=?", "UPDATE profile_status SET _rowid_=?", "DELETE FROM profile_status; DELETE FROM usage", "DELETE FROM profile_status -- note", "WITH t AS (SELECT 1) DELETE FROM profile_status", "DELETE FROM usage", "INSERT INTO profile_status VALUES(?) ON CONFLICT(profile) DO UPDATE SET rowid=2", "INSERT INTO profile_status VALUES(?) ON CONFLICT(oid) DO NOTHING"] {
+    expect(!is_profile_status_profile_sql(sql), sql)
+  }
+}
+
+test "profile_status ring and commit barrier" {
+  let db = Db::mock_for_test(97L)
+  let start = profile_status_told_seq()
+  db.begin_profile_status_commit()
+  expect(capture_profile_status_gens() is None, "commit barrier")
+  db.note_profile_status(ProfileStatusTouch::Profile("a"))
+  db.publish_shared_writes()
+  db.end_profile_status_commit()
+  let t = profile_status_touched_since(start).unwrap_or([])
+  expect(t.length() == 1 && t[0] is ProfileStatusTouch::Profile("a"), "precise")
+  expect(profile_status_touched_since(start + 2) is None, "future")
+  for _ in 0..<64 { tell_profile_status([ProfileStatusTouch::Profile("b")], true) }
+  expect(profile_status_touched_since(start) is None, "overflow")
+  expect(profile_status_touched_since(start + 1).unwrap_or([]).length() == 64, "capacity")
+  let seq = profile_status_told_seq()
+  for _ in 0..<65 { db.note_profile_status(ProfileStatusTouch::Profile("b")) }
+  db.publish_shared_writes()
+  expect(profile_status_touched_since(seq) is None, "transaction overflow")
+  let prior = profile_status_told_seq()
+  db.note_table_write("DELETE FROM profile_status", false)
+  db.publish_shared_writes()
+  expect(profile_status_touched_since(prior) is None, "unknown")
 }

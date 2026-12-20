@@ -126,6 +126,13 @@ pub fn DbKeyedCache::settle[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
   }
 }
 
+/// Carry only the entries the caller proved unchanged over this exact write span.
+pub fn DbKeyedCache::advance[V](self : DbKeyedCache[V], db : sql::Sql, before : Array[Int64], after : Array[Int64]) -> Bool {
+  if self.guard_.advance(db, before, after) { return true }
+  self.drop_entries()
+  false
+}
+
 pub fn DbKeyedCache::is_current[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
   self.guard_.is_current(db)
 }
@@ -266,4 +273,8 @@ fn keyed_gen_preserve_table(db : sql::Sql, cache : String, table : String, befor
 
 pub fn overview_fields_gen(db : sql::Sql) -> Int64 {
   db.table_generation("station_overview_field")
+}
+
+pub fn chat_opened_delta_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_opened_delta")
 }

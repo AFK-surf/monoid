@@ -156,7 +156,8 @@ pub struct StationRowsMemo {
   choose_row_parts : Map[String, (Int64, Option[base_codec::Json])]
   mut chat_parts : Map[String, base_codec::Json]
   mut chat_parts_absent : Map[String, Bool]
-  mut chat_parts_gen : (Int, Int64, Int64)
+  mut chat_parts_db_id : Int
+  mut chat_parts_stamps : Map[String, (Int64, Int64)]
   alerts_by_ws : Map[String, Map[String, base_codec::Json]]
   mut alerts_gen : (Int, Int64)
   last_seen_kept : Map[String, Option[Double]]
@@ -182,7 +183,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     choose_row_parts: Map::new(),
     chat_parts: Map::new(),
     chat_parts_absent: Map::new(),
-    chat_parts_gen: (-1, -1L, -1L),
+    chat_parts_db_id: -1,
+    chat_parts_stamps: Map::new(),
     alerts_by_ws: Map::new(),
     alerts_gen: (-1, -1L),
     last_seen_kept: Map::new(),
@@ -314,9 +316,32 @@ fn ClientCore::rows_checked(self : ClientCore, ws : String, kept : base_codec::J
   false
 }
 
-// Overview triggers write station_part without a separate table bump.
+let CHAT_PARTS_MERGE_LIMIT : Int = 64
+
+fn chat_part_stamp(db : sql::Sql, st : String) -> (Int64, Int64) {
+  (store::station_part_trig_gen_sync(db, st), store::station_part_col_gen_sync(db, st, "part"))
+}
+
+fn StationRowsMemo::clear_chat_parts(self : StationRowsMemo) -> Unit {
+  self.chat_parts.clear()
+  self.chat_parts_absent.clear()
+  self.chat_parts_stamps.clear()
+  self.chat_parts_db_id = -1
+}
+
+fn StationRowsMemo::forget_chat_part(self : StationRowsMemo, st : String) -> Unit {
+  self.chat_parts.remove(st)
+  self.chat_parts_absent.remove(st)
+  self.chat_parts_stamps.remove(st)
+}
+
+fn StationRowsMemo::has_chat_part(self : StationRowsMemo, st : String) -> Bool {
+  self.chat_parts.contains(st) || self.chat_parts_absent.contains(st)
+}
+
+// Only guard the batch in flight. Overview triggers write station_part without a separate table bump.
 // Direct writes to the part do not advance the overview generation.
-fn chat_parts_gen(db : sql::Sql) -> (Int, Int64, Int64) {
+fn chat_parts_batch_gen(db : sql::Sql) -> (Int, Int64, Int64) {
   (db.id, store::station_overview_gen_sync(db), db.table_generation("station_part"))
 }
 
@@ -370,61 +395,103 @@ fn ClientCore::chat_row_part(self : ClientCore, st : String) -> Option[base_code
   let db = self.db
   if db.is_closed() || !workspace_db_trusted(db) { return self.overview_part(st, "part") }
   let memo = self.overview_cache.station_rows
-  let gen = chat_parts_gen(db)
-  if memo.chat_parts_gen != gen {
-    memo.chat_parts.clear()
-    memo.chat_parts_absent.clear()
-    memo.chat_parts_gen = gen
+  if memo.chat_parts_db_id != db.id {
+    memo.clear_chat_parts()
+    memo.chat_parts_db_id = db.id
   }
-  if memo.chat_parts.length() + memo.chat_parts_absent.length() >= OVERVIEW_PARTS_STATIONS && !memo.chat_parts.contains(st) && !memo.chat_parts_absent.contains(st) {
-    return self.overview_part(st, "part")
+  let stamp = chat_part_stamp(db, st)
+  let hit = memo.chat_parts_stamps.get(st) == Some(stamp) && memo.has_chat_part(st)
+  if !hit {
+    if !memo.has_chat_part(st) && memo.chat_parts.length() + memo.chat_parts_absent.length() >= OVERVIEW_PARTS_STATIONS {
+      return self.overview_part(st, "part")
+    }
+    memo.forget_chat_part(st)
   }
-  let shown = self.chat_station_part(st, true, memo.chat_parts, memo.chat_parts_absent)
-  if db.is_closed() || !workspace_db_trusted(db) || gen != chat_parts_gen(db) {
-    memo.chat_parts.clear()
-    memo.chat_parts_absent.clear()
+  let shown = self.chat_station_part(st, hit, memo.chat_parts, memo.chat_parts_absent)
+  if db.is_closed() || !workspace_db_trusted(db) || memo.chat_parts_db_id != db.id || self.db.id != db.id {
+    memo.clear_chat_parts()
+  } else if chat_part_stamp(db, st) != stamp || !self.can_read_station_key(st, "chats:" + st) {
+    memo.forget_chat_part(st)
+  } else if memo.has_chat_part(st) {
+    memo.chat_parts_stamps.set(st, stamp)
   }
   shown
 }
 
-/// A list replaces the set of visible stations.
-fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::StationBrief]) -> Map[String, base_codec::Json] {
+/// The chat list owns the visible set. A job lookup updates only its subset.
+fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::StationBrief], replace~ : Bool = true) -> Map[String, base_codec::Json] {
   let memo = self.overview_cache.station_rows
   let db = self.db
-  let gen = chat_parts_gen(db)
-  let reuse = !db.is_closed() && workspace_db_trusted(db) && memo.chat_parts_gen == gen
+  let trusted = !db.is_closed() && workspace_db_trusted(db)
+  if trusted && memo.chat_parts_db_id != db.id {
+    memo.clear_chat_parts()
+    memo.chat_parts_db_id = db.id
+  }
   let keep : Map[String, base_codec::Json] = Map::new()
   let shown : Map[String, base_codec::Json] = Map::new()
   let absent : Map[String, Bool] = Map::new()
-  // (the parts no list made before holds, read in one statement: each station's alone where that fails)
+  let stamps_before : Map[String, (Int64, Int64)] = Map::new()
+  let hits : Map[String, Bool] = Map::new()
   let missing : Array[String] = []
+  let readable : Array[String] = []
   for brief in stations {
     let st = brief.address
-    if reuse && (memo.chat_parts.contains(st) || memo.chat_parts_absent.contains(st)) { continue }
-    if self.can_read_station_key(st, "chats:" + st) { missing.push(st) }
+    if stamps_before.contains(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
+    readable.push(st)
+    let stamp = chat_part_stamp(db, st)
+    stamps_before.set(st, stamp)
+    if trusted && memo.chat_parts_stamps.get(st) == Some(stamp) && memo.has_chat_part(st) {
+      hits.set(st, true)
+    } else {
+      missing.push(st)
+    }
   }
   let read = if missing.length() > 1 {
+    let before = chat_parts_batch_gen(db)
     match store::station_part_batch(db, missing, "part") {
-      sql::SqlResult::Ok(m) => Some(m)
+      sql::SqlResult::Ok(m) => if !db.is_closed() && before == chat_parts_batch_gen(db) { Some(m) } else { None }
       sql::SqlResult::Err(_) => None
     }
   } else {
     None
   }
-  for brief in stations {
-    let st = brief.address
-    match self.chat_station_part(st, reuse, keep, absent, read~) {
+  for st in readable {
+    match self.chat_station_part(st, hits.contains(st), keep, absent, read~) {
       Some(part) => shown.set(st, part)
       None => ()
     }
   }
-  if !db.is_closed() && workspace_db_trusted(db) && gen == chat_parts_gen(db) {
-    memo.chat_parts_gen = gen
-    memo.chat_parts_absent = absent
+  if !trusted || db.is_closed() || !workspace_db_trusted(db) || memo.chat_parts_db_id != db.id || self.db.id != db.id {
+    memo.clear_chat_parts()
+    return shown
+  }
+  let existed : Map[String, Bool] = Map::new()
+  if replace {
     memo.chat_parts = keep
+    memo.chat_parts_absent = absent
+    memo.chat_parts_stamps = Map::new()
   } else {
-    memo.chat_parts.clear()
-    memo.chat_parts_absent.clear()
+    for brief in stations {
+      if memo.has_chat_part(brief.address) { existed.set(brief.address, true) }
+      memo.forget_chat_part(brief.address)
+    }
+  }
+  for st in readable {
+    let stamp = chat_part_stamp(db, st)
+    if Some(stamp) != stamps_before.get(st) || (!keep.contains(st) && !absent.contains(st)) {
+      if replace { memo.forget_chat_part(st) }
+      continue
+    }
+    if !replace {
+      // Reserve room for visible stations still to be refreshed, even when the list itself exceeds the merge bound.
+      if !existed.contains(st) && memo.chat_parts.length() + memo.chat_parts_absent.length() + existed.length() >= CHAT_PARTS_MERGE_LIMIT { continue }
+      existed.remove(st)
+      match keep.get(st) {
+        Some(part) => memo.chat_parts.set(st, part)
+        None => memo.chat_parts_absent.set(st, true)
+      }
+    }
+    memo.chat_parts_stamps.set(st, stamp)
   }
   shown
 }

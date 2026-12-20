@@ -867,22 +867,23 @@ fn deliver_pending_with(
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
-    if moving_here(owner,key) { continue }
+    if station_moving_here(owner,key) { continue }
     // A thread's commands, before whatever holds the session's turns back: a `-stop` is for a session at work or held
     // (hub.ts `deliver`: done as it is delivered). Asked of the actor (`on_command`), which takes each as delivered as
     // it does it (`take_thread_command`): until then it waits, asked again each round; nothing else of the session is
     // given before they are.
     if batch.commands.length() > 0 {
       match on_command {
-        Some(f) => { for c in batch.commands { let (mark, cmd) = c; f(key, cmd, mark) } }
+        Some(f) => { for c in batch.commands { let (mark, cmd) = c; if thread_command_ready(owner,key,cmd) { f(key, cmd, mark) } } }
         None => ()
       }
       continue
     }
+    if owner.failover.handoff_in_flight.contains(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
-    if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_in_flight.contains(key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)

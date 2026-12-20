@@ -233,21 +233,13 @@ export const SUBAGENT_HOOK = fileURLToPath(import.meta.url.endsWith(".ts") ? new
 /// (2.1.323, 2026-11-14: a hook asleep, the main agent's chat_post made as the time ran out); Claude Code's own limit
 /// is ten minutes, before the main agent's every post. One run takes 26 ms here.
 const SUBAGENT_HOOK_SECONDS = 10;
-/// A subagent never speaks in a chat (tools/mcp.ts `SPEAKS`), and Claude Code gives one every tool of its session: a
-/// PreToolUse hook on exactly those tools, as Claude Code names them, so that no other call starts a process for it,
-/// and on slack_api, whose writes it refuses and whose reads it lets through (the hook is told the methods that
-/// speak: `SLACK_SPOKEN`, the list the threads rule goes by and a streamed message).
+/// Best-effort UX guardrail: a subagent should not speak in a chat (tools/mcp.ts `SPEAKS`), and Claude Code gives one
+/// every tool of its session, so we attach a PreToolUse hook on those tools and on `slack_api` writes (`SLACK_SPOKEN`).
 /// On every session that has the station's tools, one continued from a terminal too: with the hook and without, a
 /// session's requests were the same (system prompt, tools, messages; 2.1.323, 2026-11-14), so its cache holds.
-/// `disableAllHooks: false` goes with it wherever it goes (`open`): --settings is read over the user's, the project's
-/// and the local settings file, any of which turned every hook off with `disableAllHooks: true`, this one too, and a
-/// subagent wrote <cwd>/.claude/settings.local.json so and posted (measured, same day; with false said here its next
-/// call was refused as its first). So a person's own hooks, turned off by them in one of those files, run again in a
-/// station's sessions.
-/// What it does not hold: a subagent's shell has the session's token as its parent's has, and a call made from there
-/// is the session's to the station; a managed policy's `disableAllHooks` or `allowManagedHooksOnly`, Claude Code run
-/// bare or in safe mode, and a workspace it does not trust each still turn this hook off (read in 2.1.323's code by
-/// its reviewer, not run); and what goes wrong in the hook lets the call through (its file says why).
+/// This is NOT a security or isolation boundary: subagents share the session's OS user and `STILLFAIL_MCP_TOKEN`,
+/// hook errors/timeouts fail open (`|| true` / `exit(0)`) so the main agent is never silenced, and we do NOT force
+/// `disableAllHooks: false` (an operator's explicit `disableAllHooks: true` is respected).
 export const SILENT_SUBAGENTS = {
   PreToolUse: [
     {
@@ -424,8 +416,8 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     const artifacts = artifactsFor(options);
     const settings = {
       ...(ours ? SETTINGS : {}),
-      // With the station's tools, its subagents kept from speaking, whatever a settings file of the machine says of hooks.
-      ...(options.textOnly ? {} : { disableAllHooks: false, hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
+      // Best-effort UX guardrail keeping subagents from speaking; never override an operator's `disableAllHooks`.
+      ...(options.textOnly ? {} : { hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
       ...(file === undefined ? {} : { apiKeyHelper: keyHelperCommand(file) }),
       // The most context it runs with: it compacts on its own at it (its window for the model, clamped to the model's).
       ...(options.context === undefined ? {} : { autoCompactWindow: options.context }),

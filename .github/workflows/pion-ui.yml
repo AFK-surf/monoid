@@ -4099,16 +4099,33 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &pion-ui-pion-app-host-windows-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+            /.github/
+            /pion/ui/
+            /pion/app/
+            /pion/client-core/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /pion/base/
+            /pion/rules/
+            /scripts/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -4118,6 +4135,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *pion-ui-pion-app-host-windows-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -4516,16 +4534,33 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &pion-ui-pion-app-host-windows-arm64-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+            /.github/
+            /pion/ui/
+            /pion/app/
+            /pion/client-core/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /pion/base/
+            /pion/rules/
+            /scripts/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -4535,6 +4570,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *pion-ui-pion-app-host-windows-arm64-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -5539,9 +5575,9 @@ jobs:
           # (2) sfreplay-audit, math drawing + tofu vectors (after core_gate),
           # (3) core_gate perf and core_gate budgets, each its own process (after core_gate; the store's plans and reads
           #     at 1x and 3x the workspace, and the wire budgets: KNOWN_*, GROWS and the budgets' lists only fall),
-          # (4) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only), then the
+          # (4) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only), alongside the
           #     allocation gate (what the hot steps allocate over the real-size pages, counted by the profiling runtime:
-          #     ALLOC_BUDGET only falls), its alloc_gate built once the other builds are done, from the CAS's ssa/.
+          #     ALLOC_BUDGET only falls), its alloc_gate reusing the two native builds' CAS entries.
           (
             set -euo pipefail
             (
@@ -5608,6 +5644,7 @@ jobs:
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
             rc=0
+            PID_SCALE=""
             if wait "$PID_ALLOC_BUILD"; then
               (
                 set -euo pipefail
@@ -5620,12 +5657,12 @@ jobs:
                 echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
                 TIMEFORMAT="Account and station scale gate: %3R s"
                 time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
-              ) >> "$RUNNER_TEMP/stateful.log" 2>&1 || rc=1
+              ) >> "$RUNNER_TEMP/stateful.log" 2>&1 &
+              PID_SCALE=$!
             else
               rc=1
             fi
-            # (after pc-scale: by now the other builds that write the CAS are done or ending, so alloc_gate's
-            # --profile=alloc,rc build reuses the objects and ssa/ they and the restored CAS hold)
+            # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale.
             (
               set -euo pipefail
               alloc_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -5635,7 +5672,8 @@ jobs:
               fi
               TIMEFORMAT="Allocation gate: %3R s"
               time node --test --test-timeout=90000 pion/client-core/test/core-alloc-gate.test.mjs
-            ) >> "$RUNNER_TEMP/stateful.log" 2>&1 || rc=1
+            ) > "$RUNNER_TEMP/alloc.log" 2>&1 || rc=1
+            if [ -n "$PID_SCALE" ]; then wait "$PID_SCALE" || rc=1; fi
             wait "$PID_VIEWWORK" || rc=1
             wait "$PID_PARITY" || rc=1
             wait "$PID_PERF" || { rc=1; echo "core_gate perf failed"; }
@@ -5657,7 +5695,7 @@ jobs:
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_WASM" || rc=1
           echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" \
+          cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/alloc.log" "$RUNNER_TEMP/parity.log" \
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
 

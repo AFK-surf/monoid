@@ -71,6 +71,33 @@ test "machine_role: explicit config overrides markers and mounted-disk counterex
   mr_expect_eq(machine_role_name(r6.role), "personal")
 }
 
+test "is_monoid_console_vm_pure: detects station VM and rejects sessions, remote, macOS, and non-VM Linux" {
+  // Verified Monoid Machine station VM with /data/station -> true
+  if !is_monoid_console_vm_pure(true, Some("BOOT_IMAGE=/vmlinuz monoid.vm=station quiet"), true, Some("/data/station")) {
+    panic("expected true for verified Monoid station VM")
+  }
+  // Session/remote subdirs under /data/station must never false-positive
+  if is_monoid_console_vm_pure(true, Some("monoid.vm=station"), true, Some("/data/station/sessions/chat/c-1/workspace")) {
+    panic("expected false for /data/station/sessions/...")
+  }
+  if is_monoid_console_vm_pure(true, Some("monoid.vm=station"), true, Some("/data/station/remote/task-1")) {
+    panic("expected false for /data/station/remote/...")
+  }
+  // macOS or plain Linux -> false
+  if is_monoid_console_vm_pure(false, Some("monoid.vm=station"), true, Some("/data/station")) {
+    panic("expected false on non-Linux")
+  }
+  if is_monoid_console_vm_pure(true, Some("root=/dev/vda quiet"), true, Some("/data/station")) {
+    panic("expected false without monoid.vm=station token")
+  }
+  if is_monoid_console_vm_pure(true, Some("monoid.vm=station"), false, Some("/data/station")) {
+    panic("expected false when /data/.monoid/system is not a regular file")
+  }
+  if is_monoid_console_vm_pure(true, Some("monoid.vm=station"), true, Some("/home/user/.stillfail")) {
+    panic("expected false when data dir is outside /data/")
+  }
+}
+
 test "disk: next_disk_low_paused hysteresis holds across soft band" {
   if next_disk_low_paused(false, DiskTier::Ok) != false {
     panic("ok from false must stay false")

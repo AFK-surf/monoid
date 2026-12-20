@@ -31,7 +31,7 @@ fn build_schema_objects_sql(groups : Array[Array[(String, String)]], spaced_defs
   for pair in spaced_defs { spaced_names.push(pair.0) }
   let told = told_names.length()
   let spaced_n = spaced_names.length()
-  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'moved_listed*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
 }
 
 let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
@@ -51,7 +51,7 @@ fn schema_objects_sql() -> String {
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
 fn schema_told_groups() -> Array[Array[(String, String)]] {
-  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_detail_meta_defs()]
+  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
 }
 
 /// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
@@ -185,6 +185,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  let _ = counted_open(db, station_triggers, true, groups[groups.length() - 2], groups[groups.length() - 1], sql_moved_has_any())
   if missing(["letter"]) {
     match ensure_letters(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -408,6 +409,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   // may refer to made only after the station migration has installed it.
   verify_overview_profiles(db, station_triggers)
   verify_overview_fields(db, station_triggers)
+  verify_chat_opened_delta(db, station_triggers)
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => db.verified_tables.set("station_part", true)
@@ -417,10 +419,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let empty = pending && table_is_empty(db, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
   let changes = overview_profile_install(db, names, station_triggers)
   let fields = overview_field_install(db, names, station_triggers)
-  if install || empty || changes.length() > 0 || fields.length() > 0 {
+  let delta = chat_opened_delta_install(names, station_triggers)
+  if install || empty || changes.length() > 0 || fields.length() > 0 || delta.length() > 0 {
     let ddl = if install { OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";" } else { "" }
     let done = if empty { "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;" } else { "" }
-    match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + fields + " RELEASE chat_opened_install;") {
+    match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + fields + delta + " RELEASE chat_opened_install;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -430,6 +433,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     db.verified_tables.set("station_profile", true)
   }
   if fields.length() > 0 { db.verified_tables.set("station_overview_field", true) }
+  if delta.length() > 0 { db.verified_tables.set("chat_opened_delta", true) }
   if pending && !empty { db.tasks_later.set("chat.opened", true) }
   ensure_kept_rows(db, station_triggers)
   // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)

@@ -97,6 +97,7 @@ import { RigsLive } from "./rigs/module.ts";
 import { EnrollLive } from "./enroll/module.ts";
 import { DevicesLive } from "./devices/module.ts";
 import { StatusLive } from "./api/status.ts";
+import { AccountLeaseLive } from "./api/account-lease.ts";
 
 // What reads HOME (the machine's logins, its transcripts) finds the user's home there, where the machine names it
 // otherwise (Windows: USERPROFILE).
@@ -287,7 +288,7 @@ function run() {
     Layer.provideMerge(Parts.layer),
     Layer.provideMerge(parts),
   );
-  const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
+  const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AccountLeaseLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
     // The station's parts in its own process (parts.ts), made before the mesh answers anyone: each says what it adds.
     Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, GitIdentityLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WeixinLive, TelegramLive, WorkspaceConnectsLive, ModelsLive, RigsLive, EnrollLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
     Layer.provideMerge(AdminApi.layer),

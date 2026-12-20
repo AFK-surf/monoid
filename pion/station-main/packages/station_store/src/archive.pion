@@ -61,7 +61,7 @@ pub fn archive_session(
     let home_threads : Array[Int64] = []
     let threads : Array[Int64] = []
     for i in 0..<anchors.length() {
-      let hrows = t.all(
+      let hrows = t.all_projects_live_threads(
         "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE home = ?3 RETURNING id",
         [sql_db::int64_to_json(at_ms), base_codec::json_str(by), base_codec::json_str(anchors[i])],
       )?
@@ -147,7 +147,7 @@ pub fn unarchive_session(
     let home_threads : Array[Int64] = []
     let threads : Array[Int64] = []
     for i in 0..<anchors.length() {
-      let hrows = t.all(
+      let hrows = t.all_projects_live_threads(
         "UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE home = ?2 RETURNING id",
         [opt_i64_to_json(shown_at), base_codec::json_str(anchors[i])],
       )?
@@ -178,9 +178,10 @@ pub fn hide_thread(
   by : String = MANUAL,
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_thread(
       "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE id = ?3",
       [sql_db::int64_to_json(at_ms), base_codec::json_str(by), sql_db::int64_to_json(thread_id)],
+      thread_id,
     ) {
       Ok(n) => Ok(n > 0)
       Err(e) => Err(e)

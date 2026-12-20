@@ -596,6 +596,8 @@ export class TabView implements ScreenView {
   /// Timestamp (`this.#p.now()`) of the last human pointer down/up, key down, or text input on this view; cleared on
   /// top-frame navigation and close so unprompted pages cannot write to the viewer's clipboard.
   #lastHumanActionAt: number | null = null;
+  /// Token of the currently active `watchClipboard` subscription so a stale watcher never removes a newer one's binding.
+  #clipboardOwner: symbol | null = null;
   /// Whether `watchLogin` is currently active on this view, and the origin locked when it last reported a login field;
   /// `#loginOrigin` is cleared on blur, navigation, or close so `fill()` refuses stale replies after navigation or on a
   /// different scheme/port of the same hostname.
@@ -673,7 +675,7 @@ export class TabView implements ScreenView {
     if (fit) {
       const scale = Math.min(fit.scale, FIT_SCALE_MOST);
       this.#fitToken = this.#p.fitSlot ? this.#p.fitSlot.claim() : 1;
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: fit.width, height: fit.height, deviceScaleFactor: scale, mobile: cast?.mobile ?? true }, session);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: fit.width, height: fit.height, deviceScaleFactor: scale, mobile: cast?.mobile ?? false }, session);
       this.#viewport = { width: fit.width, height: fit.height };
       this.#fitted = true;
     } else {
@@ -919,13 +921,40 @@ export class TabView implements ScreenView {
 
   watchClipboard(heard: (clip: Clip) => void): () => void {
     const { cdp, session } = this.#p;
+    const owner = Symbol("clipboard-watch");
+    this.#clipboardOwner = owner;
     let on = true;
+    let bindingAdded = false;
     let script: string | null = null;
+    const undo = () => {
+      if (this.#ended) return;
+      if (bindingAdded && (this.#clipboardOwner === owner || this.#clipboardOwner === null)) {
+        bindingAdded = false;
+        if (this.#clipboardOwner === owner) this.#clipboardOwner = null;
+        void cdp.send("Runtime.removeBinding", { name: COPY_BINDING }, session).catch(() => {});
+      } else if (this.#clipboardOwner === owner) {
+        this.#clipboardOwner = null;
+      }
+      if (script !== null) {
+        const id = script;
+        script = null;
+        void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+      }
+    };
+    const addBinding = async () => {
+      await cdp.send("Runtime.addBinding", { name: COPY_BINDING }, session);
+      bindingAdded = true;
+      if (!on) undo();
+    };
     const unlisten = cdp.on((e) => {
+      if (!on || e.sessionId !== session) return;
+      if (e.method === "Page.frameNavigated" && e.params?.frame?.parentId === undefined) {
+        // Re-install the binding on top-frame navigation so copies keep working without Runtime.enable.
+        void addBinding().catch(() => {});
+        return;
+      }
       if (
-        on &&
         e.method === "Runtime.bindingCalled" &&
-        e.sessionId === session &&
         e.params?.name === COPY_BINDING &&
         typeof e.params.payload === "string" &&
         e.params.payload !== "" &&
@@ -936,26 +965,32 @@ export class TabView implements ScreenView {
         if (age >= 0 && age <= HUMAN_COPY_WINDOW_MS) heard({ type: "text", text: e.params.payload });
       }
     });
-    const undo = () => {
-      if (this.#ended) return;
-      void cdp.send("Runtime.removeBinding", { name: COPY_BINDING }, session).catch(() => {});
-      if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-    };
-    void (async () => {
-      try {
-        // The binding needs no Runtime.enable (which a page could tell).
-        await cdp.send("Runtime.addBinding", { name: COPY_BINDING }, session);
-        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: COPY_HOOK }, session))?.identifier ?? null;
-        await cdp.send("Runtime.evaluate", { expression: COPY_HOOK }, session);
-        if (!on) undo();
-      } catch {}
-    })();
-    return () => {
+    const stop = () => {
       if (!on) return;
       on = false;
       unlisten();
       undo();
     };
+    void (async () => {
+      try {
+        // Ensure Page.frameNavigated is active even if watchClipboard is attached before/without start().
+        await cdp.send("Page.enable", {}, session);
+        if (!on) { undo(); return; }
+        // The binding needs no Runtime.enable (which a page could tell).
+        await addBinding();
+        if (!on) return;
+        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: COPY_HOOK }, session))?.identifier ?? null;
+        if (!on) { undo(); return; }
+      } catch {
+        stop();
+        return;
+      }
+      try {
+        await cdp.send("Runtime.evaluate", { expression: COPY_HOOK }, session);
+      } catch {}
+      if (!on) undo();
+    })();
+    return stop;
   }
 
   /// The login field in focus, as the page's hook says it in its own isolated world, with the tab's host as the browser
@@ -1062,12 +1097,44 @@ export class TabView implements ScreenView {
     const hook = passkeyHook(owner, this.#devicePasskeys);
     this.#passkeyOwner = owner;
     let on = true;
+    let bindingAdded = false;
+    let hookInstalled = false;
     let script: string | null = null;
     this.#passkeyHeard = heard;
     const pending = new Map<string, object>();
     const uvpaTimes: number[] = [];
+    const undo = () => {
+      if (this.#passkeyHeard === heard) this.#passkeyHeard = null;
+      if (this.#ended) return;
+      this.#asked = null;
+      // The page transfers pending requests to another viewer, or refuses them if nobody is left.
+      if (hookInstalled) {
+        hookInstalled = false;
+        void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPasskeyWatch && window.__stillfailPasskeyWatch(${JSON.stringify(owner)}, false)` }, session).catch(() => {});
+      }
+      if (bindingAdded) {
+        bindingAdded = false;
+        void cdp.send("Runtime.removeBinding", { name: binding }, session).catch(() => {});
+      }
+      if (script !== null) {
+        const id = script;
+        script = null;
+        void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+      }
+    };
+    const addBinding = async () => {
+      await cdp.send("Runtime.addBinding", { name: binding }, session);
+      bindingAdded = true;
+      if (!on) undo();
+    };
     const unlisten = cdp.on((e) => {
-      if (!on || e.method !== "Runtime.bindingCalled" || e.sessionId !== session || e.params?.name !== binding) return;
+      if (!on || e.sessionId !== session) return;
+      if (e.method === "Page.frameNavigated" && e.params?.frame?.parentId === undefined) {
+        // Re-install the binding on top-frame navigation without calling Runtime.enable (which anti-bot checks detect).
+        void addBinding().catch(() => {});
+        return;
+      }
+      if (e.method !== "Runtime.bindingCalled" || e.params?.name !== binding) return;
       const contextId = typeof e.params?.executionContextId === "number" ? e.params.executionContextId : undefined;
       let said: any = null;
       try {
@@ -1161,32 +1228,34 @@ export class TabView implements ScreenView {
         heard({ id, host, rpId, clientData, allow: allow as string[], userVerification });
       });
     });
-    const undo = () => {
-      if (this.#passkeyHeard === heard) this.#passkeyHeard = null;
-      if (this.#ended) return;
-      this.#asked = null;
-      // The page transfers pending requests to another viewer, or refuses them if nobody is left.
-      void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPasskeyWatch && window.__stillfailPasskeyWatch(${JSON.stringify(owner)}, false)` }, session).catch(() => {});
-      void cdp.send("Runtime.removeBinding", { name: binding }, session).catch(() => {});
-      if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-    };
-    void (async () => {
-      try {
-        await cdp.send("Runtime.addBinding", { name: binding }, session);
-        // With Runtime disabled Chrome installs the binding in the current document but not the next one.
-        // Keep it enabled on this view's session so the new-document hook can reach the binding after navigation.
-        await cdp.send("Runtime.enable", {}, session);
-        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
-        await cdp.send("Runtime.evaluate", { expression: hook }, session);
-        if (!on) undo();
-      } catch {}
-    })();
-    return () => {
+    const stop = () => {
       if (!on) return;
       on = false;
       unlisten();
       undo();
     };
+    void (async () => {
+      try {
+        // Ensure Page.frameNavigated is active even if watchPasskey is attached before/without start().
+        await cdp.send("Page.enable", {}, session);
+        if (!on) { undo(); return; }
+        // Avoid Runtime.enable (detectable by anti-bot probes); re-add the binding on Page.frameNavigated instead.
+        await addBinding();
+        if (!on) return;
+        script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
+        if (script !== null) hookInstalled = true;
+        if (!on) { undo(); return; }
+      } catch {
+        stop();
+        return;
+      }
+      try {
+        await cdp.send("Runtime.evaluate", { expression: hook }, session);
+        hookInstalled = true;
+      } catch {}
+      if (!on) undo();
+    })();
+    return stop;
   }
 
   /// Answers the page's passkey sign-in with what the person's app signed, only the one asked last, while the tab is

@@ -13,6 +13,7 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
 
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
+    cancel_model_switch(owner,key)
     cancel_waiting(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)
     owner.cmft.drop(key)
@@ -49,6 +50,15 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    AccountLeaseDone(job) => {
+      if outcome_claimed_slot(job.outcome) {
+        match job.share {
+          Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(job.slot_key)) }
+          None => ()
+        }
+      }
+      let _ = job.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
+    }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }

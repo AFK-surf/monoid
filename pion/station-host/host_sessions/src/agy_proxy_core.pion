@@ -247,12 +247,13 @@ pub fn agy_proxy_is_self_loop(host : String, port : Int, own_port : Int) -> Bool
 }
 
 pub struct AgyProxyCliArgs {
-  pub verified : Bool
   pub command : String
   pub child_args : Array[String]
 }
 
 /// Parses wrapper CLI arguments: `[--verified] -- <command> [args...]`.
+/// `--verified` is accepted and ignored (rolling-upgrade compatibility with older callers);
+/// the CLI always runs its own version allowlist probe.
 pub fn agy_proxy_parse_cli_args(args : Array[String]) -> Option[AgyProxyCliArgs] {
   let mut sep = -1
   for i in 0..<args.length() {
@@ -262,11 +263,8 @@ pub fn agy_proxy_parse_cli_args(args : Array[String]) -> Option[AgyProxyCliArgs]
     }
   }
   if sep < 0 || sep + 1 >= args.length() { return None }
-  let mut verified = false
   for i in 0..<sep {
-    if args[i] == "--verified" {
-      verified = true
-    } else {
+    if args[i] != "--verified" {
       return None
     }
   }
@@ -276,7 +274,7 @@ pub fn agy_proxy_parse_cli_args(args : Array[String]) -> Option[AgyProxyCliArgs]
   for i in (sep + 2)..<args.length() {
     child_args.push(args[i])
   }
-  Some(AgyProxyCliArgs::{ verified: verified, command: command, child_args: child_args })
+  Some(AgyProxyCliArgs::{ command: command, child_args: child_args })
 }
 
 pub struct AgyBackoffBudget {

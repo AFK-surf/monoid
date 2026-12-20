@@ -12,8 +12,7 @@ Keep every listener local. Check the request authority and Origin before dispatc
 the advertised resource exists. An HTTP door is one actor: a handler waiting on another actor (`/mcp`,
 `POST /admin-api/updates/check` on an `AdminPool` thread) answers through `Handler::Later`, never by blocking it.
 
-Rules only: a file's Node source is its head comment's and `scripts/parity_audit_lib/part_a_map.py`'s to say; what
-this host lacks, the parity audit's (below).
+Rules only: a file's Node source is its head comment's to say.
 
 ## Actors and threads
 
@@ -146,20 +145,6 @@ this host lacks, the parity audit's (below).
   it shuts down through its launcher, or exits 42 after a standalone shutdown.
 - The station's listeners and its launcher's channel are kept from every child process
   (`host_runtime::keep_from_children`).
-
-## Parity audit
-
-`scripts/parity_audit.py` (its rules in `scripts/parity_audit_lib/`, 800 lines a file at most) is the one account of
-what this host lacks of the Node station: `--summary`, `--json` (same bytes for the same tree), `--self-test` (run by
-`scripts/check.sh` push and full when the station, its tests, this host or the audit change). A route, request or tool
-counts only where dispatch code answers it: never a file's existence, a hand-kept route table, a served prefix, a
-string a request sends, or a test naming a binary it does not start. A member dispatcher reached
-through a cut path is a `MOUNTS` entry with the caller's code proving it. A fix staling a golden updates its condition,
-never the rule. A black-box manifest entry is `ported_new` only when every runnable Node case of its test file is named
-by a cited case (`node_cases`) or a `node_internal` item (`node_tests`), and what the binary shows is never
-`node_internal`; each CI black-box shard passes `--gate` on the binary it ran. The gaps each part finds are listed one by one in
-`scripts/parity_audit_lib/gaps_baseline.json`, each with where it came from: a change opening one lists it there for
-review to see, one closing one takes it out (`--self-test` fails otherwise), so the list only shrinks unseen.
 
 ## Linux checks
 

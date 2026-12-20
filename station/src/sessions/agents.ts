@@ -38,7 +38,7 @@ import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
-import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
+import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier, isMonoidConsoleVm } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
@@ -1042,7 +1042,7 @@ export const AgentsLive = (control: Control) =>
       xshare.start();
       // (the workspace's connect directory, once its connects are made: the overview's `connectDirectory`)
       let directoryOf: (ws: string) => unknown[] = () => [];
-      const platformView = (viewer: Viewer, lang: Lang, round?: OverviewRound) => overview({ store, hub, cloud, config: () => config.raw(), accounts, updates, connectKinds, connectDirectory: (ws) => directoryOf(ws), rootView: (p) => rootViewThrough(p, helperFiles), builtAt, mcpServers: () => managedMcp.view(), profileMode: () => sharing?.profileMode() ?? "standard", ...(grants ? { permissions: (v: Viewer) => permissionsView(grants, v) } : {}) }, viewer, lang, round);
+      const platformView = (viewer: Viewer, lang: Lang, round?: OverviewRound) => overview({ store, hub, cloud, config: () => config.raw(), accounts, updates, connectKinds, connectDirectory: (ws) => directoryOf(ws), rootView: (p) => rootViewThrough(p, helperFiles), builtAt, mcpServers: () => managedMcp.view(), profileMode: () => sharing?.profileMode() ?? "standard", hasConsolePoolConfig: () => sharing?.hasConsolePoolConfig?.() === true, isConsoleVm: () => isMonoidConsoleVm(data), ...(grants ? { permissions: (v: Viewer) => permissionsView(grants, v) } : {}) }, viewer, lang, round);
       // And the fields the station's parts add (parts.ts).
       const view = async (viewer: Viewer, lang: Lang, round?: OverviewRound) => ({ ...((await platformView(viewer, lang, round)) as object), ...(await parts.overviewOf(viewer, lang, round)) });
 

@@ -131,6 +131,44 @@ test("verifyBlackboxManifestResults skips unrun suites on shard/filter runs (che
   );
 });
 
+test("verifyBlackboxManifestResults rejects missing suite_file under sharded runs (checkAll=false) when discovered is given, while allowing existing suites on other shards", () => {
+  const ranSuite = "pion/station-host/tests/e2e/blackbox-http-ran.test.ts";
+  const otherShardSuite = "pion/station-host/tests/e2e/blackbox-http-other.test.ts";
+  const deletedSuite = "pion/station-host/tests/e2e/blackbox-http-deleted.test.ts";
+  withTempManifest(
+    {
+      schema_version: 1,
+      suites: [
+        { ts_file: "station/test/a.test.ts", suite_file: ranSuite, test_names: ["bb: ran"], status: "ported_new" },
+        { ts_file: "station/test/b.test.ts", suite_file: otherShardSuite, test_names: ["bb: other"], status: "ported_new" },
+        { ts_file: "station/test/c.test.ts", suite_file: deletedSuite, test_names: ["bb: gone"], status: "ported_new" },
+      ],
+    },
+    (manifestPath) => {
+      const results = [{ suite: ranSuite, ok: true, passed: ["bb: ran"], failed: [], skipped: 0 }];
+      const withMissing = verifyBlackboxManifestResults(results, {
+        manifestPath,
+        checkAll: false,
+        discovered: [ranSuite, otherShardSuite],
+      });
+      assert.equal(withMissing.ok, false);
+      assert.equal(withMissing.errors.length, 1);
+      assert.ok(
+        withMissing.errors[0].includes(deletedSuite) && withMissing.errors[0].includes("does not exist among discovered"),
+        withMissing.errors[0],
+      );
+
+      const allPresent = verifyBlackboxManifestResults(results, {
+        manifestPath,
+        checkAll: false,
+        discovered: [ranSuite, otherShardSuite, deletedSuite],
+      });
+      assert.equal(allPresent.ok, true, allPresent.errors.join("\n"));
+      assert.equal(allPresent.checkedSuites, 1);
+    },
+  );
+});
+
 test("verifyBlackboxManifestResults checks a Node test file split over several suite files case by case, each in its own suite", () => {
   const first = "pion/station-host/tests/e2e/blackbox-http-split.test.ts";
   const second = "pion/station-host/tests/e2e/blackbox-http-split-back.test.ts";

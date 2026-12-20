@@ -81,7 +81,6 @@ test("station host inputs select the matching Mac shards and Linux session tests
     "tests/ci-tap-suites.json",
     "tests/run-node-http-blackbox.mjs",
     "e2e/blackbox-suites.json",
-    "scripts/parity_audit.py",
   ]) check(path, "false");
   for (const path of [
     "host_sessions/src/member_reads.pion",

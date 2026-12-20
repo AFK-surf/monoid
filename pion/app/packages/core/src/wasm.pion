@@ -99,6 +99,10 @@ fn ffi_screen_ack(_call : Double, _ts : Double) -> Int {
   0
 }
 
+fn ffi_screen_ack_wait(_call : Double, _ts : Double, _wait_us : Int64) -> Int {
+  0
+}
+
 /// (the web's input goes through its core, whose screen peripherals follow what the app says to it)
 fn ffi_screen_input(_call : Double, _input : String) -> Int {
   0

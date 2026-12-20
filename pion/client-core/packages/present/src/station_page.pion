@@ -219,6 +219,9 @@ pub fn station_page_view(
   if match overview { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
     out.push(("profileMode", base_codec::json_str("console_only")))
   }
+  if match overview { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
+  }
   match sp_legacy_origin(overview, s.joined) {
     Some(origin) => out.push(("legacyOrigin", base_codec::json_str(origin)))
     None => ()
@@ -469,6 +472,9 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   }
   if !input.overview_unreadable && match input.row { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
     out.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  if !input.overview_unreadable && match input.row { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
   }
   match conform_ty(SchTy::Named("StationRow"), base_codec::json_obj(out)) {
     Some(v) => v

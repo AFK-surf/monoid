@@ -1,0 +1,96 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn sif_sub(core : ClientCore, id : Int, topic : String, query : String) -> base_codec::Json {
+  let extra = if topic == "shareIn" { ",\"source\":\"https://example.com/a\"" } else { ",\"kind\":\"chat\"" }
+  dp_value(dp_sub(core, id, topic, ",\"scope\":\"" + CF_WS + "\",\"query\":\"" + query + "\"" + extra))
+}
+
+fn sif_fill(core : ClientCore, n : Int) -> Unit {
+  let flags = [
+    "\"pending\":true", "\"pending\":1", "\"opener\":{\"led\":true}", "\"hidden\":true", "\"origin\":{}",
+    "\"origin\":\"x\"", "\"outside\":\"x\"", "\"origin\":null", "\"outside\":\"\"", "\"hidden\":1",
+  ]
+  mt_run(core.db, "BEGIN")
+  for i in 0..<n {
+    let extra = if i < flags.length() { "," + flags[i] } else { "" }
+    let title = "needle 搜索索引维护与拼音排序测试，移动设备聊天列表冷启动性能分析，前台订阅消息更新和数据库连接事务" + i.to_string()
+    let doc = "{\"id\":\"c-" + i.to_string() + "\",\"title\":\"" + title + "\",\"tags\":[\"标签迁移\"],\"last\":{\"text\":\"同步摘要\"}" + extra + "}"
+    cfn_put(core, if i % 2 == 0 { CFN_A } else { CFN_B }, i, 500 - i / 4, if i % 3 == 1 { Some(i) } else { None }, doc=Some(doc))
+  }
+  mt_run(core.db, "COMMIT")
+}
+
+test "share_in chat_find: dirty recent list is whole without writing and agrees with both stations indexed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core(rt, s, "sif-recent", 0)
+  sif_fill(core, 80)
+  let from = s.ran.length()
+  let first = sif_sub(core, 81, "shareIn", "")
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    cf_must(!(q.contains("chat_find") && (q.starts_with("INSERT") || q.starts_with("DELETE") || q.starts_with("UPDATE"))), q)
+  }
+  cf_must(core.maint_has("chat.find") && !core.station_searches.find_owed, "complete first page needs no refresh")
+  cf_must(!present::cj_true(first, "loading") && present::cj_arr(first, "items").length() == 30, "full page")
+  let hits = match store::search_share_recent(core.db, [CFN_A, CFN_B], 30) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = core.maint_run()
+  let flags = store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN + store::CHAT_FIND_ORIGIN + store::CHAT_FIND_OUTSIDE
+  match core.chat_find_recent(cfn_briefs(), flags, 30, fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(full)) => cf_must(full.length() == 30 && cf_ids(full) == cf_ids(hits), cf_ids(full) + " vs " + cf_ids(hits))
+    _ => panic("index did not finish")
+  }
+  cf_must(dp_s(first) == dp_s(sif_sub(core, 82, "shareIn", "")), "all item fields and order")
+  core.stop()
+}
+
+test "share_in chat_find: a heavy batch yields to maintenance, a single edit settles inline" {
+  for topic in ["search", "shareIn"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = cfp_core(rt, s, "sif-" + topic, 0)
+    sif_fill(core, 64)
+    let state = core.station_searches
+    let _ = sif_sub(core, 83, topic, "needle")
+    cf_must(state.find_owed && core.maint_has("chat.find"), topic + " owes a refresh")
+    cf_must(state.find_planned.is_some() || state.find_chunk_run.is_some(), topic + " saved work")
+    let _ = core.maint_run()
+    cf_must(!state.find_owed && !core.chat_find_left() && !core.maint_has("chat.find"), "drained")
+    let got = dp_s(core.router.active_sub_value(83L).unwrap_or(base_codec::Json::Null))
+    let baseline = dp_s(sif_sub(core, 84, topic, "needle"))
+    cf_must(got.contains("needle") && got == baseline, topic + " converged: " + got + " vs " + baseline)
+    mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','editednow') WHERE id='c-12'")
+    let one = sif_sub(core, 85, topic, "editednow")
+    cf_must(dp_s(one).contains("editednow") && !core.chat_find_left() && state.find_one == state.chat_table_gen.gen, "one edit: " + dp_s(one))
+    core.stop()
+  }
+}
+
+test "share_in chat_find: a subscribed walk yields and reports completion, a dropped one stops" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, s, "sif-walk", 3000)
+  let before = cfp_parts(core)
+  let first = sif_sub(core, 86, "shareIn", "alpha beta")
+  cf_must(present::cj_true(first, "loading") && cfp_parts(core) - before == CHAT_FIND_WALK_PARTS, "first slice")
+  let _ = core.drain_pending_wire_events()
+  let mut turns = 0
+  while core.chat_find_walk_turn() {
+    turns += 1
+    cf_must(turns < 20, "walk must finish")
+  }
+  cf_must(turns > 0 && cfp_told(core, 86).join("").contains("\"loading\":false"), "empty intersection delivered")
+  let _ = sif_sub(core, 87, "shareIn", "gamma delta")
+  cf_must(core.station_searches.find_walks.length() > 0, "second walk")
+  let _ = cfp_wire(core, cfp_drop(87))
+  cf_must(!core.chat_find_walk_turn() && core.station_searches.find_walks.length() == 0, "drop cancels")
+  core.stop()
+}

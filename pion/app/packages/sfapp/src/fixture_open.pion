@@ -151,7 +151,7 @@ pub fn open_fixture(mode : String) -> Unit {
     }
     // its station's card, from the agent's
     // its station's card, from the agent's
-    "chat-peek" => settings::open_station_peek(r.station, from=.Unanchored)
+    "chat-peek" | "chat-peek-console-only" | "chat-peek-console-machine" => settings::open_station_peek(r.station, from=.Unanchored)
     _ => ()
   }
 }
@@ -836,8 +836,8 @@ pub fn open_mode(mode : String) -> Unit {
   }
   if mode.starts_with("newchat") {
     match mode {
-      "newchat-station" => sfpages::new_chat_ask("station")
-      "newchat-station-many" => sfpages::new_chat_ask("station")
+      "newchat-station" | "newchat-station-console-only" => sfpages::new_chat_ask("station")
+      "newchat-station-many" | "newchat-station-many-console-only" => sfpages::new_chat_ask("station")
       "newchat-preset" | "newchat-preset-many" => sfpages::new_chat_ask("preset")
       "newchat-preset-new" => sfpages::new_chat_ask("preset-new")
       "newchat-preset-edit" => sfpages::new_chat_ask("preset-edit")
@@ -970,6 +970,10 @@ pub fn open_mode(mode : String) -> Unit {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode == "place-remote-ws" || mode == "place-remote-ws-blank" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))
+  } else if mode == "place-stations-console-only" || mode == "place-stations-overview-console-only" {
+    let _ = settings::fixture_page(mode)
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), if mode == "place-stations-overview-console-only" { settings::Route::StationsOverview } else { settings::Route::Station("ws1/st3") })
   } else if mode.starts_with("place-") {
     // a place of the rail's in the wide frame: place-stations, place-profiles, place-connects,
     // place-usage

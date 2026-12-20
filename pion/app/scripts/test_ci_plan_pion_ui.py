@@ -1628,9 +1628,70 @@ class WorkflowTableTest(unittest.TestCase):
 
 
 class MainPlanTest(unittest.TestCase):
+    def test_plan_can_start_with_only_the_listed_sparse_files(self):
+        with open(WORKFLOW_PATH, encoding="utf-8") as f:
+            workflow = f.read()
+        block = re.search(r"(?m)^ +sparse-checkout: &pion-ui-plan-paths \|\n((?: +\S+\n)+)", workflow)
+        self.assertIsNotNone(block)
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel in block.group(1).split():
+                dest = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO_ROOT, rel), dest)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "pion/app/scripts/ci_plan_pion_ui.py", "--help"],
+                cwd=tmp, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("--main", result.stdout)
+
     def setUp(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             self.sparse = checkouts(fh.read())
+
+    def test_merge_group_listing_only_filters_and_keeps_ancestor_candidates(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import Mock, patch
+
+        sha, tree = "1" * 40, "2" * 40
+        run = {"head_sha": sha, "head_commit": {"id": sha, "tree_id": tree}, "id": 7}
+        jobs = Mock(return_value=_api_jobs())
+        find, _ = m._make_mg_matcher("", "o/r", "", [run], jobs, float("inf"), self.fail)
+        with patch.object(m, "_commit_tree", return_value=tree) as lookup:
+            self.assertIsNone(find("3" * 40)[0])
+            lookup.assert_not_called()
+            self.assertEqual(find(tree)[0], run)
+            self.assertEqual(find(tree)[0], run)
+            lookup.assert_called_once()
+            jobs.assert_called_once_with(7)
+
+    def test_merge_group_listing_never_proves_a_match(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import Mock, patch
+
+        sha, tree = "1" * 40, "2" * 40
+        run = {"head_sha": sha, "head_commit": {"id": sha, "tree_id": tree}, "id": 7}
+        jobs = Mock(return_value=_api_jobs())
+        logs = []
+        with patch.object(m, "_git", side_effect=OSError), patch.object(m, "_gh", side_effect=TimeoutError) as gh:
+            find, _ = m._make_mg_matcher("", "o/r", "", [run], jobs, float("inf"), logs.append)
+            self.assertIsNone(find(tree)[0])
+            self.assertIsNone(find(tree)[0])
+            gh.assert_called_once()
+            jobs.assert_not_called()
+            self.assertIn("TimeoutError", logs[0])
+
+    def test_merge_group_ignores_unbound_or_malformed_listing(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import patch
+
+        sha, tree = "1" * 40, "2" * 40
+        for commit in (None, {"id": sha, "tree_id": "bad"}, {"id": "3" * 40, "tree_id": "4" * 40}):
+            run = {"head_sha": sha, "head_commit": commit, "id": 7}
+            with patch.object(m, "_git", return_value=tree.encode()) as git, patch.object(m, "_gh") as gh:
+                find, _ = m._make_mg_matcher("", "o/r", "", [run], lambda _: _api_jobs(), float("inf"), self.fail)
+                self.assertEqual(find(tree)[0], run)
+                git.assert_called_once_with("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify", f"{sha}^{{tree}}")
+                gh.assert_not_called()
 
     def test_a_whole_green_run_is_evidence_for_every_group(self) -> None:
         self.assertEqual(group_evidence(_api_jobs()), {k: None for k in ALL_KEYS})
@@ -1705,9 +1766,10 @@ class MainPlanTest(unittest.TestCase):
         for p in ("package.json", "pnpm-lock.yaml"):
             out, _ = plan_main([p], self.sparse, ok)
             self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
-        # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
+        # (what no rule maps runs the jobs whose checkout holds it: cone-mode jobs hold root files, while non-cone
+        # host_win does not check out arbitrary root files)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
-        self.assertEqual(out, {k: True for k in ALL_KEYS})
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS) - {"host_win"})
         # (every pion-ui.yml job checks out scripts/ or a file inside it in cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
@@ -1724,6 +1786,31 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(out, {k: True for k in ALL_KEYS})
         self.assertIn("pion/app/TOOLCHAIN ", why["ui_check"])
         self.assertIn("' x'", why["client_core_test"])
+        # (non-cone exclusions on host_win hide *_test.pion, e2e/, screens/, android/, ios/, client-core/test/)
+        self.assertFalse(visible("pion/app/packages/sfapp/src/foo_test.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/sfapp/src/foo.pion", self.sparse["pion-app-host-windows"]))
+        self.assertTrue(visible("pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c", self.sparse["pion-app-host-windows-arm64"]))
+        self.assertFalse(visible("pion/app/e2e/traces/foo.trace", self.sparse["pion-app-host-windows"]))
+        # (visible() edge cases: trailing slash, anchored globs, and last-match-wins re-inclusion)
+        self.assertTrue(visible("pion/app/foo.pion", ["/pion/app/"]))
+        self.assertFalse(visible("pion/app_extra/foo.pion", ["/pion/app/"]))
+        self.assertTrue(visible("foo.txt", ["/*.txt"]))
+        self.assertFalse(visible("dir/foo.txt", ["/*.txt"]))
+        self.assertTrue(visible("dir/foo.txt", ["/**/*.txt"]))
+        self.assertTrue(visible("pion/app/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertFalse(visible("pion/a/b/src/a.pion", ["/pion/*/src/*.pion"]))
+        self.assertTrue(
+            visible(
+                "pion/updater/packages/up/src/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
+        self.assertFalse(
+            visible(
+                "pion/updater/other/foo_test.pion",
+                ["/pion/updater/", "!*_test.pion", "/pion/updater/packages/**"],
+            )
+        )
 
     def test_plan_main_ignores_unreferenced_docs_workflows_and_github_scripts(self) -> None:
         ok = {k: None for k in ALL_KEYS}

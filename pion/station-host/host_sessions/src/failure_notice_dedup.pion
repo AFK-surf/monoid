@@ -21,7 +21,7 @@ fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map
   if !sessions_core::same_failure_notice(text,current_key,before,old_key) { return Ok(false) }
   let n = sql_db::row_val(prev,"n")
   if text_column(row,"kind") == "message" && db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
-  let _ = db.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[tid,n,sql_db::row_val(prev,"ts"),args[1],args[0]])?
+  let _ = db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[tid,n,sql_db::row_val(prev,"ts"),args[1],args[0]], key)?
   Ok(true)
 }
 

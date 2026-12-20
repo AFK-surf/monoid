@@ -50,6 +50,7 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
 
 void mb_core_stop(void) { stops++; }
 int mb_core_screen_ack(double call, double ts) { return call == ts; }
+int mb_core_screen_ack_wait(double call, double ts, uint32_t wait_us) { (void)wait_us; return call == ts; }
 int mb_core_screen_input(double call, const uint8_t *json, size_t len) { return call == (double)len && json != NULL; }
 
 enum { PRODUCERS = 4, EACH = 8192 };

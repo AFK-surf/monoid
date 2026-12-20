@@ -1067,6 +1067,11 @@ export class Sharing {
     return this.profileMode() === "console_only";
   }
 
+  /// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+  hasConsolePoolConfig(): boolean {
+    return this.pool.revision > 0;
+  }
+
   /// What this station shares now, by id: what it is and who may use it, as configured (nothing of it read).
   private shares(): Map<string, Shared> {
     const out = new Map<string, Shared>();

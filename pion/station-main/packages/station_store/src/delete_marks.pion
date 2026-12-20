@@ -23,12 +23,13 @@ fn viewer_marks_choice_sql(table : String) -> String {
   " WHEN (SELECT COUNT(*) FROM more WHERE viewer IS NOT NULL) <= 256 THEN 1 ELSE 0 END AS seek"
 }
 
+// Keep DELETE first so the write tracker sees the table even on the indexed path.
 fn viewer_marks_indexed_sql(table : String, key : String) -> String {
-  "WITH RECURSIVE viewers(viewer) AS MATERIALIZED (" +
+  "DELETE FROM " + table + " WHERE viewer IN (WITH RECURSIVE viewers(viewer) AS MATERIALIZED (" +
   " SELECT (SELECT viewer FROM " + table + " ORDER BY viewer LIMIT 1)" +
   " UNION ALL SELECT (SELECT viewer FROM " + table + " WHERE viewer > v.viewer ORDER BY viewer LIMIT 1)" +
   " FROM viewers v WHERE v.viewer IS NOT NULL" +
-  ") DELETE FROM " + table + " WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND " + key + " = ?1"
+  ") SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND " + key + " = ?1"
 }
 
 pub let DELETE_READS_OF_THREAD : String = viewer_marks_indexed_sql("reads", "thread")
@@ -87,6 +88,10 @@ fn delete_viewer_mark_table_in_tx(
   arg : base_codec::Json,
 ) -> Result[Unit, sql_db::SqlError] {
   match select_viewer_mark_delete_sql(t, table)? {
+    Some(sql) if table == "reads" => {
+      let _ = t.run_outflow_thread_json(sql, [arg], arg)?
+      Ok(())
+    }
     Some(sql) => match t.run(sql, [arg]) {
       Ok(_) => Ok(())
       Err(e) => Err(e)

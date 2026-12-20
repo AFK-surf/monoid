@@ -75,7 +75,7 @@ fn ProfileDoor::revoke_login(
       Some(Obj(fs)) => {
         let kept = fs.copy()
         base_codec::json_obj_set(kept, "codexRevoked", base_codec::json_bool(true))
-        let _ = db.run("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))])
+        let _ = db.run_profile_status_profile("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))], id)
       }
       _ => ()
     }
@@ -215,9 +215,9 @@ fn ProfileDoor::apply_local_recheck(
   if has_quota {
     let keep_standing = quota_keep_standing(stored_q, signed_out, unanswered, now_ms)
     if !keep_standing {
-      let _ = db.run(
+      let _ = db.run_profile_status_profile(
         "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))],
+        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
       )
     }
   }

@@ -288,7 +288,7 @@ fn cgk_rig(n : Int, plain : Int, machines : Int = 4, colab : Array[Int] = []) ->
   }
   let part_reads = [0]
   core.db.trace_reads = Some(fn(sql_text : String) -> Unit {
-    if sql_text.contains("FROM station_part_profiles WHERE address") { part_reads[0] += 1 }
+    if sql_text.contains("station_part_profiles") { part_reads[0] += 1 }
   })
   CgkRig::{ core: core, sh: sh, addrs: addrs, addrs2: addrs2, part_reads: part_reads }
 }
@@ -342,7 +342,7 @@ test "chat_gpus kept: 12 big stations evaluated again read and parse none, and s
   let t = cgk_topic(r.addrs[0], "s-2")
   let cold = cgk_eval(r, t, "cold")
   cgk_must(cold.said.contains("vm-1-0-2") && cold.said.contains("vm-3-1-2") && cold.said.contains("vm-11-0-2") && !cold.said.contains("vm-1-0-1"), "the machines serving st1's s-2 across stations: " + cold.said)
-  cgk_must(cold.parsed == 6 && cold.reads == 12 && cold.asked == 12, "cold: each station's part read once, the 6 naming machines parsed once, got " + cgk_cost(cold))
+  cgk_must(cold.parsed == 6 && cold.reads == 1 && cold.asked == 12, "cold: one batch, the 6 naming machines parsed once, got " + cgk_cost(cold))
   for round in 0..<3 {
     let again = cgk_hot(r, t, "hot " + round.to_string())
     cgk_must(again.said == cold.said, "hot: the same value")
@@ -624,6 +624,13 @@ test "chat_gpus kept: a station whose stream holds its row parsed is made of it,
   r.core.chat_gpus_kept.clear()
   let o = cgk_eval(r, topics[0], "read only")
   cgk_must(o.asked == 12 && o.said == warm[0], "read only: read of the store, got " + cgk_cost(o))
+  for i in [1, 2] {
+    match r.core.extra_events.get(r.addrs[i]) { Some(ev) => ev.rd.kept = None; None => panic("missing stream") }
+  }
+  let mixed = cgk_eval(r, topics[0], "read only with two cold streams")
+  cgk_must(r.core.events.rd.kept.is_some() && mixed.asked == 12 && mixed.reads == 9 && mixed.said == warm[0], "mixed read only: " + cgk_cost(mixed))
+  let partial = store::station_chat_gpus_batch(r.core.db, [r.addrs[1], r.addrs[2]])
+  cgk_must(r.core.chat_gpus_station(r.addrs[0], preloaded=Some(partial)).unwrap_or([]).length() > 0, "station outside batch read alone")
   r.core.db.set_read_only(false)
   r.core.db.verified_tables.remove("station_part")
   r.core.chat_gpus_kept.clear()
@@ -636,7 +643,7 @@ test "chat_gpus kept: a station whose stream holds its row parsed is made of it,
   for k in 0..<topics.length() {
     let c = cgk_eval(r, topics[k], "cold " + k.to_string())
     cgk_must(c.said == warm[k], "cold says what warm said: " + k.to_string())
-    if k == 0 { cgk_must(c.asked == 12 && c.reads == 12 && c.parsed == 8, "cold: each read once, the eight naming machines parsed (st2 and st4 an id twice), got " + cgk_cost(c)) }
+    if k == 0 { cgk_must(c.asked == 12 && c.reads == 9 && c.parsed == 8, "cold: one batch plus eight reads, the eight naming machines parsed (st2 and st4 an id twice), got " + cgk_cost(c)) }
   }
   r.core.stop()
 }
@@ -652,7 +659,7 @@ test "chat_gpus kept: a part is read cut to its machines, said as read whole, an
   }
   cgk_must(whole > 800000 && cut < 4096, "12 stations' parts cut from " + whole.to_string() + " to " + cut.to_string() + " UTF-16 units")
   let cold = cgk_eval(r, t, "cold")
-  cgk_must(cold.reads == 12 && cold.asked == 12 && cold.parsed == 2, "cold: the two naming machines parsed, got " + cgk_cost(cold))
+  cgk_must(cold.reads == 1 && cold.asked == 12 && cold.parsed == 2, "cold: the two naming machines parsed, got " + cgk_cost(cold))
   cgk_must(cold.said.contains("vm-3-0-2") && cold.said.contains("vm-8-1-2"), "their machines said: " + cold.said)
   // (the windows of st3's accounts of no machine moved, written by this core: read again, its text the same, nothing
   // parsed; an account added or gone is a key more or less of it, parsed again)
@@ -816,5 +823,81 @@ test "chat_gpus kept: a station's part written apart from the row its stream hol
   cgk_must(r.core.warm_overview_profiles_fields(st).is_none(), "a row read again proves no part")
   let reread = cgk_eval(r, t, "the row read again")
   cgk_must(reread.asked >= 1, "read of the store, got " + cgk_cost(reread))
+  r.core.stop()
+}
+
+test "chat_gpus kept: a cold workspace reads one batch and only its two machine stations by key" {
+  let r = cgk_rig(17, 1)
+  let db = r.core.db
+  let ws3 = "01ARZ3NDEKTSV4RRFFQ69G5FB1"
+  let _ = pcb_ok(store::upsert_workspace(db, ws3, cgk_workspace(ws3, [31]), confirmed=Some(1000L)))
+  cgk_put(db, ws3 + "/st31", cgk_overview(31, 30, "9"))
+  for i in 1..=17 {
+    let pool = i == 3 || i == 8
+    cgk_tell(r, r.addrs[i - 1], cgk_overview(i, if pool { 28 } else { 30 }, "1797107500001", colab=Some(pool)))
+  }
+  cgk_unheld(r)
+  cgk_must(pcs_int(r.core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_extract(profiled,'$.profiles') = 30") == 17, "17 slim stations")
+  let at = r.sh.ran.length()
+  let c = cgk_eval(r, cgk_topic(r.addrs[0], "s-2"), "cold slim")
+  cgk_must(c.reads == 3 && c.asked == 17 && c.parsed == 2 && c.said.contains("vm-8-1-2") && c.said.contains("vm-3-0-2"), cgk_cost(c))
+  let mut plan = ""
+  for i in at..<r.sh.ran.length() {
+    let stmt = r.sh.ran[i]
+    if !stmt.contains("CROSS JOIN station_part_profiles") { continue }
+    for row in pcb_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=[base_codec::json_str("[]")])) {
+      plan = plan + sql::col_text(row, 3) + "\n"
+    }
+    break
+  }
+  cgk_must(plan.contains("SEARCH p USING INDEX") && plan.contains("SEARCH c USING PRIMARY KEY (address=?)") && !plan.contains("TEMP B-TREE") && !plan.contains("CORRELATED LIST SUBQUERY"), "batch plan " + plan)
+  r.core.stop()
+}
+
+test "chat_gpus kept: readings keep a cold part, changed machines, raw slots and rollback invalidate it" {
+  let r = cgk_rig(3, 2)
+  let st = r.addrs[0]
+  let t = cgk_topic(st, "s-0")
+  cgk_tell(r, st, cgk_overview(1, 3, "1797107500000"))
+  let _ = r.core.drain_frame()
+  cgk_unheld(r)
+  let cold = cgk_eval(r, t, "initial")
+  cgk_tell(r, st, "{\"set\":{\"counts\":{\"running\":1},\"disk\":{},\"updates\":[{}],\"connects\":[{}],\"machineLogins\":[{}],\"mesh\":{}}}", name="overview-patch")
+  let s = StationTally::new()
+  let chats = ChatTally::new()
+  for ev in r.core.drain_frame() { let _ = r.core.tally_station_event(s, chats, ev) }
+  cgk_must(s.overviews.length() > 0, "overview event delivered")
+  cgk_unheld(r)
+  cgk_must(cgk_hot(r, t, "readings").said == cold.said, "readings unchanged")
+  cgk_tell(r, st, "{\"profilesPatch\":{\"set\":[" + cgk_colab_profile(1, 0, 1, "1797107510000") + "]}}", name="overview-patch")
+  for ev in r.core.drain_frame() { let _ = r.core.tally_station_event(s, chats, ev) }
+  cgk_unheld(r)
+  let changed = cgk_eval(r, t, "profilesPatch")
+  cgk_must(changed.said != cold.said && changed.asked > 0, "machine changed")
+  let _ = pcb_ok(r.core.db.exec("BEGIN"))
+  cgk_raw(r, "UPDATE station_profile SET json = replace(json,'vm-1-0-0','new-machine') WHERE address = ?1", st)
+  cgk_must(cgk_eval(r, t, "raw slot").said.contains("new-machine"), "raw machine")
+  cgk_raw(r, "UPDATE station_profile SET json = '{' WHERE address = ?1 AND ord = 0", st)
+  cgk_must(cgk_eval(r, t, "invalid slot").asked > 0, "invalid slot checked")
+  let _ = pcb_ok(r.core.db.exec("ROLLBACK"))
+  let back = cgk_eval(r, t, "rollback")
+  cgk_must(back.asked > 0 && back.said == changed.said, "rollback restored machines")
+  r.core.stop()
+}
+
+test "chat_gpus kept: a failed batch preserves the old machines and retries every miss" {
+  let r = cgk_rig(3, 2)
+  let t = cgk_topic(r.addrs[0], "s-0")
+  let before = cgk_eval(r, t, "cold")
+  let kept = r.core.chat_gpus_kept
+  let bytes = kept.raw_bytes()
+  kept.stale("")
+  let n = kept.read()
+  r.sh.refuse.set("sql.all", "disk I/O error")
+  let _ = r.core.evaluate_chat_gpus_topic(1L, t)
+  r.sh.refuse.remove("sql.all")
+  cgk_must(kept.read() == n + 3 && kept.stations.length() == 3 && kept.raw_bytes() == bytes && bytes > 0, "failed batch retained")
+  let after = cgk_eval(r, t, "retry")
+  cgk_must(after.asked == 3 && after.parsed == 0 && after.said == before.said, "batch retried")
   r.core.stop()
 }

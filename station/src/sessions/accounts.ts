@@ -396,6 +396,26 @@ export class Accounts {
     this.persistSpent(account, scope, entry, false);
   }
 
+  /// Marks a subscription profile spent from an external lease holder (account-lease.sock): reuses the exact same
+  /// per-account / agy-scope cooldown accounting as native turns so all sessions and leases share one cooldown state.
+  markExternalSpent(id: string, model: string | null, detail: string): boolean {
+    const profile = this.profile(id);
+    if (!profile || billedPerUse(profile)) return false;
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const health = this.health(id);
+    const dbKey = spentDbAccount(this.accountKey(id, health));
+    const hasOkQuota = health.quota?.state === "ok";
+    const msg = detail.trim() || "rate limit reached";
+    if (this.hasAgyScopes(id, health.quota)) {
+      const scope = agyScopeForModel(model ?? profile.model ?? null);
+      this.recordSpentEntry(this.scopeSpent, dbKey, scope, now, hasOkQuota, msg);
+    } else {
+      this.recordSpentEntry(this.spent, dbKey, "", now, hasOkQuota, msg);
+    }
+    this.quotaAgain(id).catch(() => {});
+    return true;
+  }
+
   /// An explicit reset supersedes the failure which made this account unavailable to the pool.
   resetAllowance(id: string): void {
     this.ensureSpentLoaded();

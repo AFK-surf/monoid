@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { AccountBrowsers } from "../src/browser/account-browsers.ts";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
-import { type ChromeHost, type Running, chromeArgs, chromeHost, parseHeadlessEnv, resolveBrowserSettings } from "../src/browser/chrome.ts";
+import { type ChromeHost, type Running, chromeArgs, chromeHost, chromeLaunchCommand, headfulAgent, parseHeadlessEnv, resolveBrowserSettings } from "../src/browser/chrome.ts";
 
 const dirs: string[] = [];
 const scratch = (name = "browser-headful-cfg-") => {
@@ -78,6 +78,17 @@ test("chromeArgs headful includes --no-startup-window and --window-size=1280,900
   assert.ok(headless.includes("--force-device-scale-factor=2"));
   assert.ok(headless.includes("--screen-info={2880x1800}"));
   assert.ok(!headless.includes("--no-startup-window"));
+
+  // Anti-bot hard invariants & interactive account launch priority (no nice 10).
+  assert.ok(headful.includes("--disable-blink-features=AutomationControlled"));
+  assert.ok(headless.includes("--disable-blink-features=AutomationControlled"));
+  assert.ok(!headful.includes("--enable-automation") && !headless.includes("--enable-automation"));
+  assert.ok(!headful.includes("--remote-debugging-pipe") && !headless.includes("--remote-debugging-pipe"));
+  assert.equal(headfulAgent("Mozilla/5.0 HeadlessChrome/156.0.0.0 Safari/537.36").includes("HeadlessChrome"), false);
+
+  const [interactiveCmd, interactiveArgs] = chromeLaunchCommand("/usr/bin/google-chrome", headless, false);
+  assert.equal(interactiveCmd, "/usr/bin/google-chrome", "interactive account/login Chrome must not be downgraded with nice");
+  assert.deepEqual(interactiveArgs, headless);
 });
 
 test("AccountBrowsers forwards dynamic browser() settings to chrome host on each start", async () => {

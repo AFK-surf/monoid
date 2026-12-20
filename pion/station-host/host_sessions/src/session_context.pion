@@ -590,6 +590,7 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
 
 // `keep_waiting`: its wait and jobs kept for the new conversation (a person's afresh).
 fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
+  cancel_model_switch(owner,key)
   if !keep_waiting {
     cancel_waiting(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)

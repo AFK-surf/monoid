@@ -31,9 +31,14 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
   }
   let share_leave_out = store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN + store::CHAT_FIND_ORIGIN + store::CHAT_FIND_OUTSIDE
   let read = if words.length() == 0 {
-    match self.chat_find_recent(briefs, share_leave_out, present::SHARE_IN_LISTED) {
+    match self.chat_find_recent(briefs, share_leave_out, present::SHARE_IN_LISTED, fallback_if_incomplete=true) {
       Some(res) => res
-      None => store::search_chats(self.db, stations, "", limit=SHARE_IN_READ)
+      // An older database still marking its rows has promised the page a refresh after backfill.
+      None if self.chat_find_kept() && self.chat_find_filling() => {
+        self.station_searches.find_owed = true
+        return None
+      }
+      None => store::search_share_recent(self.db, stations, present::SHARE_IN_LISTED)
     }
   } else {
     match self.chat_find_ranked(briefs, words, "", present::SHARE_IN_LISTED, false, [], extra_leave_out=store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN + store::CHAT_FIND_ORIGIN + store::CHAT_FIND_OUTSIDE) {
@@ -45,7 +50,7 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(_) => return None
   }
-  if hits.length() == 0 && self.chat_find_reading() {
+  if words.length() > 0 && hits.length() == 0 && self.chat_find_reading() {
     return None
   }
   let out : Array[(base_codec::Json, base_codec::Json)] = []

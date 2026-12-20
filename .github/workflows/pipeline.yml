@@ -201,34 +201,38 @@ jobs:
           STILLFAIL_NO_PREP: '1'
         run: |
           set -euo pipefail
+          p_tree="" p_stable="" p_changelog="" p_undone="" p_check=""
           # The whole tree, which plan's sparse checkout left out, by its tree alone: one want the server packs as it
           # does a checkout's, where 15,000 blob wants took half as long again (--refetch: the tree is here, its blobs
           # not; no maintenance repacking it after; a fetch of HEAD again, --depth=1, would cut the history
-          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out with nothing more to
-          # fetch. Meanwhile what reads only Git and .github/ runs.
-          (
-            for i in 1 2 3; do
-              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
-              [ "$i" -lt 3 ] || exit 1
-              sleep $((i * 2))
-            done
-            GIT_NO_LAZY_FETCH=1 git sparse-checkout disable
-          ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
-          p_stable="" p_changelog="" p_undone="" p_check=""
+          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out in parallel with
+          # nothing more to fetch. Only check.sh needs the whole tree; check-base's inline guards read only Git and .github/.
+          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
+            (
+              for i in 1 2 3; do
+                if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
+                [ "$i" -lt 3 ] || exit 1
+                sleep $((i * 2))
+              done
+              GIT_NO_LAZY_FETCH=1 git -c checkout.workers=0 sparse-checkout disable
+            ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
+          fi
           if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             base=$(git merge-base HEAD origin/main)
             python3 -m unittest discover -s .github -p 'test_stable_plan.py' > "$RUNNER_TEMP/plan-guard-stable.log" 2>&1 & p_stable=$!
             sh scripts/undone.sh "$base" HEAD > "$RUNNER_TEMP/plan-guard-undone.log" 2>&1 & p_undone=$!
-          fi
-          if ! wait "$p_tree"; then cat "$RUNNER_TEMP/plan-guard-tree.log"; exit 1; fi
-          # (changelog reads docs/, check.sh the whole tree)
-          if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
           fi
-          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
-            sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
-          fi
           failed=0
+          if [ -n "$p_tree" ]; then
+            if wait "$p_tree"; then
+              sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
+            else
+              echo "=== tree-fetch (exit $?) ==="
+              cat "$RUNNER_TEMP/plan-guard-tree.log"
+              failed=1
+            fi
+          fi
           collect() {
             local name="$1" pid="$2" log="$3" rc=0
             [ -n "$pid" ] || return 0
@@ -605,9 +609,9 @@ jobs:
     steps: &hosted-build-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      # Only a standalone station-pion build has this input set. Mixed slots keep the full checkout.
+      # The reader's inputs are already in the station-pion checkout. Keep other combinations on a full checkout.
       - uses: actions/checkout@v7
-        if: matrix.parts != format('station-pion:{0}', matrix.target)
+        if: matrix.parts != format('station-pion:{0}', matrix.target) && matrix.parts != format('pion-reader:{0} station-pion:{0}', matrix.target)
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &station-pion-native-paths |
@@ -625,17 +629,17 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools/codecgen
-        if: matrix.parts == format('station-pion:{0}', matrix.target)
+        if: matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
-      - if: matrix.parts == format('station-pion:{0}', matrix.target) && steps.checkout.outcome != 'success'
+      - if: (matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)) && steps.checkout.outcome != 'success'
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
           sparse-checkout: *station-pion-native-paths
-        if: matrix.parts == format('station-pion:{0}', matrix.target) && steps.checkout.outcome != 'success'
+        if: (matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)) && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
@@ -1163,6 +1167,39 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-natives-mac-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            station/native
+            station/test/archive-rs
+            station/tools/load
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/station/scripts
+            pion/station/packages/host_shim/native
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-natives-mac-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
@@ -1173,6 +1210,15 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - if: runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != ''
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
+          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
+          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
+          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
       # (the crates by the entry's lockfile, keyed as natives-mac-shell-station's for client; the queue only reads)
       - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
@@ -1192,9 +1238,20 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
           restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
-      # (a heavy part's target, saved only by a main build cut short below, so the next run carries on from it)
+      - id: apple-shell
+        if: runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-${{ matrix.cache_part }}-
+      - if: steps.apple-shell.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
+      # Mesh and rescue keep only the partial target of a failed build.
       - id: native-mac-cargo
-        if: runner.environment != 'self-hosted' && matrix.cache_part != ''
+        if: runner.environment != 'self-hosted' && matrix.family != 'client' && matrix.cache_part != ''
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
@@ -1213,6 +1270,7 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
+          STILLFAIL_CARGO_REPORT: "1"
           MISSING_MAC: ${{ matrix.parts }}
           CACHE_PART: ${{ matrix.cache_part }}
         run: |
@@ -1239,6 +1297,28 @@ jobs:
           else
             ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" $MISSING_MAC
           fi
+      - id: trim-apple-shell
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-shell.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          CACHE_PART: ${{ matrix.cache_part }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
+          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
+          # A prebuilt archive can satisfy ensure without running Cargo.
+          compgen -G "$d.*.jsonl" >/dev/null || exit 0
+          python3 .github/cargo_mtime.py record "$CACHE_PART"
+          python3 .github/cargo_cache.py "$CACHE_PART"
+          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - if: steps.trim-apple-shell.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - id: cargo-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure' && matrix.cache_part != ''
         env:
@@ -1292,6 +1372,38 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-natives-mac-reader-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            pion/base
+            pion/rules
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/station-host/scripts
+            pion/cli
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-natives-mac-reader-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
@@ -1377,6 +1489,31 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        if: runner.environment == 'self-hosted'
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: &pipeline-shell-native-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -1618,6 +1755,19 @@ jobs:
           }
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-shell-native-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - uses: ./.github/actions/node
       # (the Windows shell in the native cache, as a run before fetched them: a download is not every run's
       # to break off, 39431384793)
@@ -2308,8 +2458,38 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - if: runner.environment != 'self-hosted'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-check-mac-paths |
+            .github/actions
+            scripts
+            station/native
+            station/src/ops
+            station/test/archive-rs
+            station/tools/load
+            vendor
+            client/shell
+            cloud/dht-node
+            libs/mesh-transport
+            pion/wasm_vm/bench/wasmi_ref
+            pion/app/scripts
+            pion/app/native
+            pion/app/ios
+            pion/base/packages/shell/native
+            pion/app/packages/stillfail_host/native
+            pion/client-core/packages/core_abi/native
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-check-mac-paths
+        if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - if: runner.environment != 'self-hosted'
         run: bash scripts/git-history.sh main
         env:
@@ -3113,7 +3293,32 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: &pipeline-station-host-macos-paths |
+            .github/actions
+            scripts
+            shared
+            station/assets
+            station/test
+            station/side
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            client/i18n
+            pion/client-core/packages/core_abi/native
+            pion/client-core/test
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/cli
+            pion/runner
+            pion/sched
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools/codecgen
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3123,7 +3328,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -3232,7 +3437,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3242,7 +3447,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -3343,7 +3548,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -3353,7 +3558,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *pipeline-station-host-macos-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
@@ -4431,6 +4636,40 @@ jobs:
       # (when the job began, for monoid's deadline below)
       - run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-android-paths |
+            .github/actions
+            scripts
+            client/shell
+            client/iroh-wasm
+            libs
+            vendor
+            cloud
+            shared
+            client/i18n
+            pion/app
+            pion/base
+            pion/client-core
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/rules
+            pion/sched
+            pion/station/packages/sqlite_ffi
+            pion/station/scripts
+            pion/tools
+            pion/ui
+            pion/updater
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-android-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
       - run: bash scripts/git-history.sh # versionCode counts commits
       - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
@@ -4737,9 +4976,74 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
           fi </dev/null >/dev/null 2>&1 &
-      - uses: actions/checkout@v7
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
+          fetch-depth: '0'
+      - if: runner.environment != 'self-hosted'
+        id: checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pipeline-desktop-build-paths |
+            /.github/
+            /.node-version
+            /package.json
+            /scripts/
+            /pion/app/
+            /pion/ui/
+            /pion/client-core/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
+            /pion/wasm_vm/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /pion/updater/
+            /client/Cargo.toml
+            /client/Cargo.lock
+            /client/iroh-wasm/
+            /client/shell/
+            /client/i18n/
+            /libs/mesh-transport/
+            /vendor/
+            /shared/
+            /web/public/avatars/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/windows/
+            !/pion/app/linux/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+            # Re-include directories hashed verbatim by app-mac-updater-v2 (shared with desktop-updater-mac)
+            /pion/updater/packages/**
+            /pion/base/packages/base_codec/**
+          sparse-checkout-cone-mode: false
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-build-paths
+          sparse-checkout-cone-mode: false
+        timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -5243,21 +5547,40 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: &pion-app-win-paths |
-            .github
-            scripts
-            pion/app
-            pion/ui
-            pion/client-core
-            pion/base
-            pion/rules
-            pion/sched
-            pion/wasm_vm
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            shared
-            client/i18n
-            web/public/avatars
+            /.github/
+            /.node-version
+            /package.json
+            /scripts/
+            /pion/app/
+            /pion/ui/
+            /pion/client-core/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
+            /pion/wasm_vm/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /shared/
+            /client/i18n/
+            /web/public/avatars/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/app/ios/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -5268,6 +5591,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
@@ -5563,6 +5887,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -5573,6 +5898,7 @@ jobs:
         with:
           fetch-depth: 20
           sparse-checkout: *pion-app-win-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
@@ -5985,7 +6311,7 @@ jobs:
   # failed, while the builds, not rerun, keep their hand keys and would find them gone. What stays is deleted after two
   # days by scripts/release-prune.ts.
   # What every part's put does again is harmless: changelog.json is the same file each time (its entries count as out for
-  # a part only where the part's feed has their version, client/core-ts/src/changelog.ts), and the clouds told
+  # a part only where the part's feed has their version), and the clouds told
   # /v1/releases/out more than once (cloud/src/status.ts receiveReleased) only read the feeds and the changelog again.
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.

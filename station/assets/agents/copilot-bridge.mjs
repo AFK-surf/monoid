@@ -102,8 +102,8 @@ export function ownConfig(dir) {
   return { servers, skills }
 }
 
-/// Whether the pre-tool hook refuses a call: a subagent's (it has an `agentId`) of a tool by which a session speaks.
-/// `silent`: {tools: names as the station has them, slackWrites: method prefixes that write}.
+/// Best-effort UX guardrail for pre-tool hooks: refuses a subagent's (`agentId`) call to a tool by which a session
+/// speaks (`silent`: {tools, slackWrites}). Not a security boundary (subagents share the session's MCP bearer token).
 export function refusal(input, silent) {
   const agent = input?.agentId
   if (typeof agent !== 'string' || agent === '') return null

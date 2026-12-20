@@ -561,10 +561,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   let last = shared_field(payload, "last")
   let quoted_only = shared_field(last, "quotedOnly") is base_codec::Json::Bool(true)
   let local_admin = shared_field(last, "authorName") is base_codec::Json::Null && j_str(last, "authorKind") == "person" && j_str(last, "author") == "local"
-  let digest = match j_opt_str(payload, "digest") {
-    Some(value) => value
-    None => protocol::digest(payload)
-  }
+  let digest = shared_payload_digest(payload, self.rd.hot_chats.texts)
   match b.run_typed(
     "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?) " +
     "ON CONFLICT(station, id) DO UPDATE SET digest=excluded.digest, said=excluded.said, named=excluded.named, quoted_only=excluded.quoted_only, local_admin=excluded.local_admin " +

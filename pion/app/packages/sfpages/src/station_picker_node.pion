@@ -528,15 +528,40 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
       col.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       col.box(fn(head) {
         sf::style_node(head, fn() { sp_compact_head() }, loc="src/sfpages/station_picker_node.pion@stillfail")
-        let name_v = sf::words_node(head, fn() { name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-        if tips is Some(tl) {
-          sf::tip_node(tl, name_v, fn() { name }, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+        let is_co = settings::station_console_only(st)
+        let is_cm = settings::station_console_managed(st)
+        if is_co || is_cm {
+          head.box(fn(nr) {
+            nr.row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/station_picker_node.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+            let name_v = sf::words_node(nr, fn() { name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+            if tips is Some(tl) {
+              sf::tip_node(tl, name_v, fn() { name }, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+            }
+            nr.box(fn(tg) {
+              tg.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+              sf::row_tag_node(tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+              if tips is Some(tl) {
+                sf::tip_node(tl, tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true, pressed=fn() { row.pressed() }) |> ignore
+              }
+            }, loc="src/sfpages/station_picker_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/station_picker_node.pion@stillfail")
+          |> ignore
+        } else {
+          let name_v = sf::words_node(head, fn() { name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+          if tips is Some(tl) {
+            sf::tip_node(tl, name_v, fn() { name }, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+          }
         }
         station_state_node(head, fn() { st })
         if chosen() {
@@ -868,16 +893,42 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
             sp_check_box(c1, chosen)
           }
           sp_station_mark_box(c1, st, single_line=true)
-          let name_v = sf::words_node(c1, fn() { entry.name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
-          .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-          .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-          .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-          .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-          if tips is Some(tl) {
-            sf::tip_node(tl, name_v, fn() { entry.name }, within=true, repeats=true, pressed=fn() { row.pressed() })
+          let is_co = settings::station_console_only(st)
+          let is_cm = settings::station_console_managed(st)
+          if is_co || is_cm {
+            c1.box(fn(nr) {
+              nr.row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/station_picker_node.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+              let name_v = sf::words_node(nr, fn() { entry.name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+              .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+              if tips is Some(tl) {
+                sf::tip_node(tl, name_v, fn() { entry.name }, within=true, repeats=true, pressed=fn() { row.pressed() })
+                |> ignore
+              }
+              nr.box(fn(tg) {
+                tg.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+                sf::row_tag_node(tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+                if tips is Some(tl) {
+                  sf::tip_node(tl, tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true, pressed=fn() { row.pressed() }) |> ignore
+                }
+              }, loc="src/sfpages/station_picker_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/station_picker_node.pion@stillfail")
             |> ignore
+          } else {
+            let name_v = sf::words_node(c1, fn() { entry.name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
+            if tips is Some(tl) {
+              sf::tip_node(tl, name_v, fn() { entry.name }, within=true, repeats=true, pressed=fn() { row.pressed() })
+              |> ignore
+            }
           }
           if !role.many {
             c1.show(at_once=true, chosen, fn(k) {

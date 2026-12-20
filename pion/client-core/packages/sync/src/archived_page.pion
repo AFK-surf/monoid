@@ -408,8 +408,3 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   }
   sql::SqlResult::Ok(ArchivePagePutResult::{ last, count_by, changed, projects_changed, tags_changed })
 }
-
-/// An archived chat's peek row as a whole row is shown (`chat_whole_row_shown`): its opener, its times in words.
-fn ClientCore::chat_peek_archived_shown(self : ClientCore, row : base_codec::Json) -> base_codec::Json {
-  present::as_shaped("ChatItem", present::present_times(self.chat_row_opener(row), self.station_clock()), tolerant=true)
-}

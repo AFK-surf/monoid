@@ -108,6 +108,7 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       command = setup.command;
     } else if (grant.mode === "file") {
       // Written where only this user reads it, for this command alone: its path is what the command is given.
+      // Output scrubbing below is accidental-log-leakage hygiene only, not containment (real containment is `proxy` mode).
       used("file");
       const dir = await mkdtemp(join(tmpdir(), "sf-file-"));
       ends.push(() => rm(dir, { recursive: true, force: true }));
@@ -119,6 +120,7 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       if (ask.env) vars[ask.env] = path;
       return await spawned(ask, vars, [...fileHidden(bytes, value), ...extraHidden]);
     } else {
+      // `env` mode hands the raw secret to the child; output scrubbing is best-effort log hygiene only, not containment.
       used("environment");
       vars[SECRET_VAR] = value;
       if (ask.env) vars[ask.env] = value;

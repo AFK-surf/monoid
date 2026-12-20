@@ -2420,3 +2420,32 @@ test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
   debug_assert(enc_48.length() == 64, "48B plaintext pads to 64B ciphertext")
   debug_assert(weixin_aes_ecb_decrypt_bounded(key, enc_48, max_plain=32L) is Err(_), "64B ciphertext rejected at max_plain=32 before decrypt")
 }
+
+test "Feishu commands strip mentions with spaces only for addressed human commands" {
+  for name in ["Hypershell Bot","小助 手"] {
+    let mentions = [live_mention("@_user_1","ou_bot",name)]
+    let post = live_post([
+      live_el([("tag","at"),("user_id","@_user_1"),("user_name",name)]),
+      live_el([("tag","text"),("text"," -stop")]),
+      live_el([("tag","img"),("image_key","img_1")]),
+    ])
+    match feishu_parse_message_for_app(live_bot_event("user","ou_peer","post",post,mentions),"ou_bot","cli_mine") {
+      Some(m) => debug_assert(m.text == "@" + name + " -stop" && m.files.length() == 1,"image post keeps mention")
+      None => panic("missing image post")
+    }
+    for msg in ["-model claude","-model\nfoo","-model\tfoo","-model","-stop","-COMPACT","-clear","hello","-models"] {
+      for kind in ["text","post"] {
+        let body = if kind == "post" {
+          live_post([live_el([("tag","at"),("user_id","@_user_1"),("user_name",name)]),live_el([("tag","text"),("text"," " + msg)])])
+        } else { live_el([("text","@_user_1 " + msg)]) }
+        for sender in ["user","bot"] {
+          let expected = if sender == "bot" || msg == "hello" || msg.starts_with("-model") { "@" + name + " " + msg } else { msg }
+          match feishu_parse_message_for_app(live_bot_event(sender,"ou_peer",kind,body,mentions),"ou_bot","cli_mine") {
+            Some(m) => debug_assert(m.text == expected,m.text + " expected " + expected)
+            None => panic("missing message")
+          }
+        }
+      }
+    }
+  }
+}

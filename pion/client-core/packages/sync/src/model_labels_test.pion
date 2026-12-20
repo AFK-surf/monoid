@@ -37,6 +37,34 @@ test "Qoder chat, list and profile use the session account without changing the 
   co_must(text(rows[0]) == "qmodel_latest · xhigh", "do not modify reusable rows")
   let k3 = present::cj_arr(listed[2], "agents")[0]
   co_must(cj_string(present::cj_at(k3, "maker"), "id") == Some("kimi"), "Kimi list mark")
+
+  let preset = base_codec::json_obj([("id", base_codec::json_str("p")), ("home", base_codec::json_str("a")), ("model", s)])
+  core.choose_put("ws:ws:preset", Some(base_codec::json_obj([("record", preset)])))
+  let one = ch_topic(core, 11, "{\"topic\":\"preset\",\"scope\":\"ws\",\"id\":\"p\"}")
+  let row = ch_topic(core, 12, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"parent-0\"}")
+  let peek = ch_topic(core, 13, "{\"topic\":\"chatPeek\",\"station\":\"ws/a\",\"session\":\"parent-1\"}")
+  let mark = ch_topic(core, 14, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"sub-0\"}")
+  co_must(cj_string(one, "summary") == Some("Qwen4-Max Extra high"), "picked preset summary")
+  co_must(base_codec::json_stringify(present::cj_at(one, "model")) == base_codec::json_stringify(s), "the editable preset keeps its model")
+  co_must(text(row) == text(listed[0]) && text(peek) == text(listed[1]), "whole row and link preview follow their own accounts")
+  co_must(cj_string(present::cj_at(present::cj_arr(mark, "agents")[0], "maker"), "id") == Some("kimi"), "Kimi row mark")
+
+  let (v, del, chg) = core.chat_peeks.begin_load(CO_ST, "archive")
+  let raw = clo_row("{\"id\":\"archive\",\"session\":\"archive\",\"archived\":true,\"agents\":[{\"key\":\"parent-0\",\"runtime\":\"acp\",\"model\":\"qmodel_latest\",\"effort\":\"low\"}]}")
+  let _ = core.chat_peeks.finish_load(CO_ST, "archive", v, del, chg, Some(raw), core.auth.workspace_auth_gen(CO_WS).to_int64())
+  let archived = ch_topic(core, 15, "{\"topic\":\"chatPeek\",\"station\":\"ws/a\",\"session\":\"archive\"}")
+  co_must(present::cj_true(archived, "archived") && text(archived) == "Qwen4-Max · Low", "a station preview keeps its own effort")
+  let saved = "{\"id\":\"saved\",\"session\":\"saved\",\"archived\":true,\"agents\":[{\"key\":\"parent-1\",\"runtime\":\"acp\",\"model\":\"qmodel_latest\"},{\"key\":\"parent-0\",\"runtime\":\"acp\",\"model\":\"other\"}]}"
+  r5_first_chat_row(core, CO_ST, saved)
+  let before = shell.ran.length()
+  let held = ch_topic(core, 16, "{\"topic\":\"chatPeek\",\"station\":\"ws/a\",\"session\":\"saved\"}")
+  co_must(co_ran(shell, before, "FROM json_each(?1) a CROSS JOIN session s") == 1, "one lookup for both agents")
+  co_must(present::cj_true(held, "archived") && text(held) == "Qwen Next", "saved archive without an effort " + base_codec::json_stringify(held))
+  co_must(cj_string(present::cj_arr(held, "agents")[1], "agentText") == Some("other"), "keep a different archived model")
+
+  let ordinary = shell.ran.length()
+  let _ = ch_topic(core, 18, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"sub-1\"}")
+  co_must(co_ran(shell, ordinary, "FROM json_each(?1) a CROSS JOIN session s") == 0, "no lookup on unrelated models")
   let options = present::station_models(ov, 1700000000000L, "en")
   core.choose_keep_choice(CO_WS, "a", s)
   let face = core.choose_face(CO_ST, options)
@@ -54,5 +82,7 @@ test "Qoder chat, list and profile use the session account without changing the 
   co_must(base_codec::json_stringify(page).contains("Qwen4-Max"), "profile model page")
   cg_sync_put_overview(core.db, CO_ST, base_codec::json_stringify(base_codec::json_obj([("profiles",base_codec::json_arr([global]))])))
   co_must(text(core.chat_list_models(rows.copy(),"en")[0]) == text(rows[0]), "no name from another profile")
+  let missing = ch_topic(core, 17, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"parent-0\"}")
+  co_must(text(missing) == text(rows[0]), "no other account on the whole row")
   let _ = core.db.close()
 }

@@ -196,7 +196,7 @@ test "personal Arc: a chat written and a deferred commit lost are read again" {
   let losses = db.soon_rollback_count()
   shell.fail_commits = 1
   gp_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "lost commit")
-  let lost = pa_same(core, 30, 30, "commit lost")
+  let lost = carry_check(core, shell, 30, 1, true, "commit lost")
   gp_must(lost == after, "back as committed: " + lost + "\n was " + after)
 }
 

@@ -12,6 +12,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import { Accounts } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { overview } from "../src/api/overview.ts";
+import { isMonoidConsoleVmPure } from "../src/ops/disk.ts";
 import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
 import { pageRoutes as loginPageRoutes } from "../src/api/routes/logins.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -677,7 +678,7 @@ describe("profile_mode: console_only", () => {
     };
     const cloud = cloudFor(CUST_ST);
 
-    // Standard mode: profileMode omitted, machineLogins present
+    // Standard mode (no console pool config, not console VM): profileMode & consoleManaged omitted, machineLogins present
     const stdView: any = await overview({
       store,
       hub: fakeHub,
@@ -685,13 +686,38 @@ describe("profile_mode: console_only", () => {
       config: () => st.config.raw(),
       accounts: fakeAccounts,
       profileMode: () => st.sharing.profileMode(),
+      hasConsolePoolConfig: () => st.sharing.hasConsolePoolConfig(),
+      isConsoleVm: () => false,
     }, ownerViewer, "en");
     assert.equal("profileMode" in stdView, false);
+    assert.equal("consoleManaged" in stdView, false);
     assert.equal(stdView.machineLogins.length, 1);
 
-    // Console-only mode: profileMode = "console_only", machineLogins = []
+    // Console-managed standard mode (PUT /v1/pool/config revision >= 1, profile_mode: "standard"):
+    // consoleManaged = true, profileMode omitted
     await st.sharing.putPoolConfig(parsePoolConfig({
       revision: 1,
+      role: "consumer",
+      profile_mode: "standard",
+      leases: [],
+      trusted_hosts: [],
+    }));
+    const consoleStdView: any = await overview({
+      store,
+      hub: fakeHub,
+      cloud,
+      config: () => st.config.raw(),
+      accounts: fakeAccounts,
+      profileMode: () => st.sharing.profileMode(),
+      hasConsolePoolConfig: () => st.sharing.hasConsolePoolConfig(),
+      isConsoleVm: () => false,
+    }, ownerViewer, "en");
+    assert.equal("profileMode" in consoleStdView, false);
+    assert.equal(consoleStdView.consoleManaged, true);
+
+    // Console-only mode: profileMode = "console_only", consoleManaged = true, machineLogins = []
+    await st.sharing.putPoolConfig(parsePoolConfig({
+      revision: 2,
       role: "none",
       profile_mode: "console_only",
       leases: [],
@@ -704,9 +730,19 @@ describe("profile_mode: console_only", () => {
       config: () => st.config.raw(),
       accounts: fakeAccounts,
       profileMode: () => st.sharing.profileMode(),
+      hasConsolePoolConfig: () => st.sharing.hasConsolePoolConfig(),
+      isConsoleVm: () => false,
     }, ownerViewer, "en");
     assert.equal(lockedView.profileMode, "console_only");
+    assert.equal(lockedView.consoleManaged, true);
     assert.deepEqual(lockedView.machineLogins, []);
+
+    // Pure VM detector coverage
+    assert.equal(isMonoidConsoleVmPure({ isLinux: true, procCmdline: "BOOT_IMAGE=/vmlinuz monoid.vm=station quiet", monoidSystemRegularFile: true, realData: "/data/station" }), true);
+    assert.equal(isMonoidConsoleVmPure({ isLinux: true, procCmdline: "monoid.vm=station", monoidSystemRegularFile: true, realData: "/data/station/sessions/chat/c-1/workspace" }), false);
+    assert.equal(isMonoidConsoleVmPure({ isLinux: true, procCmdline: "monoid.vm=station", monoidSystemRegularFile: true, realData: "/data/station/remote/task-1" }), false);
+    assert.equal(isMonoidConsoleVmPure({ isLinux: false, procCmdline: "monoid.vm=station", monoidSystemRegularFile: true, realData: "/data/station" }), false);
+    assert.equal(isMonoidConsoleVmPure({ isLinux: true, procCmdline: "root=/dev/vda quiet", monoidSystemRegularFile: true, realData: "/data/station" }), false);
 
     store.close();
   });

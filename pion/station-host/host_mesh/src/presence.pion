@@ -261,15 +261,17 @@ pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, re
 }
 
 // `ask_to`, returning the typed `PeerReply` (`unreached` distinguishes transport/handover failures by type, never text).
-pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> PeerReply {
+pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false, timeout_ms : Int64 = 75000L) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
-  match queue.recv_timeout(75000L) {
+  match queue.recv_timeout(timeout_ms) {
     Ok(Some(r)) => r
     Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
     Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
   }
 }
+
+pub let RIG_ASK_TIMEOUT_MS : Int64 = 5000L
 
 pub let RIG_HANDOVER_BACKOFF_MS : ImmArray[Int] = [50, 150, 300]
 
@@ -307,11 +309,11 @@ pub fn ask_rig_with_retry(
   Err("unreachable")
 }
 
-pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json) -> Result[PeerAnswer, String] {
+pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
   let method = match base_codec::json_get(request, "method") { Some(Str(m)) => m; _ => "" }
   ask_rig_with_retry(
     method,
-    fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true) },
+    fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true, timeout_ms=timeout_ms) },
     fn(ms : Int) -> Unit {
       let q = ReplyQueue::new(1)
       let _ = q.recv_timeout(ms.to_int64())
@@ -782,7 +784,6 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
-  p.members.allow_moved=env_get(w,"STILLFAIL_ALLOW_MOVED_FOR_TESTS")==Some("1")
   p.ways_sync.relay.load(data,clock_now_ms(w))
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)

@@ -389,7 +389,10 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if (self.pending_opened_view_write || (!reads_only && self.opened_view_returning_sessions is Some(_))) && commits {
     self.begin_opened_view_commit()
   }
-  if self.has_pending_answers() && commits {
+  if (self.pending_projects_live_write || (!reads_only && self.projects_live_returning_hit)) && commits {
+    self.begin_projects_live_commit()
+  }
+  if (self.has_pending_answers() || (!reads_only && self.answers_returning_hit)) && commits {
     self.begin_answers_commit()
   }
   if self.pending_thread_project_write && commits {
@@ -398,15 +401,16 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if self.pending_rig_adds_write && commits {
     self.begin_rig_adds_commit()
   }
+  if self.pending_profile_status_write && commits {
+    self.begin_profile_status_commit()
+  }
   if self.pending_pending_cards_write && commits {
     self.begin_pending_cards_commit()
   }
   if self.pending_jobs_added_write && commits {
     self.begin_jobs_added_commit()
   }
-  if self.pending_outflow_chats_write && commits {
-    self.begin_outflow_commit()
-  }
+  self.guard_outflow_commit(reads_only, commits)
   if self.pending_usage_15m_hist_write && commits {
     self.begin_usage_15m_commit()
   }
@@ -419,7 +423,7 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if !reads_only {
     let untracked = self.note_file_write_sql(sql)
     if self.raw.autocommit() {
-      self.begin_file_commit(self.raw.total_changes(), untracked)
+      self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
     } else {
       self.tx_had_write = true
       if untracked {
@@ -435,11 +439,12 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   } else if is_tx_word(sql) {
     if self.raw.autocommit() && is_begin_or_savepoint_word(sql) {
       self.tx_before_tc = self.raw.total_changes()
+      self.tx_before_cw = self.raw.cache_writes()
       self.tx_had_write = false
       self.tx_untracked_write = false
     } else if !self.raw.autocommit() && is_commit_word(sql) {
       if self.tx_had_write {
-        self.begin_file_commit(self.tx_before_tc, self.tx_untracked_write)
+        self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
       }
     } else if !self.raw.autocommit() && !is_tx_control_sql(sql) {
       self.tx_had_write = true
@@ -716,5 +721,12 @@ fn row_i64(v : base_codec::Json) -> Int64 {
   match v {
     base_codec::Json::Num(d, repr) => parse_int64_strict(repr).unwrap_or(d.to_int64())
     _ => -1L
+  }
+}
+
+// RETURNING is stepped after this point. Its first step may already commit the write.
+fn Db::guard_outflow_commit(self : Db, reads_only : Bool, commits : Bool) -> Unit {
+  if (self.pending_outflow_chats_write || (!reads_only && self.outflow_returning_hit)) && commits {
+    self.begin_outflow_commit()
   }
 }

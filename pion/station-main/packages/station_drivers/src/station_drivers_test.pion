@@ -422,7 +422,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     None => ""
   }
   expect(station_common::str_contains(cl_settings, "subagent-hook.mjs"), "claude subagent-hook.mjs configured")
-  expect(station_common::str_contains(cl_settings, "\"disableAllHooks\":false"), "claude disableAllHooks: false")
+  expect(!station_common::str_contains(cl_settings, "disableAllHooks"), "claude omits disableAllHooks")
   expect(station_common::str_contains(cl_settings, "\"autoCompactWindow\":128000"), "claude context cap")
   expect(station_common::str_contains(cl_settings, "\"fastMode\":true"), "claude fastMode")
 
@@ -3526,7 +3526,7 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   let wrapped = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
   expect(wrapped.program == "/opt/stillfail/station/stillfail-station-pion", "wraps via stillfail-station-pion without Node")
   expect(wrapped.args[0] == "agy-upstream-proxy", "subcommand first")
-  expect(wrapped.args[1] == "--verified" && wrapped.args[2] == "--" && wrapped.args[3] == "agy" && wrapped.args[4] == "acp", "passes --verified and forwards agy acp")
+  expect(wrapped.args[1] == "--" && wrapped.args[2] == "agy" && wrapped.args[3] == "acp", "forwards agy acp without --verified")
   expect(wrapped.args.to_array().contains("--log-file"), "proxied subscription launch preserves --log-file")
   expect(!wrapped.args.to_array().contains("--cloud_code_endpoint"), "no endpoint in argv")
   expect(wrapped.bridge_script == Some("/opt/stillfail/station/stillfail-station-pion"), "bridge_script recorded")
@@ -3633,7 +3633,7 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   expect(at("--mcp-config") >= 0 && station_common::str_contains(s.args[at("--mcp-config") + 1], "\"stillfail\""), "the station's MCP server kept")
   expect(!s.pty_mode && !s.silent_subagents_enabled, "no TUI, no subagents")
   let settings = match s.settings_json { Some(x) => x; None => "" }
-  expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "\"disableAllHooks\":false"), "no hooks")
+  expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "disableAllHooks"), "no hooks")
   expect(s.env_var("IS_SANDBOX").is_none(), "not told it is sandboxed as root")
   for k in [RuntimeKind::Codex, RuntimeKind::Agy, RuntimeKind::Cursor, RuntimeKind::Copilot, RuntimeKind::Pi, RuntimeKind::Dsh, RuntimeKind::Devin, RuntimeKind::Grok, RuntimeKind::Hermes, RuntimeKind::Kiro] {
     match build_driver_launch(k, opts) {

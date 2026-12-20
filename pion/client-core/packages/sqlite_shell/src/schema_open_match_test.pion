@@ -100,6 +100,7 @@ fn som_reopen(s : SqliteShell, db : sql::Sql, name : String, asked : SomAsked) -
 
 /// What every open checks by its statement, kept as this core makes it.
 let SOM_MATCHED : Array[String] = [
+  "chat_opened_delta", "chat_drop_opened_delta", "chat_opened_delta_del", "chat_opened_delta_ins", "chat_opened_delta_upd",
   "session_job", "session_job_jid", "session_job_drop", "session_job_legacy_upd", "session_job_legacy_ins",
   "session_detail_meta", "session_detail_meta_sess_ins", "session_detail_meta_sess_upd", "session_detail_meta_sess_del",
   "session_detail_meta_det_ins", "session_detail_meta_det_upd", "session_detail_meta_det_del",
@@ -181,6 +182,7 @@ test "a changed entry_thing, entry_span or overview profiles trigger answers 'dr
   let overview = som_sql(db, "station_upd_overview_profiles") != ""
   if overview { names.push("station_upd_overview_profiles") }
   for n in ["station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields"] { names.push(n) }
+  for n in ["chat_drop_opened_delta", "chat_opened_delta_del", "chat_opened_delta_ins", "chat_opened_delta_upd"] { names.push(n) }
   let was : Array[String] = []
   for n in names {
     let ddl = som_sql(db, n)

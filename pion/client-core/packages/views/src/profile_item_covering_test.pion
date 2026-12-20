@@ -399,3 +399,88 @@ test "profile item covering: read-only handle performs zero writes on both cover
   pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 9, "read-only did not persist missing slot")
   sh.dispose()
 }
+
+test "profile item covering: metadata preserves slots and only changed profiles need preparation" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-meta")
+  pic_seed_station(db, "ws/a", 40)
+  let memo = ProfilePartsMemo::new()
+  let _ = pic_read_all(db, Some(memo), true)
+  for rev in [2, 3, 4] {
+    let meta = "{\"profiles\":40,\"sharing\":" + (if rev == 3 { "true" } else { "false" }) +
+    ",\"mesh\":{\"rev\":" + rev.to_string() + "},\"machineLogins\":[{\"id\":\"login-" + rev.to_string() + "\"}]}"
+    pic_run(db, "UPDATE station_part_profiles SET profiled=?,profiled_rev=?", params=[base_codec::json_str(meta), base_codec::json_int(rev)])
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "metadata kept all slots")
+    let changed = if rev == 4 { 2 } else { 0 }
+    if changed > 0 {
+      for i in [7, 23] {
+        pic_run(db, "UPDATE station_profile SET json=? WHERE ord=?", params=[base_codec::json_str(pic_profile_json("ws/a", i, rev)), base_codec::json_int(i)])
+      }
+      pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 38, "two slots dropped")
+    }
+    let held = if rev == 3 { ProfilePartsMemo::new() } else { memo }
+    let start = sh.ran.length()
+    let made = [0]
+    let read = pic_read_all(db, Some(held), true, decorate=fn(p) { made[0] += 1; p })
+    let batches = if changed == 0 { 0 } else { 1 }
+    pic_must(made[0] == changed, "prepare only changed profiles")
+    pic_must(pic_ran(sh, start, "SELECT json FROM station_profile") == 0, "no whole station read")
+    pic_must(pic_ran(sh, start, "JOIN profile_item pi ON pi.address=j.value->>0") == 0, "no memo misses")
+    if changed > 0 {
+      let put = store::sql_guarded_upsert("profile_item", ["address", "ord"], ["key", "digest", "row"], rows=changed)
+      pic_must(pic_ran(sh, start, put) == 1, "only two slots written")
+    }
+    pic_must(pic_ran(sh, start, "JOIN station_profile sp ON sp.address=j.value->>0") == batches, "source reads")
+    pic_must(pic_ran(sh, start, "INSERT INTO profile_item") == batches, "item writes")
+    pic_must(pic_ran(sh, start, "INSERT OR REPLACE INTO profile_row") == 1, "one station row")
+    let query = if rev == 3 { ITEMS_MADE_COLD_SQL } else { ITEMS_MADE_HELD_SQL }
+    pic_must(pic_ran(sh, start, query) == 1, "slot lookup")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "all slots kept")
+    pic_must(read.get("ws/a") == pic_read_all(db, None, false).get("ws/a"), "same rows as uncached")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE profiled_rev=" + rev.to_string() + " AND json_extract(meta,'$.mesh.rev')=" + rev.to_string()) == 1, "fresh metadata")
+  }
+  sh.dispose()
+}
+
+test "profile item covering: count, invalid metadata and changes between slim and whole drop every slot" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-count")
+  pic_seed_station(db, "ws/a", 40)
+  let _ = pic_read_all(db, None, true)
+  pic_exec(db, "CREATE TEMP TABLE saved AS SELECT * FROM profile_item")
+  let check = fn(before : String, after : String) -> Unit {
+    pic_run(db, "UPDATE station_part_profiles SET " + before)
+    pic_run(db, "INSERT OR REPLACE INTO profile_item SELECT * FROM saved")
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "40 before " + after)
+    pic_run(db, "UPDATE station_part_profiles SET " + after)
+    pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 0, before + " to " + after)
+  }
+  let valid = "profiled='{\"profiles\":40}'"
+  for value in ["NULL", "'{bad'", "'{}'", "'{\"profiles\":39}'", "'{\"profiles\":41}'", "'{\"profiles\":\"40\"}'", "'{\"profiles\":[]}'", "'{\"profiles\":40.0}'"] {
+    check(valid, "profiled=" + value)
+  }
+  check("profiled='{bad'", valid)
+  check("profiles=NULL", "profiles='[]'")
+  check("profiles='[]'", "profiles=NULL")
+  sh.dispose()
+}
+
+test "profile item covering: upgrade the old metadata trigger once" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-upgrade")
+  pic_seed_station(db, "ws/a", 40)
+  let _ = pic_read_all(db, None, true)
+  pic_exec(db, "DROP TRIGGER profile_item_set; CREATE TRIGGER profile_item_set AFTER UPDATE OF profiled ON station_part_profiles WHEN old.profiled IS NOT new.profiled BEGIN DELETE FROM profile_item WHERE address = new.address; END")
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "old trigger populated")
+  db.close()
+  let upgraded = pic_open(sh, "pic-upgrade")
+  pic_must(pic_int(upgraded, "SELECT count(*) FROM profile_item") == 0, "old slots discarded")
+  pic_run(upgraded, "UPDATE station_part_profiles SET profiled_rev=2")
+  let _ = pic_read_all(upgraded, None, true)
+  upgraded.close()
+  let answers : Map[String, String] = Map::new()
+  let steady = pic_open_with_schema_answers(sh, "pic-upgrade", answers)
+  pic_must(answers.get("profile_item_set") == Some("match"), "trigger matched")
+  pic_must(pic_int(steady, "SELECT count(*) FROM profile_item") == 40, "next open keeps slots")
+  sh.dispose()
+}

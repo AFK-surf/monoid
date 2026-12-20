@@ -27,17 +27,25 @@
   runtime freezes them as shared. Take their locks in that order, then `SHARED_SCHEMA_USED`. A file made again at a
   path (`Db::create`) or written whole (`backup_from`) lets go of all three under it, as an inode taken again could
   carry the same cookie.
-- Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
-  and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
+- Never reuse or populate a table cache inside a transaction. A `profile_status` cache of a file is kept for the
+  process while `profile_status_write_gen` stays, nothing commits to it (`profile_status_committing`, read after the
+  generation) and `Db::external_unchanged` holds, on every hit with no deferral: other processes can change account
+  eligibility immediately before a request. A store with no file checks `Db::table_generation` and `Db::data_version`.
   Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
+- Overlapping commits keep the external token only when the file counter advances exactly once per tracked
+  transaction that wrote pages and changed rows. Never count a same-value update from row counts alone.
+  Use `run_profile_status_profile` only when every affected row names its supplied profile. A reader patching
+  from `profile_status_touched_since` must check both generations and the external token again after reading.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
   grown, a call's timing) goes through `Db::run_usage_monotonic`, and a session made goes through
   `Db::run_usage_session` (its key alone, `usage_15m_sessions_since`, moves `usage_15m_sess_gen` rather than
   `usage_15m_hist_gen`: the reader checks whether any of those keys has a past-day row in `usage_15m` before reusing
-  scoped days); every other write to `usage` or `sessions` goes through `Db::run`.
+  scoped days); every other write to `usage` or `sessions` goes through `Db::run`. A plain single-statement
+  `DELETE FROM sessions` (no comment, `WITH` or second statement) moves no `usage_15m_hist_gen`: no trigger on that
+  delete writes `usage_15m` and the groups never read `sessions`; add such a trigger or read and it must again.
 - What is kept of past quarters by `usage_range_touched` (host_sessions' pace read) is told every write to `usage`, the
   15-minute tables, the cache statistic's tables or a session's `key`/`ws`, with every quarter, but a call added, grown or
   timed through `Db::run_usage_monotonic_at` (its row's own `at`: never moved by these writes), a write of the
@@ -45,14 +53,12 @@
   `Db::run_usage_session` (its key alone, `usage_range_sessions`: the reader looks up what is kept of it). Never name
   fewer than the write and its triggers change. Another process's writes are told by none: the reader checks those in
   its snapshot.
-- What is kept of the cards answered (`answers_touched_since`) is told every write to the tables they read, every
-  thread at once, but a write of one thread's rows through `Db::run_thread_entry` (that thread alone). Name there only
-  the thread every row the statement and its triggers write is of; another process's writes are told by none.
-- What is kept of outflowChats chat by chat (`outflow_chats_touched_since`) is told every write that moves
-  `outflow_chats_write_gen`, every chat at once, but a write of one thread's rows through `Db::run_thread_entry` or
-  `Db::run_outflow_thread` (`reads`, `outflow_chat_order`) and of one session's turns through `Db::run_outflow_session`
-  (that thread or session alone). The same rule for what is named; no trigger on those tables may write another chat's
-  rows an answer reads (host_sessions `outflow_threads_cache_test.pion` holds it to a real store's triggers).
+- Name only the thread or session every row and trigger changes. Outflow and card answers accept single-thread
+  writes and the actual unmodified `id` or `thread` of every row from `all_outflow_threads`. A thread insert or
+  deletion so named also refreshes search's project field. Never alias an expression to those names. Session
+  creation and deletion also name the key to the opened view for search. Outflow must remember even dangling
+  memberships. A turn names its session alone, which search ignores, so never treat a model or workspace change
+  as a turn write. Other processes' commits are checked by the reader.
 - What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves
   `opened_view_write_gen`, every entry at once (`All`), except whitelisted writes through `Db::run_opened_view_child`,
   `Db::run_opened_view_parent`, `Db::run_opened_view_link`, `Db::run_opened_view_session`,
@@ -60,6 +66,14 @@
   touches and whether `waiting_led_all` is affected). Name only the key(s) the statement writes; another process's
   writes are told by `data_version` alone. A write moving a row's `child_station` or `parent_station` names its parent
   (`run_opened_view_link`): a row a parent's list leaves out may become one it shows, unknown to a child's touch.
+- What is kept of the live projects and tags (`projects_live_touched_since`) is told every write that moves
+  `projects_live_write_gen`, everything at once (`All`), but one thread's rows through `Db::run_projects_live_thread`
+  or `Db::all_projects_live_threads` / `Db::all_outflow_threads` (returned thread ids), and one session's through `Db::run_projects_live_session`,
+  `Db::run_opened_view_session`, `Db::all_opened_view_sessions` and a plain `INSERT INTO sessions` via
+  `Db::run_usage_session`. A plain `INSERT [OR IGNORE] INTO threads` naming neither `project` nor `tags` moves nothing:
+  add a trigger or default writing them and it must again. Name only the thread or session every row the statement and
+  its triggers write of `threads`, `thread_sessions`, `sessions` and `handed_over` is of; another process's writes are
+  told by none (the reader checks the file stamp before patching).
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

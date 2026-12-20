@@ -413,6 +413,7 @@ fn ClientCore::wire_station_hooks(
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
+    self.advance_arc_over_untracked(st, span)
     self.rows_memo.count_commit(span, rows_complete=false)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
@@ -580,7 +581,7 @@ fn ClientCore::wire_station_hooks(
     if self.folder_scopes.contains(choose_scope_of(st)) && !self.folder_lanes.contains(st) && self.sidebar_lanes.contains(st) && self.folders_enabled(st) { self.folders_opened(st) }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
-    self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta), delta=delta)
+    self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta), delta=delta, stale_gpus=changed.contains("profiles"))
     for p in events.burst_rows_writes {
       self.rows_account_step(st, p.0, p.1, delta=delta)
     }

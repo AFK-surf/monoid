@@ -642,9 +642,9 @@ pub fn keep_profile_check_at(
     }
   }
   let kept = preserve_prior_models(prev, check)
-  let _ = db.run(
+  let _ = db.run_profile_status_profile(
     "INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",
-    [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(kept)), sql_db::int64_to_json(now_ms)],
+    [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(kept)), sql_db::int64_to_json(now_ms)], id
   )
   kept
 }

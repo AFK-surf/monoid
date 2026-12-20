@@ -94,6 +94,8 @@ struct FailoverState {
   // Cross-station session handoff state (cross_station_handoff.pion):
   // Fence 1 single-flight in-flight sessions, Fence 4 strictly silent `prepared` sessions,
   // skip-once pre-turn marker on fallback, and non-blocking pool/plane handles.
+  pending_model_handoff : Map[String,PendingModelHandoff]
+  model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
@@ -132,6 +134,8 @@ struct FailoverState {
   opened_on : Map[String, String]
   // session_key -> its silent stalls reopened in a row and in all since a turn last ended otherwise (stall_reopen.pion)
   stalls : Map[String, (Int, Int)]
+  // External subscription account leases served on `<data>/run/account-lease.sock` (account_lease.pion).
+  account_leases : AccountLeases
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -171,6 +175,8 @@ fn FailoverState::new() -> FailoverState {
     kimi_asked: Map::new(),
     opened_on: Map::new(),
     stalls: Map::new(),
+    pending_model_handoff: Map::new(),
+    model_probe: Map::new(),
     handoff_in_flight: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),
@@ -189,6 +195,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_recover_backoff_ms: 0L,
     handoff_sweep_next_mono: 0L,
     handoff_sweep_backoff_ms: 0L,
+    account_leases: AccountLeases::new(),
   }
 }
 

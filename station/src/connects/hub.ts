@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { runtimeKind } from "../agents/runtime.ts";
 import { Refused } from "../api/request.ts";
+import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import { withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes } from "../mesh/files.ts";
 import type { HubClient } from "../mesh/hub-client.ts";
@@ -348,4 +349,66 @@ export class HubConnectSurface extends RemoteSurface {
       if ((await client.connector({ ...route, read: true })).station !== station) throw error;
     }
   }
+}
+
+export type FeishuThreadsLane = "chats" | "topics" | "seen";
+export type FeishuThreadsCursor = { lane: FeishuThreadsLane; after: string };
+
+const FEISHU_LANES: readonly FeishuThreadsLane[] = ["chats", "topics", "seen"];
+
+const utf8Cmp = (a: string, b: string) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+
+/// Paginate a normalized Feishu threads snapshot by serialized UTF-8 byte budget and entry count.
+export function pageFeishuThreadsSnapshot(
+  snap: FeishuThreadsSnapshot | null,
+  opts: { lane?: string; after?: string; maxBytes?: number; maxEntries?: number } = {},
+): { feishuThreads: FeishuThreadsSnapshot | null; next: FeishuThreadsCursor | null } {
+  const lane = opts.lane ?? "";
+  const after = opts.after ?? "";
+  const startLane = lane === "" || lane === "chats" ? 0 : lane === "topics" ? 1 : lane === "seen" ? 2 : -1;
+  if (startLane < 0) throw new Error("Invalid feishuThreads cursor lane");
+  if (snap === null) return { feishuThreads: null, next: null };
+
+  const rawBytes = typeof opts.maxBytes === "number" && Number.isFinite(opts.maxBytes) ? Math.trunc(opts.maxBytes) : 163_840;
+  const budgetBytes = Math.min(196_608, Math.max(8_192, rawBytes));
+  const rawEntries = typeof opts.maxEntries === "number" && Number.isFinite(opts.maxEntries) ? Math.trunc(opts.maxEntries) : 500;
+  const budgetEntries = Math.min(1_000, Math.max(1, rawEntries));
+
+  const out: FeishuThreadsSnapshot = { chats: {}, topics: {}, seen: {} };
+  const laneCounts = [0, 0, 0];
+  // Base empty JSON object: {"chats":{},"topics":{},"seen":{}} = 34 UTF-8 bytes.
+  let usedBytes = 34;
+  let count = 0;
+  let hasMore = false;
+  let lastLane: FeishuThreadsLane = "chats";
+  let lastKey = "";
+
+  for (let li = startLane; li < FEISHU_LANES.length; li += 1) {
+    const lname = FEISHU_LANES[li]!;
+    const bucket = snap[lname];
+    const keys = Object.keys(bucket).sort(utf8Cmp);
+    for (const k of keys) {
+      if (lane !== "" && li === startLane && utf8Cmp(k, after) <= 0) continue;
+      const v = bucket[k]!;
+      const addBytes = Buffer.byteLength(JSON.stringify(k)) + 1 + Buffer.byteLength(JSON.stringify(v)) + (laneCounts[li]! > 0 ? 1 : 0);
+      if (count >= budgetEntries || (count > 0 && usedBytes + addBytes > budgetBytes)) {
+        hasMore = true;
+        break;
+      }
+      if (lname === "seen") out.seen[k] = v as number;
+      else out[lname][k] = v as string;
+      laneCounts[li]! += 1;
+      usedBytes += addBytes;
+      count += 1;
+      lastLane = lname;
+      lastKey = k;
+    }
+    if (hasMore) break;
+  }
+
+  if (count === 0) return { feishuThreads: null, next: null };
+  return {
+    feishuThreads: out,
+    next: hasMore ? { lane: lastLane, after: lastKey } : null,
+  };
 }

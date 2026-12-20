@@ -18,7 +18,7 @@ let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMaker
 let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
 
 /// Overview fields projected into `station_part.row`.
-let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode"]
+let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged"]
 
 /// Overview fields projected into `station_part.connects`.
 let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]
@@ -533,8 +533,8 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
-  self.chat_gpus_kept.stale(station)
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None, stale_gpus : Bool = true) -> Unit {
+  if stale_gpus { self.chat_gpus_kept.stale(station) }
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()

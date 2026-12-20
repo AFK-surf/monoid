@@ -286,6 +286,18 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
   verified_or_cleaned
 }
 
+fn handoff_merge_remote_described(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
+  if values(prop(incoming,"has")).length() > 0 { return incoming }
+  let mut merged = existing
+  for key in ["stations","autoStation","station","mode"] {
+    merged = match base_codec::json_get(incoming,key) {
+      Some(v) => with_key(merged,key,v)
+      None => without_key(merged,key)
+    }
+  }
+  merged
+}
+
 /// Target-side Phase 1 handler (`session.handoff`): origin auth, idempotency, TOCTOU local admission,
 /// real-inbound-matching surface + `find_workspace_thread_in_tx`, frozen `prepared` S_B.
 fn handoff_handle_prepare(
@@ -352,7 +364,7 @@ fn handoff_handle_prepare(
   // TOCTOU defense + P2-8 station session cap check before any DB write.
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~)?
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~,exact=field(request,"reason") == "model_change")?
   let known = prop(sess, "knownConnect")
   let known_id = { let v = field(known, "id"); if v != "" { v } else { field(sess, "connect") } }
   let known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
@@ -360,20 +372,20 @@ fn handoff_handle_prepare(
   let local_connect = if connect_host == station_mesh::HUB_PEER {
     let hub_cid = { let v = field(sess, "hubConnectId"); if v != "" { v } else { known_id } }
     let target = remote_hub_alias(data, ws, hub_cid).unwrap_or(connect_local_of(known_id, known_origin, here))
-    let keep_existing = match remote_connect_of(data, target) {
-      Some((st, d)) => st == station_mesh::HUB_PEER && field(d, "workspace") == ws && values(prop(d, "has")).length() > 0
-      None => false
+    let refreshed = match remote_connect_of(data, target) {
+      Some((st, d)) if st == station_mesh::HUB_PEER && field(d, "workspace") == ws => handoff_merge_remote_described(d, described)
+      _ => described
     }
-    if !keep_existing { remote_connect_learn(data, target, station_mesh::HUB_PEER, described, wire_id=hub_cid)? }
+    remote_connect_learn(data, target, station_mesh::HUB_PEER, refreshed, wire_id=hub_cid)?
     target
   } else {
     let target = connect_local_of(known_id, known_origin, here)
     if local_connect_entry(data, target).is_none() {
-      let keep_existing = match remote_connect_of(data, target) {
-        Some((st, d)) => st == connect_host && field(d, "workspace") == ws && values(prop(d, "has")).length() > 0
-        None => false
+      let refreshed = match remote_connect_of(data, target) {
+        Some((st, d)) if st == connect_host && field(d, "workspace") == ws => handoff_merge_remote_described(d, described)
+        _ => described
       }
-      if !keep_existing { remote_connect_learn(data, target, connect_host, described)? }
+      remote_connect_learn(data, target, connect_host, refreshed)?
     }
     target
   }
@@ -407,7 +419,7 @@ fn handoff_handle_prepare(
   }
   let reason = {
     let r = field(request, "reason")
-    if r == "manual" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
+    if r == "manual" || r == "model_change" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
   }
   let note = format_cross_station_handoff_note(
     origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
@@ -435,6 +447,7 @@ fn handoff_handle_prepare(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
+    if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
     for th in threads {
       let ch = field(th, "channel")
       let tts = field(th, "threadTs")

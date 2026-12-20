@@ -241,6 +241,17 @@ int64_t pion_mbc_screen_ack(double call, double ts) {
     return (g_engine && g_engine->screen_ack) ? (int64_t)g_engine->screen_ack(call, ts) : 0;
 }
 
+int64_t pion_mbc_screen_ack_wait(double call, double ts, int64_t wait_us) {
+    if (!g_engine) {
+        return 0;
+    }
+    if (g_engine->screen_ack_wait) {
+        uint32_t clamped = wait_us <= 0 ? 0u : (wait_us > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)wait_us);
+        return (int64_t)g_engine->screen_ack_wait(call, ts, clamped);
+    }
+    return g_engine->screen_ack ? (int64_t)g_engine->screen_ack(call, ts) : 0;
+}
+
 int64_t pion_mbc_screen_input(double call, const void *json, int64_t json_len) {
     if (!g_engine || !g_engine->screen_input) {
         return 0;

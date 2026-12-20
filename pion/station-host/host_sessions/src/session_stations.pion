@@ -2,8 +2,8 @@
 // new chat's control: automatic assignment (`autoStation`), or two or more stations (`stations`, a preset's). Kept in
 // `session_stations` (station_store core_ddl), carried to every station it is handed to (`stationScope` of
 // `session.handoff.chat.prepare`), so a chat keeps it however often it moves. A chat with no row (one opened on one
-// station, by an agent, by a station from before) stays where it is: only a person moves it (`reason` "manual"). Never
-// read of a chat's workspace, which its agent writes.
+// station, by an agent, by a station from before) stays where it is: only a person moves it ("manual" or "model_change"
+// under an enforced policy). Never read of a chat's workspace, which its agent writes.
 import "base_codec"
 import "sql_db"
 

@@ -365,7 +365,7 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
                 ("workspace", base_codec::json_str(ws)),
                 ("limit", base_codec::json_int(lim)),
               ])
-              match p.ask_rig(Some(ws), rig_id, rpc) {
+              match p.ask_rig(Some(ws), rig_id, rpc, timeout_ms=host_mesh::RIG_ASK_TIMEOUT_MS) {
                 Ok(ans) => {
                   let aj = ans.json()
                   let cmds : Array[base_codec::Json] = []
