@@ -554,9 +554,6 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
 }
 
 ///|
-/// The settings found by name under a row of the list (its children): what each is called, the page that holds it, and
-/// what else it is found by. Only the children of rows offered now (a page this device has, a state the core says).
-///|
 /// What 开机自启 is found by in the settings' search (a computer's alone: desktop_auto_launch_here).
 fn general_auto_launch_words() -> String {
   // non-ui: settings search keywords
@@ -564,6 +561,8 @@ fn general_auto_launch_words() -> String {
 }
 
 ///|
+/// The settings found by name under a row of the list (its children): what each is called, the page that holds it, and
+/// what else it is found by. Only the children of rows offered now (a page this device has, a state the core says).
 fn settings_children_of(row : SettingsRow, core : settings::Core, here : settings::Here, wide : Bool) -> Array[(String, String, settings::Route, String)] {
   match row.key {
     "me" =>

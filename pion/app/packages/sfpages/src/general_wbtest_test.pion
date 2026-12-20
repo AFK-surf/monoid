@@ -4,6 +4,7 @@ import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -183,6 +184,7 @@ test "通用: 开机自启 the system refuses: shown as the system holds it, wit
     if sfbase::toast_words() != "未能更改开机自启设置" {
       panic("expected the refusal's toast: " + at + " / " + sfbase::toast_words())
     }
+    state.v = true
     (restore.v)()
     if hostapi::auto_launch() {
       panic("expected the host's own answer back: " + at)
@@ -223,13 +225,19 @@ test "通用: 开机自启 on macOS follows the system while the page shows (its
 ///|
 test "通用: 开机自启 on Windows and Linux read as the page shows, never each frame" {
   for platform in [3, 5] {
-    let state = signals::ref_new(false)
+    let state = signals::ref_new(true)
     let ok = signals::ref_new(true)
     let reads = signals::ref_new(0)
     let sets : Array[Bool] = []
     let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
     let t = setting_tester(.General, 1280.0, platform=platform, host=fn(_) { restore.v = fake_auto_launch(state, sets, ok, reads~) })
     let shown = reads.v
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+      panic("expected 开机自启 on at first: platform \{platform}")
+    }
+    if shown != 1 {
+      panic("expected one read on show: platform \{platform}: \{shown}")
+    }
     t.frame()
     t.frame()
     t.frame()
@@ -241,8 +249,58 @@ test "通用: 开机自启 on Windows and Linux read as the page shows, never ea
 }
 
 ///|
+test "通用: 开机自启 reads the system while covered on Tape and again on each reveal" {
+  for platform in [0, 3, 5] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let covered = signals::signal(true)
+    let state = signals::ref_new(true)
+    let reads = signals::ref_new(0)
+    let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let t = ui::Tester::tree(fn(root) {
+      restore.v = fake_auto_launch(state, [], signals::ref_new(true), reads~)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::look_lent(root, sf::look_for(600.0))
+      root.covered_box(fn() { covered.get() }, fn(slot) {
+        slot.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        general_node(slot, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+      })
+      |> ignore
+    }, w=600.0, h=900.0, platform=platform, loc="src/sfpages/general_wbtest_test.pion:265@stillfail")
+    t.draw()
+    if reads.v != 1 {
+      panic("expected one read while covered: platform \{platform}: \{reads.v}")
+    }
+    covered.set(false)
+    t.draw()
+    // macOS also reads before each frame once the page wakes.
+    if reads.v < 2 || (platform != 0 && reads.v != 2) {
+      panic("expected a fresh read on reveal: platform \{platform}: \{reads.v}")
+    }
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+      panic("expected 开机自启 on at first reveal: platform \{platform}")
+    }
+    covered.set(true)
+    t.draw()
+    state.v = false
+    covered.set(false)
+    t.draw()
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+      panic("expected 开机自启 off on return: platform \{platform}")
+    }
+    (restore.v)()
+    ui::run_let_go()
+  }
+}
+
+///|
 test "通用: 开机自启 found in the settings' search on a computer's alone" {
-  for platform in [0, 1, 2, 3, 5] {
+  for platform in [0, 1, 2, 3, 4, 5] {
     let at = "platform \{platform}"
     let desktop = platform == 0 || platform == 3 || platform == 5
     let source : Array[sfbase::Source] = []
