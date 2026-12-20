@@ -398,7 +398,7 @@ pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper
   }
   if os == "win32" { return with_win_frames(w,stop,assets,options,agent_view,use) }
   if os != "linux" { return Err("this station has no supported desktop screen") }
-  with_linux_frames(w,stop,data,assets,options,use)
+  with_linux_frames(w,stop,data,assets,options,agent_view,use)
 }
 
 fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
