@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -197,6 +198,121 @@ test "opened delta: edits over 512 UTF-8 bytes rebase before SQLite checks the i
   match c.db.run("INSERT INTO chat_opened_delta VALUES ('ws/a','c1',0,0,?)", params=[base_codec::json_str(ascii)]) {
     sql::SqlResult::Err(e) => oct_must(e.message.contains("CHECK"), "item constraint")
     _ => panic("oversized item accepted")
+  }
+  sh.dispose()
+}
+
+fn od_edit(base : String, letter : String) -> String {
+  oct_replace(base, "child 1\"", "child " + letter + "\"", false)
+}
+
+test "opened delta: recover a cold base, replay stored edits, queue two edits and keep a read cursor warm" (w : World) {
+  for n in [100, 200] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    // Count UTF-8 text and eight bytes per SQLite integer at the bind boundary.
+    let bytes = [0]
+    let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+      if op == "sql.run" && j_str(args, "sql").contains("INTO chat_opened") {
+        if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
+          for p in params {
+            bytes[0] += match p { base_codec::Json::Str(s) => s.to_bytes().length(); _ => 8 }
+          }
+        }
+      }
+      sh.sh.ask(op, args)
+    }, fn(size) { sh.sh.random(size) })
+    let db = pcb_ok(store::open_account_db(bridge, "od-recover")).db
+    let c = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+    c.membership.set_unauthenticated(false)
+    let _ = c.membership.bind_station(CO_WS, CO_ST)
+    let _ = c.membership.bind_station(CO_WS, OCT_B)
+    c.attach_station_transport(OCT_B, SimStation::new(rt).transport(), workspace=CO_WS)
+    c.events.viewer_email = "m0@example.com"
+    c.events.shared_viewer = Some(SharedViewer::{ me: "m0@example.com", selves: ["m0@example.com"], hidden_known: true, muted_known: true })
+    c.events.marks_pending = false
+    let base = od_wire(n)
+    od_put(c, 1, base)
+    let full = bytes[0]
+    oct_must(full == base.to_bytes().length() + CO_ST.to_bytes().length() + 2 + 8, "full bind bytes")
+    let recover = "SELECT -2, json FROM chat_opened"
+    let check = fn(scene : String, start : Int, edits : Int, wire : String) -> Unit {
+      let inserts = co_ran(sh, start, "INSERT INTO chat_opened (")
+      let deltas = co_ran(sh, start, "INSERT INTO chat_opened_delta")
+      oct_must(inserts == 0 && deltas == edits && co_ran(sh, start, "DELETE FROM chat_opened_delta") == 0, scene)
+      let row = nr_json("{\"id\":\"c1\",\"~opened\":[1,0,0]}")
+      oct_must(base_codec::json_stringify(base_codec::json_arr(c.chat_opened_raw(CO_ST, row))) == wire, scene + " readback")
+      let baseline = full * (if edits == 2 { 2 } else { 1 })
+      oct_must(bytes[0] < baseline && (bytes[0] == 0) == (edits == 0), scene + " bytes")
+      if n == 200 {
+        let saved = 100.0 * (baseline - bytes[0]).to_double() / baseline.to_double()
+        io_println(w, scene + " base=" + inserts.to_string() + " delta=" + deltas.to_string() + " bind bytes=" + baseline.to_string() + " -> " + bytes[0].to_string() + " saved=" + saved.to_string() + "%")
+      }
+    }
+    let warm = fn(at : Int, letter : String) -> Unit {
+      let start = sh.ran.length()
+      od_put(c, at, od_edit(base, letter))
+      oct_must(co_ran(sh, start, recover) == 0 && co_ran(sh, start, "INSERT INTO chat_opened (") == 0 && co_ran(sh, start, "INSERT INTO chat_opened_delta") == 1, "warm " + letter)
+    }
+    oct_let_go(c)
+    bytes[0] = 0
+    let cold = sh.ran.length()
+    od_put(c, 2, od_edit(base, "a"))
+    oct_must(co_ran(sh, cold, recover) == 1 && od_count(db) == 1, "cold lookup")
+    check("cold", cold, 1, od_edit(base, "a"))
+    warm(3, "b")
+    oct_let_go(c)
+    let gen = opened_table_gen(db)
+    bytes[0] = 0
+    let replay = sh.ran.length()
+    od_put(c, 4, od_edit(base, "b"))
+    oct_must(co_ran(sh, replay, recover) == 1 && od_count(db) == 1 && opened_table_gen(db) == gen, "no opened writes")
+    check("replay", replay, 0, od_edit(base, "b"))
+    warm(5, "c")
+    bytes[0] = 0
+    let queued = sh.ran.length()
+    let p1 = match c.events.parse_sse_event_for_ws(csh_shared(oct_row(1, 6, "d6", od_edit(base, "d")))) { Some(ev) => ev; None => panic("parse p1") }
+    let p2 = match c.events.parse_sse_event_for_ws(csh_shared(oct_row(1, 7, "d7", od_edit(base, "e")))) { Some(ev) => ev; None => panic("parse p2") }
+    let _ = pcb_ok(c.events.apply_sse_batch_parsed([p1], already_coalesced=true))
+    let _ = pcb_ok(c.events.apply_sse_batch_parsed([p2], already_coalesced=true))
+    check("queued", queued, 2, od_edit(base, "e"))
+    warm(8, "f")
+    let unread = csh_burst([csh_shared(oct_row(1, 9, "d9", od_edit(base, "g"), more=",\"said\":{\"n\":5,\"author\":\"bot\",\"authorKind\":\"agent\"}"))])
+    oct_must(!unread(c).starts_with("failed ") && sql::col_int(mt_rows(db, "SELECT unread FROM chat WHERE id='c1'")[0], 0) == 1, "unread")
+    let burst = sql::Burst::new(db)
+    let _ = pcb_ok(c.events.set_read_in_burst(burst, CO_ST, 101, 5))
+    pcb_ok(burst.commit())
+    oct_must(sql::col_int(mt_rows(db, "SELECT unread FROM chat WHERE id='c1'")[0], 0) == 0, "read")
+    bytes[0] = 0
+    let read = sh.ran.length()
+    warm(10, "h")
+    check("read", read, 1, od_edit(base, "h"))
+    sh.dispose()
+  }
+}
+
+test "opened delta: recover from broken stored rows and rebase large cold edits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "od-damaged", [])
+  let base = od_wire(100)
+  let tail = base.slice(base.index_of("},") + 1, base.length())
+  od_put(c, 1, base)
+  let cases = [
+    ("INSERT INTO chat_opened_delta VALUES ('ws/a','c1',0,-3,'1')", od_edit(base, "a")),
+    ("INSERT INTO chat_opened_delta VALUES ('ws/a','c1',0,-2,'1')", od_edit(base, "b")),
+    ("UPDATE chat_opened SET json='[]'", od_edit(base, "c")),
+    ("UPDATE chat_opened SET json='{\"x\":' || json || '}'", base),
+    ("", od_wire(133)),
+    ("UPDATE chat_opened SET json='" + base + "'", "[" + od_string("a", 511) + tail),
+  ]
+  for i in 0..<cases.length() {
+    let (stmt, wire) = cases[i]
+    if stmt != "" { om_run(c.db, stmt) }
+    oct_let_go(c)
+    let start = sh.ran.length()
+    od_put(c, i + 2, wire)
+    oct_must(co_ran(sh, start, "INSERT INTO chat_opened (") == 1 && od_count(c.db) == 0, "repair " + i.to_string())
   }
   sh.dispose()
 }

@@ -360,6 +360,7 @@ struct UnreadTold {
 /// statement counted, so the span stays known; one that took an older record's own `unread` out changed its record.
 fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnreadCleared, thread : Int) -> Unit {
   self.rows_told_chat_writes += c.writes
+  carry_unread_opened_texts(self.db, self.rd.hot_chats.texts, c)
   // Keep the existing untracked notification for other readers, even for a zero-row clear.
   if c.changed > 0 && c.legacy == 0 && self.rows_told_untracked < 2 {
     match self.rows_told_unread {

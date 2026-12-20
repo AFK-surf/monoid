@@ -592,48 +592,78 @@ fn ocs_item_spans(wire : String) -> Option[Array[(Int, Int)]] {
   None
 }
 
-fn opened_diff(h : OpenedText, prev : OpenedText) -> Option[OpenedDelta] {
-  let spans = match ocs_item_spans(h.wire) { Some(xs) => xs; None => return None }
-  let base = match prev.base {
-    Some(xs) => xs
-    None => {
-      let cuts = match ocs_item_spans(prev.wire) { Some(xs) => xs; None => return None }
-      let items : Array[String] = Array::with_capacity(cuts.length())
-      for cut in cuts { items.push(prev.wire.slice(cut.0, cut.1)) }
-      items
-    }
+enum OpenedDiff {
+  Unchanged(Array[String], Map[Int, String])
+  Delta(OpenedDelta)
+  Rebase
+}
+
+fn opened_base(wire : String) -> Option[Array[String]] {
+  let cuts = match ocs_item_spans(wire) { Some(xs) => xs; None => return None }
+  let items : Array[String] = Array::with_capacity(cuts.length())
+  for cut in cuts { items.push(wire.slice(cut.0, cut.1)) }
+  Some(items)
+}
+
+fn opened_diff(h : OpenedText, prev : OpenedText) -> OpenedDiff {
+  let base = match prev.base { Some(xs) => Some(xs); None => opened_base(prev.wire) }
+  match base { Some(xs) => opened_diff_wire(h.wire, xs, prev.active, prev.active.length() == 0); None => OpenedDiff::Rebase }
+}
+
+fn opened_diff_stored(b : sql::Burst, keys : Array[sql::SqlParam], raw : String) -> sql::SqlResult[OpenedDiff] {
+  let rows : Map[Int, String] = Map::new()
+  let mut valid = true
+  let read = "SELECT -2, json FROM chat_opened WHERE station=?1 AND id=?2 AND archived=?3 UNION ALL SELECT ord, item FROM chat_opened_delta WHERE station=?1 AND id=?2 AND archived=?3"
+  match b.query_each(read, keys, fn(r : sql::SqlRow) -> Bool {
+    let ord = r.col_int64(0)
+    valid = ord >= -2L && ord <= 2147483647L && !rows.contains(ord.to_int())
+    if valid { rows.set(ord.to_int(), r.col_text(1)) }
+    valid
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
-  if spans.length() * 2 < base.length() { return None }
+  let bw = rows.get(-2).unwrap_or("")
+  let _ = rows.remove(-2)
+  if valid && bw.length() >= OPENED_TEXT_MIN && (rows.length() > 0 || raw != bw) && opened_base(bw) is Some(base) {
+    return sql::SqlResult::Ok(opened_diff_wire(raw, base, rows, rows.length() == 0))
+  }
+  sql::SqlResult::Ok(OpenedDiff::Rebase)
+}
+
+fn opened_diff_wire(wire : String, base : Array[String], prev_active : Map[Int, String], exact_empty : Bool) -> OpenedDiff {
+  let spans = match ocs_item_spans(wire) { Some(xs) => xs; None => return OpenedDiff::Rebase }
+  if spans.length() * 2 < base.length() { return OpenedDiff::Rebase }
   let active : Map[Int, String] = Map::new()
   let puts : Array[(Int, String)] = []
   let drops : Array[base_codec::Json] = []
   for i in 0..<spans.length() {
     let (a, b) = spans[i]
-    let part = h.wire.view(a, b)
+    let part = wire.view(a, b)
     if i < base.length() && part.eq_str(base[i]) { continue }
-    if active.length() >= OPENED_DELTA_MAX { return None }
-    match prev.active.get(i) {
+    if active.length() >= OPENED_DELTA_MAX { return OpenedDiff::Rebase }
+    match prev_active.get(i) {
       Some(old) if part.eq_str(old) => active.set(i, old)
       _ => {
-        let item = h.wire.slice(a, b)
-        if item.to_bytes().length() > OPENED_DELTA_ITEM_MAX { return None }
+        let item = wire.slice(a, b)
+        if item.to_bytes().length() > OPENED_DELTA_ITEM_MAX { return OpenedDiff::Rebase }
         active.set(i, item)
         puts.push((i, item))
-        if puts.length() > 16 { return None }
+        if puts.length() > 16 { return OpenedDiff::Rebase }
       }
     }
   }
   if spans.length() != base.length() {
     let size = spans.length().to_string()
     active.set(-1, size)
-    if prev.active.get(-1) != Some(size) { puts.push((-1, size)) }
+    if prev_active.get(-1) != Some(size) { puts.push((-1, size)) }
   }
-  for i in prev.active.keys() {
+  for i in prev_active.keys() {
     if !active.contains(i) { drops.push(base_codec::json_int(i)) }
   }
-  if puts.length() == 0 && drops.length() == 0 { return None }
-  if puts.length() + drops.length() > 16 { return None }
-  Some(OpenedDelta::{ base, active, puts, drops })
+  if puts.length() == 0 && drops.length() == 0 { return if exact_empty { OpenedDiff::Rebase } else { OpenedDiff::Unchanged(base, active) } }
+  if puts.length() + drops.length() > 16 { return OpenedDiff::Rebase }
+  OpenedDiff::Delta(OpenedDelta::{ base, active, puts, drops })
 }
 
 fn opened_delta_write(b : sql::Burst, keys : Array[sql::SqlParam], d : OpenedDelta) -> sql::SqlResult[(Int, Int64)] {
@@ -677,18 +707,21 @@ fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Op
   let raw = match array { Some(v) => v; None => return sql::SqlResult::Ok((0, 0L)) }
   let keys = [sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(arch)]
   let delta = store::has_chat_opened_delta(b.db)
-  if delta && raw.length() >= OPENED_TEXT_MIN && held is Some(h) {
-    if h.prior is Some(prev) && prev.written == Some(opened_version(b.db, arch)) {
-      if opened_diff(h, prev) is Some(d) {
-        match opened_delta_write(b, keys, d) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(counts) => {
-            h.base = Some(d.base)
-            h.active = d.active
-            return sql::SqlResult::Ok(counts)
-          }
-        }
+  if delta && raw.length() >= OPENED_TEXT_MIN {
+    let diff = if held is Some(h) && h.prior is Some(prev) && prev.written == Some(opened_version(b.db, arch)) {
+      opened_diff(h, prev)
+    } else { match opened_diff_stored(b, keys, raw) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) } }
+    match diff {
+      OpenedDiff::Unchanged(base, active) => {
+        if held is Some(h) { h.base = Some(base); h.active = active }
+        return sql::SqlResult::Ok((0, 0L))
       }
+      OpenedDiff::Delta(d) => {
+        let result = opened_delta_write(b, keys, d)
+        if result is sql::SqlResult::Ok(_) && held is Some(h) { h.base = Some(d.base); h.active = d.active }
+        return result
+      }
+      OpenedDiff::Rebase => ()
     }
   }
   let stmt = if raw == "" { "DELETE FROM chat_opened WHERE station=? AND id=? AND archived=?" } else {
@@ -704,6 +737,12 @@ fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Op
       }
       sql::SqlResult::Ok((n, 1L))
     }
+  }
+}
+
+fn carry_unread_opened_texts(db : sql::Sql, texts : OpenedTexts, c : store::ChatUnreadCleared) -> Unit {
+  if c.writes > 0L && c.gen_after - c.gen_before == c.writes && !db.is_read_only() && opened_chat_gen(db) == c.gen_after {
+    texts.carry(db.id, true, "", c.gen_before, c.gen_after, db.soon_rollback_count())
   }
 }
 
@@ -729,8 +768,8 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
     sql::SqlResult::Ok(count) => count
   }
   let og_after = opened_table_gen(b.db)
-  if steps > 0L && og_after == og_before + steps {
-    if texts is Some(t) { t.carry(b.db.id, false, id, og_before, og_after, losses) }
+  if array.is_some() && og_after == og_before + steps {
+    if steps > 0L && texts is Some(t) { t.carry(b.db.id, false, id, og_before, og_after, losses) }
     if held is Some(h) {
       h.prior = None
       h.written = Some(opened_version(b.db, arch))
