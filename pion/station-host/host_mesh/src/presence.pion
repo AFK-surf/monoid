@@ -139,7 +139,7 @@ pub struct PlaneInbox {
   reach : Reaches
   busy : StationBusy // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
   // The mesh directory's inbox, once it runs (mesh_dir.pion): the `relays` tool reaches it here.
-  mesh_dir : Mutex[Option[Channel[MeshDirMsg]]]
+  mesh_dir : Mutex[Option[MeshDirInbox]]
   peer_rtts : PeerRttBook
 }
 
