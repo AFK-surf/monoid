@@ -1493,7 +1493,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             lookup: key => key === "matrix.shard" ? shard : key === "matrix.target" ? target : undefined,
             cancelled: false, needs: [],
           }).value) !== "false";
-          if (shard && typeof paths === "string") {
+          const nativeBuild = job === "natives-build-linux" || job === "natives-build";
+          if ((shard || nativeBuild) && typeof paths === "string") {
+            if (nativeBuild) assert.equal(coneFor("linux-arm64"), true);
             const env = doc.jobs![job]!.env!;
             paths = String(evaluate(paths, {
               lookup: key => key === "matrix.shard" ? shard : key.startsWith("env.") ? env[key.slice(4)] : undefined,
@@ -1522,8 +1524,36 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
-          cone = coneFor("linux-x64");
+          cone = coneFor(job === "natives-build" ? "linux-arm64" : "linux-x64");
           seen.clear();
+          if (workflow === ".github/workflows/pipeline.yml" && typeof paths === "string" &&
+              (job === "check-base" || job === "natives-build-linux" || job === "station-host-sessions" || job.startsWith("station-host-macos"))) {
+            assert.equal(cone, false, job);
+            selectedFiles = selected(paths);
+            for (const file of [".node-version", "package.json"]) visit(file);
+            const parts = job === "check-base" ? ["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
+              : nativeBuild ? ["station-pion", "pion-reader", "shell-station"]
+              : ["runner", "cli", "shell-apple-station", "station-pion"];
+            for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            if (job === "check-base") {
+              // plan-covers walks manifests and test-sleeps opens tracked test sources.
+              for (const file of allFiles) if (/^pion\/(.*\/)?(pion\.toml|tests\/.+)$/.test(file)) {
+                assert.ok(selectedFiles.has(file), file);
+              }
+            }
+            if (nativeBuild) {
+              for (const file of allFiles) if (file.startsWith("pion/station-host/") && file.endsWith("/pion.lock")) visit(file);
+            }
+            if (job.startsWith("station-host-")) {
+              for (const file of ["pion/station-host/", "station/assets/", "station/test/fake/", "station/test/fixtures/",
+                "station/test/golden-corpus/",
+                "station/test/front-wire-golden.json", "station/test/replica-patch-golden.json"]) visit(file);
+              // Pion reads these two files as text. It does not run their imports.
+              for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
+                assert.ok(selectedFiles.has(file), file);
+              }
+            }
+          }
           if (job === "station-host-portable" || job === "station-host-token" || shard.startsWith("blackbox-")) {
             assert.equal(cone, false, job);
             selectedFiles = selected(String(paths));
