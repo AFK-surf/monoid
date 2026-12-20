@@ -2106,7 +2106,7 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
   assert.deepEqual(triggers.push, triggers.pull_request, "push and pull_request watch the same paths");
 });
 
-test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes branch natives to consumers", { skip: process.platform === "win32" }, () => {
+test("pipeline.yml plan separates Linux x64, Wasm, Android and cross targets and scopes branch natives to consumers", { skip: process.platform === "win32" }, () => {
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
@@ -2142,7 +2142,7 @@ exec "${process.execPath}" "$@"
   chmodSync(join(sharedBin, "node"), 0o755);
 
   let runIdx = 0;
-  const runNativesPlan = (ref: string, planFlags: Record<string, string>, event = "push") => {
+  const runNativesPlan = (ref: string, planFlags: Record<string, string>, event = "push", branchNatives = envVars.BRANCH_NATIVES) => {
     const tmp = join(sharedTmp, `r${++runIdx}`);
     mkdirSync(tmp);
     const planText = Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
@@ -2155,6 +2155,7 @@ exec "${process.execPath}" "$@"
       env: {
         ...process.env,
         ...envVars,
+        BRANCH_NATIVES: branchNatives,
         PATH: `${sharedBin}:${process.env.PATH}`,
         RUNNER_TEMP: tmp,
         GITHUB_OUTPUT: outPath,
@@ -2172,18 +2173,23 @@ exec "${process.execPath}" "$@"
   };
   try {
 
-  // 1. Main with all 54 parts missing: linux-x64 + wasm32 land in linux_host_matrix / linux_host_readers_matrix,
-  //    cross targets land in linux_matrix / linux_readers_matrix, 0 drops, 0 duplicates.
+  // Every missing part goes to exactly one build.
   const mainOut = runNativesPlan("refs/heads/main", {});
   const host1 = JSON.parse(mainOut.linux_host_matrix!).include as Array<{ target: string; parts: string }>;
   const host2 = JSON.parse(mainOut.linux_host_readers_matrix!).include as Array<{ target: string; parts: string }>;
   const cross1 = JSON.parse(mainOut.linux_matrix!).include as Array<{ target: string; parts: string }>;
   const cross2 = JSON.parse(mainOut.linux_readers_matrix!).include as Array<{ target: string; parts: string }>;
-  assert.ok(host1.length > 0 && host1.every((e) => e.target === "linux-x64" || e.target === "wasm32"), JSON.stringify(host1));
+  assert.ok(host1.length > 0 && host1.every((e) => e.target === "linux-x64"), JSON.stringify(host1));
   assert.ok(host2.length > 0 && host2.every((e) => e.target === "linux-x64"), JSON.stringify(host2));
-  assert.ok(cross1.length > 0 && cross1.every((e) => e.target !== "linux-x64" && e.target !== "wasm32"), JSON.stringify(cross1));
-  assert.ok(cross2.length > 0 && cross2.every((e) => e.target !== "linux-x64" && e.target !== "wasm32"), JSON.stringify(cross2));
+  assert.ok(cross1.length > 0 && cross1.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross1));
+  assert.ok(cross2.length > 0 && cross2.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross2));
+  const wasm = JSON.parse(mainOut.linux_wasm_matrix!).include as typeof host1;
+  const android = JSON.parse(mainOut.linux_android_matrix!).include as typeof host1;
+  assert.deepEqual(wasm, [{ target: "wasm32", slot: "default", label: "wasm32", parts: "iroh-wasm:wasm32" }]);
+  assert.deepEqual(android, [{ target: "android-arm64", slot: "default", label: "android-arm64", parts: "shell:android-arm64" }]);
   const mainPlanned = [
+    ...wasm.map(e => e.parts),
+    ...android.map(e => e.parts),
     ...host1.flatMap((e) => e.parts.split(/\s+/)),
     ...host2.flatMap((e) => e.parts.split(/\s+/)),
     ...cross1.flatMap((e) => e.parts.split(/\s+/)),
@@ -2204,7 +2210,15 @@ exec "${process.execPath}" "$@"
   }
   assert.doesNotMatch(pr.branch_manifests!, /win32|mac|ios|android/);
   assert.match(pr.linux_host_matrix!, /screen-linux:linux-x64/);
-  assert.match(pr.linux_host_matrix!, /iroh-wasm:wasm32/);
+  assert.deepEqual(JSON.parse(pr.linux_wasm_matrix!).include, wasm);
+  assert.equal(pr.linux_android_matrix, '{"include":[]}');
+  assert.ok(pr.branch_manifests!.split(" ").includes("natives-wasm32"));
+  // Branches omit Android today. Inject a request to exercise both receipt paths together.
+  const both = runNativesPlan("refs/pull/42/merge", { side_core: "true" }, "pull_request", "iroh-wasm:wasm32 shell:android-arm64");
+  assert.deepEqual(JSON.parse(both.linux_android_matrix!).include, android);
+  assert.deepEqual(both.branch_manifests!.split(" ").sort(), ["natives-android-arm64", "natives-wasm32"]);
+  assert.equal(both.linux_host_matrix, '{"include":[]}');
+  assert.equal(both.linux_matrix, '{"include":[]}');
   assert.match(pr.linux_host_readers_matrix!, /station-pion:linux-x64/);
   // The portable station host test still consumes this one cross build.
   assert.deepEqual(JSON.parse(pr.linux_matrix!).include.map((e: { parts: string }) => e.parts), ["shell-station:linux-arm64"]);
@@ -2263,7 +2277,7 @@ exec "${process.execPath}" "$@"
     station_host_macos: "false",
   });
   assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
-  assert.ok(!winTestBranch.linux_matrix!.includes("android-arm64"), "branch never builds android-arm64");
+  assert.equal(winTestBranch.linux_android_matrix, '{"include":[]}', "branch never builds android-arm64");
   assert.equal(winTestBranch.missing_win_list, "pion-reader:win32-x64 station-pion:win32-x64");
 
   // 5. Branch with release_smoke=true: includes screen-linux:linux-x64 in linux_host_matrix without cross-builds.
@@ -2826,7 +2840,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
   // pion-station-main's wait-shell shells (plan's pion_station_need_*): each planned on its own, in the PR's and the
   // queue's lists, once beside the same part another flag planned.
   const asked = (r: { missingCalls: string[] }) => r.missingCalls.flatMap((c) => c.trim().split(/\s+/));
-  const planned = (out: Record<string, string>) => ["linux_host_matrix", "linux_matrix"]
+  const planned = (out: Record<string, string>) => ["linux_host_matrix", "linux_matrix", "linux_wasm_matrix", "linux_android_matrix"]
     .flatMap((k) => (JSON.parse(out[k]!).include as Array<{ target: string; parts: string }>).flatMap((e) => e.parts.split(/\s+/)));
   for (const ev of ["pull_request", "merge_group"]) {
     for (const [flag, part] of [["x64", "shell-station:linux-x64"], ["arm64", "shell-station:linux-arm64"], ["e2e", "mesh:linux-x64"]]) {

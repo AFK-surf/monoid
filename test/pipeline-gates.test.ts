@@ -443,11 +443,49 @@ test("changelog follows the client puts: runs only when no client put ran", () =
   for (const name of Object.keys(PUTS)) assert.equal(evalJob("changelog", { ...none, [name]: "success" }), false, `${name} put it`);
 });
 
-test("nothing on main's way to a release waits for the natives join job: its four builds are needed directly", () => {
-  for (const name of ["natives-store", "done", "planned-out"]) {
+test("native consumers wait only for their own target and reject failed or cancelled builds", () => {
+  const outputs = { android_beta: "true", web_beta: "true", static: "true", bundle: "true", check_linux: "true" };
+  for (const job of ["android", "app-web", "static", "bundle", "check-linux"]) {
+    const build = job === "android" ? "natives-build-android" : "natives-build-wasm";
+    const opts = { outputs, ref: job === "bundle" || job === "check-linux" ? "refs/pull/42/merge" : "refs/heads/main" };
+    const needs = needsOf(jobBlock(pipeline, job));
+    assert.ok(needs.includes(build), job);
+    if (job === "check-linux") {
+      assert.ok(needs.includes("natives-build-linux") && needs.includes("natives-readers-linux"));
+    } else {
+      const unrelated = job === "android" ? "natives-build" : "natives-build-linux";
+      assert.ok(!needs.includes(unrelated), job);
+      for (const result of ["failure", "in_progress"]) {
+        assert.equal(evalJob(job, { [unrelated]: result, [build]: "skipped" }, opts), true, job);
+      }
+    }
+    assert.equal(evalJob(job, { [build]: "skipped" }, opts), true, job);
+    for (const result of ["failure", "cancelled"]) assert.equal(evalJob(job, { [build]: result }, opts), false, job);
+  }
+});
+
+test("jobs independent of Wasm restore only their platform's receipts", () => {
+  for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
+    "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
+    const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
+    assert.ok(jobBlock(pipeline, job).includes(`with: { targets: ${target}, manifests:`), job);
+  }
+});
+
+test("native status jobs cover every build and main bypasses the join", () => {
+  for (const name of ["natives", "gate", "natives-store", "done", "planned-out"]) {
     const needs = needsOf(jobBlock(pipeline, name));
-    assert.ok(!needs.includes("natives"), `${name} waits for natives`);
-    for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build", "natives-linux-readers"]) assert.ok(needs.includes(b), `${name} needs ${b}`);
+    if (name !== "gate") assert.ok(!needs.includes("natives"), `${name} waits for natives`);
+    for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build", "natives-linux-readers",
+      "natives-build-wasm", "natives-build-android"]) assert.ok(needs.includes(b), `${name} needs ${b}`);
+  }
+  for (const build of ["natives-build-wasm", "natives-build-android"]) {
+    const skipped = Object.fromEntries(needsOf(jobBlock(pipeline, "natives")).filter(n => n !== "plan").map(n => [n, "skipped"]));
+    assert.equal(evalJob("natives", { ...skipped, [build]: "failure" }), true);
+    for (const name of ["done", "planned-out"]) {
+      assert.equal(evalJob(name, { [build]: "skipped" }), true, name);
+      for (const result of ["failure", "cancelled"]) assert.equal(evalJob(name, { [build]: result }), false, name);
+    }
   }
 });
 
@@ -889,6 +927,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
+    "natives-build-wasm": "hosted-build-steps", "natives-build-android": "hosted-build-steps",
     "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
     "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
     "station-natives-linux-arm64": "station-natives-linux-steps", "station-natives-win": "station-natives-linux-steps",
@@ -1331,7 +1370,7 @@ test("merge groups only restore launcher, Mac check, bundle and Windows desktop 
 test("merge groups only restore native build, reader, mac shell-station and check-rust caches", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   const expected: Record<string, number> = {
-    "natives-build-linux": 7, "natives-build": 7, "natives-readers-linux": 2, "natives-linux-readers": 2,
+    "natives-build-linux": 7, "natives-build": 7, "natives-build-wasm": 7, "natives-build-android": 7, "natives-readers-linux": 2, "natives-linux-readers": 2,
     "natives-win-reader": 2, "natives-win-reader-main": 2, "natives-mac-shell-station": 1, "check-rust": 1,
   };
   for (const [name, want] of Object.entries(expected)) {
@@ -1344,7 +1383,7 @@ test("merge groups only restore native build, reader, mac shell-station and chec
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.if === twin);
       assert.deepEqual(restore?.with, save.with, `${name}: ${save.with?.key}`);
     }
-    if (name !== "natives-build-linux" && name !== "natives-build") continue;
+    if (!name.startsWith("natives-build")) continue;
     const writes = steps.filter((step) => (step as { id?: string }).id === "cargo-save-budget" || step.uses === "actions/cache/save@v6");
     assert.equal(writes.length, 4, name);
     for (const step of writes) assert.match(step.if ?? "", /github\.event_name != 'merge_group' &&/, name);
@@ -1542,7 +1581,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             lookup: key => key === "matrix.shard" ? shard : key === "matrix.target" ? target : undefined,
             cancelled: false, needs: [],
           }).value) !== "false";
-          const nativeBuild = job === "natives-build-linux" || job === "natives-build";
+          const nativeBuild = job.startsWith("natives-build");
           if ((shard || nativeBuild) && typeof paths === "string") {
             if (nativeBuild) assert.equal(coneFor("linux-arm64"), true);
             const env = doc.jobs![job]!.env!;
@@ -1577,7 +1616,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
-          cone = coneFor(job === "natives-build" ? "linux-arm64" : "linux-x64");
+          const target = job === "natives-build-wasm" ? "wasm32" : job === "natives-build-android" ? "android-arm64"
+            : job === "natives-build" ? "linux-arm64" : "linux-x64";
+          cone = coneFor(target);
           seen.clear();
           if (mainCheckout) {
             assert.equal(mode, false, job);
