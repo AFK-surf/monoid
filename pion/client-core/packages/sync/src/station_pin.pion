@@ -56,7 +56,7 @@ fn StationEvents::apply_sse_pin(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_write(1L)
+                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"))
                 changed_chats.push(cid)
               }
             }

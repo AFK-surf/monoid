@@ -343,25 +343,13 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   }
 }
 
-// `rows_told_untracked`: 0 every write of `chat` told; 1 the others changed only rows' `unread` and `tone`; 2 any else.
-fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64) -> Unit {
-  self.rows_told_chat_writes += writes
-  self.rows_told_untracked = 2
-}
-
-/// A complete span with read cursors. No threads means both unread updates changed zero rows.
-struct UnreadTold {
-  rows : Array[RowTold]
-  archived : ArchivedTold
-  threads : Option[Map[Int, Bool]]
-}
-
 /// A thread's rows' unread cleared in the burst (`store::clear_thread_chat_unread_split`), its rows not told: every
 /// statement counted, so the span stays known; one that took an older record's own `unread` out changed its record.
 fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnreadCleared, thread : Int) -> Unit {
   self.rows_told_chat_writes += c.writes
   carry_unread_opened_texts(self.db, self.rd.hot_chats.texts, c)
   // Keep the existing untracked notification for other readers, even for a zero-row clear.
+  if c.legacy > 0 { self.untracked_kept.note_all() } else if c.changed > 0 { self.untracked_kept.note_thread(thread) }
   if c.changed > 0 && c.legacy == 0 && self.rows_told_untracked < 2 {
     match self.rows_told_unread {
       Some(threads) => threads.set(thread, true)
@@ -408,6 +396,8 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.chat_gen_of = None
   self.rows_told_untracked = 0
   self.rows_told_unread = None
+  self.untracked_kept.clear()
+  self.untracked_kept_told = None
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -426,6 +416,8 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_at.clear()
   self.rows_told_untracked = 0
   self.rows_told_unread = None
+  self.untracked_kept.clear()
+  self.untracked_kept_told = None
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -490,6 +482,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let db_before = self.rows_told_db_gen
   let any_before = self.rd.told_any_gen
   let gen_before = self.rows_told_chat_gen
+  let kept = self.untracked_kept.taken()
   let threads = self.rows_told_unread
   let untracked_level = self.rows_told_untracked
   let untracked = untracked_level > 0
@@ -513,7 +506,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
-    self.tell_untracked(known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
+    self.tell_untracked(kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
   } else if known && observed_writes > 0L {
     self.committed_opened_named = Some(opened_named)
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
@@ -594,7 +587,7 @@ fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String
   let active = archived == 0
   let flag = if active { "0" } else { "?" }
   let read = if kept || opened {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=" + flag + " AND c.id=?"
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "CASE WHEN r.state IS NOT NULL THEN char(1) || r.key ELSE r.key END" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=" + flag + " AND c.id=?"
   } else if count_active {
     "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = " + flag + " AND id = ?"
   } else {
@@ -928,7 +921,7 @@ fn finish_chat_change(
       let mut kept_wrote = false
       if writes > 0 {
         match existing {
-          Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }) {
+          Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => kept_wrote = n > 0
           }
@@ -957,7 +950,7 @@ fn finish_chat_change(
             // `rewrite_kept_chat`, under the key it was read with)
             let kept_key = if kept_wrote { match existing { Some(r) => r.kept_key; None => None } } else { Some("") }
             let counted = if count_active { need_counts } else { views::CountRead::Skip }
-            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, clean, opened)
+            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, kept_wrote && (match existing { Some(r) => r.kept_has_state; None => false }), clean, opened)
           } else {
             None
           }
@@ -1475,7 +1468,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_write(1L)
+                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(thread))
                 changed.push(cid)
               }
             }

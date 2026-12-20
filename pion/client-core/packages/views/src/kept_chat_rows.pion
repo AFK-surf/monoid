@@ -247,17 +247,27 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
     params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
 }
 
+let KEPT_CHAT_STATE_PUT : String = store::sql_guarded_upsert("chat_row", ["station", "id"], ["key", "state", "whole", "sent"])
+
 // Remake a row that a reader already kept, under the exact viewer and station
 // inputs of that key. A new viewer or station state will miss it on the read.
 /// `members` the members of the station's workspace as its view lists them now, asked only where the key is one made
 /// with them (the caller reads its workspace's record once for all its rows).
-pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members) -> sql::SqlResult[Int] {
+pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members, keep_state : Bool = false, state_raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
   if !key.starts_with(store::LISTED_CHAT_KEY_PREFIX) { return sql::SqlResult::Ok(0) }
   let suffix = key.slice(store::LISTED_CHAT_KEY_PREFIX.length(),key.length())
   let end = suffix.index_of("/")
   if end < 1 { return sql::SqlResult::Ok(0) }
   let lang = suffix.slice(0,end)
-  let ctx = parse_json_or_null(suffix.slice(end+1,suffix.length()))
+  let count = match unread { Some(n) => Some(n.to_int()); None => None }
+  let tail = suffix.slice(end+1,suffix.length())
+  if keep_state && tail == "kept" {
+    let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
+    return db.run(KEPT_CHAT_STATE_PUT,
+      params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(key),base_codec::json_str(text),
+        base_codec::json_str(""),base_codec::json_str("")])
+  }
+  let ctx = parse_json_or_null(tail)
   if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
@@ -277,7 +287,6 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
     }
     None => ()
   }
-  let count = match unread { Some(n) => Some(n.to_int()); None => None }
   let fails_gone : Array[String] = []
   for k in j_arr(ctx,"failsGone") {
     match k { base_codec::Json::Str(s) => fails_gone.push(s); _ => () }
@@ -290,6 +299,12 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   state.push(("asked", match answerable_seq(raw) { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   let omit = if count.is_some() { ["read", "quoted", "kept"] } else { ["quoted", "kept"] }
   let normalized = store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(cl_without(ctx, omit))
+  if keep_state {
+    let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
+    return db.run(KEPT_CHAT_STATE_PUT,
+      params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),base_codec::json_str(text),
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+  }
   db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
     params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),
       base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])

@@ -82,7 +82,7 @@ test "kept read cursors invalidate only the changed station and thread, includin
   s.dispose()
 }
 
-test "kept read cursors cover missing JSON thread, read a station's all again on legacy and untracked spans, and reject broken spans" {
+test "kept read cursors cover missing JSON thread, reload the station on legacy writes, and reject broken spans" {
   let (core, s) = ikb_open(effect::Runtime::new())
   let ev = core.events
   ikb_chat(core, 1, "old", "old", 1, 1.0)
@@ -99,11 +99,11 @@ test "kept read cursors cover missing JSON thread, read a station's all again on
   iku_apply(ev, [iku_read(2), iku_read(99)])
   iku_check(core, state, "legacy", Some(all))
   iku_apply(ev, [iku_read(99), wire::Event::{ id: None, name: "muted", data: "{\"thread\":2,\"muted\":true}" }])
-  iku_check(core, state, "untracked", Some(all))
+  iku_check(core, state, "muted", Some([old, ikb_key(1, "legacy")]))
   ikb_must(core.show_read_asked(pcs_address(1), 3, 100) is sql::SqlResult::Ok(true), "optimistic read")
   iku_compare(core, state, "asked")
   let _ = core.undo_read_asked()
-  iku_check(core, state, "undo", None)
+  iku_check(core, state, "undo", Some([old, ikb_key(1, "normal")]))
   ev.rows_told_clear()
   ikb_run(core, "UPDATE chat SET unread=0 WHERE id='normal'", [])
   ev.take_rows_told(false)

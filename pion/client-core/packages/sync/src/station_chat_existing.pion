@@ -53,6 +53,7 @@ struct ChatExistingRow {
   opened_id_kept : Bool
   opened_sess_kept : Option[String]
   kept_key : Option[String]
+  kept_has_state : Bool
   count_shape : Int
   count_old : Option[views::ListCountRow]
   target : Option[ChatTargetCols]
@@ -184,6 +185,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
   } else {
     None
   }
+  let key = if n > 9 { r.col_text(key_at) } else { "" }
+  let kept_has_state = key.starts_with("\u{1}")
   ChatExistingRow::{
     ord: r.col_double(lead),
     unread: r.col_opt_int64(lead + 1),
@@ -196,7 +199,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
     json: r.col_text(json_at),
     opened_id_kept: opened && r.col_int(width) != 0,
     opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
-    kept_key: if n > 9 { Some(r.col_text(key_at)) } else { None },
+    kept_key: if kept_has_state { Some(key.slice(1, key.length())) } else if n > 9 { Some(key) } else { None },
+    kept_has_state,
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
     count_old,
     target,
@@ -362,4 +366,91 @@ fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
     tags_json: chat_made_texts(base_codec::json_get(merged, "tags"), None),
     agents_json: chat_made_texts(base_codec::json_get(merged, "agents"), Some("key")),
   }
+}
+
+// A single-row edit still invalidates other readers. Only the inbox can use these lookup keys.
+struct UntrackedKept {
+  mut all : Bool
+  keys : Array[String]
+  threads : Array[Int]
+}
+
+fn UntrackedKept::new() -> UntrackedKept {
+  UntrackedKept::{ all: false, keys: [], threads: [] }
+}
+
+fn UntrackedKept::clear(self : UntrackedKept) -> Unit {
+  self.all = false
+  self.keys.clear()
+  self.threads.clear()
+}
+
+fn UntrackedKept::note_all(self : UntrackedKept) -> Unit {
+  self.all = true
+}
+
+fn UntrackedKept::note_thread(self : UntrackedKept, thread : Int) -> Unit {
+  self.threads.push(thread)
+}
+
+fn UntrackedKept::note_row(self : UntrackedKept, id : String, session : String, thread : Option[Int]) -> Unit {
+  self.keys.push(id)
+  if session != "" && session != id { self.keys.push(session) }
+  if thread is Some(th) { self.note_thread(th) }
+}
+
+fn UntrackedKept::taken(self : UntrackedKept) -> Option[UntrackedKept] {
+  if self.all || self.keys.length() == 0 { return None }
+  Some(UntrackedKept::{ all: false, keys: self.keys.copy(), threads: self.threads.copy() })
+}
+
+fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, session : String = "", thread : Option[Int] = None) -> Unit {
+  self.rows_told_chat_writes += writes
+  self.rows_told_untracked = 2
+  self.untracked_kept.note_row(id, session, thread)
+}
+
+// `rows_told_untracked`: 0 every write of `chat` told; 1 the others changed only rows' `unread` and `tone`; 2 any else.
+fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64) -> Unit {
+  self.rows_told_chat_writes += writes
+  self.rows_told_untracked = 2
+  self.untracked_kept.note_all()
+}
+
+/// A complete span with read cursors. No threads means both unread updates changed zero rows.
+struct UnreadTold {
+  rows : Array[RowTold]
+  archived : ArchivedTold
+  threads : Option[Map[Int, Bool]]
+}
+
+/// Untracked rows told with the burst's consecutive `chat_opened_named` generation span attached for the callback alone.
+fn StationEvents::tell_untracked(
+  self : StationEvents,
+  kept : Option[UntrackedKept],
+  known : Bool,
+  untracked_level : Int,
+  span : (Int64, Int64),
+  rows : Array[RowTold],
+  archived : ArchivedTold,
+  threads : Option[Map[Int, Bool]],
+  gen_before : Int64,
+  gen_after : Int64,
+  observed_writes : Int64,
+  opened_named : (Int64, Int64, Array[(String, store::ChatNamed)]),
+) -> Unit {
+  let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
+  let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
+  self.untracked_opened = if known { opened_named } else { (-1L, -1L, []) }
+  self.untracked_kept_told = None
+  if known && untracked_level == 2 && !archived.all && kept is Some(k) {
+    for key in archived.keys { k.keys.push(key) }
+    let merged = threads.unwrap_or(Map::new())
+    for th in k.threads { merged.set(th, true) }
+    let changed = ArchivedTold::{ touched: true, keys: k.keys, all: false }
+    self.untracked_kept_told = Some(UnreadTold::{ rows, archived: changed, threads: if merged.length() > 0 { Some(merged) } else { None } })
+  }
+  (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
+  self.untracked_kept_told = None
+  self.untracked_opened = (-1L, -1L, [])
 }
