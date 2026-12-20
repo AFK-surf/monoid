@@ -854,10 +854,17 @@ test("Android restores APK inputs by version and saves a cold build without stri
     "pion/app/android/apk.lock", "pion/app/android/apk.json", "pion/app/android/app/**",
     "pion/app/android/delta/**", "pion/app/android/host-res/**", "pion/app/pion.lock",
     "pion/app/scripts/android-pion.sh", "pion/app/scripts/platform/apk-proguard-android-optimize.txt",
-    "pion/tools/apptools/packages/apk/src/build.pion",
+    "pion/tools/apptools/packages/apk/src/build.pion", "pion/app/TOOLCHAIN", "pion/app/android/mimalloc_android.c",
   ]) assert.ok(inputs.includes(`'${path}'`), path);
   assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v3-\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
 
+  for (const workflow of [pipeline, stable]) {
+    const android = jobBlock(workflow, "android");
+    assert.ok(android.includes("ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni"));
+    assert.ok(android.includes(workflow === pipeline
+      ? 'unset CLOUDFLARE_API_TOKEN; ANDROID_PION_PREBUILT_JNI="$RUNNER_TEMP/android-jni"'
+      : "ANDROID_PION_PREBUILT_JNI: ${{ runner.temp }}/android-jni"));
+  }
   const steps = jobBlock(pipeline, "android").split(/^      - /m);
   const budget = steps.find(step => step.startsWith("id: budget"));
   assert.ok(budget);
@@ -917,7 +924,10 @@ done
         ANDROID_NDK_HOME: home, ANDROID_NDK_LATEST_HOME: latest },
     });
     assert.equal(readFileSync(join(dir, "downloads"), "utf8").trim(), want.join("\n"));
-    assert.equal(readFileSync(join(dir, "env"), "utf8").split("\n")[0], "ANDROID_NDK_HOME=" + join(dir, ndk));
+    const env = readFileSync(join(dir, "env"), "utf8").split("\n");
+    assert.equal(env[0], "ANDROID_NDK_HOME=" + join(dir, ndk));
+    assert.ok(env.includes("STILLFAIL_BUILD_CACHE=" + join(dir, ".cache/stillfail-apk/build")));
+    assert.ok(env.includes("APPTOOLS_CACHE=" + join(dir, ".cache/stillfail-apk/apptools")));
   }
   const release = readFileSync(new URL("../scripts/release.sh", import.meta.url), "utf8");
   file("scripts/release.sh", release);

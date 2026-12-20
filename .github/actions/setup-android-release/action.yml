@@ -47,11 +47,13 @@ runs:
         test -f "$jar"
         echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
         echo "APK_CACHE=$HOME/.cache/stillfail-apk" >> "$GITHUB_ENV"
+        echo "STILLFAIL_BUILD_CACHE=$HOME/.cache/stillfail-apk/build" >> "$GITHUB_ENV"
+        echo "APPTOOLS_CACHE=$HOME/.cache/stillfail-apk/apptools" >> "$GITHUB_ENV"
     - id: apk
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/stillfail-apk
-        key: android-apk-linux-x64-v3-${{ hashFiles('pion/app/android/apk.lock', 'pion/app/android/apk.json', 'pion/app/android/app/**', 'pion/app/android/delta/**', 'pion/app/android/host-res/**', 'pion/app/pion.lock', 'pion/app/scripts/android-pion.sh', 'pion/app/scripts/platform/apk-proguard-android-optimize.txt', 'pion/tools/apptools/packages/apk/src/build.pion') }}
+        key: android-apk-linux-x64-v3-${{ hashFiles('pion/app/android/apk.lock', 'pion/app/android/apk.json', 'pion/app/android/app/**', 'pion/app/android/delta/**', 'pion/app/android/host-res/**', 'pion/app/pion.lock', 'pion/app/scripts/android-pion.sh', 'pion/app/scripts/platform/apk-proguard-android-optimize.txt', 'pion/tools/apptools/packages/apk/src/build.pion', 'pion/app/TOOLCHAIN', 'pion/app/android/mimalloc_android.c') }}
         restore-keys: |
           android-apk-linux-x64-v3-
           android-apk-linux-x64-v2-

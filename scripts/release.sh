@@ -441,8 +441,17 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
       android_build env STILLFAIL_CACHE="$app_cache" STILLFAIL_VARIANT="$variant" RELEASE_DIR="$out/app" \
         root="$root" sh -c '
           set -e
-          bash "$root/pion/app/scripts/beta.sh" tools
-          node "$root/scripts/native.ts" fetch shell android-arm64 > /dev/null
+          bash "$root/pion/app/scripts/beta.sh" tools &
+          jobs=$!
+          if [ -z "${ANDROID_PION_PREBUILT_JNI:-}" ]; then
+            for part in shell ghostty-vt; do
+              node "$root/scripts/native.ts" fetch "$part" android-arm64 > /dev/null &
+              jobs="$jobs $!"
+            done
+          fi
+          rc=0
+          for pid in $jobs; do wait "$pid" || rc=$?; done
+          [ "$rc" = 0 ] || exit "$rc"
           bash "$root/pion/app/scripts/beta.sh" build
         '
       apk="$out/app/android/app-$variant.apk"
@@ -457,12 +466,15 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
         done | sort -V | tail -1)
         [ -n "$apksigner" ] || { echo "release.sh: no apksigner under $tools" >&2; exit 1; }
       fi
-      "$apksigner" verify "$apk" || { echo "release.sh: $apk does not verify (apksigner): not released" >&2; exit 1; }
       # and signed with our key, not merely a key: an installed app updates only to an APK of the same certificate.
       # The certificate expected for releases (ANDROID_DEBUG_KEYSTORE_B64), checked against an earlier release.
       want=a01a48b5e1a6d2abfbea3457b6c71d1257bc429793bd8b3ebef6be8ee155b56a
       # Newer build tools can report the same signer once per SDK range. Every signer must match.
-      report=$("$apksigner" verify --print-certs "$apk")
+      report=$("$apksigner" verify --print-certs "$apk") || {
+        rc=$?
+        echo "release.sh: $apk does not verify (apksigner): not released" >&2
+        exit "$rc"
+      }
       certs=$(printf '%s\n' "$report" | sed -n '/Source Stamp/d; /certificate SHA-256 digest/{s/.*: //;p;}' | tr -d '\r')
       have=$(printf '%s\n' "$certs" | sort -u)
       [ "$have" = "$want" ] || {
