@@ -323,6 +323,7 @@ export class ScreenHub implements Screens {
       next: () => view.next(),
       keyframe: () => view.keyframe(),
       input: (event) => view.input(event),
+      ...(view.isEnded ? { isEnded: () => view.isEnded!() } : {}),
       close: () => {
         leave();
         view.close();

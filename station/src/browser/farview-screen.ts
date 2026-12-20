@@ -74,8 +74,22 @@ export class FrameLink {
     this.#socket.once("error", () => this.#end());
   }
 
+  get closed(): boolean {
+    return this.#closed || this.#socket.destroyed === true || this.#socket.writableEnded === true;
+  }
+
   send(message: object) {
     if (!this.#closed) this.#socket.write(`${JSON.stringify(message)}\n`);
+  }
+
+  sendAsync(message: object): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("Farview frame link is closed"));
+    return new Promise((resolve, reject) => {
+      this.#socket.write(`${JSON.stringify(message)}\n`, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
   }
 
   /// A picture of the tab now; null when the connection ended first.
@@ -190,7 +204,7 @@ export function inputOf(e: ScreenInput, size: Size): object | null {
   const r = (n: number) => Math.round(n * 100) / 100;
   switch (e.t) {
     case "pointer": {
-      const button = e.button === "right" ? 2 : e.button === "middle" ? 1 : 0;
+      const button = e.button === "right" ? 2 : e.button === "middle" ? 1 : e.button === "left" ? 0 : (e.buttons & 2) !== 0 ? 2 : (e.buttons & 4) !== 0 ? 1 : 0;
       return { pointer: { type: e.kind, x: r(e.x * size.width * size.scale), y: r(e.y * size.height * size.scale), button, buttons: e.buttons } };
     }
     case "wheel":
@@ -495,7 +509,7 @@ class FarviewView implements ScreenView {
   }
 
   isEnded(): boolean {
-    return this.#closed;
+    return this.#closed || this.#link.closed;
   }
 
   async input(event: ScreenInput): Promise<void> {
@@ -514,22 +528,28 @@ class FarviewView implements ScreenView {
       } else if (event.kind === "down") {
         if (this.#at === null || this.#at.x !== event.x || this.#at.y !== event.y) {
           const pre = inputOf({ ...event, kind: "move", buttons: before }, this.#size);
-          if (pre !== null) this.#link.send(pre);
+          if (pre !== null) await this.#link.sendAsync(pre);
         }
         this.#at = { x: event.x, y: event.y };
         this.#buttons = event.buttons;
       } else {
         this.#at = { x: event.x, y: event.y };
         const released = before & ~event.buttons;
-        const clearBit = released !== 0 ? released : (before & -before) || (event.buttons & -event.buttons);
+        const button: "left" | "right" | "middle" = event.button ?? (
+          (released & 2) !== 0 ? "right" : (released & 4) !== 0 ? "middle" : (released & 1) !== 0 ? "left"
+          : (before & 2) !== 0 ? "right" : (before & 4) !== 0 ? "middle" : "left"
+        );
+        const clearBit = event.button !== undefined
+          ? (event.button === "left" ? 1 : event.button === "right" ? 2 : 4)
+          : (released !== 0 ? released : (before & -before) || (event.buttons & -event.buttons));
         this.#buttons = event.buttons & ~clearBit;
-        const m = inputOf({ ...event, buttons: this.#buttons }, this.#size);
-        if (m !== null) this.#link.send(m);
+        const m = inputOf({ ...event, button, buttons: this.#buttons }, this.#size);
+        if (m !== null) await this.#link.sendAsync(m);
         return;
       }
     }
     const m = inputOf(event, this.#size);
-    if (m !== null) this.#link.send(m);
+    if (m !== null) await this.#link.sendAsync(m);
   }
 
   /// A paste: the text put where the tab's focus is, as typed (the host has no clipboard of its own).

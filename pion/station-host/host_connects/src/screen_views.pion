@@ -221,10 +221,26 @@ fn ScreenViews::bump_human_control_locked(
   })
 }
 
-/// Clears human-control tracking for a removed screen (never touches `input_gates`, preserving any unconfirmed holds).
+/// Clears human-control tracking and (when no active views remain) evicts the input gate for a permanently closed screen.
+/// Safe on permanent screen/tab close because the same target will never reconnect; preserves the gate if active views remain.
 pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
-  self.human_control.with_lock(fn(hc) {
-    let _ = hc.remove(screen)
+  self.views.with_lock(fn(views) {
+    self.human_control.with_lock(fn(hc) { let _ = hc.remove(screen) })
+    let mut live = false
+    for vid in views.keys() {
+      if views[vid].screen == screen && views[vid].view.ended.load() == 0 {
+        live = true
+        break
+      }
+    }
+    if !live {
+      self.input_gates.with_lock(fn(gates) {
+        if gates.contains(screen) {
+          let _ = gates.remove(screen)
+          let _ = self.next_epoch_locked()
+        }
+      })
+    }
   })
 }
 

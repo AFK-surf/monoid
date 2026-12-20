@@ -3,14 +3,15 @@
 // idle, a person driving the screen holding the agent off, a missing grant answered with the person's link, and the
 // screenshot as MCP image content. Time is the test's own (FakeTimers).
 import assert from "node:assert/strict";
+import { createServer, type AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
-import { inputOf } from "../src/browser/farview-screen.ts";
+import { FarviewScreen, inputOf } from "../src/browser/farview-screen.ts";
 import { pageKeyOfBrowserUrl } from "../src/browser/url.ts";
 import { TabView } from "../src/browser/view.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import type { Frame, ScreenAccess, ScreenInput, ScreenSource, ScreenView, ViewOptions } from "../src/screens/source.ts";
-import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, computerTools, keyPresses, toUnit, typing } from "../src/tools/computer.ts";
+import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, clicking, computerTools, dragging, keyPresses, toUnit, typing } from "../src/tools/computer.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 
 /// Who is on a screen by name, its views aside.
@@ -140,7 +141,8 @@ function setup(source = new FakeSource()) {
 }
 
 const text = (r: { content: { type: string; text?: string }[] }) => r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
-const pointer = (kind: string, x: number, y: number, buttons: number) => ({ t: "pointer", kind, x, y, buttons });
+const pointer = (kind: string, x: number, y: number, buttons: number, button?: "left" | "right" | "middle") =>
+  button === undefined ? { t: "pointer", kind, x, y, buttons } : { t: "pointer", kind, x, y, buttons, button };
 
 test("a screenshot: the view's newest frame, its size and its scale to the screen; asked as JPEG within 1280", async () => {
   const { computer, source } = setup();
@@ -160,7 +162,7 @@ test("coordinates: screenshot pixels → 0..1 of the frame, at any scale", async
   assert.deepEqual(toUnit({ x: 640, y: 360 }, { width: 640, height: 360 }), { x: 1, y: 1 });
   const { computer, source } = setup();
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 160, y: 270, wait: 0 });
-  assert.deepEqual(source.views[0]!.inputs, [pointer("move", 0.25, 0.75, 0), pointer("down", 0.25, 0.75, 1), pointer("up", 0.25, 0.75, 0)]);
+  assert.deepEqual(source.views[0]!.inputs, [pointer("move", 0.25, 0.75, 0), pointer("down", 0.25, 0.75, 1, "left"), pointer("up", 0.25, 0.75, 0, "left")]);
   // The screen's frames got bigger: moving without a fresh screenshot is refused.
   source.views[0]!.show(2, { width: 1280, height: 720 });
   await flush();
@@ -187,14 +189,14 @@ test("each action's input: clicks, double and right clicks, drags, scrolls, keys
     return got;
   };
   assert.deepEqual(await act({ action: "click", x: 64, y: 36, double: true }), [
-    pointer("move", 0.1, 0.1, 0), pointer("down", 0.1, 0.1, 1), pointer("up", 0.1, 0.1, 0), pointer("down", 0.1, 0.1, 1), pointer("up", 0.1, 0.1, 0),
+    pointer("move", 0.1, 0.1, 0), pointer("down", 0.1, 0.1, 1, "left"), pointer("up", 0.1, 0.1, 0, "left"), pointer("down", 0.1, 0.1, 1, "left"), pointer("up", 0.1, 0.1, 0, "left"),
   ]);
-  assert.deepEqual(await act({ action: "click", x: 64, y: 36, button: "right" }), [pointer("move", 0.1, 0.1, 0), pointer("down", 0.1, 0.1, 2), pointer("up", 0.1, 0.1, 0)]);
+  assert.deepEqual(await act({ action: "click", x: 64, y: 36, button: "right" }), [pointer("move", 0.1, 0.1, 0), pointer("down", 0.1, 0.1, 2, "right"), pointer("up", 0.1, 0.1, 0, "right")]);
   const drag = await act({ action: "drag", from: [0, 0], to: [320, 180] });
-  assert.deepEqual(drag.slice(0, 2), [pointer("move", 0, 0, 0), pointer("down", 0, 0, 1)]);
+  assert.deepEqual(drag.slice(0, 2), [pointer("move", 0, 0, 0), pointer("down", 0, 0, 1, "left")]);
   assert.deepEqual(drag.slice(2, -1).map((e: any) => [e.kind, e.buttons]), Array(8).fill(["move", 1]));
   assert.deepEqual(drag.at(-2), pointer("move", 0.5, 0.5, 1));
-  assert.deepEqual(drag.at(-1), pointer("up", 0.5, 0.5, 0));
+  assert.deepEqual(drag.at(-1), pointer("up", 0.5, 0.5, 0, "left"));
   assert.deepEqual(await act({ action: "scroll", x: 320, y: 180, dy: 400 }), [pointer("move", 0.5, 0.5, 0), { t: "wheel", x: 0.5, y: 0.5, dx: 0, dy: 400 }]);
   assert.deepEqual(await act({ action: "key", key: "cmd+c" }), [
     { t: "key", kind: "down", key: "Meta", code: "MetaLeft", mods: 4 },
@@ -741,12 +743,14 @@ test("partial-send disposition: sent==0 preserves error and allows retry; sent>0
     computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
     /Your previous input on browser:T1 was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying\./,
   );
-  // Fresh screenshot opens a new view and clears uncertain; the unconfirmed pointer-up from dead-transport failure is drained first.
+  // Fresh screenshot drains the unconfirmed pointer-up on the open view, reopens a fresh post-release view, and clears uncertain.
   await computer.act("s1", { screen: "browser:T1" });
+  const drainedView = source.views.at(-2)!;
+  assert.equal(drainedView.inputs.length, 1);
+  assert.equal(drainedView.inputs[0]!.t, "pointer");
+  assert.equal((drainedView.inputs[0] as { kind: string }).kind, "up");
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
-  assert.equal(source.views.at(-1)!.inputs.length, 4);
-  assert.equal(source.views.at(-1)!.inputs[0]!.t, "pointer");
-  assert.equal((source.views.at(-1)!.inputs[0] as { kind: string }).kind, "up");
+  assert.equal(source.views.at(-1)!.inputs.length, 3);
 });
 
 test("pixel preflight: fail-open with no prior screenshot and cleanup on closeSession, closeAll, and idle close", async () => {
@@ -923,14 +927,16 @@ test("held-input release: transient mid-drag and mid-combo failure releases befo
     /interrupted after sending 1 of 4 events/,
   );
   assert.equal(v3.inputs.length, 1);
-  // Fresh screenshot opens v4, then click drains Control key-up before click events!
+  // Fresh screenshot drains Control key-up on v4, reopens v5 for post-release frame, then click sends 3 events on v5!
   await computer.act("s1", { screen: "browser:T1" });
-  const v4 = source.views.at(-1)!;
-  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
-  assert.equal(v4.inputs.length, 4);
+  const v4 = source.views.at(-2)!;
+  const v5 = source.views.at(-1)!;
+  assert.equal(v4.inputs.length, 1);
   assert.equal(v4.inputs[0]!.t, "key");
   assert.equal((v4.inputs[0] as { kind: string; key: string }).kind, "up");
   assert.equal((v4.inputs[0] as { kind: string; key: string }).key, "Control");
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(v5.inputs.length, 3);
 });
 
 test("uncertain survives idle eviction without opening dangling view; follow-up screenshot failure reports completed input", async () => {
@@ -954,10 +960,10 @@ test("uncertain survives idle eviction without opening dangling view; follow-up 
   // Fresh screenshot unblocks.
   await computer.act("s1", { screen: "browser:T1" });
 
-  // Completed click whose follow-up screenshot fails (view closes during settle): reports completed input + marks uncertain.
+  // Completed click whose follow-up screenshot fails (view closes during settle AFTER up succeeded): reports completed input + marks uncertain.
   const v2 = source.views.at(-1)!;
   v2.onInput = (_ev, count) => {
-    if (count === 3) v2.end();
+    if (count === 3) setImmediate(() => v2.end());
   };
   const clickShot = computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: true });
   await flush();
@@ -981,12 +987,13 @@ test("concurrent closeSession and closeAll during in-flight failing input do not
   await computer.act("s1", { screen: "browser:T1" });
   source.views[0]!.failAt = 1;
   source.views[0]!.onInput = () => {
-    computer.closeSession("s1");
+    setImmediate(() => computer.closeSession("s1"));
   };
   await assert.rejects(
     computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
     /interrupted after sending 1 of 3/,
   );
+  await flush();
   // Reopened session s1 must NOT be blocked by a stale uncertain marker.
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
 
@@ -995,12 +1002,13 @@ test("concurrent closeSession and closeAll during in-flight failing input do not
   v2.inputs = [];
   v2.failAt = 1;
   v2.onInput = () => {
-    computer.closeAll();
+    setImmediate(() => computer.closeAll());
   };
   await assert.rejects(
     computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
     /interrupted after sending 1 of 3/,
   );
+  await flush();
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
 });
 
@@ -1193,12 +1201,15 @@ test("pending release drain order: screenshot drains before capture (navigating)
     computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
     /interrupted after sending 2 of 3/,
   );
-  await Promise.all([
+  const viewsBefore = source.views.length;
+  const [shot1, shot2] = await Promise.all([
     computer.act("s1", { screen: "browser:T1" }),
     computer.act("s1", { screen: "browser:T1" }),
   ]);
-  const drainedUps = source.views.at(-1)!.inputs.filter((e) => e.t === "pointer" && e.kind === "up");
+  const drainedUps = source.views.slice(viewsBefore).flatMap((v) => v.inputs).filter((e) => e.t === "pointer" && e.kind === "up");
   assert.equal(drainedUps.length, 1, "concurrent calls must drain pending release exactly once");
+  assert.equal(shot1.content[1]?.type, "image");
+  assert.equal(shot2.content[1]?.type, "image");
 });
 
 test("closeAll during failing key combo does not leak up to next view; source removal cleans pendingReleases and hub humanControl", async () => {
@@ -1247,4 +1258,210 @@ test("closeAll during failing key combo does not leak up to next view; source re
   for (let i = 0; i < 500; i++) computer.closeSession(`idle-${i}`);
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
   assert.equal(source2.views[0]!.inputs.length, 3);
+});
+
+test("TabView via ScreenHub.openAs: disconnect right after mousePressed(right) refuses silent no-op, retains right up, and recovery screenshot reopens fresh post-release view (same URL)", async () => {
+  class SilentCloseCdp implements Cdp {
+    readonly sent: { method: string; params: any }[] = [];
+    readonly #listeners = new Set<(e: CdpEvent) => void>();
+    #end!: () => void;
+    readonly closed = new Promise<void>((r) => { this.#end = r; });
+    closeAfterMousePressed = false;
+    gone = false;
+    async send(method: string, params: any = {}) {
+      if (this.gone) throw new Error("cdp closed");
+      this.sent.push({ method, params });
+      if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 640, clientHeight: 360 } };
+      if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed" && this.closeAfterMousePressed) {
+        // Close immediately AFTER mousePressed succeeds (so TabView.#ended becomes true before mouseReleased, hitting TabView.input's silent return!).
+        this.close();
+      }
+      return {};
+    }
+    on(listener: (e: CdpEvent) => void) {
+      this.#listeners.add(listener);
+      return () => this.#listeners.delete(listener);
+    }
+    emit(method: string, params: any, sessionId?: string) {
+      for (const l of [...this.#listeners]) l({ method, params, sessionId });
+    }
+    close() {
+      if (this.gone) return;
+      this.gone = true;
+      this.#end();
+    }
+  }
+
+  const cdps: SilentCloseCdp[] = [];
+  const source: ScreenSource = {
+    id: "browser:T1",
+    kind: "browser",
+    title: () => "Tab",
+    size: () => ({ width: 640, height: 360 }),
+    address: () => "https://example.com/same",
+    async open(options) {
+      const cdp = new SilentCloseCdp();
+      if (cdps.length === 0) cdp.closeAfterMousePressed = true;
+      const frameId = cdps.length + 1;
+      cdps.push(cdp);
+      const tv = new TabView({ cdp, session: "S1", targetId: "T1", now: () => 0 });
+      await tv.start(options, { width: 640, height: 360 });
+      cdp.emit("Page.screencastFrame", {
+        data: Buffer.from(picture(frameId)).toString("base64"),
+        sessionId: frameId,
+        metadata: { deviceWidth: 640, deviceHeight: 360, pageScaleFactor: 1 },
+      }, "S1");
+      return tv;
+    },
+  };
+  const hub = new ScreenHub();
+  hub.add(source);
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers: new FakeTimers() });
+
+  // Initial screenshot opens cdps[0] (picture(1)).
+  const s0 = await computer.act("s1", { screen: "browser:T1" });
+  assert.deepEqual(s0.content[1], { type: "image", data: Buffer.from(picture(1)).toString("base64"), mimeType: "image/jpeg" });
+
+  // Right-click: mousePressed succeeds, then CDP closes immediately -> must NOT silently succeed as "Clicked (right)"!
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, button: "right", screenshot: false }),
+    /interrupted after sending 2 of 3 events/,
+  );
+  assert.equal(cdps[0]!.sent.some((m) => m.method === "Input.dispatchMouseEvent" && m.params.type === "mouseReleased"), false);
+
+  // Recovery screenshot opens cdps[1] to drain mouseReleased(right), then closes cdps[1] and opens cdps[2] for the post-release frame (picture(3)) even though URL stayed https://example.com/same!
+  const s1 = await computer.act("s1", { screen: "browser:T1" });
+  const releases = cdps[1]!.sent.filter((m) => m.method === "Input.dispatchMouseEvent" && m.params.type === "mouseReleased");
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0]!.params.button, "right");
+  assert.equal(cdps.length, 3, "recovery screenshot must reopen a fresh post-release view");
+  assert.deepEqual(s1.content[1], { type: "image", data: Buffer.from(picture(3)).toString("base64"), mimeType: "image/jpeg" });
+});
+
+test("FarviewView + closed FrameLink rejects send and retains recovery release; clicking/dragging/recovery button mapping consistent", async () => {
+  // 1. Verify clicking/dragging/recovery button indices via inputOf for left(0), middle(1), right(2).
+  const sz = { width: 100, height: 100, scale: 1 };
+  for (const [btn, expected] of [["left", 0], ["middle", 1], ["right", 2]] as const) {
+    const clickEvs = clicking({ x: 0.5, y: 0.5 }, btn, false);
+    assert.equal((inputOf(clickEvs[1]!, sz) as any).pointer.button, expected, `click down ${btn}`);
+    assert.equal((inputOf(clickEvs[2]!, sz) as any).pointer.button, expected, `click up ${btn}`);
+    const dragEvs = dragging({ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }, btn);
+    assert.equal((inputOf(dragEvs[1]!, sz) as any).pointer.button, expected, `drag down ${btn}`);
+    assert.equal((inputOf(dragEvs.at(-1)!, sz) as any).pointer.button, expected, `drag up ${btn}`);
+  }
+
+  // 2. Real FarviewScreen + TCP server: close socket immediately after pointer down -> refuses & retains right-button recovery release.
+  const received: any[][] = [];
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    const msgs: any[] = [];
+    received.push(msgs);
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        msgs.push(msg);
+        if (msg.frame) {
+          const data = Buffer.from(picture(received.length));
+          socket.write(`${JSON.stringify({ frame: { seq: 1, width: 640, height: 360, format: "jpeg", bytes: data.length } })}\n`);
+          socket.write(data);
+        } else if (msg.pointer?.type === "down" && received.length === 1) {
+          socket.destroy();
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  const screen = new FarviewScreen({ session: "s-fv", port });
+  const origOpen = screen.open.bind(screen);
+  let openCount = 0;
+  screen.open = async (options) => {
+    const idx = ++openCount;
+    const v = await origOpen(options);
+    if (idx !== 1) return v;
+    return {
+      next: () => v.next(),
+      keyframe: () => v.keyframe(),
+      isEnded: () => v.isEnded?.() ?? false,
+      close: () => v.close(),
+      input: async (e) => {
+        await v.input(e);
+        if (e.t === "pointer" && e.kind === "down") {
+          // Wait for loopback TCP FIN from server socket.destroy() to reach FrameLink before the next event.
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      },
+    };
+  };
+  const hub = new ScreenHub();
+  hub.add(screen);
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S" });
+  try {
+    await computer.act("s-fv", { screen: screen.id });
+    // Trigger right-drag: server destroys socket on pointer down -> FrameLink closes -> FarviewView.isEnded() becomes true, must refuse & retain right-button release.
+    await assert.rejects(
+      computer.act("s-fv", { screen: screen.id, action: "drag", from: [10, 10], to: [100, 100], button: "right", screenshot: false }),
+      /interrupted after sending/,
+    );
+    // Recovery screenshot drains pointer up (button=2) on connection 2, then reopens connection 3 for post-release frame.
+    await computer.act("s-fv", { screen: screen.id });
+    const drained = received.slice(1).flat().filter((m) => m.pointer?.type === "up");
+    assert.equal(drained.length, 1);
+    assert.equal(drained[0].pointer.button, 2, "Farview recovery release must keep right button index 2");
+  } finally {
+    computer.closeAll();
+    screen.close();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("concurrent clicks after Pat leaves with pending up navigating /a -> /b both refuse with 0 click events on /b", async () => {
+  const source = new FakeSource("browser:T1", "browser");
+  source.url = "https://example.com/a";
+  const { computer, hub } = setup(source);
+  await computer.act("s1", { screen: "browser:T1" });
+  // Create a pending pointer-up on /a.
+  source.views[0]!.failAt = 2;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+  // Pat controls screen while screenshot runs (so screenshot stays read-only and does NOT drain pending up), then Pat leaves.
+  const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  await computer.act("s1", { screen: "browser:T1" });
+  leavePat();
+
+  // When the pending up is drained, it navigates /a -> /b.
+  const origOpen = source.open.bind(source);
+  const attachNav = (v: FakeView) => {
+    v.onInput = (ev) => {
+      if (ev.t === "pointer" && ev.kind === "up") source.url = "https://example.com/b";
+    };
+  };
+  attachNav(source.views.at(-1)!);
+  source.open = async (opts) => {
+    const v = (await origOpen(opts)) as FakeView;
+    attachNav(v);
+    return v;
+  };
+  const beforeCount = source.views.length;
+  const viewsAtStart = source.views.at(-1)!;
+  viewsAtStart.inputs = [];
+
+  // Two concurrent clicks: BOTH must refuse and emit 0 click-down events on /b!
+  const [r1, r2] = await Promise.allSettled([
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 20, y: 20, screenshot: false }),
+  ]);
+  assert.equal(r1.status, "rejected", "first concurrent click must refuse");
+  assert.equal(r2.status, "rejected", "second concurrent click must refuse");
+  const allSent = [viewsAtStart, ...source.views.slice(beforeCount)].flatMap((v) => v.inputs);
+  assert.equal(allSent.filter((e) => e.t === "pointer" && e.kind === "down").length, 0, "0 click events may be sent on /b");
+  assert.equal(allSent.filter((e) => e.t === "pointer" && e.kind === "up").length, 1, "pending up drained exactly once");
 });

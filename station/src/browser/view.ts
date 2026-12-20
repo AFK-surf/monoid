@@ -966,7 +966,7 @@ export class TabView implements ScreenView {
           }
           this.#at = at;
           this.#buttons = event.buttons;
-          const button = buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before);
+          const button = event.button ?? (buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before));
           const now = this.#p.now();
           this.#lastHumanActionAt = now;
           const c = this.#click;

@@ -193,8 +193,8 @@ const BUTTON_BITS = { left: 1, right: 2, middle: 4 } as const;
 export function clicking(at: Point, button: keyof typeof BUTTON_BITS, double: boolean): ScreenInput[] {
   const bit = BUTTON_BITS[button];
   const once: ScreenInput[] = [
-    { t: "pointer", kind: "down", ...at, buttons: bit },
-    { t: "pointer", kind: "up", ...at, buttons: 0 },
+    { t: "pointer", kind: "down", ...at, buttons: bit, button },
+    { t: "pointer", kind: "up", ...at, buttons: 0, button },
   ];
   return [{ t: "pointer", kind: "move", ...at, buttons: 0 }, ...once, ...(double ? once : [])];
 }
@@ -204,13 +204,13 @@ export function dragging(from: Point, to: Point, button: keyof typeof BUTTON_BIT
   const bit = BUTTON_BITS[button];
   const out: ScreenInput[] = [
     { t: "pointer", kind: "move", ...from, buttons: 0 },
-    { t: "pointer", kind: "down", ...from, buttons: bit },
+    { t: "pointer", kind: "down", ...from, buttons: bit, button },
   ];
   for (let i = 1; i <= DRAG_STEPS; i++) {
     const f = i / DRAG_STEPS;
     out.push({ t: "pointer", kind: "move", x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f, buttons: bit });
   }
-  out.push({ t: "pointer", kind: "up", ...to, buttons: 0 });
+  out.push({ t: "pointer", kind: "up", ...to, buttons: 0, button });
   return out;
 }
 
@@ -343,6 +343,9 @@ class AgentView {
       throw new Error(`The screen ${this.id} has ended`);
     }
     await this.#view.input(event);
+    if (this.#ended || this.#view.isEnded?.()) {
+      throw new Error(`The screen ${this.id} has ended`);
+    }
   }
 
   async sendRaw(event: ScreenInput) {
@@ -357,7 +360,47 @@ class AgentView {
     for (const e of events) {
       try {
         beforeEvent?.();
-        await this.#sendChecked(e);
+        if (this.#ended || this.#view.isEnded?.()) {
+          throw new Error(`The screen ${this.id} has ended`);
+        }
+        await this.#view.input(e);
+        const endedAfter = this.#ended || this.#view.isEnded?.() === true;
+        if (e.t === "pointer" && e.kind === "down" && e.buttons !== 0) {
+          sent++;
+          const added = e.buttons & ~prevButtons;
+          const mask = added !== 0 ? added : e.buttons;
+          const button: "left" | "right" | "middle" = e.button ?? ((mask & 2) !== 0 ? "right" : (mask & 4) !== 0 ? "middle" : "left");
+          heldPointer = { x: e.x, y: e.y, button };
+          prevButtons = e.buttons;
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+        } else if (e.t === "pointer" && e.kind === "move" && e.buttons !== 0) {
+          sent++;
+          if (heldPointer !== null) heldPointer = { x: e.x, y: e.y, button: heldPointer.button };
+          prevButtons = e.buttons;
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+        } else if (e.t === "key" && e.kind === "down") {
+          sent++;
+          heldKeys.push({ key: e.key, code: e.code });
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+        } else if (e.t === "pointer" && e.kind === "up") {
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+          sent++;
+          if (e.buttons === 0) heldPointer = null;
+          prevButtons = e.buttons;
+        } else if (e.t === "key" && e.kind === "up") {
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+          sent++;
+          for (let i = heldKeys.length - 1; i >= 0; i--) {
+            if (heldKeys[i]!.key === e.key && heldKeys[i]!.code === e.code) {
+              heldKeys.splice(i, 1);
+              break;
+            }
+          }
+        } else {
+          if (endedAfter) throw new Error(`The screen ${this.id} has ended`);
+          sent++;
+          if (e.t === "pointer") prevButtons = e.buttons;
+        }
       } catch (error) {
         if (sent === 0) throw error;
         const reason = error instanceof Error ? error.message : String(error);
@@ -371,7 +414,7 @@ class AgentView {
         const unconfirmed: ScreenInput[] = [];
         for (let i = 0; i < releases.length; i++) {
           try {
-            await this.#sendChecked(releases[i]!);
+            await this.sendRaw(releases[i]!);
           } catch {
             unconfirmed.push(...releases.slice(i));
             break;
@@ -382,31 +425,6 @@ class AgentView {
           `Input on ${this.id} was interrupted after sending ${sent} of ${events.length} events (${reason}): take a screenshot to check the screen before retrying.`,
           unconfirmed,
         );
-      }
-      sent++;
-      if (e.t === "pointer") {
-        if (e.kind === "down" && e.buttons !== 0) {
-          const added = e.buttons & ~prevButtons;
-          const mask = added !== 0 ? added : e.buttons;
-          const button: "left" | "right" | "middle" = (mask & 2) !== 0 ? "right" : (mask & 4) !== 0 ? "middle" : "left";
-          heldPointer = { x: e.x, y: e.y, button };
-        } else if (e.kind === "move" && e.buttons !== 0 && heldPointer !== null) {
-          heldPointer = { x: e.x, y: e.y, button: heldPointer.button };
-        } else if (e.kind === "up" && e.buttons === 0) {
-          heldPointer = null;
-        }
-        prevButtons = e.buttons;
-      } else if (e.t === "key") {
-        if (e.kind === "down") {
-          heldKeys.push({ key: e.key, code: e.code });
-        } else if (e.kind === "up") {
-          for (let i = heldKeys.length - 1; i >= 0; i--) {
-            if (heldKeys[i]!.key === e.key && heldKeys[i]!.code === e.code) {
-              heldKeys.splice(i, 1);
-              break;
-            }
-          }
-        }
       }
     }
   }
@@ -458,7 +476,7 @@ export class Computer {
   /// Unconfirmed held key/pointer release events retained when a transport died mid-action, by screen id.
   readonly #pendingReleases = new Map<string, { source: ScreenSource; events: ScreenInput[] }>();
   /// Per-screen serialization lock for draining `#pendingReleases` so concurrent calls never double-emit releases.
-  readonly #drainLock = new Map<string, Promise<void>>();
+  readonly #drainLock = new Map<string, Promise<boolean>>();
   /// Per-session and global lifetime epochs guarding late writes against `closeSession`/`closeAll` races (kept only for active calls).
   readonly #sessionEpoch = new Map<string, number>();
   readonly #activeCalls = new Map<string, number>();
@@ -613,24 +631,26 @@ export class Computer {
     callGlobalEpoch: number,
     beforeEvent?: () => void,
   ): Promise<boolean> {
+    let waitedDrained = false;
     while (this.#drainLock.has(id)) {
-      await this.#drainLock.get(id);
+      if (await this.#drainLock.get(id)!) waitedDrained = true;
     }
     const pending = this.#pendingReleases.get(id);
-    if (pending === undefined) return false;
+    if (pending === undefined) return waitedDrained;
     if (pending.source !== source) {
       this.#pendingReleases.delete(id);
-      return false;
+      return waitedDrained;
     }
-    let releaseLock!: () => void;
-    const lock = new Promise<void>((resolve) => { releaseLock = resolve; });
+    let resolveLock!: (drained: boolean) => void;
+    const lock = new Promise<boolean>((resolve) => { resolveLock = resolve; });
     this.#drainLock.set(id, lock);
+    let emitted = 0;
     try {
       const cur = this.#pendingReleases.get(id);
-      if (cur === undefined) return false;
+      if (cur === undefined) return waitedDrained;
       if (cur.source !== source) {
         this.#pendingReleases.delete(id);
-        return false;
+        return waitedDrained;
       }
       const events = cur.events;
       this.#pendingReleases.delete(id);
@@ -638,6 +658,7 @@ export class Computer {
         try {
           beforeEvent?.();
           await view.sendRaw(events[i]!);
+          emitted++;
         } catch (error) {
           if (this.#globalEpoch === callGlobalEpoch && this.#p.hub.get(id) === source) {
             const later = this.#pendingReleases.get(id);
@@ -648,10 +669,21 @@ export class Computer {
           throw error;
         }
       }
-      return events.length > 0;
+      return emitted > 0 || waitedDrained;
     } finally {
+      if (emitted > 0) {
+        const suffix = `\n${id}`;
+        for (const [k, existing] of this.#pixelObs.entries()) {
+          if (k.endsWith(suffix)) {
+            this.#pixelObs.set(k, { ...existing, uncertain: true });
+          }
+        }
+        for (const v of [...this.#views.values()]) {
+          if (v.id === id && v.source === source) v.close();
+        }
+      }
       if (this.#drainLock.get(id) === lock) this.#drainLock.delete(id);
-      releaseLock();
+      resolveLock(emitted > 0 || waitedDrained);
     }
   }
 
@@ -719,7 +751,7 @@ export class Computer {
         checkPreflight(this.#pixelObs.get(key));
       }
 
-      const view = await this.#view(session, source, callEpoch);
+      let view = await this.#view(session, source, callEpoch);
       if (this.#epochOf(session) !== callEpoch) {
         throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
@@ -778,6 +810,8 @@ export class Computer {
             `Released stuck input on ${id} from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.`,
           );
         }
+        checkPreflight(this.#pixelObs.get(key), size);
+        beforeEvent();
         try {
           await view.input(events, beforeEvent);
         } catch (error) {
@@ -804,9 +838,9 @@ export class Computer {
         const ms = num(args.ms) ? Math.min(WAIT_MAX, Math.max(0, args.ms)) : 1000;
         await this.#sleep(ms);
         did = `Waited ${Math.round(ms)} ms.`;
-      } else if (action === "screenshot" && this.#persons(id).length === 0 && this.#pendingReleases.get(id)?.source === source) {
+      } else if (action === "screenshot" && this.#persons(id).length === 0) {
         // Drain unconfirmed releases BEFORE taking a recovery screenshot (strictly skipped while a human controls the screen).
-        await this.#drainPending(id, source, view, callGlobalEpoch, () => {
+        const drained = await this.#drainPending(id, source, view, callGlobalEpoch, () => {
           if (this.#epochOf(session) !== callEpoch || view.ended || this.#views.get(key) !== view) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
@@ -814,6 +848,12 @@ export class Computer {
             throw new Refused(`A person is controlling ${id} right now, so stuck input could not be released.`);
           }
         });
+        if (drained) {
+          view = await this.#view(session, source, callEpoch);
+          if (this.#epochOf(session) !== callEpoch) {
+            throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+          }
+        }
       }
       view.touch();
       const shoot = action === "screenshot" || action === "wait" || args.screenshot !== false;

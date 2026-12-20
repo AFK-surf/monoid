@@ -123,6 +123,7 @@ fn ChromeHost::close_tabs(self : ChromeHost, w : World, session : String) -> Res
     for item in chrome_tabs(w,p,context)? {
       if let Some(id) = station_common::json_str_field(item,"targetId") {
         let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([("targetId",base_codec::json_str(id))]))?
+        self.views.forget_screen("browser:"+id)
       }
     }
   }

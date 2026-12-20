@@ -106,7 +106,7 @@ test "ScreenViews preserves unconfirmed held inputs across drop_input_gate and d
   debug_assert(!views.has_held_inputs(screen), "has_held_inputs false after recovery drain")
 }
 
-test "ScreenViews::forget_screen clears human_control without dropping held gate and keeps epoch monotonic" (w : World) {
+test "ScreenViews::forget_screen clears human_control, preserves active-view gate, evicts idle gate, and keeps epoch monotonic" (w : World) {
   let views = ScreenViews::new()
   let screen = "browser:T3"
   let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
@@ -115,7 +115,7 @@ test "ScreenViews::forget_screen clears human_control without dropping held gate
   debug_assert(g1 > 0 && by1 == "Pat", "initial human control gen recorded")
   views.leave(pv.id)
 
-  // Also record an unconfirmed hold on screen.
+  // Also record an unconfirmed hold while an active view is still open.
   let agent = ScreenReader::{ name: "agent: chat", device: "agent:s3", client: "", app: "", self_id: "" }
   let av = views.join(screen, agent, true, false, 200L, agent=true)
   let ag = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
@@ -131,14 +131,74 @@ test "ScreenViews::forget_screen clears human_control without dropping held gate
     expected_view_id=av.id,
   )
 
+  // While an active view still exists, forget_screen clears human_control_state and preserves the active view's gate.
   views.forget_screen(screen)
   debug_assert(views.human_control_state(screen) == (0, ""), "forget_screen clears human_control_state")
-  debug_assert(views.has_held_inputs(screen), "forget_screen must not drop unconfirmed held inputs")
+  debug_assert(views.has_held_inputs(screen), "forget_screen preserves gate while an active view remains")
+
+  // Once all views leave, permanent close via forget_screen evicts the input_gate as well.
+  views.leave(av.id)
+  debug_assert(views.has_input_gate(screen), "leave alone keeps gate while held inputs remain")
+  views.forget_screen(screen)
+  debug_assert(!views.has_input_gate(screen), "forget_screen evicts input_gate when no active views remain")
+  debug_assert(!views.has_held_inputs(screen), "held inputs cleared on permanent screen close")
 
   // Re-adding human control on the same screen ID must allocate a strictly higher monotonic generation (no ABA).
   let pv2 = views.join(screen, pat, true, false, 300L)
   let (g2, by2) = views.human_control_state(screen)
   debug_assert(g2 > g1 && by2 == "Pat", "monotonic human_control_epoch prevents ABA reuse")
   views.leave(pv2.id)
+}
+
+test "BrowserManager::stop_session triggers forget_screen and clears human_control and idle input_gate" (w : World) {
+  station_sys::set_world(w)
+  let views = ScreenViews::new()
+  let mgr = BrowserManager::new("/tmp/nonexistent-stillfail-test", "", None, views=views)
+  let tab_id = "fv_teststop01"
+  let screen = "browser:" + tab_id
+  let done : Channel[Bool] = Channel::new(1)
+  done.send(true)
+  let tab = FarviewTabProc::{
+    id: tab_id,
+    number: 0,
+    profile_id: "p1",
+    tab_dir: "/tmp/nonexistent-stillfail-test/tab",
+    url: "https://example.com/",
+    latest_page: Mutex::new(FarviewPageState::{ url: "https://example.com/", title: "Example" }),
+    has_passkeys: None,
+    agent_port: 0,
+    frame_port: 0,
+    token: host_runtime::CancelToken::new(),
+    exited: AtomicInt::new(1),
+    done,
+    retain: AtomicInt::new(0),
+    inherited: None,
+  }
+  mgr.tabs.set("s-stop", [tab])
+
+  // Record human control + an unconfirmed held gate, then end all views before permanent stop_session.
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 100L)
+  views.leave(pv.id)
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s-stop", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 200L, agent=true)
+  let ag = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=ag,
+    expected_view_id=av.id,
+  )
   views.leave(av.id)
+  debug_assert(views.human_control_state(screen).0 > 0, "human control set before stop_session")
+  debug_assert(views.has_input_gate(screen), "input_gate present before stop_session")
+
+  debug_assert(mgr.stop_session("s-stop").is_ok(), "stop_session succeeds")
+  debug_assert(views.human_control_state(screen) == (0, ""), "stop_session clears human_control_state")
+  debug_assert(!views.has_input_gate(screen), "stop_session evicts idle input_gate")
 }
