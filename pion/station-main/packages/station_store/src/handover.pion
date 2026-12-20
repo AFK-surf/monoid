@@ -577,6 +577,7 @@ pub struct HandoverImportState {
   pub from_data : String
   pub to_data : String
   pub ws : String
+  pub home_ws : String
   pub connects : Map[String, String]
   pub profiles : Map[String, String]
   pub console_rebound : Array[String]
@@ -598,6 +599,7 @@ pub fn HandoverImportState::new(
   to_data : String,
   ws : String,
   here_station : Option[String] = None,
+  home_ws : String = "",
 ) -> HandoverImportState {
   HandoverImportState::{
     from_station: from_station,
@@ -605,6 +607,7 @@ pub fn HandoverImportState::new(
     from_data: from_data,
     to_data: to_data,
     ws: ws,
+    home_ws: home_ws,
     connects: Map::new(),
     profiles: Map::new(),
     console_rebound: [],
@@ -668,6 +671,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     from_data: self.from_data,
     to_data: self.to_data,
     ws: self.ws,
+    home_ws: self.home_ws,
     connects: self.connects,
     profiles: self.profiles,
     console_rebound: console_rebound,
@@ -884,6 +888,61 @@ fn copy_known_columns(
   copy
 }
 
+fn thread_has_other_ws(
+  db : sql_db::Db,
+  thread_id : Int64,
+  home_ws : String,
+  target_ws : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND COALESCE(s.ws, ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
+    [
+      sql_db::int64_to_json(thread_id),
+      base_codec::json_str(home_ws),
+      base_codec::json_str(target_ws),
+      base_codec::json_str("handed:" + target_ws),
+      base_codec::json_str("coming:" + target_ws),
+    ],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn strip_ws_scoped_surface(surf : String, target_ws : String) -> String {
+  if target_ws.length() == 0 {
+    return surf
+  }
+  let suffix = "@" + target_ws
+  let sb = surf.to_bytes()
+  let sufb = suffix.to_bytes()
+  if surf.ends_with(suffix) && sb.length() > sufb.length() {
+    return station_common::slice_bytes_str(sb, 0, sb.length() - sufb.length())
+  }
+  // Check for `<base>@<target_ws>:<digits>` where `<digits>` is 1+ ASCII decimal digits.
+  let mut colon = sb.length() - 1
+  while colon >= 0 {
+    let c = sb[colon].to_int() & 0xFF
+    if c == 58 {
+      break
+    }
+    if c < 48 || c > 57 {
+      return surf
+    }
+    colon = colon - 1
+  }
+  if colon <= sufb.length() || colon == sb.length() - 1 {
+    return surf
+  }
+  let head = station_common::slice_bytes_str(sb, 0, colon)
+  if head.ends_with(suffix) {
+    let hb = head.to_bytes()
+    return station_common::slice_bytes_str(hb, 0, hb.length() - sufb.length())
+  }
+  surf
+}
+
 fn import_thread_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -895,36 +954,91 @@ fn import_thread_row(
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
     return Ok(0)
   }
-  let surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
+  let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
   let ch = row_str(r, "channel", "")
   let mut ts = row_str(r, "thread_ts", "")
   let home_opt = row_str_opt(r, "home")
-  let existing = db.first(
-    "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-    [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
-  )?
+  let target_ws = if next.ws.starts_with("coming:") {
+    let b = next.ws.to_bytes()
+    station_common::slice_bytes_str(b, 7, b.length())
+  } else {
+    next.ws
+  }
   let mut use_existing : Option[Int64] = None
-  match existing {
-    Some(ex) => {
-      let ex_home = row_str_opt(ex, "home")
-      if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
-        let mut next_ts = bump_ts(ts)
-        while true {
-          match db.first(
-            "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-            [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
-          ) {
-            Ok(Some(_)) => next_ts = bump_ts(next_ts)
-            Ok(None) => break
-            Err(e) => return Err(e)
+  // If migrating back a workspace-scoped surface (`<base>@<ws>` or `<base>@<ws>:<n>`),
+  // reuse an existing compatible `<base>` thread on the destination instead of creating a duplicate.
+  if surf != STILLFAIL_SURFACE && target_ws != "" {
+    let base_surf = strip_ws_scoped_surface(surf, target_ws)
+    if base_surf != surf {
+      match db.first(
+        "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+        [base_codec::json_str(base_surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+      )? {
+        Some(ex_base) => {
+          let ex_base_id = row_i64(ex_base, "id", 0.to_int64())
+          if !thread_has_other_ws(db, ex_base_id, next.home_ws, target_ws)? {
+            use_existing = Some(ex_base_id)
           }
         }
-        ts = next_ts
-      } else {
-        use_existing = Some(row_i64(ex, "id", 0.to_int64()))
+        None => ()
       }
     }
-    None => ()
+  }
+  if use_existing is None {
+    let existing = db.first(
+      "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+      [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+    )?
+    match existing {
+      Some(ex) => {
+        let ex_id = row_i64(ex, "id", 0.to_int64())
+        let ex_home = row_str_opt(ex, "home")
+        if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
+          let mut next_ts = bump_ts(ts)
+          while true {
+            match db.first(
+              "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
+            ) {
+              Ok(Some(_)) => next_ts = bump_ts(next_ts)
+              Ok(None) => break
+              Err(e) => return Err(e)
+            }
+          }
+          ts = next_ts
+        } else if surf != STILLFAIL_SURFACE && target_ws != "" && thread_has_other_ws(db, ex_id, next.home_ws, target_ws)? {
+          // Never reuse a platform thread already occupied by another workspace:
+          // isolate under `<surf>@<target_ws>` (or `<surf>@<target_ws>:<n>`).
+          let base_scoped = surf + "@" + target_ws
+          let mut cand = base_scoped
+          let mut n = 2
+          while true {
+            match db.first(
+              "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(cand), base_codec::json_str(ch), base_codec::json_str(ts)],
+            )? {
+              Some(ex2) => {
+                let ex2_id = row_i64(ex2, "id", 0.to_int64())
+                if !thread_has_other_ws(db, ex2_id, next.home_ws, target_ws)? {
+                  surf = cand
+                  use_existing = Some(ex2_id)
+                  break
+                }
+                cand = base_scoped + ":" + n.to_string()
+                n = n + 1
+              }
+              None => {
+                surf = cand
+                break
+              }
+            }
+          }
+        } else {
+          use_existing = Some(ex_id)
+        }
+      }
+      None => ()
+    }
   }
   match use_existing {
     Some(local_id) => {
