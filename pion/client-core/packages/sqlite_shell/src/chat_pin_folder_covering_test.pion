@@ -201,6 +201,7 @@ test "3. legacy 3-column index defers upgrade when later=true on non-empty chat 
 
 test "4. write path consistency matrix: all 17 columns match full scan across INSERT, UPDATE, clear, archive, unarchive" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("cpf-write-matrix")
   let db = cpf_open(s, "cpf-write-matrix")
   let stations = ["ws/a", "ws/b"]
 

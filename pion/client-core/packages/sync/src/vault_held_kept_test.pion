@@ -346,6 +346,7 @@ test "vault held kept: a record held of one database handle is never read of ano
   vhk_put(core, "{\"keeps\":[\"one\"]}")
   let one = vhk_held(core)
   let first = core.db
+  w.sh.seed_empty_account("vhk-handles-other")
   let other = match store::open_account_db(w.sh.sh, "vhk-handles-other") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

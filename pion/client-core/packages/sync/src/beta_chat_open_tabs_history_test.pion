@@ -37,7 +37,8 @@ fn bco_entry_json(n : Int, text : String, thread : Int = 7, client_key : String 
 
 fn bco_core(rt : effect::Runtime, st : HeldStation) -> (ClientCore, String) {
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let handle = match store::open_account_db(sh.sh, ":memory:") {
+  sh.seed_empty_account("bco")
+  let handle = match store::open_account_db(sh.sh, "bco") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.to_string())
   }

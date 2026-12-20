@@ -12,6 +12,7 @@ fn listed_summaries(db : sql::Sql, st : String) -> String {
 
 test "session list: valid summaries stay in order once each and removed sessions keep their details" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("acct-session-list")
   let db = css_real_db(s, "acct-session-list")
   let a = pk_json("{\"key\":\"a\"}")
   let b = pk_json("{\"key\":\"b\"}")
@@ -47,6 +48,7 @@ test "session list: a failed removal rolls back the new summaries and the read r
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let station = ChStation::new()
+  s.seed_empty_account("acct-session-rollback")
   let core = css_real_core(rt, css_real_db(s, "acct-session-rollback"), station)
   let st = ch_st("st1")
   css_list(core, "[{\"key\":\"old\"},{\"key\":\"same\"}]")

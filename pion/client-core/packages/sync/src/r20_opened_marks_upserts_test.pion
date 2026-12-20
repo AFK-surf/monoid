@@ -78,7 +78,7 @@ fn r20_in_burst(db : sql::Sql, f : (sql::Burst) -> sql::SqlResult[Int]) -> Int {
 test "r20 guarded upsert: rewrite_opened_named_id and rewrite_opened_named_session skip unchanged replays and fire only AFTER UPDATE on change" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20-opened-write", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20-opened-write", 0)
   let db = core.db
   let st = "ws/r20"
   // Seed a listed chat (id='c1', session='s1') so rewrite_opened_named_session's NOT EXISTS passes.
@@ -197,7 +197,7 @@ test "r20 guarded upsert: rewrite_opened_named_id and rewrite_opened_named_sessi
 test "r20 guarded upsert: sql_chat_opened_named_put_none skips unchanged replays and flips found=1 to found=0" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20-put-none", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20-put-none", 0)
   let db = core.db
   let st = "ws/r20"
   let put_none = fn(req : String) -> Int {
@@ -336,7 +336,7 @@ test "r20 guarded upsert: chat_marks_row and chat_marks_sum skip unchanged repla
 test "r20 guarded upsert: put_linked_meta_in_burst skips unchanged replays and updates on any column change" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r20-linked-meta", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r20-linked-meta", 0)
   let db = core.db
   let _ = store::ensure_chat_linked_meta(db)
   let st = "ws/r20"

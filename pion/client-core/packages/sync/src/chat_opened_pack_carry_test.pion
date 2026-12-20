@@ -71,7 +71,7 @@ test "opened pack carries archived, absent and aliased targets over sliced flush
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "carry-slices"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(256)
   let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr([oi_sub(20, "Archived", true), oc_row("alias", "sub-21", 121, "Alias")])))
   let _ = pack_show(c, raw)
@@ -86,7 +86,7 @@ test "opened pack carries listed, new, rebound, deleted and archived children be
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "carry-five"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(40)
   let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr([oc_row("alias", "sub-21", 121, "Old"), oi_sub(22, "Archive", true)])))
   let _ = pack_show(c, raw)
@@ -108,7 +108,7 @@ test "opened pack removal by archived id tells its session and drops the pending
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "carry-archived"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(32)
   let row = j_set_field(oi_sub(25, "Archived alias", true), "id", base_codec::json_str("A"))
   let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr([row])))
@@ -133,7 +133,7 @@ test "opened pack delta clears repaired edges except a second write and adds a n
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "carry-delta"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(40)
   let _ = pack_show(c, raw)
   c.flush_all_md_stores()
@@ -157,7 +157,7 @@ test "opened pack bounds repairs by the number asked and the absolute limit at r
   for sample in [(450, 80), (100, 65), (600, 257)] {
     let (n, count) = sample
     let name = "carry-budget-" + n.to_string()
-    let c = co_open(rt, s, name, 0, fresh_schema=true)
+    let c = co_open(rt, s, name, 0)
     let raw = pack_children(n)
     pack_update(c, 20, n - 20, 0)
     let _ = pack_show(c, raw)
@@ -194,7 +194,7 @@ test "opened pack rejects uncertain writes, other generations, lost commits and 
   let s = sqlite_shell::SqliteShell::new(rt)
   for mode in ["archive", "unknown", "moved", "workspace", "loss", "version", "readonly", "evicted"] {
     let name = "carry-guard-" + mode
-    let c = co_open(rt, s, name, 0, fresh_schema=true)
+    let c = co_open(rt, s, name, 0)
     let raw = pack_children(32)
     let _ = pack_show(c, raw)
     let entry = oi_entry(c)
@@ -253,7 +253,7 @@ test "W150 opened pack SQLite release measurements" {
   for _ in 0..<9 { padding = padding + padding }
   for mode in ["active_unrelated_450", "active_3child_450", "dirty80_450", "clean_write_450"] {
     let s = sqlite_shell::SqliteShell::new(rt)
-    let c = co_open(rt, s, mode, 0, fresh_schema=true)
+    let c = co_open(rt, s, mode, 0)
     let raw = pack_children(450)
     let rows : Array[base_codec::Json] = []
     for i in 0..<441 {

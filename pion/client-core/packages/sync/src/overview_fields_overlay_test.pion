@@ -262,6 +262,7 @@ fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofo-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
   sh.keep_wal_file("ofo", path)
   let bound = [0L]
   let counted = shell::Shell::stood_in(

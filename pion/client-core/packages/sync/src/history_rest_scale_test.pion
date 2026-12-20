@@ -246,6 +246,7 @@ test "busy reads never certify an empty page, a complete log, or a missing hole"
 fn hrs_sweep(each : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("hrs-sweep")
   let tops : Array[Int] = []
   let wrapper = shell::Shell::stood_in(
     rt,

@@ -91,6 +91,7 @@ test "moved listed resumes a bounded prefix, tracks both sides and repairs drift
 
 test "moved listed keeps the last live row and costs nothing on hot updates" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("moved-listed-live")
   let db = css_real_db(sh, "moved-listed-live")
   let other = store::overview_fields_gen(db)
   mt_run(db, ML_INSERT + "('s','1','b',0,1,'{}'),('s','2','b',0,2,'{}')")

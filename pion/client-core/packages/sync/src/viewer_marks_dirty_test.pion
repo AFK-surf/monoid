@@ -212,7 +212,7 @@ test "viewer marks: changing only selves rebuilds the cached chat author's mine 
 test "viewer marks: only changed threads count towards the batch limit" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = ts_core(rt, s, "marks-bounds", fresh_schema=true)
+  let core = ts_core(rt, s, "marks-bounds")
   let st = TS_ST
   for i in 1..<257 { vmd_chat(core, st, i.to_string(), i, i % 2, i) }
   for n in [0, 1, 2, 16, 78, 128, 129, 256] {

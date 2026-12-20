@@ -659,8 +659,10 @@ test "entry_media bench: a cold imageNear of entry_thing against entry_media, an
   core.stop()
   // What a write of `entry` costs with entry_media's triggers and without (origin/main), paired: the same rows into two
   // databases seeded alike, the order switched each round, single-row puts as a station's events write them.
+  s.seed_empty_account("em-bench-w")
   let with_db = em_open(s, "em-bench-w")
   em_seed(with_db, 1, 400)
+  s.seed_empty_account("em-bench-wo")
   let without_db = em_open(s, "em-bench-wo")
   em_seed(without_db, 1, 400)
   for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(without_db, "DROP TRIGGER " + t) }

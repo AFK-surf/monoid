@@ -468,6 +468,7 @@ test "overview cold split: legacy station_overview_profiles prefix guard keeps 0
 test "overview cold split: profile_array_split_sql branches (count mismatch, real ord, negative and zero count)" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ocs-sql-branches")
   let db = css_real_db(sh, "ocs-sql-branches")
 
   // (1) count(*) != $.profiles ($.profiles = 4, only 3 rows in station_profile) -> split_proven == false.

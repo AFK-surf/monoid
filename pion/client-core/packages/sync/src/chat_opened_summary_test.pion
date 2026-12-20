@@ -43,7 +43,7 @@ test "opened summary: led active marks follow the bar priority and old-core fall
 test "opened summary: compact and full subscriptions, live changes and placed results" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, sh, "summary-live", 0, fresh_schema=true)
+  let c = co_open(rt, sh, "summary-live", 0)
   let raw = [pack_child(2, led=true), pack_child(3)]
   let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
   let _ = c.db.flush_soon()
@@ -74,7 +74,7 @@ test "opened summary: harmless workspace writes preserve a pending pack, changed
   for arm in ["before", "after", "rename"] {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
-    let c = co_open(rt, sh, "summary-pack", 0, fresh_schema=true)
+    let c = co_open(rt, sh, "summary-pack", 0)
     let _ = pack_show(c, pack_children(32))
     let doc = if arm == "rename" { co_workspace().replace("Station A", "Another") } else { co_workspace().replace("WS", "Other") }
     let _ = pcb_ok(store::upsert_workspace(c.db, CO_WS, doc, confirmed=Some(1002L)))
@@ -88,7 +88,7 @@ test "opened summary: harmless workspace writes preserve a pending pack, changed
 test "opened summary: restoring an archived session alias by id touches its parent" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, sh, "summary-alias", 0, fresh_schema=true)
+  let c = co_open(rt, sh, "summary-alias", 0)
   let raw = [b6a_q("{'session':'s-alias','led':true}")]
   let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
   om_run(c.db, "UPDATE chat SET id='child-alias', session='s-alias', archived=1 WHERE station='ws/a' AND id='sub-2'")

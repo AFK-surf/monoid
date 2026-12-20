@@ -70,6 +70,7 @@ fn sa_seed(db : sql::Sql) -> Unit {
 
 test "list_workspace_station_addresses lists what list_workspace_stations_merged lists, in its order" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("station-addresses")
   let db = sa_ok(store::open_account_db(s.sh, "station-addresses")).db
   sa_must(db.verified_tables.contains("station_fit"), "station_fit kept")
   sa_seed(db)
@@ -92,6 +93,7 @@ test "list_workspace_station_addresses lists what list_workspace_stations_merged
 
 test "list_workspace_station_addresses reads no station row where the roster is kept and the keys alone where not" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("station-addresses-reads")
   let db = sa_ok(store::open_account_db(s.sh, "station-addresses-reads")).db
   sa_seed(db)
   for ws in ["w1", "w4"] {
@@ -144,6 +146,7 @@ fn sa_canon(text : String) -> String {
 
 test "list_workspace_stations_merged projects every JSON type as before and reads a workspace by the key's range" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("stations-merged")
   let db = sa_ok(store::open_account_db(s.sh, "stations-merged")).db
   let doc = "{\"id\":\"st\",\"name\":\"N \\\"q\\\" \\\\ \\n \\u00e9 \\/ 😀 名\",\"online\":true,\"reconnecting\":false,\"stateBusy\":null," +
   "\"stateText\":\"\",\"joined\":1712345678901,\"lastSeen\":-42,\"face\":0.30000000000000004,\"line\":12345678901234567890,\"icon\":1e5," +

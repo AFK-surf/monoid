@@ -80,6 +80,7 @@ fn cb_read(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter)
 
 test "chat buckets: counts and groups with rows read apart count as the rows left, none and \"\" apart till put together" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("buckets")
   let db = cb_ok(store::open_account_db(s.sh, "buckets")).db
   cb_must(db.verified_tables.contains("chat_counts"), "chat_counts kept")
   // (ws/a: a project of none whose latest row is read apart, one of "" whose latest is not, a group emptied by the

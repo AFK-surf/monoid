@@ -42,7 +42,7 @@ fn r24_text(db : sql::Sql, q : String) -> String {
 test "r24 guarded upsert: chat_opened_named skips unchanged replays and preserves pack edge cleanliness" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-chat-named", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-chat-named", 0)
   let db = core.db
   let st = "ws/r24"
   let _ = r24_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/r24','c1',0,1,'s1','{}'), ('ws/r24','c2',0,2,'s2','{}')")
@@ -102,7 +102,7 @@ test "r24 guarded upsert: chat_opened_named skips unchanged replays and preserve
 test "r24 guarded upsert: shared_meta skips unchanged replays and updates on any column change" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-shared-meta", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-shared-meta", 0)
   let db = core.db
   let put_meta = fn(v : SharedViewer) -> Unit {
     let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -152,7 +152,7 @@ test "r24 guarded upsert: shared_meta skips unchanged replays and updates on any
 test "r24 guarded upsert: slack_app skips unchanged and null-confirmed replays" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-slack-app", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-slack-app", 0)
   let db = core.db
   let put_app = fn(json : String, confirmed : base_codec::Json) -> Int {
     r24_run(db, store::sql_slack_app_put(), params=[
@@ -187,7 +187,7 @@ test "r24 guarded upsert: slack_app skips unchanged and null-confirmed replays" 
 test "r24 guarded upsert: slack_who skips in-range and identical-at-who rows during fill" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-slack-who", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-slack-who", 0)
   let db = core.db
   let _ = store::open_slack(db, None)
   // Seed 6 rows for U1 plus a trailing sentinel row so every tested step writes the meta cursor (+1 change).
@@ -231,7 +231,7 @@ test "r24 guarded upsert: slack_who skips in-range and identical-at-who rows dur
 test "r24 guarded upsert: archived_page list skips identical confirmed and keeps list_marked cache consistent" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-archived-list", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-archived-list", 0)
   let db = core.db
   let st = "ws/r24"
   let empty_page = ArchivedPage::{
@@ -273,7 +273,7 @@ test "r24 guarded upsert: archived_page list skips identical confirmed and keeps
 test "r24 guarded upsert: log_use sql_note_opened, transcript_note_opened and transcript_evict_chunk_in" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-r24-log-use", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-r24-log-use", 0)
   let db = core.db
   let st = "ws/r24"
   // 1. store::sql_note_opened()

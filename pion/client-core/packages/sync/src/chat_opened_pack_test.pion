@@ -73,7 +73,7 @@ test "opened pack restores without child reads and keeps link agents and changes
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-clean"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(32)
   let before = s.ran.length()
   let expected = pack_show(c, raw)
@@ -103,7 +103,7 @@ test "opened pack repairs only changed targets including replacements, absence a
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-changes"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(40)
   let db = c.db
   let _ = pack_show(c, raw)
@@ -145,7 +145,7 @@ test "opened pack checks language, station metadata, permissions and moves befor
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-guards"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(32)
   let _ = pack_show(c, raw)
   c.flush_all_md_stores()
@@ -171,7 +171,7 @@ test "opened pack skips short lists, stale fills and read-only writes and evicts
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-limit"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let db = c.db
   let _ = pack_show(c, pack_children(31))
   c.flush_all_md_stores()
@@ -219,7 +219,7 @@ test "queued opened packs carry known changes and stop at uncertain writes" {
   let s = sqlite_shell::SqliteShell::new(rt)
   for mode in ["read", "other", "local", "parent", "child", "unknown", "loose"] {
     let name = "pack-carry-" + mode
-    let c = co_open(rt, s, name, 0, fresh_schema=true)
+    let c = co_open(rt, s, name, 0)
     let db = c.db
     let raw = pack_children(32)
     let extra : Array[base_codec::Json] = []
@@ -285,7 +285,7 @@ test "opened pack repairs three active children after thirty rounds without a re
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-active"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(64)
   pack_update(c, 20, 44, 0)
   let before = s.ran.length()
@@ -317,7 +317,7 @@ test "opened pack repairs three active children after thirty rounds without a re
 test "opened pack writes once at sixteen distinct targets and clears the edges" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, s, "pack-distinct", 0, fresh_schema=true)
+  let c = co_open(rt, s, "pack-distinct", 0)
   let raw = pack_children(32)
   let _ = pack_show(c, raw)
   c.flush_all_md_stores()
@@ -336,7 +336,7 @@ test "opened pack counts appended children and metadata edits together and saves
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-tail"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(32)
   let _ = pack_show(c, raw)
   c.flush_all_md_stores()
@@ -367,7 +367,7 @@ test "opened pack counts appended children and metadata edits together and saves
 test "opened pack saves a stale first fill and clears its dirty edge on cold repair" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, s, "pack-retry", 0, fresh_schema=true)
+  let c = co_open(rt, s, "pack-retry", 0)
   let raw = pack_children(32)
   let start = s.ran.length()
   let _ = pack_show(c, raw)
@@ -427,7 +427,7 @@ test "opened pack writes a first list's edges without a difference, and a kept o
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-delta"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(64)
   let start = s.ran.length()
   let _ = pack_show(c, raw)
@@ -435,7 +435,7 @@ test "opened pack writes a first list's edges without a difference, and a kept o
   om_must(co_ran(s, start, PACK_INSERT) == 1 && co_ran(s, start, PACK_GONE) == 0 && co_ran(s, start, PACK_ADD) == 1, "first: no difference sorted")
   om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=0") == 64, "64 clean edges")
   // (the same list written whole on another account: what each step must leave)
-  let base = co_open(rt, s, name + "-whole", 0, fresh_schema=true)
+  let base = co_open(rt, s, name + "-whole", 0)
   for step in 0..<2 {
     if step == 0 {
       pack_update(c, 0, 3, 1)
@@ -476,7 +476,7 @@ test "opened pack writes a first list's edges without a difference, and a kept o
 test "opened pack flush_one writes one list a turn, those that no longer stand let go of uncounted" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, s, "pack-one", 0, fresh_schema=true)
+  let c = co_open(rt, s, "pack-one", 0)
   let raws : Array[Array[base_codec::Json]] = []
   for i in 0..<3 {
     let r = pack_children(32 + i)
@@ -503,7 +503,7 @@ test "opened pack writes a list whole again where another wrote its row since, n
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "pack-owner"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(64)
   let _ = pack_show(c, raw)
   c.flush_all_md_stores()
@@ -520,7 +520,7 @@ test "opened pack writes a list whole again where another wrote its row since, n
   c.flush_all_md_stores()
   om_must(co_ran(s, at, PACK_INSERT) == 1 && co_ran(s, at, PACK_GONE) == 1, "whole again")
   om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge") == 80, "every edge, none of the other's: " + om_int(c.db, "SELECT count(*) FROM chat_opened_edge").to_string())
-  let base = co_open(rt, s, name + "-whole", 0, fresh_schema=true)
+  let base = co_open(rt, s, name + "-whole", 0)
   let _ = pack_show(base, raw)
   base.flush_all_md_stores()
   om_must(pack_dump(c.db) == pack_dump(base.db), "as written whole:\n" + pack_dump(c.db) + "\nvs\n" + pack_dump(base.db))
@@ -535,7 +535,7 @@ fn pack_bytes(db : sql::Sql) -> Int {
 test "opened_pack W150 stored bytes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let c = co_open(rt, s, "clean_write_450", 0, fresh_schema=true)
+  let c = co_open(rt, s, "clean_write_450", 0)
   let raw = pack_children(450)
   let mut padding = "abcdefghijkl"
   for _ in 0..<9 { padding = padding + padding }

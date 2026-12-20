@@ -194,6 +194,7 @@ test "prefs_overlay real WAL ABBA across twenty independent commits" {
   let results = []
   for arm in ["A1", "B1", "B2", "A2"] {
     let path = dir + "/" + arm
+    seed_empty_account_file(path)
     sh.keep_wal_file(arm, path)
     let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
     let db = ur_ok(store::open_account_db(po_metered(sh, meter), arm)).db

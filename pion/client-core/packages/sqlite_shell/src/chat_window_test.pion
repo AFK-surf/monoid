@@ -115,6 +115,7 @@ test "visible windows use exact counts, skip empty stations and switch only afte
 test "visible windows resume a tied boundary in station order even with the prefix reversed" {
   let rt = effect::Runtime::new()
   let s = SqliteShell::new(rt)
+  s.seed_empty_account("ties")
   // SQLite promises no order for the outer SELECT. Reverse only the bounded prefix, never the reference.
   let prefixes = [0]
   let sh = shell::Shell::stood_in(
@@ -166,6 +167,7 @@ test "visible windows resume a tied boundary in station order even with the pref
 test "visible windows skip stations without the boundary key only after a miss" {
   let rt = effect::Runtime::new()
   let s = SqliteShell::new(rt)
+  s.seed_empty_account("sparse_ties")
   let hits = [0]
   let limited = [false]
   let sh = shell::Shell::stood_in(

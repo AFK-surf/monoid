@@ -573,6 +573,7 @@ test "chat_opened_named: what was read before chat was written, or rolled back, 
   core2.chat_pages.clear()
   let held = core2.opened_meta.held()
   om_must(held > 0, "held of the first")
+  s.seed_empty_account("acct-om-other")
   let other = om_core_again(rt, s, "acct-om-other")
   let _ = core2.opened_meta.flush(other.db)
   om_must(om_meta_rows(other.db) == 0 && core2.opened_meta.held() == 0, "another database writes none of them")
@@ -803,7 +804,7 @@ test "chat_opened_named: flush_turn writes 64 a turn, carries the rest over writ
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-om-turns"
-  let core = co_open(rt, s, name, 0, fresh_schema=true)
+  let core = co_open(rt, s, name, 0)
   let raw = pack_children(150)
   let shown = pack_show(core, raw)
   let p = core.opened_meta
