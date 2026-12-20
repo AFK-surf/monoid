@@ -23,9 +23,12 @@ fn hub_duplex_meta(
     ("headers", base_codec::json_arr(hdrs)),
     ("credential", base_codec::json_str(credential)),
     ("sse", base_codec::json_bool(false)),
+    ("duplex", base_codec::json_bool(true)),
   ]
   for entry in more {
-    pairs.push(entry)
+    if entry.0 != "duplex" {
+      pairs.push(entry)
+    }
   }
   base_codec::json_stringify(base_codec::json_obj(pairs))
 }
@@ -467,6 +470,18 @@ fn SharedHubLink::open_duplex_k(
                         close_fn()
                         tk(effect::Exit::Interrupted)
                         return
+                      }
+                      if !st.received_fin {
+                        match st.error {
+                          Some(e) => {
+                            closed[0] = true
+                            ended[0] = true
+                            self.duplex_close_stream(st, false)
+                            tk(effect::Exit::Failed(e))
+                            return
+                          }
+                          None => ()
+                        }
                       }
                       match pending_first[0] {
                         Some((piece, wire_len)) => {

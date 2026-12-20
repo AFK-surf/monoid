@@ -16,13 +16,14 @@ fn hub_test_plane() -> Plane {
 
 fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
   let viewer = Viewer::{ managed_by_org: false, sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
-  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
+  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0, duplex: false, raw: base_codec::json_obj([]) }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
     continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
+    duplex: None,
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)
@@ -992,7 +993,7 @@ test "Hub refuses device-proved vault writes as direct-iroh-only and carries the
   for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"] {
     let p = hub_test_plane()
     p.hub.announced = ["w1"]
-    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false }
+    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
     p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
     debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_UNSUPPORTED; _ => false }, "PUT " + path + " asks for direct iroh")
   }
@@ -1000,7 +1001,7 @@ test "Hub refuses device-proved vault writes as direct-iroh-only and carries the
     let p = hub_test_plane()
     p.hub.announced = ["w1"]
     let method = if path == "/admin/api/vault/vaults" { "PUT" } else { "GET" }
-    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false }
+    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
     p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
     // (past the route check: no credential is answered 401, never the direct-iroh refusal)
     debug_assert(match hub_test_last(p).payload { Res(m, _) => m.status == 401; _ => false }, method + " " + path + " is carried by the Hub")

@@ -35,6 +35,7 @@ struct HubMember {
   mut pending_bytes : Int
   cancel : host_runtime::CancelToken
   gone : AtomicInt
+  mut duplex : Option[HubDuplexState]
 }
 
 struct HubInbound {
@@ -64,7 +65,7 @@ fn Plane::hub_locked(self : Plane, workspace : String, secs : Int64) -> Bool {
 }
 
 fn Plane::hub_reset(self : Plane, id : Int64, priority : Int, code : Int, why : String) -> Unit {
-  self.hub_remove_member(id)
+  self.hub_remove_member(id, why=why)
   self.hub_prune(id)
   self.hub_send_frame(station_mesh::HubFrame::{ id, flags: priority, payload: station_mesh::HubPayload::Reset(code, why) })
 }
@@ -74,7 +75,7 @@ fn Plane::hub_bad_frame(self : Plane, id : Int64, flags : Int) -> Unit {
   self.hub_reset(id, priority, station_mesh::HUB_PROTOCOL_ERROR, "invalid Hub frame")
 }
 
-fn Plane::hub_remove_member(self : Plane, id : Int64) -> Unit {
+fn Plane::hub_remove_member(self : Plane, id : Int64, why~ : String = "closed") -> Unit {
   let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
   host_runtime::cancel(stream.cancel)
   if stream.encoder >= 0L { self.hub_encoder_close(stream.encoder) }
@@ -83,7 +84,20 @@ fn Plane::hub_remove_member(self : Plane, id : Int64) -> Unit {
   // The shell still owns an in-flight decoder's wire bytes and output room until its completion.
   let in_flight_wire = match self.hub.unpacking.get(stream.unpack_call) { Some(unpack) => unpack.wire; None => 0 }
   self.members.buffered -= stream.size + stream.inbound_size - in_flight_wire
-  if stream.arrived { self.emit_ask_gone(stream.token, stream.gone) }
+  match stream.duplex {
+    Some(dx) => {
+      if !dx.closed {
+        dx.closed = true
+        if !dx.app_released {
+          dx.app_released = true
+          let _ = dx.in_box.send(DuplexIn::Reset(why))
+          dx.in_box.stop()
+          let _ = dx.plane_done.send(true)
+        }
+      }
+    }
+    None => if stream.arrived { self.emit_ask_gone(stream.token, stream.gone) }
+  }
 }
 
 fn Plane::hub_close_members(self : Plane) -> Unit {
@@ -137,7 +151,7 @@ fn Plane::hub_member_frame(self : Plane, frame : station_mesh::HubFrame, now : I
     return
   }
   match frame.payload {
-    Reset(_, _) => { self.hub_remove_member(frame.id); self.hub_prune(frame.id) }
+    Reset(_, why) => { self.hub_remove_member(frame.id, why=if why != "" { why } else { "client reset" }); self.hub_prune(frame.id) }
     Data(body) if !stream.fin_seen => self.hub_hear_body(stream, frame.flags, body, now, secs)
     Win(delta) if frame.flags == 0 && stream.credit.grant(delta) => self.hub_member_pump(stream)
     _ => self.hub_bad_frame(frame.id, stream.priority)
@@ -207,6 +221,24 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     Some((status, answer)) => { self.hub_res(id, priority, status, "application/json", answer.to_bytes(), true, early=true); return }
     None => ()
   }
+  let head = hub_duplex_merge_head(meta, headers)
+  let duplex_kind = classify_member_duplex(head)
+  if meta.duplex || duplex_kind.is_some() {
+    if sse || priority != 0 {
+      self.hub_bad_frame(id, priority)
+      return
+    }
+    let kind = match duplex_kind {
+      Some(k) if self.hub.machine.duplex => k
+      _ => {
+        self.hub_reset(id, priority, station_mesh::HUB_UNSUPPORTED, "duplex stream not supported")
+        return
+      }
+    }
+    let full_path = if meta.path.starts_with("/admin/api/") { meta.path } else { "/admin/api" + path }
+    self.hub_duplex_open(id, flags, priority, meta, full_path, headers, head, kind, viewer, expires, issued, sid, body, now, secs)
+    return
+  }
   self.serial -= 1L
   let token = self.serial
   let stream = HubMember::{
@@ -215,6 +247,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
+    duplex: None,
   }
   self.hub.streams.set(id, stream)
   self.hub.members.set(token, id)
@@ -279,6 +312,13 @@ fn Plane::hub_decode_body(self : Plane, stream : HubMember, now : Int64, secs : 
 }
 
 fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Bool, now : Int64, secs : Int64) -> Unit {
+  match stream.duplex {
+    Some(dx) => {
+      self.hub_duplex_hear_body(stream, dx, body, fin)
+      return
+    }
+    None => ()
+  }
   let credit = match stream.credit.heard(body.length(), fin) {
     Ok(delta) => delta
     Err(_) => { self.hub_bad_frame(stream.id, stream.priority); return }
@@ -397,6 +437,10 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
     if st.part_at == body.length() { let _ = st.parts.pop(); st.part_at = 0 }
     if st.continuous { self.hub_queue_output(StreamChunk(st.token, bytes, false), n) }
     else { self.hub_queue_output(ReplyFrame(station_mesh::HubFrame::{ id: st.id, flags: st.priority, payload: station_mesh::HubPayload::Data(bytes) }), n) }
+    match st.duplex {
+      Some(dx) if self.hub.streams.contains(st.id) => self.hub_duplex_pump_emitted(dx, n)
+      _ => ()
+    }
   }
   if st.want && st.pending_bytes == 0 && !st.ending {
     st.want = false
@@ -406,6 +450,13 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
     st.sent_fin = true
     if st.continuous { self.hub_queue_output(StreamChunk(st.token, Bytes::new(0), true), 0); return }
     self.hub_queue_output(ReplyFrame(station_mesh::HubFrame::{ id: st.id, flags: st.priority | station_mesh::HUB_FIN, payload: station_mesh::HubPayload::Data(Bytes::new(0)) }), 0)
+    match st.duplex {
+      Some(dx) if self.hub.streams.contains(st.id) && dx.fin_waiting_ack => {
+        dx.fin_waiting_ack = false
+        let _ = dx.in_box.send(DuplexIn::OutAck(true))
+      }
+      _ => ()
+    }
   }
 }
 
@@ -539,7 +590,18 @@ fn Plane::hub_publish_output(self : Plane, item : HubPacked, body : Bytes, zstd 
         _ => return
       }
       self.hub_send_frame(station_mesh::HubFrame::{ id: frame.id, flags: frame.flags | zstd, payload })
-      if fin { self.hub_remove_member(frame.id) }
+      if fin {
+        match self.hub.streams.get(frame.id) {
+          Some(st) => match st.duplex {
+            Some(dx) => {
+              dx.out_wire_fin_sent = true
+              if dx.app_released { self.hub_remove_member(frame.id) }
+            }
+            None => self.hub_remove_member(frame.id)
+          }
+          None => ()
+        }
+      }
     }
     StreamChunk(token, _, fin) => {
       let id = match self.hub.members.get(token) { Some(id) => id; None => return }
