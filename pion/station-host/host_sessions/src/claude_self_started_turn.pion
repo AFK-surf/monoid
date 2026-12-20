@@ -160,7 +160,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let steer = match made { Ok(m) => m; Err(_) => return None }
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::int64_to_json(thread))])
-  if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by).is_err() {
+  if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by,quiet=true).is_err() {
     steer.release(w)
     return None
   }

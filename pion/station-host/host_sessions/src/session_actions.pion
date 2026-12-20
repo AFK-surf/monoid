@@ -598,12 +598,11 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => {
       e.app.gen().counters.now = now_ms.to_double()
-      e.store("endTurn",[id,base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])?
+      e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key))?
     }
-    Ok(None) => ()
+    Ok(None) => e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
     Err(err) => return Err(err.message)
   }
-  e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   if !say { return Ok(()) }
   let said = match w_opt {
     Some(w) => host_upkeep::config_lang(w,data).tr("station.notice.stopped",[])

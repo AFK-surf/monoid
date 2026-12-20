@@ -99,7 +99,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let (kind, words) = nudge_words(n,n.lost && replied_since(db,key,sql_db::row_val(row,"thread"),n.since))
   let turn = new_id(w)
   if turn == "" { return false }
-  match finish(w,e,db,key,run.turn,None,keep_running=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
+  match finish(w,e,db,key,run.turn,None,keep_running=true,quiet=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
   let by = nudge_by(srow,row)
   match e.start_turn_for(owner.wall_ms(w),turn,k,kind,by) {
     Err(err) => { cancel_model_switch(owner,key,turn=run.turn); io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
