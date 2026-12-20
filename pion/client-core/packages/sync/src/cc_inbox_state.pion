@@ -764,7 +764,7 @@ fn inbox_state_made(held : Option[InboxState], gone : Option[base_codec::Json]) 
 
 /// The record of `ws` for `sub` written as `next` says over `prev`, what this turn read of it: the actor kept with it
 /// as `prev` holds it.
-fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : InboxHeld, next : (Option[InboxState], Array[String], Array[String]), notify : Bool, defer_marks_push : Bool = false) -> Result[Unit, String] {
+fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : InboxHeld, next : (Option[InboxState], Array[String], Array[String]), notify : Bool, defer_marks_push : Bool = false, staged : Bool = false) -> Result[Unit, String] {
   let (st, owed, met) = next
   let actor = prev.actor
   // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off)
@@ -787,9 +787,12 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
     _ => rec
   }
   let raw = base_codec::json_stringify(rec)
-  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    store::put_workspace_pref_in_burst(b, ws, "inboxState", raw)
-  }) {
+  let result = if staged {
+    self.put_workspace_pref_soon_staged(ws, "inboxState", raw)
+  } else {
+    self.put_workspace_pref_soon(ws, "inboxState", raw)
+  }
+  match result {
     sql::SqlResult::Ok(_) => {
       self.inbox_memo.keep_record(self.db, ws, sub, InboxHeld::{ state: st, owed, met, actor })
       for key in aside {
@@ -821,16 +824,16 @@ fn ClientCore::inbox_mark_flags(self : ClientCore, ws : String, sub : String, id
     Ok(h) => h
     Err(_) => return
   }
-  let next_owed = match owed { Some(on) => inbox_listed(prev.owed, id, on); None => None }
-  let next_met = match met { Some(on) => inbox_listed(prev.met, id, on); None => None }
+  let next_owed = match owed { Some(on) => carry_listed(prev.owed, id, on); None => None }
+  let next_met = match met { Some(on) => carry_listed(prev.met, id, on); None => None }
   if next_owed is None && next_met is None {
     return
   }
-  let _ = self.inbox_write(ws, sub, prev, (prev.state, next_owed.unwrap_or(prev.owed), next_met.unwrap_or(prev.met)), false)
+  let _ = self.inbox_write(ws, sub, prev, (prev.state, next_owed.unwrap_or(prev.owed), next_met.unwrap_or(prev.met)), false, staged=true)
 }
 
 /// `list` with `id` put at its end (`on`) or taken out; none where it is already so.
-fn inbox_listed(list : Array[String], id : String, on : Bool) -> Option[Array[String]] {
+fn carry_listed(list : Array[String], id : String, on : Bool) -> Option[Array[String]] {
   if list.contains(id) == on {
     return None
   }
@@ -846,10 +849,16 @@ fn inbox_listed(list : Array[String], id : String, on : Bool) -> Option[Array[St
   Some(next)
 }
 
+// A GET reply settles the station only if the merge leaves nothing to send back.
+fn inbox_needs_put(now : InboxState, there : InboxState, now_ms : Int64) -> Bool {
+  if inbox_state_equal(now, there) && !inbox_has_expired_snoozed(there, now_ms) { return false }
+  !inbox_state_equal(inbox_merge(there, now, now_ms), there)
+}
+
 /// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
 /// where that moved it, written once: the stations not reached now owed it in the same write, whatever their number,
 /// then carried to those reached.
-fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld, defer_marks_push : Bool = false) -> Result[Unit, String] {
+fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld, defer_marks_push : Bool = false, staged : Bool = false, carry? : (String, Int64), accepted : Bool = false) -> Result[Unit, String] {
   let prev = match held {
     Some(h) => h
     None => self.inbox_record(ws, sub)?
@@ -888,6 +897,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
     None => ()
   }
   let owed = prev.owed.copy()
+  let unavailable : Array[String] = []
   let reached : Array[String] = []
   for s in self.stars_stations(ws) {
     let (address, id) = s
@@ -895,6 +905,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       continue
     }
     if !self.stars_reached(address) {
+      unavailable.push(id)
       if !owed.contains(id) {
         owed.push(id)
       }
@@ -902,7 +913,21 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       reached.push(address)
     }
   }
-  self.inbox_write(ws, sub, held_cur, (Some(merged), owed, prev.met), true, defer_marks_push=defer_marks_push)?
+  // Write the station flags with a changed state. Only the latest carry can discharge a debt.
+  let mut met = prev.met
+  let mut next_owed = owed
+  if let Some((id, gen)) = carry {
+    met = carry_listed(met, id, true).unwrap_or(met)
+    if self.inbox_carry_wanted.get(ws + "/" + id) == Some(gen) && (accepted || !inbox_needs_put(merged, given, now_ms)) {
+      next_owed = carry_listed(owed, id, false).unwrap_or(owed)
+    }
+  }
+  self.inbox_write(ws, sub, held_cur, (Some(merged), next_owed, met), true, defer_marks_push~, staged~)?
+  // Invalidate older requests only after the edit succeeds.
+  for id in unavailable {
+    self.inbox_carry_seq += 1L
+    self.inbox_carry_wanted.set(ws + "/" + id, self.inbox_carry_seq)
+  }
   for address in reached {
     self.inbox_carry(address)
   }
@@ -1026,10 +1051,9 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
           fail()
         }
       } else {
-        self.inbox_mark(ws, sub, false, id, true)
         let there = inbox_state_said(base_codec::json_get(said, "state"))
         match there {
-          Some(t) => if self.inbox_take(ws, sub, t, Some(address)) is Err(_) { return fail() }
+          Some(t) => if self.inbox_take(ws, sub, t, Some(address), staged=true, carry=(id, gen)) is Err(_) { return fail() }
           None => ()
         }
         let kept = match self.inbox_record(ws, sub) {
@@ -1039,26 +1063,19 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
         let now_ms = self.choose_now()
         let bring = match (kept, there) {
           (Some(now), None) => Some(now)
-          (Some(now), Some(t)) =>
-          // inbox_state_said has already normalized and bounded t. Only expiry can change a self-merge.
-          if inbox_state_equal(now, t) && !inbox_has_expired_snoozed(t, now_ms) {
-            None
-          } else if !inbox_state_equal(inbox_merge(t, now, now_ms), t) {
-            Some(now)
-          } else {
-            None
-          }
+          (Some(now), Some(t)) if inbox_needs_put(now, t, now_ms) => Some(now)
           _ => None
         }
         match bring {
-          None => self.inbox_carry_settle(ws, sub, id, key, gen)
+          None => self.inbox_carry_settle(ws, sub, id, key, gen, met=true)
           Some(now) => {
+            self.inbox_mark(ws, sub, false, id, true)
             let sent = self.station_send_k(address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=on_drop, seed_get=true, fn(put : StationGot) -> Unit {
               match put {
                 StationGot::Answered(s2, back) =>
                 if s2 >= 200 && s2 < 300 {
                   match inbox_state_said(base_codec::json_get(back, "state")) {
-                    Some(kept_back) => if self.inbox_take(ws, sub, kept_back, Some(address)) is Err(_) { return fail() }
+                    Some(kept_back) => if self.inbox_take(ws, sub, kept_back, Some(address), staged=true, carry=(id, gen), accepted=true) is Err(_) { return fail() }
                     None => ()
                   }
                   self.inbox_carry_settle(ws, sub, id, key, gen)
