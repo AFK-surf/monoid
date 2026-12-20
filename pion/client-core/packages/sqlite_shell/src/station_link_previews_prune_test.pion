@@ -59,11 +59,11 @@ test "station_link_previews_prune matches the previous delete on signed limits, 
   sh.dispose()
 }
 
-// SQLite gives an empty filename a private, file-backed main database which it unlinks automatically.
-// A small page cache forces each fixture to disk before the timed DELETE.
+// Each open of the empty filename gets its own temporary file. SQLite cleans it up when the
+// connection closes, independently of the shell's keeper. Limit the page cache to force disk reads.
 fn prune_file(sh : SqliteShell, name : String) -> sql::Sql {
   sh.keep_wal_file(name, "")
-  let db = ur_ok(sql::Sql::open(sh.sh, name))
+  let db = spm_open(sh, name)
   ur_ok(db.exec("PRAGMA cache_size=32"))
   db
 }
@@ -72,12 +72,11 @@ test "station_link_previews_prune file database ABBA for steady eviction and bac
   for n in [31, 120] {
     let sh = SqliteShell::new(effect::Runtime::new())
     let seed = prune_file(sh, "seed")
-    ur_ok(seed.exec(store::migrations()[0]))
-    ur_ok(seed.exec("ALTER TABLE station ADD COLUMN made INTEGER"))
+    must(ur_count(seed, "SELECT count(*) FROM sqlite_schema WHERE type='index' AND tbl_name='station' AND name IN ('station_kind_address','station_memory_kind_address','station_kind_addr_confirmed')") == 3, "account station indexes")
     prune_seed(seed, n, true)
     let source = match sh.db_of(seed.id) { Some(d) => d; None => panic("missing seed connection") }
     let steps : Array[Int64] = []
-    let hashes : Array[String] = []
+    let states : Array[String] = []
     for arm in ["A1", "B1", "B2", "A2"] {
       let db = prune_file(sh, arm)
       let file = match sh.db_of(db.id) { Some(d) => d; None => panic("missing db connection") }
@@ -93,14 +92,14 @@ test "station_link_previews_prune file database ABBA for steady eviction and bac
       let vm = sh.ran_steps[sh.ran_steps.length() - 1]
       let reads = file.cache_misses() - misses
       let written = file.cache_writes() - writes
-      let hash = sha256_hex(prune_rows(db))
+      let rows = prune_rows(db)
       steps.push(vm)
-      hashes.push(hash)
-      mob_say("PRUNE n=" + n.to_string() + " " + arm + " steps=" + vm.to_string() + " us=" + us.to_string() + " misses=" + reads.to_string() + " writes=" + written.to_string() + " deleted=" + deleted.to_string() + " sha256=" + hash)
+      states.push(rows)
+      mob_say("PRUNE n=" + n.to_string() + " " + arm + " steps=" + vm.to_string() + " us=" + us.to_string() + " misses=" + reads.to_string() + " writes=" + written.to_string() + " deleted=" + deleted.to_string() + " rows_bytes=" + rows.to_bytes().length().to_string())
       must(deleted == n - 30, "one address and kind")
     }
     sh.dispose()
-    must(hashes[0] == hashes[1] && hashes[0] == hashes[2] && hashes[0] == hashes[3], "ABBA contents")
+    must(states[0] == states[1] && states[0] == states[2] && states[0] == states[3], "ABBA contents")
     must(steps[1] * 10L <= steps[0] * 3L && steps[2] * 10L <= steps[3] * 3L && steps[1] > 0L, "70% fewer VM steps in both pairs")
   }
 }
