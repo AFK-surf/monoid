@@ -647,3 +647,47 @@ fn wc_many(n : Int) -> String {
   for _ in 0..<n { sb.write_string("a") }
   sb.to_string()
 }
+
+test "builder-prune T5 T6: both tables stay hot only across sanctioned tombstone deletes" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["warm", "external", "vacuum", "install"] {
+    let x = wc_new("wc-prune", IndexDbWriteCache::new())
+    let stats = wc_rows("a", 0, 300, Map::new())
+    stats.push(("gone", "task", wc_body("a", 300, 0)))
+    let tasks = wc_tasks(300, Map::new())
+    wc_seed(x, wc_cat(stats, wc_old(300)), tasks)
+    let si = bp_index(x.db, "stats_index")
+    let ti = bp_index(x.db, "task_index")
+    if mode != "install" { let _ = si.following(); let _ = ti.following() }
+    let _ = wc_build(x, stats, tasks, None)
+    let keep = wc_rows("a", 0, 299, Map::new())
+    let kept_tasks = wc_tasks(299, Map::new())
+    let _ = wc_build(x, keep, kept_tasks, None)
+    debug_assert(si.has_tombstones_through(si.rev()) && ti.has_tombstones_through(ti.rev()), mode)
+    let age_rows = uc_i64(x.db, "SELECT count(*) AS n FROM comma_stats_age WHERE id IN (SELECT rowid FROM stats_index WHERE removed=1)")
+    debug_assert(age_rows == 2L, "both stats kinds retained until prune")
+    if mode == "external" {
+      let key = bytes_hex_lower(wc_key("a", 7).to_bytes())
+      for path in [x.path, x.twin_path] { wc_ext(path, "UPDATE stats_index SET json='{\"day\":\"2026-12-17\",\"station\":\"a\"}' WHERE key=CAST(x'" + key + "' AS TEXT)") }
+    }
+    if mode == "vacuum" { for db in [x.db, x.twin] { age_exec(db, "VACUUM") } }
+    let delta = x.cache.sanctioned_delta
+    let count = bp_prune(si, Some(x.cache)) + bp_prune(ti, Some(x.cache))
+    debug_assert(count > 0L && x.cache.sanctioned_delta - delta == (if mode == "install" { 0L } else { count }), mode)
+    for i in [si, ti] {
+      debug_assert(i.pruned() == i.rev() && !i.has_tombstones_through(i.rev()), i.name)
+      let twin = bp_index(x.twin, i.name)
+      twin.hold(twin.following(), twin.rev())
+    }
+    if mode != "vacuum" {
+      debug_assert(uc_i64(x.db, "SELECT count(*) AS n FROM comma_stats_age WHERE id NOT IN (SELECT rowid FROM stats_index)") == 0L, "age delete")
+    }
+    let c = wc_build(x, keep, kept_tasks, None)
+    if mode == "warm" {
+      for k in ["cands", "diff:stats", "diff:task", "task:scan", "point", "batch"] { debug_assert(wc_n(c, k) == 0, k + wc_said(c)) }
+    } else {
+      debug_assert(wc_n(c, "cands") > 0 && wc_n(c, "task:scan") > 0, mode + wc_said(c))
+    }
+    wc_done(x)
+  }
+}

@@ -172,7 +172,32 @@ fn moved_json(moved : Map[String, ChatsMoved]) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+struct PendingPrune {
+  mut stats : (String, Int64)
+  mut tasks : (String, Int64)
+}
+
+struct IndexPruneState {
+  pending : Map[String, PendingPrune]
+  mut queued : Bool
+}
+
+fn IndexPruneState::merge(self : IndexPruneState, ws : String, is_stats : Bool, epoch : String, floor : Int64) -> Unit {
+  let p = match self.pending.get(ws) {
+    Some(v) => v
+    None => {
+      let v = PendingPrune::{ stats: ("", 0L), tasks: ("", 0L) }
+      self.pending.set(ws, v)
+      v
+    }
+  }
+  if is_stats {
+    if epoch != p.stats.0 || floor > p.stats.1 { p.stats = (epoch, floor) }
+  } else if epoch != p.tasks.0 || floor > p.tasks.1 { p.tasks = (epoch, floor) }
+}
+
 struct IndexBuild {
+  prune_only : Bool
   ws : String
   usage : Bool
   moved : String
@@ -187,6 +212,7 @@ struct IndexNotice {
 }
 
 struct IndexKeeper {
+  prune_state : Mutex[IndexPruneState]
   w : World
   builds : host_runtime::WorkerPool[IndexBuild]
   notices : Option[host_runtime::WorkerPool[IndexNotice]]
@@ -889,7 +915,7 @@ fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool
     None => None
   }
   let usage_full = x.building_unread_usage.length() > 0
-  let result = self.builds.submit(IndexBuild::{ws, usage, moved, spent: spent_json, usage_full, gate: gate_once})
+  let result = self.builds.submit(IndexBuild::{ws, usage, moved, spent: spent_json, usage_full, gate: gate_once, prune_only: false})
   match result {
     Accepted => if gate_once.is_some() { self.build_gated.store(1) }
     _ => keeper_defer(x, usage, clock_now_ms(self.w))
@@ -914,12 +940,73 @@ fn keeper_defer(x : WsIndex, usage : Bool, now : Int64) -> Unit {
 }
 
 // Only immutable build inputs cross the boundary. The keeper owns its DB.
-fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]], conns : BuilderConns, read_cache : CommaReadCache) -> Unit {
+fn IndexKeeper::any_building(self : IndexKeeper) -> Bool {
+  for ws in self.all.keys() { if self.all[ws].building { return true } }
+  false
+}
+
+fn IndexKeeper::queue_prune(self : IndexKeeper, ws : String, is_stats : Bool, epoch : String, floor : Int64) -> Unit {
+  self.prune_state.with_lock(fn(state) { state.merge(ws, is_stats, epoch, floor) })
+  self.maybe_submit_prune()
+}
+
+// A build drains before reporting Built. The keeper checks again on Built for arrivals after that drain.
+fn IndexKeeper::maybe_submit_prune(self : IndexKeeper) -> Unit {
+  if self.any_building() { return }
+  let submit = self.prune_state.with_lock(fn(state) {
+    if state.pending.length() == 0 || state.queued { false }
+    else { state.queued = true; true }
+  })
+  if !submit { return }
+  match self.builds.submit(IndexBuild::{ ws: "", usage: false, moved: "", spent: "[]", usage_full: false, gate: None, prune_only: true }) {
+    Accepted => ()
+    _ => self.prune_state.with_lock(fn(state) { state.queued = false })
+  }
+}
+
+fn builder_drain_prunes(data : String, busy_ms : Int, stopping : AtomicInt, conns : BuilderConns, prune_state : Mutex[IndexPruneState]) -> Unit {
+  while true {
+    let batch : Array[(String, PendingPrune)] = []
+    prune_state.with_lock(fn(state) {
+      if stopping.load() != 0 || state.pending.length() == 0 {
+        state.queued = false
+      } else {
+        for ws in state.pending.keys() { batch.push((ws, state.pending[ws])) }
+        state.pending.clear()
+      }
+    })
+    if batch.length() == 0 { break }
+    for item in batch {
+      if stopping.load() != 0 { break }
+      let (ws, p) = item
+      if p.stats.1 <= 0L && p.tasks.1 <= 0L { continue }
+      if station_sys::stat_raw(comma_index_path(data, ws)).is_none() { continue }
+      let _ = comma_with_index_cached(Some(conns), data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[Unit, String] {
+        if p.stats.1 > 0L {
+          let stats = RevIndex::open(idb, "stats_index")?
+          let _ = stats.prune_through(p.stats.1, expected_epoch=Some(p.stats.0), write_cache=cache)?
+        }
+        if p.tasks.1 > 0L {
+          let tasks = RevIndex::open(idb, "task_index")?
+          let _ = tasks.prune_through(p.tasks.1, expected_epoch=Some(p.tasks.0), write_cache=cache)?
+        }
+        Ok(())
+      })
+    }
+  }
+}
+
+fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]], conns : BuilderConns, read_cache : CommaReadCache, prune_state : Mutex[IndexPruneState]) -> Unit {
+  if b.prune_only {
+    builder_drain_prunes(data, busy_ms, stopping, conns, prune_state)
+    return
+  }
   if stopping.load() != 0 { return }
   let ws = b.ws
   let usage = b.usage
   let ids : Array[String] = []
   let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns), read_cache=Some(read_cache)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+  builder_drain_prunes(data, busy_ms, stopping, conns, prune_state)
   let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
 }
 
@@ -972,6 +1059,7 @@ fn IndexKeeper::built(self : IndexKeeper, ws : String, usage : Bool, unread : In
     x.again_retry_usage = false
     self.build(ws, x, u, retry_usage=r)
   }
+  self.maybe_submit_prune()
 }
 
 // Something moved: a chat (`fast`, a chats-only build a second after) or what the agents spent (a minute after).
@@ -1021,6 +1109,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   if plane.is_some() { for _ in 0..<COMMA_BUILDERS { readers.push(index_peer_pool(s)) } }
   // One builder, one running and one waiting build: a build holds every station's rows of the workspace, so two at
   // once hold two. All further changes stay merged by workspace on the keeper until their next try.
+  let prune_state = Mutex::new(IndexPruneState::{ pending: Map::new(), queued: false })
   let builds : host_runtime::WorkerPool[IndexBuild] = host_runtime::WorkerPool::start(s, COMMA_BUILDERS, 2 * COMMA_BUILDERS,
     fn(scope_ : Scope, i : Int, worker : host_runtime::WorkerPool[IndexBuild]) -> Unit {
       let pool = if plane.is_some() { Some(readers[i]) } else { None }
@@ -1028,7 +1117,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
         // (this worker's own connections, kept from build to build: comma_builder_conns.pion)
         let conns = BuilderConns::new()
         worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns, read_cache)
+          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns, read_cache, prune_state)
         }, on_idle=fn() -> Unit { conns.release_memory() })
         conns.close()
       })
@@ -1048,7 +1137,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     ))
     None => None
   }
-  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, prune_state, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1173,11 +1262,17 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       if what == host_connects::INDEX_PROBE { let _ = reply.send(Ok(index_probe_page(index))); return }
       let station = field(cloud_of(self.data), "station")
       let wire = if stats { index_stats_wire } else { fn(row : IndexRow) -> Option[base_codec::Json] { comma_task_wire(row, connect, station) } }
-      let _ = reply.send(match sync.next(index, IndexHeld::{ epoch: epoch, through: through }, wire, omit_tombstone_body=true) {
-        Ok(Some(p)) => Ok(p)
-        Ok(None) => Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" })
-        Err(e) => Err(e)
-      })
+      match sync.next_with_prune(index, IndexHeld::{ epoch: epoch, through: through }, wire, omit_tombstone_body=true, defer_prune=true) {
+        Ok((Some(p), _)) => { let _ = reply.send(Ok(p)) }
+        Ok((None, floor)) => {
+          let _ = reply.send(Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" }))
+          match floor {
+            Some((e, f)) if index.has_tombstones_through(f) => self.queue_prune(ws, stats, e, f)
+            _ => ()
+          }
+        }
+        Err(e) => { let _ = reply.send(Err(e)) }
+      }
     }
     Gone(ws, method, token) => match self.all.get(ws) {
       Some(x) => if method == "stats.index" { let _ = x.stats_syncs.remove(token); x.stats.gone(token) } else { let _ = x.task_syncs.remove(token); x.tasks.gone(token) }
