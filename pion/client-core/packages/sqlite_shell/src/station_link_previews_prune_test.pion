@@ -35,27 +35,38 @@ fn prune_rows(db : sql::Sql) -> String {
 test "station_link_previews_prune matches the previous delete on signed limits, ties, nulls and other keys" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = spm_open(sh, "prune-equivalence")
-  for n in [1, 5, 30, 42] {
-    prune_seed(db, n, false)
-    for most in [-2, 0, 1, 5, 30, 50] {
-      let states : Array[String] = []
-      for stmt in [prune_original(), store::sql_station_link_previews_prune()] {
-        ur_ok(db.exec("SAVEPOINT trial"))
-        let deleted = ur_changes(db, stmt, prune_params(most))
-        let keep = if most < 0 { 0 } else if most < n { most } else { n }
-        must(deleted == n - keep, "deleted count")
-        states.push(prune_rows(db))
-        ur_ok(db.exec("ROLLBACK TO trial"))
-        ur_ok(db.exec("RELEASE trial"))
-      }
-      must(states[0] == states[1], "all rows match for most=" + most.to_string())
+  let params = prune_params(30)
+  let scan_params = [params[0], params[1], params[2]]
+  for covered in [true, false] {
+    if !covered { ur_ok(db.exec("DROP INDEX station_kind_addr_confirmed")) }
+    let scan = cpf_plan(db, store::sql_station_link_previews_scan(covered), scan_params)
+    let drop = cpf_plan(db, store::sql_station_link_previews_prune(), [ur_s("a"), ur_s("[]")])
+    mob_say("PRUNE EQP " + scan + " / " + drop)
+    for plan in [scan, drop] {
+      must(!plan.contains("USE TEMP B-TREE") && !plan.contains("CORRELATED SCALAR SUBQUERY") && !plan.contains("SCAN station"), plan)
     }
-    ur_ok(db.exec("DELETE FROM station"))
+    must(scan.contains("(address=? AND kind>? AND kind<?)") && drop.contains("(address=? AND kind=?)"), scan + " / " + drop)
+    if covered { must(scan.contains("COVERING INDEX sqlite_autoindex_station_1") && scan.contains("COVERING INDEX station_kind_addr_confirmed"), scan) }
+    for n in [1, 5, 30, 42] {
+      prune_seed(db, n, false)
+      for most in [-2, 0, 1, 5, 30, 50] {
+        let states : Array[String] = []
+        for old in [true, false] {
+          ur_ok(db.exec("SAVEPOINT trial"))
+          if old { let _ = ur_changes(db, prune_original(), prune_params(most)) } else {
+            ur_ok(store::prune_station_memory_kind(db, "a", "linkPreview", most))
+          }
+          let keep = if most < 0 { 0 } else if most < n { most } else { n }
+          must(ur_count(db, "SELECT count(*) FROM station") == 4 + keep, "retained count")
+          states.push(prune_rows(db))
+          ur_ok(db.exec("ROLLBACK TO trial"))
+          ur_ok(db.exec("RELEASE trial"))
+        }
+        must(states[0] == states[1], "all rows match for most=" + most.to_string())
+      }
+      ur_ok(db.exec("DELETE FROM station"))
+    }
   }
-  let plan = cpf_plan(db, store::sql_station_link_previews_prune(), prune_params(30))
-  mob_say("PRUNE EQP " + plan)
-  must(plan.contains("SEARCH station USING") && plan.contains("(address=? AND kind=?)") && plan.contains("(address=? AND kind>? AND kind<?)"), plan)
-  must(!plan.contains("CORRELATED SCALAR SUBQUERY") && !plan.contains("SCAN station"), plan)
   sh.dispose()
 }
 
@@ -69,7 +80,7 @@ fn prune_file(sh : SqliteShell, name : String) -> sql::Sql {
 }
 
 test "station_link_previews_prune file database ABBA for steady eviction and backlog" {
-  for n in [31, 120] {
+  for n in [30, 31, 120] {
     let sh = SqliteShell::new(effect::Runtime::new())
     let seed = prune_file(sh, "seed")
     must(ur_count(seed, "SELECT count(*) FROM sqlite_schema WHERE type='index' AND tbl_name='station' AND name IN ('station_kind_address','station_memory_kind_address','station_kind_addr_confirmed')") == 3, "account station indexes")
@@ -82,17 +93,26 @@ test "station_link_previews_prune file database ABBA for steady eviction and bac
       let file = match sh.db_of(db.id) { Some(d) => d; None => panic("missing db connection") }
       match file.backup_from(source) { Ok(_) => (); Err(e) => panic(e.message) }
       ur_ok(db.exec("PRAGMA shrink_memory"))
-      let stmt = if arm.starts_with("A") { prune_original() } else { store::sql_station_link_previews_prune() }
+      let start = sh.ran.length()
       let params = prune_params(30)
       let misses = file.cache_misses()
       let writes = file.cache_writes()
       let t = store::md_now_us()
-      let deleted = ur_changes(db, stmt, params)
+      if arm.starts_with("A") { let _ = ur_changes(db, prune_original(), params) } else {
+        ur_ok(store::prune_station_memory_kind(db, "a", "linkPreview", 30))
+      }
       let us = store::md_now_us() - t
-      let vm = sh.ran_steps[sh.ran_steps.length() - 1]
+      let mut vm = 0L
+      for i in start..<sh.ran.length() { vm = vm + sh.ran_steps[i] }
+      if arm.starts_with("B") {
+        must(sh.ran[start] == store::sql_station_link_previews_scan(true), "covered scan")
+        must(sh.ran.length() - start == (if n == 30 { 1 } else { 2 }), "only delete when over the limit")
+      }
       let reads = file.cache_misses() - misses
       let written = file.cache_writes() - writes
+      let deleted = n + 4 - ur_count(db, "SELECT count(*) FROM station")
       let rows = prune_rows(db)
+      if n == 30 && arm.starts_with("B") { must(written == 0L, "early return writes no pages") }
       steps.push(vm)
       states.push(rows)
       mob_say("PRUNE n=" + n.to_string() + " " + arm + " steps=" + vm.to_string() + " us=" + us.to_string() + " misses=" + reads.to_string() + " writes=" + written.to_string() + " deleted=" + deleted.to_string() + " rows_bytes=" + rows.to_bytes().length().to_string())
