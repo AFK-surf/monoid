@@ -581,6 +581,17 @@ test("--platform, one run a platform, then --merge: the feed as one run of every
   cpSync(w.rel, whole, { recursive: true });
   await run(whole, w.pub);
   const platforms = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+  for (const args of [["--platform", "linux-x64", "--platform", "win32-x64"], ["--platform", "linux-x64,win32-x64,linux-x64"]]) {
+    const dir = join(w.tmp, `batch-${args.length}`);
+    mkdirSync(dir);
+    cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
+    cli(w.rel, w.pub, ...args, "--into", dir);
+    assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")).sort(),
+      ["station-beta.deltas.linux-x64.json", "station-beta.deltas.win32-x64.json"]);
+    const merge = spawnSync(process.execPath, [script, "--merge", dir], { encoding: "utf8" });
+    assert.equal(merge.status, 0, merge.stderr);
+    assert.equal(readFileSync(join(dir, "station-beta.json"), "utf8"), readFileSync(join(whole, "station-beta.json"), "utf8"));
+  }
   const merged = (dir: string, only: string[]) => {
     cpSync(w.rel, dir, { recursive: true });
     for (const p of platforms) {
@@ -670,5 +681,21 @@ test("persistent --worker and Android DeltaBatch JVM verify multiple bases and r
     const madeOut = join(tmp, `applied-${d.from}.apk`);
     java(["apply", join(pub, APK(d.from)), join(rel, d.file), madeOut]);
     assert.ok(readFileSync(madeOut).equals(readFileSync(join(rel, APK(101)))), `android from ${d.from}`);
+  }
+});
+
+test("a missing Windows package does not stop Linux deltas in the same run", (t) => {
+  const w = world(t);
+  rmSync(join(w.rel, STATION.win));
+  const into = join(w.tmp, "partial");
+  cli(w.rel, w.pub, "--platform", "win32-x64,linux-x64", "--into", into);
+  assert.equal(json(into, "station-beta.deltas.linux-x64.json").deltas.length, 1);
+});
+
+test("--platform rejects empty and unknown entries", () => {
+  for (const p of ["", "linux-x64,", "linux-x64,unknown"]) {
+    const r = spawnSync(process.execPath, [script, "unused", "--platform", p], { encoding: "utf8" });
+    assert.match(r.stderr, /usage: release-deltas/);
+    assert.notEqual(r.status, 0);
   }
 });
