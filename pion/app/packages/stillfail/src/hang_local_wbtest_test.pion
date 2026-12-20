@@ -1016,7 +1016,8 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   if attrs.length() != 0 {
     panic("unknown rate diagnostics")
   }
-  let r = hostapi::RateDiag::{
+  let r : hostapi::RateDiag = {
+    ..hostapi::RateDiag::unknown(),
     active_hz_60: 1,
     active_vote_top: 2,
     active_settling: 3,
@@ -1067,6 +1068,7 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
     {
       ..present_sample_of(1, 2, 12.0, 16.7),
       rate_diag: {
+        ..hostapi::RateDiag::unknown(),
         active_hz_60: 1,
         active_vote_top: 2,
         active_settling: 3,
@@ -1082,6 +1084,7 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
     {
       ..present_sample_of(0, 0, 9.0, 8.4),
       rate_diag: {
+        ..hostapi::RateDiag::unknown(),
         active_hz_60: 2,
         active_vote_top: 3,
         active_settling: 4,

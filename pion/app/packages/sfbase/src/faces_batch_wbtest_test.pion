@@ -54,10 +54,12 @@ fn fbw_state() -> String {
 }
 
 ///|
-/// A run as a start has it: the host given no face and none bound (a new Tester's), and none of the app's faces.
+/// A run as a start has it: the host given no face and none bound (a new Tester's), and none of the app's faces but
+/// the code face it carries (what a face chosen for code falls back to).
 fn fbw_fresh() -> ui::Tester {
   let t = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
   faces_reset()
+  default_code_face_override.v = Some("TTF-OWN-CODE".to_bytes())
   t
 }
 
@@ -71,6 +73,10 @@ fn fbw_bound_as_said() -> Int {
     ui::face_set_cjk(hostapi::face_code, hostapi::face_code_cjk, scale=0.95, weight_off=-50)
     ui::face_set_ligatures(hostapi::face_code, false)
     ui::set_cjk_autospace(true)
+    // (code's chosen face, not the app's own, falls back to the app's own)
+    if default_code_face().length() > 0 && faces_in[hostapi::face_code] != "" && !is_bundled_code_face(faces_in[hostapi::face_code]) {
+      ui::face_set_fallback(hostapi::face_code, own_code_face)
+    }
   })
   ui::words_forgotten_count() - n
 }
@@ -84,7 +90,9 @@ test "faces: the prefs' faces given at once forget what was shaped once, and aga
   faces_set(src1, false, src1.topic("prefs", collections::ordered_map_new()).get().value)
   let one_at_a_time = ui::words_forgotten_count() - n0
   let given_alone = fbw_state()
-  fbw_check(one_at_a_time == 14, "faces given one at a time forget at each: \{one_at_a_time}")
+  // (14 the places, companions and bindings; 1 more code's face falling back to the app's own: given to a face
+  // nothing is shaped in, the app's own forgets nothing itself)
+  fbw_check(one_at_a_time == 15, "faces given one at a time forget at each: \{one_at_a_time}")
   fbw_check(fbw_bound_as_said() == 0, "one at a time binds as the prefs say")
   ignore(t1)
   // as a start gives them, from a start of its own (nothing given or bound before): at once
@@ -104,6 +112,8 @@ test "faces: the prefs' faces given at once forget what was shaped once, and aga
   )
   let rebound = fbw_bound_as_said()
   fbw_check(rebound == 0, "bindings as the prefs say them: \{rebound} changed")
+  fbw_check(ui::face_given(own_code_face), "the app's own code face given for code's to fall back to")
+  fbw_check(ui::face_fallback(hostapi::face_code) == own_code_face, "code's face falls back to the app's own")
   fbw_check(!code_ligatures_enabled(), "code's ligatures off")
   // a binding not the prefs' is one (the check above can fail)
   let n2 = ui::words_forgotten_count()
@@ -112,6 +122,7 @@ test "faces: the prefs' faces given at once forget what was shaped once, and aga
   // the prefs' again (as the next frame says them): put back once, then nothing more
   let n3 = ui::words_forgotten_count()
   faces_reset()
+  default_code_face_override.v = Some("TTF-OWN-CODE".to_bytes())
   faces(src2, false)
   fbw_check(ui::words_forgotten_count() == n3 + 1, "the prefs' faces given again forget once")
   let n4 = ui::words_forgotten_count()
@@ -119,6 +130,45 @@ test "faces: the prefs' faces given at once forget what was shaped once, and aga
   faces(src2, false)
   fbw_check(ui::words_forgotten_count() == n4, "the same prefs again forget \{ui::words_forgotten_count() - n4}")
   fbw_check(fbw_bound_as_said() == 0, "bound as the prefs say after the frames again")
+  faces_reset()
+  ignore(t2)
+}
+
+///|
+test "faces: code's face and a mono preview falling back to the app's own code face, faces_reset leaves none of it" {
+  let t1 = fbw_fresh()
+  let preview = preview_faces_from
+  ignore(ui::face_add_bytes(hostapi::face_code, "TTF-CHOSEN".to_bytes()))
+  faces_in[hostapi::face_code] = "code-mono"
+  ignore(ui::face_add_bytes(preview, "TTF-PREVIEW".to_bytes()))
+  preview_mono_slots.set(preview, true)
+  sync_code_face_fallback()
+  fbw_check(ui::face_given(own_code_face), "the app's own code face given")
+  fbw_check(ui::face_fallback(hostapi::face_code) == own_code_face, "code's face falls back to the app's own")
+  fbw_check(ui::face_fallback(preview) == own_code_face, "a mono preview falls back to the app's own")
+  // said again: nothing changes, nothing forgotten
+  let n = ui::words_forgotten_count()
+  sync_code_face_fallback()
+  fbw_check(ui::words_forgotten_count() == n, "said again forgets nothing")
+  // the code place's own face: falling back to nothing
+  faces_in[hostapi::face_code] = "jetbrains-mono"
+  sync_code_face_fallback()
+  fbw_check(ui::face_fallback(hostapi::face_code) == 0, "jetbrains-mono falls back to nothing")
+  faces_in[hostapi::face_code] = "code-mono"
+  sync_code_face_fallback()
+  // what faces_reset puts back: no code face, no mono previews, the carried code face again
+  faces_reset()
+  fbw_check(faces_in[hostapi::face_code] == "", "faces_in emptied")
+  fbw_check(preview_mono_slots.length() == 0, "mono previews forgotten")
+  fbw_check(default_code_face_override.v is Option::None, "the carried code face again")
+  // the code place followed again: with none chosen, nothing to fall back to
+  sync_code_face_fallback()
+  fbw_check(ui::face_fallback(hostapi::face_code) == 0, "after faces_reset code's face falls back to nothing")
+  ignore(t1)
+  // a new run's host: no face given, none falling back
+  let t2 = fbw_fresh()
+  fbw_check(!ui::face_given(own_code_face), "a new run gives the app's own code face to none")
+  fbw_check(ui::face_fallback(hostapi::face_code) == 0 && ui::face_fallback(preview) == 0, "a new run falls back nowhere")
   faces_reset()
   ignore(t2)
 }
