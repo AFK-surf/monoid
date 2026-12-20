@@ -93,6 +93,7 @@ jobs:
       station_tests: ${{ steps.plan.outputs.station_tests }}
       station_tests_pr: ${{ steps.plan.outputs.station_tests_pr }}
       pion_scale: ${{ steps.plan.outputs.pion_scale }}
+      server_check: ${{ steps.plan.outputs.server_check }}
       release_smoke: ${{ steps.plan.outputs.release_smoke }}
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_base: ${{ steps.plan.outputs.check_base }}
@@ -2902,6 +2903,249 @@ jobs:
           export STILLFAIL_STATION_FILES="$files"
           exec sh scripts/check.sh full "$range"
 
+  # Gleam + OTP 29 / beamc Org control-plane quick verification (single job, strictly <= 3 minutes).
+  server-check:
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.server_check == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+          POSTGRES_PASSWORD: "monoid_test_scram"
+          POSTGRES_DB: monoid
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="PGPASSWORD=monoid_test_scram pg_isready -h 127.0.0.1 -U postgres -d monoid"
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=15
+    env:
+      OTP_VERSION: "29.1.2"
+      GLEAM_VERSION: "1.19.2"
+      PGHOST: "127.0.0.1"
+      PGPORT: "5432"
+      PGUSER: "postgres"
+      PGPASSWORD: "monoid_test_scram"
+      PGDATABASE: "monoid"
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &server-check-paths |
+            .github
+            scripts
+            server
+            pion/base
+            pion/rules
+            pion/sched
+            pion/station
+            pion/station-main
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *server-check-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - id: beam-cache
+        if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/.setup-beam
+          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
+      - id: beam-cache-mg
+        if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/.setup-beam
+          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
+      - if: steps.beam-cache.outputs.cache-hit != 'true' && steps.beam-cache-mg.outputs.cache-hit != 'true'
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-type: strict
+          otp-version: ${{ env.OTP_VERSION }}
+          gleam-version: ${{ env.GLEAM_VERSION }}
+      - run: |
+          echo "$RUNNER_TEMP/.setup-beam/otp/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/.setup-beam/gleam/bin" >> "$GITHUB_PATH"
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/monoid-server/beamc-*
+            ~/.cache/pion-station-toolchain
+            server/_build/pion_helper
+            server/_build/pion_helper.stamp
+            server/_build/crypto_nif
+            server/_build/dual_beamc
+          key: server-tools-quick-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**') }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/monoid-server/beamc-*
+            ~/.cache/pion-station-toolchain
+            server/_build/pion_helper
+            server/_build/pion_helper.stamp
+            server/_build/crypto_nif
+            server/_build/dual_beamc
+          key: server-tools-quick-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**') }}
+      - run: |
+          if ! command -v gcc >/dev/null 2>&1 \
+            || [ ! -f "$(gcc -print-file-name=libcrypto.a 2>/dev/null)" ] \
+            || [ ! -f "$(gcc -print-file-name=libz.a 2>/dev/null)" ] \
+            || [ ! -f "$(gcc -print-file-name=libzstd.a 2>/dev/null)" ]; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -y -qq libssl-dev zlib1g-dev libzstd-dev
+          fi
+        timeout-minutes: 1
+      - run: |
+          BEAMC_BIN="$(bash server/fetch-beamc.sh)"
+          echo "BEAMC=$BEAMC_BIN" >> "$GITHUB_ENV"
+      - env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: bash server/check.sh quick
+        timeout-minutes: 2
+
+  # Gleam + OTP 29 / beamc Org control-plane full verification in parallel (clean beamc binary,
+  # isolated NIF PoC build + concurrent fuzz, and 6-seed 3-engine PBT with REQUIRE_GLEAM=1).
+  server-check-full:
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.server_check == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+          POSTGRES_PASSWORD: "monoid_test_scram"
+          POSTGRES_DB: monoid
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="PGPASSWORD=monoid_test_scram pg_isready -h 127.0.0.1 -U postgres -d monoid"
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=15
+    env:
+      OTP_VERSION: "29.1.2"
+      GLEAM_VERSION: "1.19.2"
+      PGHOST: "127.0.0.1"
+      PGPORT: "5432"
+      PGUSER: "postgres"
+      PGPASSWORD: "monoid_test_scram"
+      PGDATABASE: "monoid"
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &server-check-full-paths |
+            .github
+            package.json
+            pnpm-lock.yaml
+            .node-version
+            scripts
+            server
+            shared
+            client/i18n
+            client/limits.ts
+            station/pnpm-lock.yaml
+            pion/base
+            pion/rules
+            pion/sched
+            pion/station
+            pion/station-main
+            cloud
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *server-check-full-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
+      - run: (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+        timeout-minutes: 1
+      - id: beam-cache
+        if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/.setup-beam
+          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
+      - id: beam-cache-mg
+        if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/.setup-beam
+          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
+      - if: steps.beam-cache.outputs.cache-hit != 'true' && steps.beam-cache-mg.outputs.cache-hit != 'true'
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-type: strict
+          otp-version: ${{ env.OTP_VERSION }}
+          gleam-version: ${{ env.GLEAM_VERSION }}
+      - run: |
+          echo "$RUNNER_TEMP/.setup-beam/otp/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/.setup-beam/gleam/bin" >> "$GITHUB_PATH"
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/monoid-server/beamc-*
+            ~/.cache/pion-station-toolchain
+            server/_build/pion_helper
+            server/_build/pion_helper.stamp
+            server/_build/crypto_nif
+            server/_build/dual_beamc
+            server/_build/nif_poc
+          key: server-tools-full-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/monoid-server/beamc-*
+            ~/.cache/pion-station-toolchain
+            server/_build/pion_helper
+            server/_build/pion_helper.stamp
+            server/_build/crypto_nif
+            server/_build/dual_beamc
+            server/_build/nif_poc
+          key: server-tools-full-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
+      - run: |
+          if ! command -v gcc >/dev/null 2>&1 \
+            || [ ! -f "$(gcc -print-file-name=libcrypto.a 2>/dev/null)" ] \
+            || [ ! -f "$(gcc -print-file-name=libz.a 2>/dev/null)" ] \
+            || [ ! -f "$(gcc -print-file-name=libzstd.a 2>/dev/null)" ]; then
+            sudo -n apt-get update -qq
+            sudo -n apt-get install -y -qq libssl-dev zlib1g-dev libzstd-dev
+          fi
+        timeout-minutes: 1
+      - run: |
+          BEAMC_BIN="$(bash server/fetch-beamc.sh)"
+          echo "BEAMC=$BEAMC_BIN" >> "$GITHUB_ENV"
+      - env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: bash server/check.sh full
+        timeout-minutes: 3
+
   # The Pion core's scale gate (pion/client-core/test/pion-scale-gate.test.mjs), a branch's: one job, its corpus taken
   # from the Actions cache main keeps by what it is made of (scale-corpus.yml), made here only where main kept none of
   # it (each size by the Pion core, two at a time). One job, not a corpus job before it: a second hop queues
@@ -3926,7 +4170,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, app-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, server-check, server-check-full, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, app-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2

@@ -198,6 +198,69 @@ test("G3 runs for a change to any file the binaries it runs are built from (scri
   for (const file of sampled) assert.ok(sampledG3.has(file), file);
 });
 
+test("plan.sh server_check covers server/, transitive Pion deps, PBT, and pull_request/merge_group", () => {
+  const serverTriggers = [
+    "server/src/monoid_server_app.erl",
+    "server/check.sh",
+    "pion/rules/packages/lock/src/lock.pion",
+    "pion/sched/packages/sched_core/src/decide.pion",
+    "pion/base/packages/base_codec/src/codec.pion",
+    "pion/station-main/packages/station_rules_bridge/src/bridge.pion",
+    "pion/station-main/packages/station_common/src/common.pion",
+    "pion/station/TOOLCHAIN",
+    "pion/station/scripts/ensure-pionc.sh",
+    "pion/station/packages/js_json/src/json.pion",
+    "cloud/test/org-pbt.test.ts",
+    "cloud/test/_org-pbt-harness.ts",
+    "cloud/src/directory/orgs.ts",
+    "scripts/check.sh",
+    "scripts/plan.sh",
+    ".github/workflows/pipeline.yml",
+  ];
+  for (const path of serverTriggers) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
+        input: `${path}\n`,
+        encoding: "utf8",
+        env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: ev },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
+      assert.equal(out.server_check, "true", `${ev} server_check true for ${path}`);
+    }
+  }
+  // AGENTS.md (stripped globally by plan.sh) and unrelated paths do not trigger server_check
+  for (const path of ["server/AGENTS.md", "docs/README.md"]) {
+    const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
+      input: `${path}\n`,
+      encoding: "utf8",
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "pull_request" },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
+    assert.equal(out.server_check, "false", `${path} does not trigger server_check`);
+  }
+});
+
+test("server-check and server-check-full are both <= 3 min and listed in gate.needs", () => {
+  const job = (name: string) => {
+    const start = pipeline.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `pipeline.yml has ${name}`);
+    const end = pipeline.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
+    return pipeline.slice(start, end < 0 ? undefined : start + 1 + end);
+  };
+  const gate = /needs: \[([^\]]+)\]/.exec(job("gate"))![1]!.split(",").map((s) => s.trim());
+  for (const name of ["server-check", "server-check-full"]) {
+    assert.ok(gate.includes(name), `gate waits for ${name}`);
+    const body = job(name);
+    assert.match(body, /timeout-minutes: 3\n/, `${name} timeout-minutes is 3`);
+    assert.match(body, /--auth-host=scram-sha-256/, `${name} uses SCRAM-SHA-256`);
+    assert.doesNotMatch(body, /POSTGRES_HOST_AUTH_METHOD:\s*trust/, `${name} does not use trust auth`);
+  }
+  assert.match(job("server-check"), /bash server\/check\.sh quick/);
+  assert.match(job("server-check-full"), /bash server\/check\.sh full/);
+});
+
 test("G3 runs in check-base, in gate.needs, with the binaries this run built and the sessions host on", () => {
   const job = (name: string) => {
     const start = pipeline.indexOf(`\n  ${name}:\n`);

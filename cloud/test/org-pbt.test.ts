@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fixture, memory, property, random, shrink, type Fixture, type Rng, type Tenant } from "./_org-pbt-harness.ts";
+import { DUAL_SEEDS, GleamClient, fixture, generateDualStream, memory, property, random, shrink, type DualCmd, type Fixture, type Rng, type Tenant } from "./_org-pbt-harness.ts";
+import { harness } from "./harness.ts";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, can, controlOf, maxExpiry, permissionsOf, type Control, type Grant } from "../src/directory/org-iam.ts";
 import { DirectoryError, parseUiPolicy, policyWithoutTeam, policyWithoutUsers, resolveUiConfig, validateOrgUiPatch, validateUiConfigPatch } from "../src/directory/types.ts";
 import { orgAdmits } from "../src/directory/orgs.ts";
@@ -846,3 +847,828 @@ test("removing roles.manage from one's only role returns the role and prevents f
     assert.deepEqual(api.updateRole(member,org,role.id,{permissions:["audit.read"]}).permissions,["audit.read"]);
     assert.throws(() => api.updateRole(member,org,role.id,{name:"Again"}),{status:403,code:"forbidden"});
   }));
+
+type StepOutcome = { ok: boolean; status: number; error: string | null; exportRows?: string[]; auditCount?: number };
+
+function normalizeStatus(status: number): number {
+  return status >= 200 && status < 300 ? 200 : status;
+}
+
+const MISSING_WS_ULID = "01AAAAAAAAAAAAAAAAAAAAAAAA";
+
+function resolveId(ids: Record<string, string>, key: string | null, fallback = key ?? ""): string {
+  if (key === null) return "";
+  return ids[key] ?? fallback;
+}
+
+function parseAuditIntParam(v: string | undefined): number | undefined {
+  return v !== undefined && /^\d{1,12}$/.test(v) ? Number(v) : undefined;
+}
+
+function buildAuditQueryString(ids: Record<string, string>, cmd: { action?: string; actor_key?: string; limit?: string; from?: string; to?: string }, format?: "jsonl" | "csv"): string {
+  const sp = new URLSearchParams();
+  if (format) sp.set("format", format);
+  if (cmd.action) sp.set("action", cmd.action);
+  if (cmd.actor_key && ids[cmd.actor_key]) sp.set("actor", ids[cmd.actor_key]!);
+  if (cmd.limit !== undefined) sp.set("limit", cmd.limit);
+  if (cmd.from !== undefined) sp.set("from", cmd.from);
+  if (cmd.to !== undefined) sp.set("to", cmd.to);
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
+
+function normalizeAuditTuple(
+  e: { action: unknown; actor_sub: unknown; target_kind: unknown; target_id: unknown; target_label?: unknown },
+  ids: Record<string, string>,
+  entityNames: Map<string, string>,
+): string {
+  const userKey = invertMap(ids, USER_KEYS);
+  const actor = userKey.get(String(e.actor_sub)) ?? String(e.actor_sub);
+  const tKind = String(e.target_kind ?? "");
+  const tId = String(e.target_id ?? "");
+  const target = tKind === "org" ? "org" : userKey.get(tId) ?? entityNames.get(tId) ?? (String(e.target_label ?? "") || tKind);
+  return `${String(e.action)}|${actor}|${tKind}:${target}`;
+}
+
+function parseCsvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') { cell += '"'; i++; }
+        else inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" && csv[i + 1] === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      i++;
+    } else if (ch === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+const EXPECTED_AUDIT_COLS = ["id", "created_at", "actor_sub", "actor_email", "action", "target_kind", "target_id", "target_label", "detail"];
+
+function normalizeExportEvents(raw: string, format: "jsonl" | "csv", ids: Record<string, string>, entityNames: Map<string, string>): string[] {
+  if (format === "jsonl") {
+    return raw.trim().split("\n").filter(Boolean)
+      .map(line => normalizeAuditTuple(JSON.parse(line), ids, entityNames))
+      .sort();
+  }
+  const rows = parseCsvRows(raw);
+  assert.deepEqual(rows[0], EXPECTED_AUDIT_COLS, `unexpected CSV header: ${JSON.stringify(rows[0])}`);
+  return rows.slice(1).map(r => {
+    const rec: Record<string, string> = {};
+    EXPECTED_AUDIT_COLS.forEach((c, idx) => { rec[c] = r[idx] ?? ""; });
+    return normalizeAuditTuple(rec as any, ids, entityNames);
+  }).sort();
+}
+
+function entityNameMap(
+  raw: { teams: any[]; roles: any[]; workspaces: any[]; pools: any[]; bindings: any[] },
+): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const t of raw.teams) m.set(String(t.id), String(t.name));
+  for (const r of raw.roles) m.set(String(r.id), String(r.name));
+  for (const w of raw.workspaces) m.set(String(w.id), String(w.name));
+  for (const p of raw.pools) m.set(String(p.id), String(p.name));
+  for (const b of raw.bindings) m.set(String(b.id), "binding");
+  return m;
+}
+
+function dirEntityNames(f: Fixture, org: string): Map<string, string> {
+  const owner = "owner";
+  return entityNameMap({
+    teams: f.orgs.orgTeams(owner, org),
+    roles: f.orgs.orgRoles(owner, org),
+    workspaces: f.orgs.orgWorkspaces(owner, org),
+    pools: f.orgs.orgPools(owner, org),
+    bindings: f.orgs.orgBindings(owner, org),
+  });
+}
+
+async function execDirCmd(f: Fixture, org: string, orgB: string, ids: Record<string, string>, foreignIds: Record<string, string>, cmd: DualCmd): Promise<StepOutcome> {
+  const api = f.orgs;
+  const actor = ids[cmd.by]!;
+  try {
+    switch (cmd.kind) {
+      case "create_team": {
+        const res = await api.createTeam(actor, org, { name: cmd.name, parent_id: cmd.parent_key ? resolveId(ids, cmd.parent_key, "missing_team") : null });
+        ids[cmd.slot] = res.id;
+        break;
+      }
+      case "rename_team":
+        await api.updateTeam(actor, org, resolveId(ids, cmd.team_key, "missing_team"), { name: cmd.name });
+        break;
+      case "delete_team":
+        await api.deleteTeam(actor, org, resolveId(ids, cmd.team_key, "missing_team"));
+        break;
+      case "team_member_add":
+        await api.setTeamMember(actor, org, resolveId(ids, cmd.team_key, "missing_team"), ids[cmd.target]!, true);
+        break;
+      case "team_member_remove":
+        await api.setTeamMember(actor, org, resolveId(ids, cmd.team_key, "missing_team"), ids[cmd.target]!, false);
+        break;
+      case "create_role": {
+        const res = await api.createRole(actor, org, { name: cmd.name, permissions: cmd.permissions, scope_kinds: cmd.scope_kinds });
+        ids[cmd.slot] = res.id;
+        break;
+      }
+      case "delete_role":
+        await api.deleteRole(actor, org, resolveId(ids, cmd.role_key, "missing_role"));
+        break;
+      case "create_ws": {
+        const res = await api.createOrgWorkspace(actor, org, { name: cmd.name, team_id: cmd.team_key ? resolveId(ids, cmd.team_key, "missing_team") : null });
+        ids[cmd.slot] = res.id;
+        break;
+      }
+      case "delete_ws":
+        await api.deleteOrgWorkspace(actor, org, resolveId(ids, cmd.ws_key, MISSING_WS_ULID));
+        break;
+      case "add_binding": {
+        const res = await api.addBinding(actor, org, {
+          principal_type: cmd.principal_type,
+          principal_id: ids[cmd.principal_key]!,
+          role_id: cmd.role_key,
+          scope_type: cmd.scope_type,
+          scope_id: cmd.scope_type === "org" ? org : resolveId(ids, cmd.scope_key),
+          expires_at: cmd.expires_at,
+        });
+        ids[cmd.slot] = res.id;
+        break;
+      }
+      case "remove_binding":
+        await api.removeBinding(actor, org, resolveId(ids, cmd.binding_key, "missing_binding"));
+        break;
+      case "update_org_policy":
+        await api.updateOrg(actor, org, { guests_policy: cmd.guests_policy });
+        break;
+      case "suspend_member":
+        await api.updateOrgMember(actor, org, ids[cmd.target]!, { status: "suspended" });
+        break;
+      case "activate_member":
+        await api.updateOrgMember(actor, org, ids[cmd.target]!, { status: "active" });
+        break;
+      case "offboard_member":
+        await api.offboardMember(actor, org, ids[cmd.target]!, cmd.mode);
+        break;
+      case "create_pool": {
+        const res = await api.createPool(actor, org, {
+          name: cmd.name,
+          team_id: cmd.team_key ? resolveId(ids, cmd.team_key, "missing_team") : null,
+          isolation_mode: cmd.isolation_mode,
+        });
+        ids[cmd.slot] = res.id;
+        break;
+      }
+      case "delete_pool":
+        await api.deletePool(actor, org, resolveId(ids, cmd.pool_key, "missing_pool"));
+        break;
+      case "enroll_station":
+        await api.createOrgEnrollment(actor, org, { name: cmd.name, mode: "agent" });
+        break;
+      case "audit_list": {
+        const c = controlOf(f.db, org, actor, f.now);
+        if (!c || !can(c, "audit.read", null)) return { ok: false, status: c ? 403 : 404, error: c ? "forbidden" : "org_not_found" };
+        const res = f.logs.get(org)!.store.list({
+          action: cmd.action ?? null,
+          actor: cmd.actor_key ? ids[cmd.actor_key]! : null,
+          limit: parseAuditIntParam(cmd.limit),
+          from: parseAuditIntParam(cmd.from) ?? null,
+          to: parseAuditIntParam(cmd.to) ?? null,
+        });
+        return { ok: true, status: 200, error: null, auditCount: res.events.length };
+      }
+      case "audit_export": {
+        const c = controlOf(f.db, org, actor, f.now);
+        if (!c || !can(c, "audit.read", null)) return { ok: false, status: c ? 403 : 404, error: c ? "forbidden" : "org_not_found" };
+        const res = f.logs.get(org)!.store.exportEvents({
+          action: cmd.action ?? null,
+          actor: cmd.actor_key ? ids[cmd.actor_key]! : null,
+          from: parseAuditIntParam(cmd.from) ?? null,
+          to: parseAuditIntParam(cmd.to) ?? null,
+        }, cmd.format);
+        return { ok: true, status: 200, error: null, exportRows: normalizeExportEvents(res.body, cmd.format, ids, dirEntityNames(f, org)) };
+      }
+      case "cross_tenant_read":
+        await api.org(actor, org);
+        break;
+      case "cross_tenant_foreign_id": {
+        // Org B owner tries mutating Org A's resource IDs inside Org B -> must return 404!
+        switch (cmd.resource) {
+          case "team": await api.deleteTeam(actor, orgB, foreignIds.team!); break;
+          case "workspace": await api.deleteOrgWorkspace(actor, orgB, foreignIds.workspace!); break;
+          case "pool": await api.deletePool(actor, orgB, foreignIds.pool!); break;
+          case "role": await api.deleteRole(actor, orgB, foreignIds.role!); break;
+          case "binding": await api.removeBinding(actor, orgB, foreignIds.binding!); break;
+        }
+        break;
+      }
+    }
+    return { ok: true, status: 200, error: null };
+  } catch (e) {
+    if (e instanceof DirectoryError) return { ok: false, status: e.status, error: e.code };
+    throw e;
+  }
+}
+
+async function execHttpCmd(
+  call: (method: string, path: string, actor: string, body?: unknown) => Promise<{ status: number; body: any; raw: string }>,
+  org: string,
+  orgB: string,
+  ids: Record<string, string>,
+  foreignIds: Record<string, string>,
+  entityNames: () => Promise<Map<string, string>>,
+  cmd: DualCmd,
+): Promise<StepOutcome> {
+  const actor = ids[cmd.by]!;
+  let res: { status: number; body: any; raw: string };
+  switch (cmd.kind) {
+    case "create_team":
+      res = await call("POST", `/v1/orgs/${org}/teams`, actor, { name: cmd.name, parent_id: cmd.parent_key ? resolveId(ids, cmd.parent_key, "missing_team") : null });
+      if (res.status >= 200 && res.status < 300 && res.body?.id) ids[cmd.slot] = String(res.body.id);
+      break;
+    case "rename_team":
+      res = await call("PATCH", `/v1/orgs/${org}/teams/${resolveId(ids, cmd.team_key, "missing_team")}`, actor, { name: cmd.name });
+      break;
+    case "delete_team":
+      res = await call("DELETE", `/v1/orgs/${org}/teams/${resolveId(ids, cmd.team_key, "missing_team")}`, actor);
+      break;
+    case "team_member_add":
+      res = await call("PUT", `/v1/orgs/${org}/teams/${resolveId(ids, cmd.team_key, "missing_team")}/members/${ids[cmd.target]!}`, actor);
+      break;
+    case "team_member_remove":
+      res = await call("DELETE", `/v1/orgs/${org}/teams/${resolveId(ids, cmd.team_key, "missing_team")}/members/${ids[cmd.target]!}`, actor);
+      break;
+    case "create_role":
+      res = await call("POST", `/v1/orgs/${org}/roles`, actor, { name: cmd.name, permissions: cmd.permissions, scope_kinds: cmd.scope_kinds });
+      if (res.status >= 200 && res.status < 300 && res.body?.id) ids[cmd.slot] = String(res.body.id);
+      break;
+    case "delete_role":
+      res = await call("DELETE", `/v1/orgs/${org}/roles/${resolveId(ids, cmd.role_key, "missing_role")}`, actor);
+      break;
+    case "create_ws":
+      res = await call("POST", `/v1/orgs/${org}/workspaces`, actor, { name: cmd.name, team_id: cmd.team_key ? resolveId(ids, cmd.team_key, "missing_team") : null });
+      if (res.status >= 200 && res.status < 300 && res.body?.id) ids[cmd.slot] = String(res.body.id);
+      break;
+    case "delete_ws":
+      res = await call("DELETE", `/v1/orgs/${org}/workspaces/${resolveId(ids, cmd.ws_key, MISSING_WS_ULID)}`, actor);
+      break;
+    case "add_binding":
+      res = await call("POST", `/v1/orgs/${org}/bindings`, actor, {
+        principal_type: cmd.principal_type,
+        principal_id: ids[cmd.principal_key]!,
+        role_id: cmd.role_key,
+        scope_type: cmd.scope_type,
+        scope_id: cmd.scope_type === "org" ? org : resolveId(ids, cmd.scope_key),
+        expires_at: cmd.expires_at,
+      });
+      if (res.status >= 200 && res.status < 300 && res.body?.id) ids[cmd.slot] = String(res.body.id);
+      break;
+    case "remove_binding":
+      res = await call("DELETE", `/v1/orgs/${org}/bindings/${resolveId(ids, cmd.binding_key, "missing_binding")}`, actor);
+      break;
+    case "update_org_policy":
+      res = await call("PATCH", `/v1/orgs/${org}`, actor, { guests_policy: cmd.guests_policy });
+      break;
+    case "suspend_member":
+      res = await call("PATCH", `/v1/orgs/${org}/members/${ids[cmd.target]!}`, actor, { status: "suspended" });
+      break;
+    case "activate_member":
+      res = await call("PATCH", `/v1/orgs/${org}/members/${ids[cmd.target]!}`, actor, { status: "active" });
+      break;
+    case "offboard_member":
+      res = await call("POST", `/v1/orgs/${org}/members/${ids[cmd.target]!}/offboard`, actor, { mode: cmd.mode });
+      break;
+    case "create_pool":
+      res = await call("POST", `/v1/orgs/${org}/pools`, actor, {
+        name: cmd.name,
+        team_id: cmd.team_key ? resolveId(ids, cmd.team_key, "missing_team") : null,
+        isolation_mode: cmd.isolation_mode,
+      });
+      if (res.status >= 200 && res.status < 300 && res.body?.id) ids[cmd.slot] = String(res.body.id);
+      break;
+    case "delete_pool":
+      res = await call("DELETE", `/v1/orgs/${org}/pools/${resolveId(ids, cmd.pool_key, "missing_pool")}`, actor);
+      break;
+    case "enroll_station":
+      res = await call("POST", `/v1/orgs/${org}/stations/enrollments`, actor, { name: cmd.name, mode: "agent" });
+      break;
+    case "audit_list":
+      res = await call("GET", `/v1/orgs/${org}/audit${buildAuditQueryString(ids, cmd)}`, actor);
+      if (res.status >= 200 && res.status < 300) {
+        assert(Array.isArray(res.body?.events), "audit_list must return events[]");
+        return { ok: true, status: 200, error: null, auditCount: res.body.events.length };
+      }
+      break;
+    case "audit_export":
+      res = await call("GET", `/v1/orgs/${org}/audit/export${buildAuditQueryString(ids, cmd, cmd.format)}`, actor);
+      if (res.status >= 200 && res.status < 300) {
+        const names = await entityNames();
+        return { ok: true, status: 200, error: null, exportRows: normalizeExportEvents(res.raw, cmd.format, ids, names) };
+      }
+      break;
+    case "cross_tenant_read":
+      res = await call("GET", `/v1/orgs/${org}`, actor);
+      break;
+    case "cross_tenant_foreign_id": {
+      const seg = cmd.resource === "team" ? `teams/${foreignIds.team}`
+        : cmd.resource === "workspace" ? `workspaces/${foreignIds.workspace}`
+        : cmd.resource === "pool" ? `pools/${foreignIds.pool}`
+        : cmd.resource === "role" ? `roles/${foreignIds.role}`
+        : `bindings/${foreignIds.binding}`;
+      res = await call("DELETE", `/v1/orgs/${orgB}/${seg}`, actor);
+      break;
+    }
+  }
+  const norm = normalizeStatus(res.status);
+  return {
+    ok: norm === 200,
+    status: norm,
+    error: norm === 200 ? null : String(res.body?.error ?? "unknown"),
+  };
+}
+
+function invertMap(ids: Record<string, string>, keys: readonly string[]): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const k of keys) if (ids[k]) m.set(ids[k]!, k);
+  return m;
+}
+
+const USER_KEYS = ["owner", "admin", "hr", "audit", "member", "outsider"] as const;
+
+type NormalizedState = {
+  guests_policy: string;
+  roles: string[];
+  my_permissions_owner_org: string[];
+  members: string[];
+  teams: string[];
+  role_defs: string[];
+  bindings: string[];
+  workspaces: string[];
+  pools: string[];
+  audit_events: string[];
+};
+
+function normalizeState(
+  raw: {
+    org: any;
+    members: any[];
+    teams: any[];
+    roles: any[];
+    bindings: any[];
+    workspaces: any[];
+    pools: any[];
+    auditEvents: any[];
+  },
+  ids: Record<string, string>,
+): NormalizedState {
+  const userKey = invertMap(ids, USER_KEYS);
+  const teamName = new Map<string, string>(raw.teams.map(t => [String(t.id), String(t.name)]));
+  const roleName = new Map<string, string>(raw.roles.map(r => [String(r.id), String(r.name)]));
+  const wsName = new Map<string, string>(raw.workspaces.map(w => [String(w.id), String(w.name)]));
+  const names = entityNameMap(raw);
+  const members = raw.members
+    .map(m => `${userKey.get(String(m.sub)) ?? String(m.sub)}:${String(m.status)}`)
+    .sort();
+  const teams = raw.teams
+    .map(t => `${String(t.name)}@${t.parent_id ? teamName.get(String(t.parent_id)) ?? "?" : "ROOT"}`)
+    .sort();
+  const role_defs = raw.roles
+    .map(r => `${String(r.name)}|${r.builtin ? "b" : "c"}|${[...(r.permissions ?? [])].sort().join(",")}|${[...(r.scope_kinds ?? [])].sort().join(",")}`)
+    .sort();
+  const bindings = raw.bindings
+    .map(b => {
+      const p = b.principal_type === "user" ? userKey.get(String(b.principal_id)) ?? String(b.principal_id) : teamName.get(String(b.principal_id)) ?? String(b.principal_id);
+      const r = roleName.get(String(b.role_id)) ?? String(b.role_id);
+      const s = b.scope_type === "org" ? "org" : b.scope_type === "team" ? teamName.get(String(b.scope_id)) ?? String(b.scope_id) : wsName.get(String(b.scope_id)) ?? String(b.scope_id);
+      return `${b.principal_type}:${p}->${r}@${b.scope_type}:${s}`;
+    })
+    .sort();
+  const workspaces = raw.workspaces
+    .map(w => `${String(w.name)}@${w.team_id ? teamName.get(String(w.team_id)) ?? "?" : "NONE"}`)
+    .sort();
+  const pools = raw.pools
+    .map(p => `${String(p.name)}|${String(p.isolation_mode ?? "shared_os")}@${p.team_id ? teamName.get(String(p.team_id)) ?? "?" : "NONE"}`)
+    .sort();
+  // Exclude operator actions (not returned by org audit reads).
+  const audit_events = raw.auditEvents
+    .filter(e => e.action !== "org.create" && e.action !== "org.suspend" && e.action !== "org.resume")
+    .map(e => normalizeAuditTuple(e, ids, names))
+    .sort();
+  return {
+    guests_policy: String(raw.org.guests_policy),
+    roles: [...(raw.org.roles ?? [])].map(String).sort(),
+    my_permissions_owner_org: [...(raw.org.my_permissions?.org ?? [])].map(String).sort(),
+    members, teams, role_defs, bindings, workspaces, pools, audit_events,
+  };
+}
+
+function captureDirState(f: Fixture, org: string, ids: Record<string, string>): NormalizedState {
+  const owner = ids.owner!;
+  return normalizeState({
+    org: f.orgs.org(owner, org),
+    members: f.orgs.orgMembers(owner, org),
+    teams: f.orgs.orgTeams(owner, org),
+    roles: f.orgs.orgRoles(owner, org),
+    bindings: f.orgs.orgBindings(owner, org),
+    workspaces: f.orgs.orgWorkspaces(owner, org),
+    pools: f.orgs.orgPools(owner, org),
+    auditEvents: f.logs.get(org)?.rows() ?? [],
+  }, ids);
+}
+
+async function captureHttpState(
+  call: (method: string, path: string, actor: string, body?: unknown) => Promise<{ status: number; body: any; raw: string }>,
+  org: string,
+  ids: Record<string, string>,
+): Promise<NormalizedState> {
+  const owner = ids.owner!;
+  const get = async (path: string) => {
+    const r = await call("GET", path, owner);
+    assert.equal(normalizeStatus(r.status), 200, `GET ${path} failed: ${r.status} ${r.raw}`);
+    return r.body;
+  };
+  const [orgRes, membersRes, teamsRes, rolesRes, bindingsRes, wsRes, poolsRes, auditRes] = await Promise.all([
+    get(`/v1/orgs/${org}`),
+    get(`/v1/orgs/${org}/members`),
+    get(`/v1/orgs/${org}/teams`),
+    get(`/v1/orgs/${org}/roles`),
+    get(`/v1/orgs/${org}/bindings`),
+    get(`/v1/orgs/${org}/workspaces`),
+    get(`/v1/orgs/${org}/pools`),
+    get(`/v1/orgs/${org}/audit?limit=200`),
+  ]);
+  return normalizeState({
+    org: orgRes,
+    members: membersRes.members ?? [],
+    teams: teamsRes.teams ?? [],
+    roles: rolesRes.roles ?? [],
+    bindings: bindingsRes.bindings ?? [],
+    workspaces: wsRes.workspaces ?? [],
+    pools: poolsRes.pools ?? [],
+    auditEvents: auditRes.events ?? [],
+  }, ids);
+}
+
+function multisetDiff(prev: string[], next: string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const x of prev) counts.set(x, (counts.get(x) ?? 0) + 1);
+  const added: string[] = [];
+  for (const x of next) {
+    const c = counts.get(x) ?? 0;
+    if (c > 0) counts.set(x, c - 1);
+    else added.push(x);
+  }
+  return added.sort();
+}
+
+async function captureMfDoState(
+  mfH: Awaited<ReturnType<typeof harness>>,
+  org: string,
+  ids: Record<string, string>,
+): Promise<NormalizedState> {
+  await mfH.settled();
+  const dir = await mfH.object("DIRECTORY", "primary");
+  const audit = await mfH.object("ORG_AUDIT", org);
+  const owner = ids.owner!;
+  const [orgRes, members, teams, roles, bindings, workspaces, pools, auditRes] = await Promise.all([
+    dir.org(owner, org),
+    dir.orgMembers(owner, org),
+    dir.orgTeams(owner, org),
+    dir.orgRoles(owner, org),
+    dir.orgBindings(owner, org),
+    dir.orgWorkspaces(owner, org),
+    dir.orgPools(owner, org),
+    audit.list({ limit: 200 }),
+  ]);
+  return normalizeState({
+    org: orgRes,
+    members: members ?? [],
+    teams: teams ?? [],
+    roles: roles ?? [],
+    bindings: bindings ?? [],
+    workspaces: workspaces ?? [],
+    pools: pools ?? [],
+    auditEvents: auditRes?.events ?? [],
+  }, ids);
+}
+
+async function runDualStream(
+  seed: number,
+  stream: DualCmd[],
+  gleam: GleamClient | null,
+  gleamSubs: Record<string, string>,
+  gleamEmails: Record<string, string>,
+): Promise<void> {
+  const mfH = await harness();
+  try {
+    await fixture(seed, async f => {
+      // 1. Setup identical Org A + Org B (owned by outsider) in TS real Directory
+      const dirUsers = ["owner", "admin", "hr", "audit", "member", "outsider"] as const;
+      const dirEmail = (k: string) => `${k}@example.test`;
+      for (const k of dirUsers) {
+        f.db.run("INSERT INTO users(sub,email,email_lower,created_at) VALUES (?,?,?,?)", k, dirEmail(k), dirEmail(k).toLowerCase(), f.now);
+      }
+      const dOrg = f.orgs.adminCreateOrg("system", {
+        name: `Dual_${seed}`, owner_email: dirEmail("owner"),
+        max_seats: 10, max_workspaces: 10, max_stations: 10, max_rigs: 10,
+      }).id;
+      const dOrgB = f.orgs.adminCreateOrg("system", {
+        name: `DualB_${seed}`, owner_email: dirEmail("outsider"),
+        max_seats: 5, max_workspaces: 5, max_stations: 5, max_rigs: 5,
+      }).id;
+      await f.orgs.addOrgMembers("owner", dOrg, { emails: ["admin", "hr", "audit", "member"].map(dirEmail) });
+      const dAdminBind = (await f.orgs.addBinding("owner", dOrg, { principal_type: "user", principal_id: "admin", role_id: "org_admin", scope_type: "org", scope_id: dOrg })).id;
+      await f.orgs.addBinding("owner", dOrg, { principal_type: "user", principal_id: "hr", role_id: "people_admin", scope_type: "org", scope_id: dOrg });
+      await f.orgs.addBinding("owner", dOrg, { principal_type: "user", principal_id: "audit", role_id: "auditor", scope_type: "org", scope_id: dOrg });
+      const dRoot = f.orgs.createTeam("owner", dOrg, { name: "Root", parent_id: null }).id;
+      const dChild = f.orgs.createTeam("owner", dOrg, { name: "Child", parent_id: dRoot }).id;
+      const dWs = (await f.orgs.createOrgWorkspace("owner", dOrg, { name: "Ws1", team_id: dRoot })).id;
+      const dPool = f.orgs.createPool("owner", dOrg, { name: "Pool0", team_id: dRoot, isolation_mode: "shared_os" }).id;
+      const dRole = f.orgs.createRole("owner", dOrg, { name: "Role0", permissions: ["audit.read"], scope_kinds: ["org"] }).id;
+      const dirIds: Record<string, string> = {
+        owner: "owner", admin: "admin", hr: "hr", audit: "audit", member: "member", outsider: "outsider",
+        org: dOrg, root: dRoot, child: dChild, ws1: dWs,
+      };
+      const dirForeign = { team: dRoot, workspace: dWs, pool: dPool, role: dRole, binding: dAdminBind };
+
+      // 2. Setup identical Org A + Org B in Miniflare HTTP Worker
+      const mfOp = mfH.as(await mfH.login("alice"), "admin");
+      const mfTokens = await Promise.all(USER_KEYS.map(n => mfH.login(n)));
+      const mfCalls: Record<string, ReturnType<typeof mfH.as>> = {};
+      const mfIds: Record<string, string> = {};
+      USER_KEYS.forEach((n, i) => {
+        mfCalls[mfTokens[i]!.subject] = mfH.as(mfTokens[i]!);
+        mfIds[n] = mfTokens[i]!.subject;
+      });
+      const mfOrgRes = await mfOp("POST", "/v1/admin/orgs", {
+        name: `Dual_${seed}`, owner_email: "owner@example.test",
+        max_seats: 10, max_workspaces: 10, max_stations: 10, max_rigs: 10,
+      });
+      assert.equal(mfOrgRes.status, 200, await mfOrgRes.clone().text());
+      const mfOrg = ((await mfOrgRes.json()) as { id: string }).id;
+      const mfOrgB = ((await (await mfOp("POST", "/v1/admin/orgs", {
+        name: `DualB_${seed}`, owner_email: "outsider@example.test",
+        max_seats: 5, max_workspaces: 5, max_stations: 5, max_rigs: 5,
+      })).json()) as { id: string }).id;
+      mfIds.org = mfOrg;
+      const mfOwnerCall = mfCalls[mfIds.owner!]!;
+      assert.equal((await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/members`, {
+        emails: ["admin@example.test", "hr@example.test", "audit@example.test", "member@example.test"],
+      })).status, 200);
+      const mfAdminBind = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/bindings`, { principal_type: "user", principal_id: mfIds.admin, role_id: "org_admin", scope_type: "org", scope_id: mfOrg })).json()) as { id: string }).id;
+      assert.equal((await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/bindings`, { principal_type: "user", principal_id: mfIds.hr, role_id: "people_admin", scope_type: "org", scope_id: mfOrg })).status, 200);
+      assert.equal((await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/bindings`, { principal_type: "user", principal_id: mfIds.audit, role_id: "auditor", scope_type: "org", scope_id: mfOrg })).status, 200);
+      const mfRoot = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/teams`, { name: "Root", parent_id: null })).json()) as { id: string }).id;
+      const mfChild = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/teams`, { name: "Child", parent_id: mfRoot })).json()) as { id: string }).id;
+      const mfWs = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/workspaces`, { name: "Ws1", team_id: mfRoot })).json()) as { id: string }).id;
+      const mfPool = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/pools`, { name: "Pool0", team_id: mfRoot, isolation_mode: "shared_os" })).json()) as { id: string }).id;
+      const mfRole = ((await (await mfOwnerCall("POST", `/v1/orgs/${mfOrg}/roles`, { name: "Role0", permissions: ["audit.read"], scope_kinds: ["org"] })).json()) as { id: string }).id;
+      mfIds.root = mfRoot; mfIds.child = mfChild; mfIds.ws1 = mfWs;
+      const mfForeign = { team: mfRoot, workspace: mfWs, pool: mfPool, role: mfRole, binding: mfAdminBind };
+
+      const mfExec = async (method: string, path: string, actor: string, body?: unknown) => {
+        const r = await mfCalls[actor]!(method, path, body);
+        const raw = await r.text();
+        let parsed: any = raw;
+        if ((r.headers.get("content-type") ?? "").includes("application/json") && raw) {
+          try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+        }
+        return { status: r.status, body: parsed, raw };
+      };
+      const mfNames = async () => {
+        const dir = await mfH.object("DIRECTORY", "primary");
+        const owner = mfIds.owner!;
+        const [teams, roles, workspaces, pools, bindings] = await Promise.all([
+          dir.orgTeams(owner, mfOrg),
+          dir.orgRoles(owner, mfOrg),
+          dir.orgWorkspaces(owner, mfOrg),
+          dir.orgPools(owner, mfOrg),
+          dir.orgBindings(owner, mfOrg),
+        ]);
+        return entityNameMap({
+          teams: teams ?? [],
+          roles: roles ?? [],
+          workspaces: workspaces ?? [],
+          pools: pools ?? [],
+          bindings: bindings ?? [],
+        });
+      };
+      const httpNames = (call: typeof mfExec, org: string, owner: string) => async () => {
+        const [teams, roles, ws, pools, bindings] = await Promise.all([
+          call("GET", `/v1/orgs/${org}/teams`, owner),
+          call("GET", `/v1/orgs/${org}/roles`, owner),
+          call("GET", `/v1/orgs/${org}/workspaces`, owner),
+          call("GET", `/v1/orgs/${org}/pools`, owner),
+          call("GET", `/v1/orgs/${org}/bindings`, owner),
+        ]);
+        return entityNameMap({
+          teams: teams.body?.teams ?? [],
+          roles: roles.body?.roles ?? [],
+          workspaces: ws.body?.workspaces ?? [],
+          pools: pools.body?.pools ?? [],
+          bindings: bindings.body?.bindings ?? [],
+        });
+      };
+
+      // 3. Setup identical Org A + Org B in Gleam HTTP + PG 17 (when configured)
+      let glOrg = "";
+      let glOrgB = "";
+      const glIds: Record<string, string> = { ...gleamSubs };
+      let glForeign = { team: "", workspace: "", pool: "", role: "", binding: "" };
+      if (gleam) {
+        const gOrgRes = await gleam.req("POST", "/v1/admin/orgs", {
+          operator: "system",
+          body: {
+            name: `Dual_${seed}`, owner_email: gleamEmails.owner,
+            max_seats: 10, max_workspaces: 10, max_stations: 10, max_rigs: 10,
+          },
+        });
+        assert.equal(normalizeStatus(gOrgRes.status), 200, gOrgRes.raw);
+        glOrg = String(gOrgRes.body.id);
+        const gOrgBRes = await gleam.req("POST", "/v1/admin/orgs", {
+          operator: "system",
+          body: {
+            name: `DualB_${seed}`, owner_email: gleamEmails.outsider,
+            max_seats: 5, max_workspaces: 5, max_stations: 5, max_rigs: 5,
+          },
+        });
+        assert.equal(normalizeStatus(gOrgBRes.status), 200, gOrgBRes.raw);
+        glOrgB = String(gOrgBRes.body.id);
+        glIds.org = glOrg;
+        assert.equal(normalizeStatus((await gleam.req("POST", `/v1/orgs/${glOrg}/members`, {
+          actor: gleamSubs.owner,
+          body: { emails: [gleamEmails.admin, gleamEmails.hr, gleamEmails.audit, gleamEmails.member] },
+        })).status), 200);
+        const gAdminBind = await gleam.req("POST", `/v1/orgs/${glOrg}/bindings`, {
+          actor: gleamSubs.owner,
+          body: { principal_type: "user", principal_id: gleamSubs.admin, role_id: "org_admin", scope_type: "org", scope_id: glOrg },
+        });
+        assert.equal(normalizeStatus(gAdminBind.status), 200, gAdminBind.raw);
+        assert.equal(normalizeStatus((await gleam.req("POST", `/v1/orgs/${glOrg}/bindings`, {
+          actor: gleamSubs.owner,
+          body: { principal_type: "user", principal_id: gleamSubs.hr, role_id: "people_admin", scope_type: "org", scope_id: glOrg },
+        })).status), 200);
+        assert.equal(normalizeStatus((await gleam.req("POST", `/v1/orgs/${glOrg}/bindings`, {
+          actor: gleamSubs.owner,
+          body: { principal_type: "user", principal_id: gleamSubs.audit, role_id: "auditor", scope_type: "org", scope_id: glOrg },
+        })).status), 200);
+        const gRoot = await gleam.req("POST", `/v1/orgs/${glOrg}/teams`, { actor: gleamSubs.owner, body: { name: "Root", parent_id: null } });
+        assert.equal(normalizeStatus(gRoot.status), 200, gRoot.raw);
+        const gChild = await gleam.req("POST", `/v1/orgs/${glOrg}/teams`, { actor: gleamSubs.owner, body: { name: "Child", parent_id: gRoot.body.id } });
+        assert.equal(normalizeStatus(gChild.status), 200, gChild.raw);
+        const gWs = await gleam.req("POST", `/v1/orgs/${glOrg}/workspaces`, { actor: gleamSubs.owner, body: { name: "Ws1", team_id: gRoot.body.id } });
+        assert.equal(normalizeStatus(gWs.status), 200, gWs.raw);
+        const gPool = await gleam.req("POST", `/v1/orgs/${glOrg}/pools`, { actor: gleamSubs.owner, body: { name: "Pool0", team_id: gRoot.body.id, isolation_mode: "shared_os" } });
+        assert.equal(normalizeStatus(gPool.status), 200, gPool.raw);
+        const gRole = await gleam.req("POST", `/v1/orgs/${glOrg}/roles`, { actor: gleamSubs.owner, body: { name: "Role0", permissions: ["audit.read"], scope_kinds: ["org"] } });
+        assert.equal(normalizeStatus(gRole.status), 200, gRole.raw);
+        glIds.root = String(gRoot.body.id);
+        glIds.child = String(gChild.body.id);
+        glIds.ws1 = String(gWs.body.id);
+        glForeign = {
+          team: String(gRoot.body.id),
+          workspace: String(gWs.body.id),
+          pool: String(gPool.body.id),
+          role: String(gRole.body.id),
+          binding: String(gAdminBind.body.id),
+        };
+      }
+
+      const glExec = async (method: string, path: string, actor: string, body?: unknown) => {
+        const r = await gleam!.req(method, path, { actor, body });
+        return { status: r.status, body: r.body, raw: r.raw };
+      };
+
+      // 4. Execute identical command stream step-by-step and assert outcome, ordered audit deltas & FULL state parity on EVERY step
+      let prevD = captureDirState(f, dOrg, dirIds);
+      let prevM = await captureHttpState(mfExec, mfOrg, mfIds);
+      assert.deepEqual(prevM, prevD, `seed=${seed} initial state Miniflare vs Directory`);
+      let prevG = gleam ? await captureHttpState(glExec, glOrg, glIds) : null;
+      if (gleam) assert.deepEqual(prevG, prevD, `seed=${seed} initial state Gleam vs Directory`);
+
+      const dOrder: string[][] = [];
+      const mOrder: string[][] = [];
+      const gOrder: string[][] = [];
+
+      for (let step = 0; step < stream.length; step++) {
+        const cmd = stream[step]!;
+        const dOut = await execDirCmd(f, dOrg, dOrgB, dirIds, dirForeign, cmd);
+        const mOut = await execHttpCmd(mfExec, mfOrg, mfOrgB, mfIds, mfForeign, mfNames, cmd);
+        assert.deepEqual(mOut, dOut, `seed=${seed} step=${step} (${cmd.kind} by ${cmd.by}) Miniflare vs Directory`);
+        if (gleam) {
+          const gOut = await execHttpCmd(glExec, glOrg, glOrgB, glIds, glForeign, httpNames(glExec, glOrg, glIds.owner!), cmd);
+          assert.deepEqual(gOut, dOut, `seed=${seed} step=${step} (${cmd.kind} by ${cmd.by}) Gleam vs Directory`);
+        }
+        if (cmd.kind === "cross_tenant_read" || cmd.kind === "cross_tenant_foreign_id") {
+          assert.equal(dOut.status, 404, `seed=${seed} step=${step} cross-tenant must return 404`);
+        }
+
+        // Per-step FULL state snapshot + ordered audit-emission sequence parity.
+        // Miniflare uses DO RPC for intermediate snapshots to avoid hitting Account's
+        // 120 req/min rate limiter across 40 steps * 8 GETs, plus HTTP snapshot at start/end.
+        const dState = captureDirState(f, dOrg, dirIds);
+        const mState = await captureMfDoState(mfH, mfOrg, mfIds);
+        assert.deepEqual(mState, dState, `seed=${seed} step=${step} (${cmd.kind}) state Miniflare vs Directory`);
+        dOrder.push(multisetDiff(prevD.audit_events, dState.audit_events));
+        mOrder.push(multisetDiff(prevM.audit_events, mState.audit_events));
+        assert.deepEqual(mOrder, dOrder, `seed=${seed} step=${step} ordered audit sequence Miniflare vs Directory`);
+        prevD = dState;
+        prevM = mState;
+        if (gleam) {
+          const gState = await captureHttpState(glExec, glOrg, glIds);
+          assert.deepEqual(gState, dState, `seed=${seed} step=${step} (${cmd.kind}) state Gleam vs Directory`);
+          gOrder.push(multisetDiff(prevG!.audit_events, gState.audit_events));
+          assert.deepEqual(gOrder, dOrder, `seed=${seed} step=${step} ordered audit sequence Gleam vs Directory`);
+          prevG = gState;
+        }
+      }
+      // Final HTTP state verification on Miniflare as well
+      const finalMHttp = await captureHttpState(mfExec, mfOrg, mfIds);
+      assert.deepEqual(finalMHttp, prevD, `seed=${seed} final HTTP state Miniflare vs Directory`);
+    });
+  } finally {
+    await mfH.close();
+  }
+}
+
+/** Dual/3-engine deterministic oracle parity across 6 fixed seeds with shrinking:
+ *  - When `REQUIRE_GLEAM=1`, fails immediately if `GLEAM_SERVER_URL` is unset.
+ *  - When `GLEAM_SERVER_URL` is unset without `REQUIRE_GLEAM=1`, runs honestly
+ *    as a 2-engine test (TS Directory + Miniflare HTTP only).
+ */
+const REQUIRE_GLEAM = process.env.REQUIRE_GLEAM === "1";
+const GLEAM_URL = process.env.GLEAM_SERVER_URL;
+const PARITY_LABEL = GLEAM_URL
+  ? "6-seed 3-engine parity: TS Directory, Miniflare HTTP, and Gleam+PG17"
+  : "6-seed 2-engine parity: TS Directory and Miniflare HTTP (Gleam+PG17 not configured)";
+
+test(PARITY_LABEL, async () => {
+  if (REQUIRE_GLEAM && !GLEAM_URL) {
+    assert.fail("REQUIRE_GLEAM=1 but GLEAM_SERVER_URL is unset");
+  }
+  const gleam = GLEAM_URL ? new GleamClient(GLEAM_URL) : null;
+  const gleamSubs = {
+    owner: process.env.GLEAM_OWNER_SUB ?? "u_pbt_owner",
+    admin: process.env.GLEAM_ADMIN_SUB ?? "u_pbt_admin",
+    hr: process.env.GLEAM_HR_SUB ?? "u_pbt_hr",
+    audit: process.env.GLEAM_AUDIT_SUB ?? "u_pbt_audit",
+    member: process.env.GLEAM_MEMBER_SUB ?? "u_pbt_member",
+    outsider: process.env.GLEAM_OUTSIDER_SUB ?? "u_pbt_outsider",
+  };
+  const gleamEmails = {
+    owner: process.env.GLEAM_OWNER_EMAIL ?? "lin@example.com",
+    admin: process.env.GLEAM_ADMIN_EMAIL ?? "admin@example.com",
+    hr: process.env.GLEAM_HR_EMAIL ?? "hr@example.com",
+    audit: process.env.GLEAM_AUDIT_EMAIL ?? "audit@example.com",
+    member: process.env.GLEAM_MEMBER_EMAIL ?? "member@example.com",
+    outsider: process.env.GLEAM_OUTSIDER_EMAIL ?? "outsider@example.com",
+  };
+
+  for (const seed of DUAL_SEEDS) {
+    const stream = generateDualStream(seed, 40);
+    try {
+      await runDualStream(seed, stream, gleam, gleamSubs, gleamEmails);
+    } catch (error) {
+      let last = error;
+      const shrunkOps = await shrink(stream, async xs => {
+        try {
+          await runDualStream(seed, xs, gleam, gleamSubs, gleamEmails);
+          return false;
+        } catch (e) {
+          last = e;
+          return true;
+        }
+      });
+      throw new Error(
+        JSON.stringify({ seed, originalLen: stream.length, shrunkLen: shrunkOps.length, shrunkOps, error: String(last) }),
+        { cause: last },
+      );
+    }
+  }
+});

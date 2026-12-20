@@ -138,6 +138,10 @@ decide() {
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
+  # Gleam + OTP 29 / beamc Org control-plane check (runs on both pull_request and merge_group).
+  server_check=false
+  local server_paths='^(server/|pion/rules/|pion/sched/packages/sched_core/|pion/base/packages/base_codec/|pion/station-main/packages/(station_common|station_rules_bridge)/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/(js_json|host_shim|sql_db|sqlite_ffi|station_fs_ops)/)|cloud/test/(org-pbt\.test|_org-pbt-harness)\.ts$|cloud/src/directory/(orgs|org-iam)\.ts$|scripts/(check|plan)\.sh$|\.github/workflows/pipeline\.yml$)'
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has "$server_paths"; then server_check=true; fi
   # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, Apple native host tests, and the launcher's
   # tests on macOS, whose own code there finds a front
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
@@ -325,6 +329,7 @@ print() {
     echo "station_tests=$station_tests"
     echo "station_tests_pr=$station_tests_pr"
     echo "pion_scale=$pion_scale"
+    echo "server_check=$server_check"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_base=$check_base"
