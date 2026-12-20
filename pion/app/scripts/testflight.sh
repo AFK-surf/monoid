@@ -81,16 +81,28 @@ if [ -n "${IOS_ACTIVITY_PROFILE_B64:-}" ]; then
 else
   echo "::warning::No $IOS_BUNDLE_ID.activity profile. Building without Live Activities."
 fi
+# (the notification service extension, as optional: without its profile the push shows the cloud's text, in its language)
+export STILLFAIL_IOS_NOTIFY=0
+if [ -n "${IOS_NOTIFY_PROFILE_B64:-}" ]; then
+  printf %s "$IOS_NOTIFY_PROFILE_B64" | base64 --decode > "$T/notify.mobileprovision"
+  profile notify "$IOS_BUNDLE_ID.notify"
+  export STILLFAIL_IOS_NOTIFY=1
+  kinds+=(notify)
+else
+  echo "::warning::No $IOS_BUNDLE_ID.notify profile. Building without localized station notices."
+fi
 export APP=stillfail STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=$IOS_BUNDLE_ID STILLFAIL_IOS_PRODUCT=$RELEASE_PRODUCT
 export INVAR_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
 bash "$D/ios.sh" build
 APPDIR=$PWD/pion/app/out/ios-device/MBUI.app
 SHARE=$APPDIR/PlugIns/Share.appex
 ACTIVITY=$APPDIR/PlugIns/ChatActivity.appex
+NOTIFY=$APPDIR/PlugIns/Notify.appex
 for kind in "${kinds[@]}"; do
   bundle=$APPDIR; bid=$IOS_BUNDLE_ID
   if [ "$kind" = share ]; then bundle=$SHARE; bid=$bid.share; fi
   if [ "$kind" = activity ]; then bundle=$ACTIVITY; bid=$bid.activity; fi
+  if [ "$kind" = notify ]; then bundle=$NOTIFY; bid=$bid.notify; fi
   for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "InvarAppGroup=$IOS_APP_GROUP"; do
     if [ "$kind" = activity ] && [ "${pair%%=*}" = InvarAppGroup ]; then continue; fi
     [ "$(/usr/libexec/PlistBuddy -c "Print :${pair%%=*}" "$bundle/Info.plist")" = "${pair#*=}" ] || fail "built $kind ${pair%%=*} mismatch"
@@ -100,6 +112,9 @@ done
 if [ "$RELEASE_PRODUCT" = monoid ]; then
   [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_APP_CLOUD' "$APPDIR/Info.plist")" = https://app.monoid.build ] || fail 'monoid cloud mismatch'
   [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_PRODUCT' "$APPDIR/Info.plist")" = monoid ] || fail 'monoid product mismatch'
+  if [ "$STILLFAIL_IOS_NOTIFY" = 1 ]; then
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_APP_CLOUD' "$NOTIFY/Info.plist")" = https://app.monoid.build ] || fail 'monoid notify cloud mismatch'
+  fi
 fi
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$KEYCHAIN"
@@ -109,7 +124,7 @@ security import "$T/certificate.p12" -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr
 security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$KEYCHAIN" >/dev/null
 security find-identity -v -p codesigning "$KEYCHAIN" | grep -i "$IOS_SIGNING_SHA1.*Apple Distribution:" >/dev/null || fail 'not an available Apple Distribution identity'
 # Known native bundle layout: fail on unexpected nested code rather than silently omit signing it.
-[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = "$((1 + STILLFAIL_IOS_ACTIVITY))" ] || fail 'unexpected extensions'
+[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = "$((1 + STILLFAIL_IOS_ACTIVITY + STILLFAIL_IOS_NOTIFY))" ] || fail 'unexpected extensions'
 [ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 0 ] || fail 'unexpected frameworks'
 # (the Pion core alone: nothing of Hermes)
 [ ! -e "$APPDIR/core.hbc" ] || fail 'unexpected core.hbc'

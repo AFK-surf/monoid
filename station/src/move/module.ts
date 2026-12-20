@@ -95,6 +95,8 @@ export type PlanReads = {
   worktrees(dir: string): Promise<{ repo: string; url: string }[]>;
 };
 
+export type PlanContext = { ws?: string; to?: string; reads?: PlanReads };
+
 export interface Module {
   readonly id: string;
   /// The modules its items may need (declared and checked: an item's `needs` names only these).
@@ -107,15 +109,15 @@ export interface Module {
   move(item: Item, to: string, progress: (p: Progress) => void, opts?: Arrive): Promise<void>;
   /// The item here again as it was, from `from`; safe to start again. `stoppedFor`: as `move`'s, here.
   back(item: Item, from: string, opts?: Arrive): Promise<void>;
-  state(item: Item): ItemState;
+  state(item: Item, plan?: PlanContext): ItemState;
   /// Whether the item, moved away, can still be had here (an account this station borrows from where it went).
   /// Absent: it cannot.
   usableHere?(item: Item): boolean;
   /// What needs it can go there though it is not there: e.g. an account the other station borrows. Absent: it cannot.
-  usableThere?(item: Item): boolean;
+  usableThere?(item: Item, plan?: PlanContext): boolean;
   /// Whether the item, needed there, can be made usable there without moving it (a login lent: shared with the other,
   /// this station staying its host). Absent: it cannot.
-  canLend?(item: Item): boolean;
+  canLend?(item: Item, plan?: PlanContext): boolean;
   /// The item made usable at `to` for `forWhom` (the items of the turn that need it there), not moved; answered once it
   /// is (refused in words where it cannot be): `usableThere` says so from then.
   lend?(item: Item, to: string, forWhom: Need[]): Promise<void>;

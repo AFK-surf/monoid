@@ -184,7 +184,16 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     // (a session's summary: how far its transcript goes, its detail read again where shown and its turns moved)
+    CoreEvent::SessionVolatile(st, key, len, usage) => {
+      self.session_volatile_changed(st, key, len, usage)
+      true
+    }
+    CoreEvent::SessionPendingChanged(st, key) => {
+      self.transcript_session_changed(st, key)
+      true
+    }
     CoreEvent::SessionChanged(st, key, _) => {
+      self.transcripts.volatile_usage.remove(tk(st, key))
       self.transcript_session_changed(st, key)
       true
     }

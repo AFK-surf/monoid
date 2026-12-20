@@ -9,12 +9,12 @@ import { HEALTHY_SAMPLE_RATE, pushSampling } from "./push-sampling.ts";
 import { clock, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
 import type { Env } from "./env";
-import { apnsActivity, apnsKeys, apnsPushAny } from "./apns";
+import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
 import { pushNoticeCode } from "./pushCode.ts";
-import { chatTag, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
+import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
@@ -100,6 +100,9 @@ export async function registration(request: Request, env: Env, sub: string, sid:
   } else {
     return reply({ error: "invalid_request" }, 400);
   }
+  // A device that turned its preview off and sends kinds that are no object: refused, not taken for an older app's (which
+  // shows what was said in full).
+  if (input.preview === false && input.kinds !== undefined && !kindsOk(input.kinds)) return reply({ error: "invalid_request" }, 400);
   // The language its notifications are said in: the one the client says, else its request's.
   const lang = typeof input.lang === "string" && input.lang ? langOf(input.lang) : requestLang(request);
   // What it shows of notices (its kinds, whether what was said), as its settings say: none said, all in full.
@@ -126,18 +129,23 @@ interface Notice {
   seq?: number;
 }
 
-/** The most bytes of a push's data a channel takes (FCM's 4096, Web Push's 4096 less its encryption), with room to spare. */
+/**
+ * The most bytes of a push's data FCM (4096) and Web Push (4096 less its encryption) take, with room to spare. APNs has
+ * none: what it takes is measured on the body itself (`apnsAlertJson`), which is all that is sent.
+ */
 const CODE_BUDGET = { fcm: 3800, web: 3900 } as const;
 
 /**
  * What a device is sent besides `said`: the notice's code and the device's language, for it to say the station's words in
- * it. Only to a device that shows what was said (not APNs, which takes none yet), and only where it all fits: else `said`
- * as it is, the text the cloud made of it (never cut).
+ * it. Only to a device that shows what was said, and only where it all fits (APNs: its whole alert body within 4096 bytes):
+ * else `said` as it is, the text the cloud made of it (never cut).
  */
 function withCode(said: Record<string, string>, n: Notice, device: PushRegistration): Record<string, string> {
-  if (n.noticeCode === undefined || device.kind === "apns" || (device.shows && !device.shows.preview)) return said;
+  if (n.noticeCode === undefined || (device.shows && !device.shows.preview)) return said;
   const out = { ...said, noticeCode: n.noticeCode, lang: device.lang };
-  return new TextEncoder().encode(JSON.stringify(out)).length <= CODE_BUDGET[device.kind] ? out : said;
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  if (device.kind === "apns") return bytes(apnsAlertJson(out)) <= APNS_MAX_BYTES ? out : said;
+  return bytes(JSON.stringify(out)) <= CODE_BUDGET[device.kind] ? out : said;
 }
 
 /** A notice as a station sends it, or null for one that is not (it is skipped). Kinds it does not know read as `done`. */

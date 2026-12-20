@@ -5,13 +5,13 @@ import "net"
 
 enum PoolBrowserFd { Client; Browser }
 
-pub fn PoolBrowserHandle::serve(self : PoolBrowserHandle, w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken, still_pool : () -> Bool, clipboard : Bool = false) -> Unit {
+pub fn PoolBrowserHandle::serve(self : PoolBrowserHandle, w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken, still_pool : () -> Bool, clipboard : Bool = false, h264 : Bool = false) -> Unit {
   let opened : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(12)
   let out = match opened {
     Ok(box) => box
     Err(_) => return
   }
-  let view = PoolBrowserViewer::{id:self.seq.fetch_add(1),out,ended:Mutex::new(""),clipboard}
+  let view = PoolBrowserViewer::{id:self.seq.fetch_add(1),out,ended:Mutex::new(""),clipboard,h264}
   let polling : Result[host_runtime::Reactor[PoolBrowserFd],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match polling {
     Ok(r) => r

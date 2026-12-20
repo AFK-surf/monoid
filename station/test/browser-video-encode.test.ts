@@ -11,6 +11,7 @@ import {
   type BrowserVideoEncoder,
   FFMPEG_HELP_ARGS,
   FfmpegVideoEncoder,
+  FlvParser,
   H264FrameQueue,
   H264ScreenViewWrapper,
   HelperVideoEncoder,
@@ -29,6 +30,30 @@ function fakeJpeg(width: number, height: number, fill = 0): Uint8Array {
   const app0 = [0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00];
   const sof = [0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
   return Uint8Array.from([0xff, 0xd8, ...app0, ...sof, fill, 0xff, 0xd9]);
+}
+
+function flvHeader(): Buffer {
+  return Buffer.from([0x46, 0x4c, 0x56, 0x01, 0x01, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00]);
+}
+
+function flvTag(type: number, payload: Uint8Array): Buffer {
+  const n = payload.length;
+  const out = Buffer.alloc(11 + n + 4);
+  out[0] = type & 0xff;
+  out[1] = (n >> 16) & 0xff;
+  out[2] = (n >> 8) & 0xff;
+  out[3] = n & 0xff;
+  out.set(payload, 11);
+  out.writeUInt32BE(11 + n, 11 + n);
+  return out;
+}
+
+function flvAvcTag(key: boolean, avcType: number, body: Uint8Array): Buffer {
+  const payload = Buffer.alloc(5 + body.length);
+  payload[0] = key ? 0x17 : 0x27;
+  payload[1] = avcType & 0xff;
+  payload.set(body, 5);
+  return flvTag(9, payload);
 }
 
 function sendHelperFrame(socket: Socket, kind: number, payload: Buffer) {
@@ -105,6 +130,122 @@ test("AnnexBParser handles chunk splits, extracts avcC, emits IDR/P AVCC units, 
   assert.equal(units[2]!.key, true);
   assert.deepEqual(units[2]!.avcc, buildAvcC(sps2, pps1));
   assert.deepEqual(units[2]!.data, packAvccNalus([idr2]));
+});
+
+test("FlvParser handles split FLV tags, skips script tags, emits IDR/P immediately, and reassembles >40KB IDR without truncation", () => {
+  const avcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const bigIdrNalu = new Uint8Array(44_000);
+  bigIdrNalu[0] = 0x65;
+  for (let i = 1; i < bigIdrNalu.length; i++) bigIdrNalu[i] = (i & 0xff) ^ 0x5a;
+  const bigIdrAvcc = packAvccNalus([bigIdrNalu]);
+  const pAvcc = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x22, 0x33])]);
+
+  const stream = Buffer.concat([
+    flvHeader(),
+    flvTag(18, Buffer.from("onMetaData")),
+    flvAvcTag(true, 0, avcc),
+    flvAvcTag(true, 1, bigIdrAvcc),
+    flvAvcTag(false, 1, pAvcc),
+  ]);
+
+  const parser = new FlvParser();
+  const units = [];
+  // Feed header in tiny 5-byte chunks, then split >40KB IDR across 32768-byte chunk boundary.
+  let pos = 0;
+  while (pos < 40) {
+    const end = Math.min(stream.length, pos + 5);
+    units.push(...parser.push(stream.subarray(pos, end)));
+    pos = end;
+  }
+  assert.equal(units.length, 0, "incomplete >40KB IDR must not emit early");
+  const splitAt = Math.min(stream.length, pos + 32_768);
+  units.push(...parser.push(stream.subarray(pos, splitAt)));
+  assert.equal(units.length, 0, "first 32768B chunk of >40KB IDR must not truncate");
+  units.push(...parser.push(stream.subarray(splitAt)));
+
+  assert.equal(units.length, 2);
+  assert.equal(units[0]!.key, true);
+  assert.deepEqual(units[0]!.avcc, avcc);
+  assert.equal(units[0]!.data.length, bigIdrAvcc.length);
+  assert.deepEqual(units[0]!.data, bigIdrAvcc);
+  assert.equal(units[1]!.key, false);
+  assert.equal(units[1]!.avcc, undefined);
+  assert.deepEqual(units[1]!.data, pAvcc);
+});
+
+test("FlvParser rejects malformed FLV headers, bad PreviousTagSize, missing/short avcC, and invalid AVCC NALUs", () => {
+  const validAvcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const validIdr = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01])]);
+
+  // Bad FLV version (2 instead of 1)
+  const badVer = flvHeader();
+  badVer[3] = 2;
+  assert.throws(() => new FlvParser().push(badVer), /invalid H\.264 stream header/);
+
+  // Non-zero PreviousTagSize0
+  const badPrev0 = flvHeader();
+  badPrev0.writeUInt32BE(4, 9);
+  assert.throws(() => new FlvParser().push(badPrev0), /invalid H\.264 stream header/);
+
+  // Mismatched PreviousTagSize on tag
+  const badPrevTag = flvAvcTag(true, 0, validAvcc);
+  badPrevTag.writeUInt32BE(0, badPrevTag.length - 4);
+  assert.throws(() => new FlvParser().push(Buffer.concat([flvHeader(), badPrevTag])), /invalid FLV previous tag size/);
+
+  // Short avcC (< 7 bytes)
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 0, Uint8Array.from([1, 2, 3]))])),
+    /invalid H\.264 configuration record/,
+  );
+
+  // Video frame before avcC sequence header
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 1, validIdr)])),
+    /missing configuration/,
+  );
+
+  // Empty NALU payload
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 0, validAvcc), flvAvcTag(true, 1, new Uint8Array(0))])),
+    /empty H\.264 video payload/,
+  );
+
+  // Truncated AVCC NALU length (claims 100 bytes, only 2 present)
+  const badNaluLen = Buffer.from([0, 0, 0, 100, 0x65, 0x88]);
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 0, validAvcc), flvAvcTag(true, 1, badNaluLen)])),
+    /invalid H\.264 NALU length/,
+  );
+
+  // Keyframe flag set without IDR NALU (type 5)
+  const nonIdrAsKey = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x01])]);
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 0, validAvcc), flvAvcTag(true, 1, nonIdrAsKey)])),
+    /keyframe missing IDR NALU/,
+  );
+
+  // Non-IDR P-frame immediately after initial avcC
+  const validP = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x02])]);
+  assert.throws(
+    () => new FlvParser().push(Buffer.concat([flvHeader(), flvAvcTag(true, 0, validAvcc), flvAvcTag(false, 1, validP)])),
+    /changed configuration before a key frame/,
+  );
+
+  // Mid-stream avcC B followed by P-frame instead of IDR
+  const validAvccB = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x2a, 0x02]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  assert.throws(
+    () =>
+      new FlvParser().push(
+        Buffer.concat([
+          flvHeader(),
+          flvAvcTag(true, 0, validAvcc),
+          flvAvcTag(true, 1, validIdr),
+          flvAvcTag(true, 0, validAvccB),
+          flvAvcTag(false, 1, validP),
+        ]),
+      ),
+    /changed configuration before a key frame/,
+  );
 });
 
 test("HelperVideoEncoder speaks frames.encode protocol: config, IDR/P, bitrate, static keyframe, and resize", async () => {
@@ -235,13 +376,13 @@ test("HelperVideoEncoder speaks frames.encode protocol: config, IDR/P, bitrate, 
   server.close();
 });
 
-test("FfmpegVideoEncoder restarts cleanly on resolution change and static keyframe request", async () => {
+test("FfmpegVideoEncoder uses FLV zero-wait muxing, reuses static IDR without restart, and invalidates after P-frame or resize", async () => {
   const spawns: string[][] = [];
   const sps = Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]);
   const pps = Uint8Array.from([0x68, 0xee, 0x3c, 0x80]);
-  const idr = Uint8Array.from([0x65, 0x88, 0x01, 0x02]);
-  const pframe = Uint8Array.from([0x41, 0x9a, 0x03, 0x04]);
-  const sc4 = Uint8Array.from([0, 0, 0, 1]);
+  const avcc = buildAvcC(sps, pps);
+  const idrAvcc = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01, 0x02])]);
+  const pAvcc = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x03, 0x04])]);
 
   let spawnCount = 0;
   const mockSpawn = (args: string[]): ChildProcess => {
@@ -262,10 +403,10 @@ test("FfmpegVideoEncoder restarts cleanly on resolution change and static keyfra
     stdin.on("data", () => {
       frameIdx++;
       if (frameIdx === 1) {
-        // First frame after spawn emits SPS + PPS + IDR
-        stdout.write(Buffer.concat([sc4, sps, sc4, pps, sc4, idr]));
+        // First frame after spawn emits FLV header + AVC sequence header + IDR tag
+        stdout.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, idrAvcc)]));
       } else {
-        stdout.write(Buffer.concat([sc4, pframe]));
+        stdout.write(flvAvcTag(false, 1, pAvcc));
       }
     });
     return child;
@@ -274,41 +415,284 @@ test("FfmpegVideoEncoder restarts cleanly on resolution change and static keyfra
   let now = 10_000;
   const enc = new FfmpegVideoEncoder({ width: 1280, height: 720, bitrate: 4_000_000, fps: 30, now: () => now, spawn: mockSpawn });
 
-  // Frame 1: spawns ffmpeg, emits config + IDR
+  // Frame 1: spawns ffmpeg with FLV flags, emits config + IDR immediately (zero timer)
   enc.pushJpeg(fakeJpeg(1280, 720, 1), 1000);
   const f1 = (await enc.next())!;
   assert.equal(spawnCount, 1);
+  assert.ok(spawns[0]!.includes("-flvflags") && spawns[0]!.includes("no_duration_filesize"));
+  assert.ok(spawns[0]!.includes("flv") && !spawns[0]!.includes("h264"));
   assert.equal(f1.key, true);
   assert.equal(f1.config?.codec, "h264");
   assert.equal(f1.config?.width, 1280);
   assert.equal(f1.config?.height, 720);
-  assert.deepEqual(f1.config?.description, buildAvcC(sps, pps));
+  assert.deepEqual(f1.config?.description, avcc);
+  assert.deepEqual(f1.data, idrAvcc);
 
-  // Frame 2 (same size): reuses persistent ffmpeg process, emits P-frame
+  // Static page requestKeyframe() immediately after IDR: hits #lastIdr cache with ZERO ffmpeg restart!
+  enc.requestKeyframe();
+  const fCached = (await enc.next())!;
+  assert.equal(spawnCount, 1, "static IDR cache hit must not restart ffmpeg");
+  assert.equal(fCached.key, true);
+  assert.ok(fCached.ts > f1.ts, "cached IDR must have strictly increasing timestamp");
+  assert.deepEqual(fCached.config, f1.config);
+  assert.deepEqual(fCached.data, f1.data);
+
+  // Frame 2 (same size): reuses persistent ffmpeg process, emits P-frame and invalidates #lastIdr
   enc.pushJpeg(fakeJpeg(1280, 720, 2), 34_000);
   const f2 = (await enc.next())!;
   assert.equal(spawnCount, 1, "persistent ffmpeg process must not restart on every frame");
   assert.equal(f2.key, false);
   assert.equal(f2.config, undefined);
 
-  // Static page requestKeyframe(): restarts ffmpeg and re-feeds cached last JPEG -> IDR
+  // Static page requestKeyframe() after P-frame: cache miss -> restarts ffmpeg and re-feeds cached last JPEG -> IDR
   enc.requestKeyframe();
   const fKey = (await enc.next())!;
   assert.equal(spawnCount, 2);
   assert.equal(fKey.key, true);
   assert.equal(fKey.config?.codec, "h264");
 
+  // Second requestKeyframe() on the now-static IDR: hits cache again with ZERO restart!
+  enc.requestKeyframe();
+  const fKey2 = (await enc.next())!;
+  assert.equal(spawnCount, 2, "second static keyframe must hit repopulated IDR cache");
+  assert.equal(fKey2.key, true);
+  assert.ok(fKey2.ts > fKey.ts);
+
+  // Bitrate change followed by explicit requestKeyframe(): bypasses static IDR cache and restarts at new bitrate!
+  enc.setBitrate(2_500_000);
+  enc.requestKeyframe();
+  const fRateKey = (await enc.next())!;
+  assert.equal(spawnCount, 3, "explicit keyframe after bitrate change must bypass static IDR cache");
+  assert.equal(fRateKey.key, true);
+  assert.ok(spawns[2]!.includes("2500000"));
+
   // Resolution change (odd height 675 clamped to even 674): restarts ffmpeg -> new config + IDR
   now += 5_000;
   enc.pushJpeg(fakeJpeg(960, 675, 3), 70_000);
   const f3 = (await enc.next())!;
-  assert.equal(spawnCount, 3);
+  assert.equal(spawnCount, 4);
   assert.equal(f3.key, true);
   assert.equal(f3.config?.width, 960);
   assert.equal(f3.config?.height, 674);
 
   enc.close();
   assert.equal(await enc.next(), null);
+});
+
+test("FfmpegVideoEncoder aborts stale stdout batch on synchronous queue-overflow restart without polluting #lastIdr", async () => {
+  const avcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const idr1 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01])]);
+  const pFrame = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x02])]);
+  const staleIdr8 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x08])]);
+  const freshIdr9 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x09])]);
+
+  const stdouts: PassThrough[] = [];
+  let spawnCount = 0;
+  const mockSpawn = (): ChildProcess => {
+    spawnCount++;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    stdouts.push(stdout);
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      kill: () => {
+        child.emit("exit", 0);
+        child.emit("close", 0);
+        return true;
+      },
+    }) as unknown as ChildProcess;
+    return child;
+  };
+
+  const enc = new FfmpegVideoEncoder({ width: 1280, height: 720, bitrate: 4_000_000, fps: 30, spawn: mockSpawn });
+
+  // Fill H264FrameQueue to MAX_QUEUED_FRAMES (4) without consuming: IDR 1 + P 2, 3, 4.
+  enc.pushJpeg(fakeJpeg(1280, 720, 1), 1000);
+  enc.pushJpeg(fakeJpeg(1280, 720, 2), 2000);
+  enc.pushJpeg(fakeJpeg(1280, 720, 3), 3000);
+  enc.pushJpeg(fakeJpeg(1280, 720, 4), 4000);
+  enc.pushJpeg(fakeJpeg(1280, 720, 8), 8000);
+  enc.pushJpeg(fakeJpeg(1280, 720, 9), 9000);
+  assert.equal(spawnCount, 1);
+
+  // Child 1 emits 4 frames (fills queue), then in ONE chunk emits P5 (triggers synchronous overflow ->
+  // requestKeyframe() -> #restartProcess() for JPEG 9) followed immediately by stale IDR 8!
+  stdouts[0]!.write(
+    Buffer.concat([
+      flvHeader(),
+      flvAvcTag(true, 0, avcc),
+      flvAvcTag(true, 1, idr1),
+      flvAvcTag(false, 1, pFrame),
+      flvAvcTag(false, 1, pFrame),
+      flvAvcTag(false, 1, pFrame),
+      flvAvcTag(false, 1, pFrame),
+      flvAvcTag(true, 1, staleIdr8),
+    ]),
+  );
+
+  // Queue overflow must have spawned child 2 synchronously, and staleIdr8 must NOT have been emitted.
+  assert.equal(spawnCount, 2);
+
+  // Child 2 encodes JPEG 9 into freshIdr9.
+  stdouts[1]!.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, freshIdr9)]));
+
+  const recovered = (await enc.next())!;
+  assert.equal(recovered.key, true);
+  assert.deepEqual(recovered.data, freshIdr9, "recovery frame must be fresh IDR 9, never stale IDR 8");
+
+  // Subsequent static keyframe must reuse freshIdr9 without restarting!
+  enc.requestKeyframe();
+  assert.equal(spawnCount, 2);
+  const reused = (await enc.next())!;
+  assert.equal(reused.key, true);
+  assert.deepEqual(reused.data, freshIdr9, "static IDR cache must hold fresh IDR 9, never stale IDR 8");
+
+  enc.close();
+});
+
+test("FfmpegVideoEncoder drains trailing FLV frame after early exit and resolves next() to null on close", async () => {
+  const avcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const idr = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01])]);
+  const tailP = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x07])]);
+
+  let stdout!: PassThrough;
+  let child!: EventEmitter;
+  const mockSpawn = (): ChildProcess => {
+    const stdin = new PassThrough();
+    stdout = new PassThrough();
+    child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      kill: () => true,
+    });
+    return child as unknown as ChildProcess;
+  };
+
+  const enc = new FfmpegVideoEncoder({ width: 1280, height: 720, bitrate: 4_000_000, fps: 30, spawn: mockSpawn });
+  enc.pushJpeg(fakeJpeg(1280, 720, 1), 1000);
+  stdout.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, idr)]));
+  const f1 = (await enc.next())!;
+  assert.equal(f1.key, true);
+
+  // Push second frame, then child emits 'exit' BEFORE stdout finishes delivering trailing FLV tag, then 'close'.
+  enc.pushJpeg(fakeJpeg(1280, 720, 2), 2000);
+  child.emit("exit", 1);
+  stdout.write(flvAvcTag(false, 1, tailP));
+  stdout.end();
+  child.emit("close", 1);
+
+  const f2 = (await enc.next())!;
+  assert.equal(f2.key, false);
+  assert.deepEqual(f2.data, tailP, "trailing frame arriving between exit and close must not be dropped");
+  assert.equal(await enc.next(), null, "closing crashed child must end queue so caller does not hang");
+});
+
+test("FfmpegVideoEncoder.close() discards buffered trailing frames even after child EOF", async () => {
+  const avcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const idr = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01])]);
+
+  let stdout!: PassThrough;
+  let child!: EventEmitter;
+  const mockSpawn = (): ChildProcess => {
+    const stdin = new PassThrough();
+    stdout = new PassThrough();
+    child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      kill: () => true,
+    });
+    return child as unknown as ChildProcess;
+  };
+
+  const enc = new FfmpegVideoEncoder({ width: 1280, height: 720, bitrate: 4_000_000, fps: 30, spawn: mockSpawn });
+  enc.pushJpeg(fakeJpeg(1280, 720, 1), 1000);
+  stdout.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, idr)]));
+  stdout.end();
+  child.emit("exit", 0);
+  child.emit("close", 0);
+
+  // Explicit close() after child EOF must discard any buffered trailing frame so next() resolves to null.
+  enc.close();
+  assert.equal(await enc.next(), null);
+});
+
+test("FfmpegVideoEncoder gates stdin at MAX_TS_QUEUE (64) without shifting in-flight timestamps or caching stale IDR 64 for JPEG 65", async () => {
+  const avcc = buildAvcC(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]), Uint8Array.from([0x68, 0xee, 0x3c, 0x80]));
+  const idr1 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x01])]);
+  const pMid = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x02])]);
+  const idr64 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x40])]);
+  const p65 = packAvccNalus([Uint8Array.from([0x41, 0x9a, 0x41])]);
+  const idr65 = packAvccNalus([Uint8Array.from([0x65, 0x88, 0x41])]);
+
+  const stdouts: PassThrough[] = [];
+  let stdinWritesChild1 = 0;
+  let spawnCount = 0;
+  const mockSpawn = (): ChildProcess => {
+    spawnCount++;
+    const idx = spawnCount;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    stdouts.push(stdout);
+    stdin.on("data", () => {
+      if (idx === 1) stdinWritesChild1++;
+    });
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      kill: () => {
+        child.emit("exit", 0);
+        child.emit("close", 0);
+        return true;
+      },
+    }) as unknown as ChildProcess;
+    return child;
+  };
+
+  const enc = new FfmpegVideoEncoder({ width: 1280, height: 720, bitrate: 4_000_000, fps: 30, spawn: mockSpawn });
+
+  // Submit JPEG 1..65 (65 > MAX_TS_QUEUE=64). JPEG 65 must be held in #pendingWrite, not overwrite #tsQueue[0].
+  for (let i = 1; i <= 65; i++) {
+    enc.pushJpeg(fakeJpeg(1280, 720, i), i * 10_000);
+  }
+  assert.equal(spawnCount, 1);
+
+  // Drain frames 1..64 one by one: frame 1 must keep original ts=10_000 (not shifted to 20_000!).
+  stdouts[0]!.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, idr1)]));
+  const f1 = (await enc.next())!;
+  assert.equal(f1.key, true);
+  assert.equal(f1.ts, 10_000, "JPEG 1 must preserve its original timestamp");
+
+  // Because frame 1 drained, JPEG 65 was flushed to stdin right after frame 1!
+  for (let i = 2; i <= 63; i++) {
+    stdouts[0]!.write(flvAvcTag(false, 1, pMid));
+    const fi = (await enc.next())!;
+    assert.equal(fi.ts, i * 10_000);
+  }
+  // Frame 64 emits IDR 64 while JPEG 65 is still in-flight in #tsQueue -> IDR 64 must NOT be cached as #lastIdr!
+  stdouts[0]!.write(flvAvcTag(true, 1, idr64));
+  const f64 = (await enc.next())!;
+  assert.equal(f64.key, true);
+  assert.equal(f64.ts, 640_000);
+  assert.deepEqual(f64.data, idr64);
+
+  // Frame 65 encodes cleanly from the flushed #pendingWrite!
+  stdouts[0]!.write(flvAvcTag(false, 1, p65));
+  const f65 = (await enc.next())!;
+  assert.equal(f65.key, false);
+  assert.deepEqual(f65.data, p65);
+  assert.ok(f65.ts > f64.ts);
+
+  // Requesting keyframe now must NOT reuse stale IDR 64; it must restart ffmpeg and emit IDR 65!
+  enc.requestKeyframe();
+  assert.equal(spawnCount, 2, "stale IDR 64 must not be reused for JPEG 65");
+  stdouts[1]!.write(Buffer.concat([flvHeader(), flvAvcTag(true, 0, avcc), flvAvcTag(true, 1, idr65)]));
+  const fKey65 = (await enc.next())!;
+  assert.equal(fKey65.key, true);
+  assert.deepEqual(fKey65.data, idr65);
+  assert.ok(stdinWritesChild1 > 0);
+
+  enc.close();
 });
 
 test("createBrowserVideoEncoder falls back to null when neither helper encode nor ffmpeg is available", async () => {
@@ -427,6 +811,13 @@ test("H264FrameQueue bounds latency to MAX_QUEUED_FRAMES (4), drops broken P-fra
 
   q.close();
   assert.equal(await q.next(), null);
+
+  // Separate end() vs close(): end() drains buffered frames, while close() after end() discards them immediately.
+  const q2 = new H264FrameQueue(() => {});
+  q2.push({ config: cfg, key: true, ts: 20, data: Uint8Array.from([20]) });
+  q2.end();
+  q2.close();
+  assert.equal(await q2.next(), null, "close() after end() must clear queued frames and return null");
 });
 
 test("HelperVideoEncoder joins a multi-read frame once, handles zero-length control messages, and reads trailing packed frames", async (t) => {
@@ -526,6 +917,14 @@ test(
     assert.ok((f1.config?.description?.length ?? 0) >= 11);
     assert.ok(f1.data.length > 4);
 
+    // Static page requestKeyframe() immediately after IDR: hits cache deterministically without restarting ffmpeg.
+    enc.requestKeyframe();
+    const fCached = (await enc.next())!;
+    assert.equal(fCached.key, true);
+    assert.ok(fCached.ts > f1.ts);
+    assert.deepEqual(fCached.config, f1.config);
+    assert.deepEqual(fCached.data, f1.data);
+
     // Frame 2 (single interactive update on static page): must emit P-frame immediately without waiting for frame 3.
     enc.pushJpeg(jpg2, 1_033_333);
     const f2 = (await enc.next())!;
@@ -533,7 +932,7 @@ test(
     assert.equal(f2.config, undefined);
     assert.ok(f2.data.length > 4);
 
-    // Static page requestKeyframe(): must re-emit IDR + avcC without a new JPEG.
+    // Static page requestKeyframe() after P-frame: cache miss -> restarts ffmpeg and re-emits fresh IDR + avcC.
     enc.requestKeyframe();
     const fKey = (await enc.next())!;
     assert.equal(fKey.key, true);

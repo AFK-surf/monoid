@@ -92,8 +92,9 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     "seed st-h chats",
   )
 
+  let lang_h = host_upkeep::config_lang(w, dir_h)
   // 1. Source st-h packs described for Slack & Feishu routed connects.
-  let packed_sl = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", [("sl-1", "slack:T_TEAM")]) {
+  let packed_sl = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1", "slack:T_TEAM")]) {
     Ok(v) => v
     Err(e) => panic("pack slack failed: " + e)
   }
@@ -102,7 +103,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
   debug_assert(field(prop(packed_sl[0], "known"), "id") == "sl-1" && field(prop(packed_sl[0], "known"), "origin") == "st-h", "known sl-1@st-h")
   debug_assert(field(prop(packed_sl[0], "described"), "team") == "T_TEAM", "surface team extracted")
 
-  let packed_fs = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", [("fs-1", "feishu:oc_org")]) {
+  let packed_fs = match pack_chat_connects_described(dir_h, "st-h", "ws-1", "ws-1", lang_h, "s-fs", [("fs-1", "feishu:oc_org")]) {
     Ok(v) => v
     Err(e) => panic("pack feishu failed: " + e)
   }
@@ -177,7 +178,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     ).is_ok(),
     "seed st-b chat",
   )
-  let packed_bc = match pack_chat_connects_described(dir_b, "st-b", "ws-1", "ws-1", [("sl-1@st-h", "slack:T_TEAM")]) {
+  let packed_bc = match pack_chat_connects_described(dir_b, "st-b", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1@st-h", "slack:T_TEAM")]) {
     Ok(v) => v
     Err(e) => panic("pack B->C failed: " + e)
   }
@@ -230,7 +231,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     ).is_ok(),
     "seed st-c chat",
   )
-  let packed_ch = match pack_chat_connects_described(dir_c, "st-c", "ws-1", "ws-1", [("sl-1@st-h", "slack:T_TEAM")]) {
+  let packed_ch = match pack_chat_connects_described(dir_c, "st-c", "ws-1", "ws-1", lang_h, "s-sl", [("sl-1@st-h", "slack:T_TEAM")]) {
     Ok(v) => v
     Err(e) => panic("pack C->H failed: " + e)
   }
@@ -387,12 +388,46 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
     base_codec::json_obj([("id", base_codec::json_str("sl-other-ws")), ("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-2")), ("mode", base_codec::json_str("multi-session"))]),
   ])
 
+  let base_lang = host_upkeep::config_lang(w, dir)
+  let lang_en = base_lang.in_lang("en")
+  let lang_zh = base_lang.in_lang("zh")
   for bad in ["sl-single", "tg-1", "grp-1", "cm-1", "sl-other-ws", "unknown-c"] {
-    match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", [(bad, "slack:T1")]) {
-      Err(e) => debug_assert(e == PLATFORM_STAYS, bad + " must return PLATFORM_STAYS")
+    match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [(bad, "slack:T1")]) {
+      Err(e) => {
+        debug_assert(e != PLATFORM_STAYS, bad + " must not return raw PLATFORM_STAYS in en")
+        debug_assert(e.contains("Demo Chat") && e.contains(bad), bad + " en refusal must localize connectFirst: " + e)
+      }
       Ok(_) => panic(bad + " must not be movable")
     }
+    match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [(bad, "slack:T1")]) {
+      Err(e) => {
+        debug_assert(e != PLATFORM_STAYS, bad + " must not return raw PLATFORM_STAYS in zh")
+        debug_assert(e.contains("演示对话") && e.contains(bad), bad + " zh refusal must localize connectFirst: " + e)
+      }
+      Ok(_) => panic(bad + " must not be movable in zh")
+    }
     debug_assert(!connect_chat_movable(dir, "ws-1", "ws-1", bad), bad + " not movable")
+  }
+  // Verify exact station.move.why.connectFirst text for single-session and telegram in both en and zh.
+  let exp_single_en = lang_en.tr("station.move.why.connectFirst", [("chat", "Demo Chat"), ("connect", "sl-single"), ("kind", lang_en.tr("station.move.why.oneSession", []))])
+  let exp_single_zh = lang_zh.tr("station.move.why.connectFirst", [("chat", "演示对话"), ("connect", "sl-single"), ("kind", lang_zh.tr("station.move.why.oneSession", []))])
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("sl-single", "slack:T1")]) {
+    Err(e) => debug_assert(e == exp_single_en, "single-session en exact connectFirst: " + e)
+    Ok(_) => panic("expected err for single-session en")
+  }
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [("sl-single", "slack:T1")]) {
+    Err(e) => debug_assert(e == exp_single_zh, "single-session zh exact connectFirst: " + e)
+    Ok(_) => panic("expected err for single-session zh")
+  }
+  let exp_tg_en = lang_en.tr("station.move.why.connectFirst", [("chat", "Demo Chat"), ("connect", "tg-1"), ("kind", "telegram")])
+  let exp_tg_zh = lang_zh.tr("station.move.why.connectFirst", [("chat", "演示对话"), ("connect", "tg-1"), ("kind", "telegram")])
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("tg-1", "telegram")]) {
+    Err(e) => debug_assert(e == exp_tg_en, "telegram en exact connectFirst: " + e)
+    Ok(_) => panic("expected err for telegram en")
+  }
+  match pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_zh, "演示对话", [("tg-1", "telegram")]) {
+    Err(e) => debug_assert(e == exp_tg_zh, "telegram zh exact connectFirst: " + e)
+    Ok(_) => panic("expected err for telegram zh")
   }
   debug_assert(connect_chat_movable(dir, "ws-1", "ws-1", "sl-ok"), "routed local slack movable for single-chat move")
   debug_assert(!connect_chat_movable_in_whole_move(dir, "ws-1", "sl-ok"), "local connect still refused in whole move")
@@ -419,7 +454,7 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
 
   // Locally-hosted Station connect chats (archived or active) remain refused in whole move (`whole-move.test.ts:32,112`),
   // while single-chat pack_chat_connects_described allows them (FB-198).
-  debug_assert(pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", [("sl-ok", "slack:T1")]).is_ok(), "single-chat move allows local routed connect")
+  debug_assert(pack_chat_connects_described(dir, "st-h", "ws-1", "ws-1", lang_en, "Demo Chat", [("sl-ok", "slack:T1")]).is_ok(), "single-chat move allows local routed connect")
   debug_assert(
     fb198_seed(db,
       "INSERT INTO sessions VALUES ('s-local-arch','ws-1',12345,NULL); " +

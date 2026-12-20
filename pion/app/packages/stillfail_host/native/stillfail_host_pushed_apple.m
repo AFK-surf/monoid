@@ -536,4 +536,41 @@ void mb_core_pushed_info(NSDictionary *info, double away, void (^finish)(BOOL)) 
   stillfail_pushed_run(workspace, station, session, seq, kind, at_str, away, finish);
 }
 
+// ── the person's language, for the notification service extension (ios/notify/ios_notify.m) ──
+// The app tells it `push.lang` ({"language", "lang"}, notices.pion `push_lang_sync`) as either turns, and it is written
+// into the app group's container as `push-lang.json`, where the extension (a process of its own, with no core) reads it
+// to say a push in it. A file and not NSUserDefaults, as the share extension's inbox is: Apple asks a declared reason
+// for the defaults' use. Nothing is written where the app has no group, the JSON is bad or a value is no language's
+// name: the extension then shows the cloud's text, which is always right.
+#import "../../../native/push_lang.h"
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+NSURL *push_lang_test_dir;
+#endif
+
+static NSString *pushed_lang_value(id v) {
+  return [v isKindOfClass:NSString.class] && [v length] > 0 && [v length] <= 64 ? v : nil;
+}
+
+int stillfail_push_lang_tell(const char *arg, size_t len) {
+  if (!arg || len == 0 || len > 4096) return 0;
+  NSURL *dir =
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+      push_lang_test_dir;
+#else
+      nil;
+  id group = NSBundle.mainBundle.infoDictionary[@"InvarAppGroup"];
+  if ([group isKindOfClass:NSString.class] && [group length] > 0) {
+    dir = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+  }
+#endif
+  if (!dir) return 0;
+  id said = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:arg length:len] options:0 error:nil];
+  if (![said isKindOfClass:NSDictionary.class]) return 0;
+  NSString *language = pushed_lang_value(said[@"language"]), *lang = pushed_lang_value(said[@"lang"]);
+  if (!language || !lang) return 0;
+  NSData *file = [NSJSONSerialization dataWithJSONObject:@{ SF_PUSH_LANGUAGE_KEY : language, SF_PUSH_LANG_KEY : lang } options:0 error:nil];
+  if (!file || file.length > SF_PUSH_LANG_FILE_MAX) return 0;
+  return [file writeToURL:[dir URLByAppendingPathComponent:SF_PUSH_LANG_FILE] options:NSDataWritingAtomic error:nil] ? 1 : 0;
+}
+
 #endif

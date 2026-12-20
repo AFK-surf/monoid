@@ -26,6 +26,23 @@ pub fn pool_browser_has_cap(header : String, cap : String) -> Bool {
   false
 }
 
+fn pool_browser_config_json(width : Int, height : Int, dpr : Double, codec : Option[String] = None, description : Option[String] = None) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("width", base_codec::json_int(width)),
+    ("height", base_codec::json_int(height)),
+    ("dpr", base_codec::json_num(dpr)),
+  ]
+  if let Some(c) = codec {
+    fields.push(("codec", base_codec::json_str(c)))
+    if c == "h264" {
+      if let Some(desc) = description {
+        if desc != "" { fields.push(("description", base_codec::json_str(desc))) }
+      }
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
 fn pool_browser_frame(kind : Int, payload : String) -> Result[String,String] {
   let most = if kind == 7 { POOL_BROWSER_PASTE } else { POOL_BROWSER_OUT }
   if payload.length() > most { return Err("pool browser frame too large") }

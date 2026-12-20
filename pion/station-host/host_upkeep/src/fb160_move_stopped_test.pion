@@ -67,7 +67,7 @@ test "FB-160: chat_group_accounts drops historical non-shareable runtime_session
   debug_assert(saw_claude && saw_cursor_acct, "saw both claude chat and cursor account")
 
   // Handover accounts_of marks historical cursor-lin as nowhere for chat:claude-now.
-  let (_, nowhere, _) = match accounts_of(dir, "st-a", db, ["chat:claude-now"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (_, nowhere, _, _) = match accounts_of(dir, "st-a", db, ["chat:claude-now"]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(nowhere.contains("cursor-lin"), "historical cursor-lin must be in nowhere: " + nowhere.join(","))
   debug_assert(!nowhere.contains("claude-kai"), "active claude-kai must not be in nowhere")
 

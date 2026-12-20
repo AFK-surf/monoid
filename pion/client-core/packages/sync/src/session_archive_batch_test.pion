@@ -115,8 +115,8 @@ test "session archive batch: a snapshot's sessions write what each written alone
     for s in summaries {
       match one.events.put_summary_in_burst(b, s) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some((k, running))) => told_alone.push(k + "/" + running.to_string())
-        sql::SqlResult::Ok(None) => ()
+        sql::SqlResult::Ok(SummaryPut::Written(k, running)) => told_alone.push(k + "/" + running.to_string())
+        sql::SqlResult::Ok(_) => ()
       }
     }
     sql::SqlResult::Ok(())

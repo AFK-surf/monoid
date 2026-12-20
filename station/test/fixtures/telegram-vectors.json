@@ -1077,7 +1077,31 @@
      }
     },
     "parsed": {
-     "type": "ignore"
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "28",
+       "user": "987654321",
+       "text": "",
+       "addressed": true,
+       "files": [
+        {
+         "id": "s",
+         "name": "sticker-28.webp",
+         "size": 0,
+         "url": "tg-file:s"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
     }
    },
    {
@@ -1886,7 +1910,31 @@
      }
     },
     "parsed": {
-     "type": "ignore"
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "51",
+       "user": "987654321",
+       "text": "Forwarded from Bob",
+       "addressed": true,
+       "files": [
+        {
+         "id": "s",
+         "name": "sticker-51.webp",
+         "size": 0,
+         "url": "tg-file:s"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
     }
    },
    {
@@ -2142,6 +2190,1371 @@
        "url": "https://x.test"
       }
      ]
+    }
+   },
+   {
+    "name": "static sticker with its emoji",
+    "update": {
+     "update_id": 117,
+     "message": {
+      "message_id": 60,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st1",
+       "file_unique_id": "ust1",
+       "type": "regular",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "😂",
+       "set_name": "HotCherry",
+       "file_size": 30000,
+       "thumbnail": {
+        "file_id": "th1",
+        "file_unique_id": "uth1",
+        "width": 128,
+        "height": 128,
+        "file_size": 5000
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "60",
+       "user": "987654321",
+       "text": "😂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust1",
+         "name": "sticker-60.webp",
+         "size": 30000,
+         "url": "tg-file:st1",
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "animated sticker: its TGS file, not its thumbnail",
+    "update": {
+     "update_id": 118,
+     "message": {
+      "message_id": 61,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st2",
+       "file_unique_id": "ust2",
+       "type": "regular",
+       "width": 512,
+       "height": 512,
+       "is_animated": true,
+       "is_video": false,
+       "emoji": " 👍 ",
+       "file_size": 20000,
+       "thumbnail": {
+        "file_id": "th2",
+        "file_unique_id": "uth2",
+        "width": 128,
+        "height": 128,
+        "file_size": 4000
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "61",
+       "user": "987654321",
+       "text": "👍",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust2",
+         "name": "sticker-61.tgs",
+         "size": 20000,
+         "url": "tg-file:st2",
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "video sticker with the old thumb field and no emoji",
+    "update": {
+     "update_id": 119,
+     "message": {
+      "message_id": 62,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st3",
+       "file_unique_id": "ust3",
+       "type": "regular",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": true,
+       "file_size": 100000,
+       "thumb": {
+        "file_id": "th3",
+        "file_unique_id": "uth3",
+        "width": 128,
+        "height": 128
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "62",
+       "user": "987654321",
+       "text": "",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust3",
+         "name": "sticker-62.webm",
+         "size": 100000,
+         "url": "tg-file:st3",
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker without a file: its emoji alone",
+    "update": {
+     "update_id": 120,
+     "message": {
+      "message_id": 63,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "type": "regular",
+       "width": 512,
+       "height": 512,
+       "is_animated": true,
+       "is_video": false,
+       "emoji": "🎉"
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "63",
+       "user": "987654321",
+       "text": "🎉",
+       "addressed": true
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker with neither a file nor an emoji",
+    "update": {
+     "update_id": 121,
+     "message": {
+      "message_id": 64,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "type": "regular",
+       "width": 512,
+       "height": 512,
+       "is_animated": true,
+       "is_video": false,
+       "thumbnail": {
+        "file_id": "th5",
+        "file_unique_id": "uth5",
+        "width": 128,
+        "height": 128
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "ignore"
+    }
+   },
+   {
+    "name": "sticker over the download limit",
+    "update": {
+     "update_id": 122,
+     "message": {
+      "message_id": 65,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st6",
+       "file_unique_id": "ust6",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "🐱",
+       "file_size": 20971521
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "65",
+       "user": "987654321",
+       "text": "🐱",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust6",
+         "name": "sticker-65.webp",
+         "size": 20971521,
+         "url": null,
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker at the download limit, its size not given",
+    "update": {
+     "update_id": 123,
+     "message": {
+      "message_id": 66,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st7",
+       "file_unique_id": "ust7",
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "🐶",
+       "file_size": 20971520
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "66",
+       "user": "987654321",
+       "text": "🐶",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust7",
+         "name": "sticker-66.webp",
+         "size": 20971520,
+         "url": "tg-file:st7"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "group sticker replying to the bot",
+    "update": {
+     "update_id": 124,
+     "message": {
+      "message_id": 67,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": -1001234567890,
+       "type": "supergroup",
+       "title": "Team"
+      },
+      "sticker": {
+       "file_id": "st8",
+       "file_unique_id": "ust8",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "👌",
+       "file_size": 1000
+      },
+      "reply_to_message": {
+       "message_id": 9,
+       "from": {
+        "id": 123456,
+        "is_bot": true,
+        "first_name": "My Bot"
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_-1001234567890",
+       "threadTs": "tg_-1001234567890",
+       "ts": "67",
+       "user": "987654321",
+       "text": "👌",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust8",
+         "name": "sticker-67.webp",
+         "size": 1000,
+         "url": "tg-file:st8",
+         "width": 512,
+         "height": 512
+        }
+       ],
+       "quoted": "9"
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": "Team"
+    }
+   },
+   {
+    "name": "group sticker not addressed",
+    "update": {
+     "update_id": 125,
+     "message": {
+      "message_id": 68,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": -1001234567890,
+       "type": "supergroup",
+       "title": "Team"
+      },
+      "sticker": {
+       "file_id": "st9",
+       "file_unique_id": "ust9",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "😀",
+       "file_size": 1000
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_-1001234567890",
+       "threadTs": "tg_-1001234567890",
+       "ts": "68",
+       "user": "987654321",
+       "text": "😀",
+       "addressed": false,
+       "files": [
+        {
+         "id": "ust9",
+         "name": "sticker-68.webp",
+         "size": 1000,
+         "url": "tg-file:st9",
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": "Team"
+    }
+   },
+   {
+    "name": "forward of a sticker with its emoji",
+    "update": {
+     "update_id": 126,
+     "message": {
+      "message_id": 69,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st10",
+       "file_unique_id": "ust10",
+       "width": 512,
+       "height": 512,
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "😂",
+       "file_size": 1000
+      },
+      "forward_origin": {
+       "type": "user",
+       "date": 1,
+       "sender_user": {
+        "id": 55,
+        "is_bot": false,
+        "first_name": "Bob"
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "69",
+       "user": "987654321",
+       "text": "Forwarded from Bob\n😂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust10",
+         "name": "sticker-69.webp",
+         "size": 1000,
+         "url": "tg-file:st10",
+         "width": 512,
+         "height": 512
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "a stranger's sticker never pairs, whatever its emoji says",
+    "update": {
+     "update_id": 127,
+     "message": {
+      "message_id": 70,
+      "from": {
+       "id": 5,
+       "is_bot": false,
+       "first_name": "Eve"
+      },
+      "chat": {
+       "id": 5,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st11",
+       "file_unique_id": "ust11",
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "ABCDEFGH"
+      }
+     }
+    },
+    "parsed": {
+     "type": "ignore"
+    }
+   },
+   {
+    "name": "an edit with a sticker and no words is nothing",
+    "update": {
+     "update_id": 128,
+     "edited_message": {
+      "message_id": 71,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st12",
+       "file_unique_id": "ust12",
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "😂"
+      }
+     }
+    },
+    "parsed": {
+     "type": "ignore"
+    }
+   },
+   {
+    "name": "sticker at the download limit, its dimensions omitted",
+    "update": {
+     "update_id": 123,
+     "message": {
+      "message_id": 66,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "st7",
+       "file_unique_id": "ust7",
+       "is_animated": false,
+       "is_video": false,
+       "emoji": "🐶",
+       "file_size": 20971520
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "66",
+       "user": "987654321",
+       "text": "🐶",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ust7",
+         "name": "sticker-66.webp",
+         "size": 20971520,
+         "url": "tg-file:st7"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: height missing",
+    "update": {
+     "update_id": 129,
+     "message": {
+      "message_id": 72,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 512
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "72",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-72.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: zero",
+    "update": {
+     "update_id": 130,
+     "message": {
+      "message_id": 73,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 0,
+       "height": 0
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "73",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-73.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: negative",
+    "update": {
+     "update_id": 131,
+     "message": {
+      "message_id": 74,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": -1,
+       "height": 512
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "74",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-74.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: fraction",
+    "update": {
+     "update_id": 132,
+     "message": {
+      "message_id": 75,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 512.5,
+       "height": 512
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "75",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-75.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: largest safe integer",
+    "update": {
+     "update_id": 133,
+     "message": {
+      "message_id": 76,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 9007199254740991,
+       "height": 9007199254740991
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "76",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-76.webp",
+         "size": 0,
+         "url": "tg-file:d",
+         "width": 9007199254740991,
+         "height": 9007199254740991
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: one past the safe integers",
+    "update": {
+     "update_id": 134,
+     "message": {
+      "message_id": 77,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 9007199254740993,
+       "height": 512
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "77",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-77.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker dimensions: 2^63",
+    "update": {
+     "update_id": 135,
+     "message": {
+      "message_id": 78,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "d",
+       "file_unique_id": "ud",
+       "emoji": "🙂",
+       "width": 9223372036854775808,
+       "height": 512
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "78",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ud",
+         "name": "sticker-78.webp",
+         "size": 0,
+         "url": "tg-file:d"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker with both video and animated flags: WebM",
+    "update": {
+     "update_id": 136,
+     "message": {
+      "message_id": 79,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "v",
+       "file_unique_id": "uv",
+       "is_video": true,
+       "is_animated": true,
+       "emoji": "🙂"
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "79",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "uv",
+         "name": "sticker-79.webm",
+         "size": 0,
+         "url": "tg-file:v"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker with flags that are not booleans: WebP",
+    "update": {
+     "update_id": 137,
+     "message": {
+      "message_id": 80,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "w",
+       "file_unique_id": "uw",
+       "is_video": "true",
+       "is_animated": 1,
+       "emoji": "🙂"
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "80",
+       "user": "987654321",
+       "text": "🙂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "uw",
+         "name": "sticker-80.webp",
+         "size": 0,
+         "url": "tg-file:w"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker whose file_id is not a string",
+    "update": {
+     "update_id": 138,
+     "message": {
+      "message_id": 81,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": 5,
+       "emoji": "🎉"
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "81",
+       "user": "987654321",
+       "text": "🎉",
+       "addressed": true
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker that is a string",
+    "update": {
+     "update_id": 139,
+     "message": {
+      "message_id": 82,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": "😂"
+     }
+    },
+    "parsed": {
+     "type": "ignore"
+    }
+   },
+   {
+    "name": "sticker whose emoji is not a string",
+    "update": {
+     "update_id": 140,
+     "message": {
+      "message_id": 83,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "e",
+       "file_unique_id": "ue",
+       "emoji": 5
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "83",
+       "user": "987654321",
+       "text": "",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ue",
+         "name": "sticker-83.webp",
+         "size": 0,
+         "url": "tg-file:e"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
+    }
+   },
+   {
+    "name": "sticker emoji with Unicode spaces around it",
+    "update": {
+     "update_id": 141,
+     "message": {
+      "message_id": 84,
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "chat": {
+       "id": 987654321,
+       "type": "private"
+      },
+      "sticker": {
+       "file_id": "g",
+       "file_unique_id": "ug",
+       "emoji": "　😂 "
+      }
+     }
+    },
+    "parsed": {
+     "type": "event",
+     "event": {
+      "type": "message",
+      "message": {
+       "channel": "tg_987654321",
+       "threadTs": "tg_987654321",
+       "ts": "84",
+       "user": "987654321",
+       "text": "😂",
+       "addressed": true,
+       "files": [
+        {
+         "id": "ug",
+         "name": "sticker-84.webp",
+         "size": 0,
+         "url": "tg-file:g"
+        }
+       ]
+      }
+     },
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "title": null
     }
    }
   ]
@@ -3474,7 +4887,219 @@
    "bot": {
     "id": "123456"
    },
+   "out": {
+    "ts": "11",
+    "user": "55",
+    "text": "",
+    "fromBot": false,
+    "files": [
+     {
+      "id": "s",
+      "name": "sticker-11.webp",
+      "size": 0,
+      "url": "tg-file:s"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a person's animated sticker: its emoji and its file",
+   "message": {
+    "message_id": 28,
+    "from": {
+     "id": 987654321,
+     "is_bot": false,
+     "first_name": "Alice",
+     "last_name": "Liddell",
+     "username": "alice"
+    },
+    "chat": {
+     "id": 987654321,
+     "type": "private"
+    },
+    "text": "lol",
+    "reply_to_message": {
+     "message_id": 12,
+     "from": {
+      "id": 55,
+      "is_bot": false,
+      "first_name": "Bob"
+     },
+     "chat": {
+      "id": 987654321,
+      "type": "private"
+     },
+     "sticker": {
+      "file_id": "st12",
+      "file_unique_id": "ust12",
+      "width": 512,
+      "height": 512,
+      "is_animated": true,
+      "is_video": false,
+      "emoji": "😂",
+      "file_size": 2000
+     }
+    }
+   },
+   "bot": {
+    "id": "123456"
+   },
+   "out": {
+    "ts": "12",
+    "user": "55",
+    "text": "😂",
+    "fromBot": false,
+    "files": [
+     {
+      "id": "ust12",
+      "name": "sticker-12.tgs",
+      "size": 2000,
+      "url": "tg-file:st12",
+      "width": 512,
+      "height": 512
+     }
+    ]
+   }
+  },
+  {
+   "name": "a bot's sticker: its emoji, not its file",
+   "message": {
+    "message_id": 29,
+    "from": {
+     "id": 987654321,
+     "is_bot": false,
+     "first_name": "Alice",
+     "last_name": "Liddell",
+     "username": "alice"
+    },
+    "chat": {
+     "id": 987654321,
+     "type": "private"
+    },
+    "text": "why?",
+    "reply_to_message": {
+     "message_id": 13,
+     "from": {
+      "id": 123456,
+      "is_bot": true,
+      "first_name": "My Bot"
+     },
+     "chat": {
+      "id": 987654321,
+      "type": "private"
+     },
+     "sticker": {
+      "file_id": "st13",
+      "file_unique_id": "ust13",
+      "is_animated": false,
+      "is_video": false,
+      "emoji": "👍"
+     }
+    }
+   },
+   "bot": {
+    "id": "123456"
+   },
+   "out": {
+    "ts": "13",
+    "user": "123456",
+    "text": "👍",
+    "fromBot": true
+   }
+  },
+  {
+   "name": "a bot's sticker with no emoji",
+   "message": {
+    "message_id": 30,
+    "from": {
+     "id": 987654321,
+     "is_bot": false,
+     "first_name": "Alice",
+     "last_name": "Liddell",
+     "username": "alice"
+    },
+    "chat": {
+     "id": 987654321,
+     "type": "private"
+    },
+    "text": "why?",
+    "reply_to_message": {
+     "message_id": 14,
+     "from": {
+      "id": 123456,
+      "is_bot": true,
+      "first_name": "My Bot"
+     },
+     "chat": {
+      "id": 987654321,
+      "type": "private"
+     },
+     "sticker": {
+      "file_id": "st14"
+     }
+    }
+   },
+   "bot": {
+    "id": "123456"
+   },
    "out": null
+  },
+  {
+   "name": "a picked quote comes before the emoji of the sticker",
+   "message": {
+    "message_id": 31,
+    "from": {
+     "id": 987654321,
+     "is_bot": false,
+     "first_name": "Alice",
+     "last_name": "Liddell",
+     "username": "alice"
+    },
+    "chat": {
+     "id": 987654321,
+     "type": "private"
+    },
+    "text": "this",
+    "reply_to_message": {
+     "message_id": 15,
+     "from": {
+      "id": 55,
+      "is_bot": false,
+      "first_name": "Bob"
+     },
+     "chat": {
+      "id": 987654321,
+      "type": "private"
+     },
+     "sticker": {
+      "file_id": "st15",
+      "file_unique_id": "ust15",
+      "is_animated": false,
+      "is_video": false,
+      "emoji": "😂"
+     }
+    },
+    "quote": {
+     "text": "picked"
+    }
+   },
+   "bot": {
+    "id": "123456"
+   },
+   "out": {
+    "ts": "15",
+    "user": "55",
+    "text": "picked",
+    "fromBot": false,
+    "files": [
+     {
+      "id": "ust15",
+      "name": "sticker-15.webp",
+      "size": 0,
+      "url": "tg-file:st15"
+     }
+    ]
+   }
   },
   {
    "name": "no reply",

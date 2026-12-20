@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
+import { freePort, freeUdpPort } from "./free-port.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -202,13 +203,9 @@ async function runForwardParity(bin: string) {
     await new Promise<void>((r) => echo.close(() => r()));
   }
 
-  // 2. Unreachable target: hold probe port while forward binds so kernel cannot assign targetPort to forward,
-  //    then release probe, connect c1 -> closed cleanly, then bring up target on targetPort -> forwards cleanly!
-  const probe = createServer();
-  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-  const targetPort = (probe.address() as AddressInfo).port;
+  // 2. The forwarder closes the first connection and recovers when the target starts.
+  const targetPort = await freePort();
   const fwdDead = await spawnForward(bin, ["--listen-port", "0", "--to", String(targetPort)]);
-  await new Promise<void>((r) => probe.close(() => r()));
   let recovered: ReturnType<typeof createServer> | null = null;
   try {
     // Verify client genuinely connected to forwarder before being closed due to unreachable target.
@@ -437,10 +434,7 @@ async function runMeshParity(bin: string, label: string) {
     await holder.close();
 
     // 5. `fixed_port` rebind: bind fixed UDP port with live conn, rebind same key + fixed port with dscp: 20, verify old closes & new accepts on same port!
-    const udpRes = createSocket("udp4");
-    await new Promise<void>((r) => udpRes.bind(0, "127.0.0.1", r));
-    const fixedAddr = `127.0.0.1:${udpRes.address().port}`;
-    await new Promise<void>((r) => udpRes.close(r));
+    const fixedAddr = `127.0.0.1:${await freeUdpPort()}`;
     const fixed1 = await withFront({} as Mesh, fA.socket).bind({ ...baseOpts, bindAddr: fixedAddr, dscp: 10 });
     assert.ok(fixed1.sockets().includes(fixedAddr));
     const fixedOldAcc = fixed1.accept();

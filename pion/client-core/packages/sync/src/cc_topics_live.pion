@@ -413,8 +413,11 @@ pub fn ClientCore::history_used_at(self : ClientCore, st : String, key : String)
 }
 
 fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped : Bool, raw_md_bus : Bool = false) -> base_codec::Json {
-  let detail = self.history_detail_value(st, key)
+  let kept = self.history_detail_value(st, key)
   let owner = tk(st, key)
+  let detail = if self.transcripts.volatile_usage.contains(owner) && base_codec::json_get(kept, "session") is Some(s) {
+    present::cj_with(kept, "session", self.apply_volatile_usage(st, key, s))
+  } else { kept }
   let tr = self.transcripts
   tr.history_clock += 1L
   let memo = match tr.histories.get(owner) {

@@ -1144,6 +1144,27 @@ fn tg_files_of(msg : base_codec::Json) -> Array[InboundFile] {
     Some(d) => out.push(tg_file(d, "voice-" + id + ".ogg", None, None))
     None => ()
   }
+  // (a sticker is its own file, never its thumbnail: WebP, an animated one's TGS, a video one's WebM)
+  match tg_truthy_obj(msg, "sticker") {
+    Some(s) => {
+      let file_id = tg_str_or(s, "file_id")
+      if file_id != "" {
+        let ext = if json_bool_or(s, "is_video") { ".webm" } else if json_bool_or(s, "is_animated") { ".tgs" } else { ".webp" }
+        let dim = fn(k : String) -> Option[Int64] {
+          match json_safe_count_field(s, k) {
+            Some(n) => if n > 0.to_int64() { Some(n) } else { None }
+            None => None
+          }
+        }
+        let (w, h) = match (dim("width"), dim("height")) {
+          (Some(w), Some(h)) => (Some(w), Some(h))
+          _ => (None, None)
+        }
+        out.push(tg_file(s, "sticker-" + id + ext, w, h))
+      }
+    }
+    None => ()
+  }
   // (a file once: by its unique id, the first named)
   let once : Array[InboundFile] = []
   for f in out {
@@ -1154,6 +1175,14 @@ fn tg_files_of(msg : base_codec::Json) -> Array[InboundFile] {
     if !seen { once.push(f) }
   }
   once
+}
+
+/// A sticker's emoji, the words of a message that has none of its own ("" when it has none: `stickerEmoji`).
+fn tg_sticker_emoji(msg : base_codec::Json) -> String {
+  match tg_truthy_obj(msg, "sticker") {
+    Some(s) => jscase::trim(tg_str_or(s, "emoji"))
+    None => ""
+  }
 }
 
 /// `/^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/i`: whether `raw` is that and the code it gives (none: none given).
@@ -1376,7 +1405,8 @@ pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : St
     return TgParsed::Event(TgEvent::Changed(channel, thread_ts, ts, text), user, title)
   }
   let files = tg_files_of(msg)
-  if text == "" && files.length() == 0 { return TgParsed::Ignore }
+  let words = if text != "" { text } else { tg_sticker_emoji(msg) }
+  if words == "" && files.length() == 0 { return TgParsed::Ignore }
   let quoted : Option[String] = match tg_get(msg, "reply_to_message") {
     Some(r) => {
       let same_topic = match (topic, tg_int_of(r, "message_id")) {
@@ -1396,7 +1426,7 @@ pub fn tg_parse_update(update : base_codec::Json, bot_id : String, username : St
     Some(o) => tg_forward_name(o)
     None => ""
   }
-  let said = if origin == "" { text } else { tg_forward_prefix(forwarded_from, origin) + (if text != "" { "\n" + text } else { "" }) }
+  let said = if origin == "" { words } else { tg_forward_prefix(forwarded_from, origin) + (if words != "" { "\n" + words } else { "" }) }
   TgParsed::Event(
     TgEvent::Message(InboundMessage::{
       channel: channel,

@@ -7,6 +7,7 @@ import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
 import { readFileSync } from "node:fs";
 import { pushNoticeCode } from "../src/pushCode.ts";
+import { APNS_MAX_BYTES, apnsAlertJson } from "../src/apns.ts";
 import { workerScripts } from "./bundles.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
@@ -1338,7 +1339,7 @@ test("the cloud has no catalog of a station's words: pushCode.ts imports nothing
   for (const key of ["station.notice.loginWithin", "station.notice.profileLogin", "station.notice.failedWhy"]) assert.equal(api.includes(key), false, key);
 });
 
-test("a code reaches only what shows what was said, as the station sent it trimmed: FCM and Web Push get it with the device's language, APNs and the hidden none", async () => {
+test("a code reaches only what shows what was said, as the station sent it trimmed: FCM, APNs and Web Push get it with the device's language, the hidden none", async () => {
   const vapid = await vapidKeys();
   const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
   const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
@@ -1365,11 +1366,13 @@ test("a code reaches only what shows what was said, as the station sent it trimm
     assert.equal((await register(h, aliceTokens, "POST", { kind: "fcm", token: "alice-fcm", lang: "ja" })).status, 204);
     assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ko" })).status, 204);
     assert.equal((await register(h, bobTokens, "POST", { kind: "fcm", token: "bob-hidden", lang: "en", kinds: { wait: true, failed: true, done: "away", message: true }, preview: false })).status, 204);
+    // A device that says its preview is off and nothing of its kinds (an app that sent only that): hidden all the same.
+    assert.equal((await register(h, bobTokens, "POST", { kind: "fcm", token: "bob-bare", lang: "en", preview: false })).status, 204);
     const sentFcm = () => got.filter((r) => r.url.endsWith("messages:send")).map((r) => JSON.parse(new TextDecoder().decode(r.body)).message);
     const both = ["alice@example.test", "bob@example.test"];
     // A trimmed code is sent beside its text; the cloud writes it as the canonical JSON.
     const sent = { ...CODE, args: { why: "upstream 500" } };
-    assert.deepEqual(await (await notify(h, station, [notice(both, { kind: "failed", text: "upstream 500", noticeCode: sent })])).json(), { sent: 4 });
+    assert.deepEqual(await (await notify(h, station, [notice(both, { kind: "failed", text: "upstream 500", noticeCode: sent })])).json(), { sent: 5 });
     const fcm = sentFcm();
     const alice = fcm.find((m) => m.token === "alice-fcm")!;
     assert.equal(alice.data.noticeCode, CODE_JSON);
@@ -1378,11 +1381,16 @@ test("a code reaches only what shows what was said, as the station sent it trimm
     assert.ok(Object.values(alice.data).every((v) => typeof v === "string"));
     const hidden = fcm.find((m) => m.token === "bob-hidden")!;
     assert.equal("noticeCode" in hidden.data || "lang" in hidden.data, false, "a device that shows no text gets no code");
+    const bare = fcm.find((m) => m.token === "bob-bare")!;
+    assert.equal("noticeCode" in bare.data || "lang" in bare.data, false, "a preview turned off with no kinds said: no code");
+    assert.equal(JSON.stringify(bare.data).includes("upstream 500"), false, "and none of the station's text");
     const apple = got.find((r) => r.url.includes("push.apple.com"))!;
     const wire = JSON.parse(new TextDecoder().decode(apple.body));
-    // (APNs is shut out by its kind, not by size: this payload is a small one a code would fit)
-    assert.ok(apple.body.length < 1024, `a small payload: ${apple.body.length}`);
-    assert.equal("noticeCode" in wire || "lang" in wire, false, "APNs gets none yet");
+    assert.equal(wire.noticeCode, CODE_JSON);
+    assert.equal(wire.lang, "ko");
+    assert.equal(wire.aps["mutable-content"], 1, "wakes the notification service extension");
+    assert.equal(wire.aps.alert.body, "오류 · upstream 500", "the cloud's own text, which the extension replaces only where it can say the code");
+    assert.ok(apple.body.length <= APNS_MAX_BYTES);
     const web = JSON.parse(await decrypt(got.find((r) => r.url === endpoint)!.body, ua));
     assert.equal(web.noticeCode, CODE_JSON);
     assert.equal(web.lang, "en");
@@ -1422,6 +1430,154 @@ test("a code reaches only what shows what was said, as the station sent it trimm
   } finally {
     await h.close();
   }
+});
+
+/** A harness with an APNs key where every push is answered 200 and kept. */
+async function apnsHarness() {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const got: OutboundRequest[] = [];
+  const h = await harness({ apns: JSON.stringify({ keyId: "KEY1234567", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: (request) => (got.push(request), { status: 200, body: "" }) });
+  const sent = () => got.filter((r) => r.url.includes("push.apple.com")).map((r) => ({ headers: r.headers, size: r.body.length, body: JSON.parse(new TextDecoder().decode(r.body)) }));
+  return { h, got, sent };
+}
+
+test("APNs: mutable-content goes with a code and with nothing else", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja" })).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en", kinds: { wait: true, failed: true, done: "away", message: true }, preview: false })).status, 204);
+    const both = ["alice@example.test", "bob@example.test"];
+    const toAlice = () => sent().filter((r) => r.headers["apns-push-type"] === "alert");
+    // A failure and a block (what a station gives a code for): the device that shows previews gets the code and its language, the other nothing.
+    for (const kind of ["failed", "block"]) {
+      got.length = 0;
+      assert.deepEqual(await (await notify(h, station, [notice(both, { kind, text: "x", noticeCode: CODE })])).json(), { sent: 2 }, kind);
+      const [shown, hidden] = [toAlice().find((r) => r.body.noticeCode !== undefined), toAlice().find((r) => r.body.noticeCode === undefined)];
+      assert.ok(shown && hidden, kind);
+      assert.equal(shown.body.noticeCode, CODE_JSON);
+      assert.equal(shown.body.lang, "ja");
+      assert.equal(shown.body.aps["mutable-content"], 1);
+      // (the extension says only the body: the title is the chat's, the thread and what a tap opens stay)
+      assert.equal(shown.body.aps.alert.title, "部署挂了");
+      assert.equal(shown.body.aps["thread-id"], shown.body.groupTag ?? shown.body.tag);
+      const { aps: _aps, ...wireData } = shown.body;
+      assert.equal(JSON.stringify(shown.body), apnsAlertJson(wireData), "the body is what apnsAlertJson makes, key for key");
+      // A device that shows no text: no code, no language, no wake-up; the text only says what happened.
+      assert.equal("noticeCode" in hidden.body || "lang" in hidden.body || "mutable-content" in hidden.body.aps, false, `${kind} preview off`);
+      assert.equal(hidden.body.aps.alert.body.includes("x"), false, "no text of the station's");
+    }
+    // A person's word or a turn's end: no code, so no wake-up.
+    for (const kind of ["message", "done"]) {
+      got.length = 0;
+      assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind, text: "x", noticeCode: CODE })])).status, 200, kind);
+      assert.ok(toAlice().length > 0, kind);
+      for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, kind);
+    }
+    // A bill (to the workspace's managers who opted in) and an approval are not given a code either, whatever the notice carries.
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja", kinds: { billed: true, wait: true, failed: true, done: true, message: true }, preview: true })).status, 204);
+    got.length = 0;
+    const billed = { to: [], audience: "managers", kind: "billed", session: "billed:claude", thread: 0, title: "willow", by: "Claude Code", text: "OpenRouter", at: 1790000000000, noticeCode: CODE };
+    assert.deepEqual(await (await notify(h, station, [billed])).json(), { sent: 1 });
+    assert.equal(toAlice().length, 1, "billed");
+    for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, "billed");
+    got.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind: "approve", text: "x", requestKind: "approval", noticeCode: CODE })])).status, 200);
+    assert.ok(toAlice().length > 0, "approve");
+    for (const r of toAlice()) assert.equal("noticeCode" in r.body || "lang" in r.body || "mutable-content" in r.body.aps, false, "approve");
+    // A code not of the shape is none.
+    got.length = 0;
+    assert.equal((await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", noticeCode: { ...CODE, failed: true } })])).status, 200);
+    for (const r of toAlice()) assert.equal("mutable-content" in r.body.aps, false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a preview turned off holds without kinds, and kinds that are no object are refused with it", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ja" })).status, 204);
+    // (an app that sent `preview: false` and no kinds: its preview is off, whatever the kinds it did not say)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en", preview: false })).status, 204);
+    const both = ["alice@example.test", "bob@example.test"];
+    for (const kind of ["failed", "block"]) {
+      got.length = 0;
+      assert.deepEqual(await (await notify(h, station, [notice(both, { kind, text: "secret x", noticeCode: CODE })])).json(), { sent: 2 }, kind);
+      const bodies = sent().filter((r) => r.headers["apns-push-type"] === "alert");
+      const bob = bodies.find((r) => r.body.noticeCode === undefined)!;
+      assert.ok(bob && bodies.length === 2, kind);
+      assert.equal("lang" in bob.body || "mutable-content" in bob.body.aps, false, `${kind}: no language, no wake-up`);
+      assert.equal(JSON.stringify(bob.body).includes("secret x"), false, `${kind}: none of the station's text`);
+    }
+    // (an older app, saying neither: in full, as it was)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b2".repeat(32), lang: "en" })).status, 204);
+    got.length = 0;
+    assert.deepEqual(await (await notify(h, station, [notice(["bob@example.test"], { kind: "failed", text: "secret x", noticeCode: CODE })])).json(), { sent: 1 });
+    assert.equal(sent().some((r) => r.body.noticeCode === CODE_JSON), true, "an older app still gets its code");
+    // A preview turned off with kinds that cannot be read: refused, never taken for an older app's (which shows it all).
+    for (const kinds of [null, [], [true], "all", 7, true]) {
+      const refused = await register(h, bobTokens, "POST", { kind: "apns", token: "b3".repeat(32), lang: "en", kinds, preview: false });
+      assert.equal(refused.status, 400, JSON.stringify(kinds));
+      assert.deepEqual(await refused.json(), { error: "invalid_request" });
+    }
+    got.length = 0;
+    assert.deepEqual(await (await notify(h, station, [notice(["bob@example.test"], { kind: "failed", text: "x", noticeCode: CODE })])).json(), { sent: 1 }, "the refused device was never registered");
+    // (a preview left on is no concern of kinds' shape: as before, taken for an older app's)
+    assert.equal((await register(h, bobTokens, "POST", { kind: "apns", token: "b4".repeat(32), lang: "en", kinds: null, preview: true })).status, 204);
+  } finally {
+    await h.close();
+  }
+});
+
+test("APNs: the alert body measured is the body sent, and a code is kept only to 4096 bytes of it", async () => {
+  const { h, got, sent } = await apnsHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: "a1".repeat(32), lang: "ko" })).status, 204);
+    // A title of 140 characters (the most a push keeps) shows twice, and a session name up to 512 characters in the tag, the group tag, the thread and the url: they size the body, and the code's text finishes it.
+    const push = async (session: number, why: number) => {
+      got.length = 0;
+      const noticeCode = { key: "station.notice.failedWhy", args: { why: "w".repeat(why) } };
+      assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "x", title: "账".repeat(140), session: "s".repeat(session), noticeCode })])).json(), { sent: 1 });
+      const [one] = sent();
+      assert.equal(sent().length, 1);
+      return one!;
+    };
+    const small = await push(10, 10), bigger = await push(110, 10);
+    assert.ok("noticeCode" in small.body && "noticeCode" in bigger.body);
+    const perChar = (bigger.size - small.size) / 100;
+    assert.ok(Number.isInteger(perChar) && perChar > 0, `${perChar} bytes a character`);
+    // The session sizes the body up to a few bytes under the cap; the code's text (one byte a character) makes up the rest.
+    const session = 10 + Math.floor((APNS_MAX_BYTES - small.size - 200) / perChar);
+    const probe = await push(session, 10);
+    const why = 10 + (APNS_MAX_BYTES - probe.size);
+    assert.ok(why > 10 && why <= 280, `finishing text of ${why}`);
+    const exact = await push(session, why);
+    assert.equal(exact.size, APNS_MAX_BYTES, "a body of exactly 4096 bytes keeps its code");
+    assert.equal(exact.body.aps["mutable-content"], 1);
+    const { aps: _exactAps, ...exactData } = exact.body;
+    assert.equal(JSON.stringify(exact.body), apnsAlertJson(exactData), "measured is sent");
+    const over = await push(session, why + 1);
+    assert.equal("noticeCode" in over.body || "lang" in over.body || "mutable-content" in over.body.aps, false, "one byte more and it goes without the code");
+    assert.ok(over.size < APNS_MAX_BYTES, `the text alone: ${over.size}`);
+    assert.equal(over.body.aps.alert.body, "오류 · x", "the cloud's own text, never cut");
+  } finally {
+    await h.close();
+  }
+});
+
+test("apnsAlertJson: the body of an alert as APNs takes it", () => {
+  const base = { title: "t", body: "b", tag: "w/s/c", groupTag: "w/s/c#g" };
+  const plain = JSON.parse(apnsAlertJson(base));
+  assert.deepEqual(plain.aps, { alert: { title: "t", body: "b" }, sound: "default", "content-available": 1, "thread-id": "w/s/c#g" });
+  assert.deepEqual(JSON.parse(apnsAlertJson({ title: "t", body: "b", tag: "k" })).aps["thread-id"], "k", "the tag when there is no group");
+  assert.equal("mutable-content" in JSON.parse(apnsAlertJson({ title: "t", body: "b" })).aps, false);
+  assert.equal("thread-id" in JSON.parse(apnsAlertJson({ title: "t", body: "b" })).aps, false);
+  assert.equal(JSON.parse(apnsAlertJson({ ...base, noticeCode: CODE_JSON, lang: "ja" })).aps["mutable-content"], 1);
+  assert.equal("mutable-content" in JSON.parse(apnsAlertJson({ ...base, noticeCode: "" })).aps, false);
+  assert.equal(APNS_MAX_BYTES, 4096);
 });
 
 test("only slow push spans suppress slow cloud.http, including when presence times out", () => {

@@ -69,7 +69,7 @@ test "file_stamp patch T1 overlapping writers preserve shared reads" (w : World)
   sched_must(hits == ot_listed() - 3 && misses == 3 && occ_data_versions(reader, mark) == 0, "outflow hits and misses " + hits.to_string() + " " + misses.to_string())
   reader.close()
   db.close()
-  fst_rm(dir)
+  ot_rm(dir)
 }
 
 test "file_stamp patch T2 in-flight unchanged stamp" (w : World) {

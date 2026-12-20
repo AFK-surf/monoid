@@ -2,6 +2,7 @@
 // links out, the station's own data), listings, parts of files read and written, and who may change what.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -523,14 +524,34 @@ test("zipFolder: the station's thread waits on no file, and nothing is deflated 
   writeFileSync(join(dir, "a.txt"), "hello ".repeat(100_000));
   writeFileSync(join(dir, "sub", "b.bin"), randomBytes(ZIP_CHUNK + 1));
   writeFileSync(join(dir, "sub", "c"), "");
+  const zlib = createRequire(import.meta.url)("node:zlib") as Record<string, unknown>;
+  const originals = new Map<string, unknown>();
+  const zlibSync: string[] = [];
   const timed = timeFiles();
   try {
+    for (const [name, original] of Object.entries(zlib)) {
+      if (!name.endsWith("Sync") || typeof original !== "function") continue;
+      originals.set(name, original);
+      zlib[name] = function (this: unknown, ...args: unknown[]) {
+        zlibSync.push(name);
+        return Reflect.apply(original, this, args);
+      };
+    }
+    syncBuiltinESMExports();
+    // Check that the named ESM import sees the wrapped function.
+    deflateRawSync("probe");
+    assert.deepEqual(zlibSync, ["deflateRawSync"]);
+    zlibSync.length = 0;
+    timed.take();
+
     await zipFolder(dir, join(base, "f.zip"), 1 << 30, noSkip);
     assert.equal(timed.take().calls, 0);
+    assert.deepEqual(zlibSync, []);
   } finally {
+    for (const [name, original] of originals) zlib[name] = original;
+    syncBuiltinESMExports();
     timed.stop();
   }
-  assert.ok(!readFileSync(new URL("../src/drive/zip.ts", import.meta.url), "utf8").includes("Sync("));
 });
 
 test("concurrent upload(replace=false) and rename to same target never overwrite winner", async () => {

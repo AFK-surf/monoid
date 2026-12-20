@@ -1555,6 +1555,7 @@ pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
 pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState, whole? : Bool) -> Bool {
   let whole = match whole { Some(x) => x, None => false }
 
+  let t = ask("chat", chat_params(r))
   // (asked with its view, not after it: all of it asked at once)
   let mut all = true
   if whole {
@@ -1564,7 +1565,6 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
       }
     })
   }
-  let t = ask("chat", chat_params(r))
   if !opens_answered(t) {
     return t.waiting && all
   }

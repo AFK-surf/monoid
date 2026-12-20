@@ -7,7 +7,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
-import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -21,7 +20,7 @@ import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 import { psField } from "../../../station/test/child-processes.ts";
-import { freePort } from "../../../station/test/free-port.ts";
+import { freePort, freeUdpPort } from "../../../station/test/free-port.ts";
 
 // station_use tells its agent its request in words (rigs/tool.ts `said`), the request id among them: the request is
 // read from the asking station's store, as it keeps it.
@@ -192,13 +191,7 @@ async function readAll(stream, carry = Buffer.alloc(0)) {
 }
 
 async function freeUdpAddr() {
-  const sock = createSocket("udp4");
-  sock.bind(0, "127.0.0.1");
-  await once(sock, "listening");
-  const addr = "127.0.0.1:" + sock.address().port;
-  sock.close();
-  await once(sock, "close");
-  return addr;
+  return `127.0.0.1:${await freeUdpPort()}`;
 }
 
 function isPidAlive(pid) {

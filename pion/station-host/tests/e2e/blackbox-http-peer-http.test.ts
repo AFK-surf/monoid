@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon, type Connection, type Stream } from "../../../../station/src/mesh/endpoint.ts";
+import { freePort } from "../../../../station/test/free-port.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -114,10 +115,7 @@ test("blackbox HTTP: another station's /peer web requests and WebSockets are ser
   await new Promise<void>((r) => sockets.listen(0, "127.0.0.1", r));
   const wsPort = (sockets.address() as AddressInfo).port;
   // A port nothing listens on.
-  const gone = createServer();
-  await new Promise<void>((r) => gone.listen(0, "127.0.0.1", r));
-  const deadPort = (gone.address() as AddressInfo).port;
-  await new Promise<void>((r) => gone.close(() => r()));
+  const deadPort = await freePort();
 
   const a = stationDir({ language: "en" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);

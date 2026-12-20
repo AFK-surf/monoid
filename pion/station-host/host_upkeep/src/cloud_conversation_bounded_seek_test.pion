@@ -103,12 +103,12 @@ test "cloud upkeep reuses cursor anchors and receipt scopes" (w : World) {
   let mut reads = 0
   let mut redundant = 0
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-    if sql.contains("SELECT * FROM cloud_archives WHERE conversation_key") { reads += 1 }
+    if sql.contains("SELECT * FROM cloud_archives WHERE conversation_key") || sql.contains("CROSS JOIN cloud_archives") { reads += 1 }
     if sql.contains("SELECT conv FROM sessions WHERE key") || sql.contains("SELECT target_scope,manifest_key,manifest_sha256 FROM cloud_archives") { redundant += 1 }
   }))
   // With no seal budget, the first stale receipt stops the scan before any write fence.
   let done = live_ok(cloud.upkeep(db, now))
-  debug_assert(reads == 51 && done.sealed == 0 && done.evicted == 0, "50 settled and one stale, reads " + reads.to_string())
+  debug_assert(reads == 1 && done.sealed == 0 && done.evicted == 0, "50 settled and one stale, reads " + reads.to_string())
   debug_assert(live_ok(cloud.seal_groups(db, ["s1","s2"])) == 0, "fresh legacy and scoped receipts")
   match cloud.scan_status(db, "s51", targets, now, 15) { CloudScan::Seal => (); _ => panic("wrong scope must seal") }
   db.set_query_observer(None)

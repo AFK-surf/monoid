@@ -17,6 +17,9 @@ let X11_POOL_DISPLAY_MAX : Int = 199
 let X11_POOL_PRIMARY_TAB : String = "x11-primary"
 let X11_POOL_FB_WIDTH : Int = 1280
 let X11_POOL_FB_HEIGHT : Int = 900
+let X11_POOL_H264_FPS : Int = 60
+let X11_POOL_H264_INIT_BITRATE : Int = 2000000
+let X11_POOL_H264_MIN_BITRATE : Int = 400000
 
 let X11_POOL_ALLOCATED_DISPLAYS : Mutex[Map[Int, Bool]] = Mutex::new(Map::new())
 
@@ -672,6 +675,295 @@ fn x11_pool_drain_commands(box : host_runtime::Mailbox[PoolBrowserCommand], limi
 enum X11PoolFd { Cmd; Cap }
 enum X11PoolWriteFd { Box }
 
+struct X11PoolCapFrame {
+  key : Bool
+  data : Bytes
+  config_seq : Int
+}
+
+struct X11PoolCapConfig {
+  seq : Int
+  width : Int
+  height : Int
+  avcc : Bytes
+}
+
+/// Builds the startup request JSON line sent to `stillfail-screen-linux view` stdin.
+fn x11_pool_screen_start_json(h264 : Bool, max_w : Int, max_h : Int, bitrate : Int = X11_POOL_H264_INIT_BITRATE) -> String {
+  if h264 {
+    base_codec::json_stringify(base_codec::json_obj([
+      input_word("codec", "h264"),
+      input_int("maxWidth", max_w),
+      input_int("maxHeight", max_h),
+      input_int("fps", X11_POOL_H264_FPS),
+      input_int("bitrate", bitrate),
+    ])) + "\n"
+  } else {
+    base_codec::json_stringify(base_codec::json_obj([
+      input_word("codec", "jpeg"),
+      input_int("maxWidth", max_w),
+      input_int("maxHeight", max_h),
+      input_int("fps", 15),
+    ])) + "\n"
+  }
+}
+
+fn x11_pool_reduced_bitrate(current_bps : Int) -> Int {
+  let next = (current_bps * 7) / 10
+  if next < X11_POOL_H264_MIN_BITRATE { X11_POOL_H264_MIN_BITRATE } else { next }
+}
+
+fn x11_pool_rate_packet(bps : Int) -> String {
+  let rate = Bytes::new(4)
+  for i in 0..<4 { rate[i] = ((bps >> ((3 - i) * 8)) & 255).to_byte() }
+  screen_packet(7, rate.to_string())
+}
+
+fn x11_pool_keyframe_packet() -> String {
+  screen_packet(2, "")
+}
+
+/// Extracts the wire payload for `Kind.frame` from a `stillfail-screen-linux` `OUT_FRAME` payload:
+/// H.264 preserves the 9-byte `[key:u8][ts_us:u64be]` header + AVCC NALUs; JPEG strips it to raw JPEG bytes.
+fn x11_pool_native_frame_bytes(want_h264 : Bool, payload : Bytes) -> Bytes {
+  if want_h264 { payload } else { payload.slice(9, payload.length()) }
+}
+
+/// Validates that `data[offset..]` is a non-empty sequence of 4-byte big-endian length-prefixed AVCC NALUs.
+fn x11_pool_valid_avcc(data : Bytes, offset : Int) -> Bool {
+  let total = data.length()
+  if offset < 0 || total <= offset + 4 { return false }
+  let mut pos = offset
+  let mut count = 0
+  while pos < total {
+    if pos + 4 > total { return false }
+    let nalu_len = screen_u32(data, pos)
+    pos += 4
+    if nalu_len <= 0L || pos.to_int64() + nalu_len > total.to_int64() { return false }
+    pos += nalu_len.to_int()
+    count += 1
+  }
+  count > 0
+}
+
+enum X11PoolFrameAction {
+  Keep
+  Drop
+  BadAvcc
+  Oversized
+  Send
+}
+
+/// Pure codec/keyframe gating and resize state for `X11PoolBrowser` H.264 negotiation.
+struct X11PoolH264Gate {
+  mut viewer_h264 : Bool
+  mut active_h264 : Bool
+  mut config_sent : Bool
+  mut sent_config_seq : Int
+  mut pending_jpeg_config : Option[String]
+  mut await_idr : Bool
+  mut bitrate : Int
+  mut requested_bounds_w : Int
+  mut requested_bounds_h : Int
+  mut encoded_w : Int
+  mut encoded_h : Int
+}
+
+fn X11PoolH264Gate::new() -> X11PoolH264Gate {
+  X11PoolH264Gate::{
+    viewer_h264: false,
+    active_h264: false,
+    config_sent: false,
+    sent_config_seq: 0,
+    pending_jpeg_config: None,
+    await_idr: false,
+    bitrate: X11_POOL_H264_INIT_BITRATE,
+    requested_bounds_w: 1280,
+    requested_bounds_h: 900,
+    encoded_w: 1280,
+    encoded_h: 900,
+  }
+}
+
+fn X11PoolH264Gate::reset_for_viewer(self : X11PoolH264Gate, want_h264 : Bool, w : Int = 1280, h : Int = 900) -> Unit {
+  self.viewer_h264 = want_h264
+  self.active_h264 = false
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.pending_jpeg_config = None
+  self.await_idr = false
+  self.bitrate = X11_POOL_H264_INIT_BITRATE
+  self.requested_bounds_w = w
+  self.requested_bounds_h = h
+  self.encoded_w = w
+  self.encoded_h = h
+}
+
+fn X11PoolH264Gate::on_capture_started(self : X11PoolH264Gate, native_h264 : Bool) -> Unit {
+  self.active_h264 = native_h264
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.pending_jpeg_config = None
+  self.await_idr = native_h264
+}
+
+fn X11PoolH264Gate::on_fallback_jpeg(self : X11PoolH264Gate, w : Int = 0, h : Int = 0) -> Unit {
+  self.active_h264 = false
+  self.config_sent = false
+  self.sent_config_seq = 0
+  self.await_idr = false
+  let cw = if w > 0 { w } else { self.requested_bounds_w }
+  let ch = if h > 0 { h } else { self.requested_bounds_h }
+  if self.viewer_h264 {
+    self.encoded_w = cw
+    self.encoded_h = ch
+    self.pending_jpeg_config = Some(pool_browser_config_json(cw, ch, 1.0, codec=Some("jpeg")))
+  } else if cw != self.encoded_w || ch != self.encoded_h {
+    self.encoded_w = cw
+    self.encoded_h = ch
+    self.pending_jpeg_config = Some(pool_browser_config_json(cw, ch, 1.0))
+  }
+}
+
+/// Computes target dimensions when falling back from `stillfail-screen-linux` to ffmpeg JPEG:
+/// default legacy JPEG keeps the last announced encoded dimensions (`8ef01c299` parity),
+/// while H.264-negotiated streams use the viewer's requested bounds.
+fn x11_pool_fallback_dims(gate : X11PoolH264Gate) -> (Int, Int) {
+  if !gate.viewer_h264 {
+    if gate.encoded_w > 0 && gate.encoded_h > 0 {
+      return (gate.encoded_w, gate.encoded_h)
+    }
+  }
+  (gate.requested_bounds_w, gate.requested_bounds_h)
+}
+
+fn X11PoolH264Gate::on_config(self : X11PoolH264Gate, w : Int, h : Int, avcc : Bytes, dpr : Double) -> Option[String] {
+  if self.active_h264 {
+    if w <= 0 || h <= 0 || avcc.length() == 0 { return None }
+    let desc = base_codec::base64_encode(avcc)
+    self.config_sent = false
+    self.await_idr = true
+    return Some(pool_browser_config_json(w, h, dpr, codec=Some("h264"), description=Some(desc)))
+  }
+  if w <= 0 || h <= 0 { return None }
+  let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
+  Some(pool_browser_config_json(w, h, dpr, codec=codec_opt))
+}
+
+fn X11PoolH264Gate::prepare_config(self : X11PoolH264Gate, latest_cfg : Option[X11PoolCapConfig], dpr : Double) -> Option[(Int, String)] {
+  if self.active_h264 {
+    if let Some(cfg) = latest_cfg {
+      if !self.config_sent || cfg.seq != self.sent_config_seq {
+        if cfg.width <= 0 || cfg.height <= 0 || cfg.avcc.length() == 0 { return None }
+        self.encoded_w = cfg.width
+        self.encoded_h = cfg.height
+        let desc = base_codec::base64_encode(cfg.avcc)
+        return Some((cfg.seq, pool_browser_config_json(cfg.width, cfg.height, dpr, codec=Some("h264"), description=Some(desc))))
+      }
+    }
+    return None
+  }
+  if let Some(cfg) = latest_cfg {
+    if cfg.seq != self.sent_config_seq {
+      self.sent_config_seq = cfg.seq
+      if cfg.width > 0 && cfg.height > 0 && (cfg.width != self.encoded_w || cfg.height != self.encoded_h) {
+        self.encoded_w = cfg.width
+        self.encoded_h = cfg.height
+        let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
+        self.pending_jpeg_config = Some(pool_browser_config_json(cfg.width, cfg.height, dpr, codec=codec_opt))
+      }
+    }
+  }
+  match self.pending_jpeg_config {
+    Some(cfg_json) => Some((self.sent_config_seq, cfg_json))
+    None => None
+  }
+}
+
+fn X11PoolH264Gate::mark_config_sent(self : X11PoolH264Gate, seq : Int = 0) -> Unit {
+  if self.active_h264 {
+    self.config_sent = true
+    if seq > 0 { self.sent_config_seq = seq }
+    self.await_idr = true
+  } else {
+    self.pending_jpeg_config = None
+  }
+}
+
+/// In H.264 mode, compares viewer resize against `requested_bounds_w/h` (never even-aligned `encoded_w/h`)
+/// and pairs `IN_BOUNDS` with `IN_KEYFRAME`. In default JPEG mode, compares against `encoded_w/h` to keep
+/// baseline `Kind.config` behavior.
+fn X11PoolH264Gate::maybe_resize(self : X11PoolH264Gate, fit_w : Int, fit_h : Int) -> Option[(Int, Int, Option[String])] {
+  let (nw, nh) = x11_pool_clamp_size(fit_w, fit_h)
+  if self.active_h264 {
+    if nw == self.requested_bounds_w && nh == self.requested_bounds_h { return None }
+    self.requested_bounds_w = nw
+    self.requested_bounds_h = nh
+    self.await_idr = true
+    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", nw), input_int("maxHeight", nh)]))
+    return Some((nw, nh, Some(screen_packet(8, bounds_json) + x11_pool_keyframe_packet())))
+  }
+  if nw == self.encoded_w && nh == self.encoded_h { return None }
+  self.requested_bounds_w = nw
+  self.requested_bounds_h = nh
+  self.encoded_w = nw
+  self.encoded_h = nh
+  let codec_opt = if self.viewer_h264 { Some("jpeg") } else { None }
+  self.pending_jpeg_config = Some(pool_browser_config_json(nw, nh, 1.0, codec=codec_opt))
+  Some((nw, nh, None))
+}
+
+fn X11PoolH264Gate::on_oversized_frame(self : X11PoolH264Gate) -> Option[(Int, String)] {
+  if !self.active_h264 { return None }
+  self.bitrate = x11_pool_reduced_bitrate(self.bitrate)
+  self.await_idr = true
+  Some((self.bitrate, x11_pool_rate_packet(self.bitrate) + x11_pool_keyframe_packet()))
+}
+
+fn X11PoolH264Gate::can_consume_frame(self : X11PoolH264Gate, frame : X11PoolCapFrame) -> Bool {
+  if self.active_h264 {
+    // Valid OUT_CONFIG sequences start at 1; a config_seq == 0 frame arrived before any OUT_CONFIG
+    // and must be consumed and dropped so it never stalls `native_asked`.
+    if frame.config_seq == 0 { return true }
+    if !self.config_sent { return false }
+    if frame.config_seq > self.sent_config_seq { return false }
+    return true
+  }
+  self.pending_jpeg_config.is_none()
+}
+
+fn X11PoolH264Gate::decide_frame(self : X11PoolH264Gate, frame : X11PoolCapFrame) -> X11PoolFrameAction {
+  if !self.can_consume_frame(frame) { return X11PoolFrameAction::Keep }
+  if self.active_h264 && frame.config_seq == 0 {
+    self.await_idr = true
+    return X11PoolFrameAction::Drop
+  }
+  if frame.data.length() > POOL_BROWSER_OUT { return X11PoolFrameAction::Oversized }
+  if self.active_h264 {
+    if frame.config_seq < self.sent_config_seq { return X11PoolFrameAction::Drop }
+    if !x11_pool_valid_avcc(frame.data, 9) {
+      self.await_idr = true
+      return X11PoolFrameAction::BadAvcc
+    }
+    if self.await_idr {
+      if !frame.key { return X11PoolFrameAction::Drop }
+      self.await_idr = false
+    }
+    return X11PoolFrameAction::Send
+  }
+  X11PoolFrameAction::Send
+}
+
+fn X11PoolH264Gate::should_forward_frame(self : X11PoolH264Gate, is_key : Bool) -> Bool {
+  if !self.active_h264 { return true }
+  if !self.config_sent { return false }
+  if self.await_idr {
+    if !is_key { return false }
+    self.await_idr = false
+  }
+  true
+}
+
 /// Generation-guarded persistent capture state shared between capture/writer threads and the main loop.
 /// All authoritative state lives here under one `Mutex`; the separate `cap_wake` mailbox is wake-only so
 /// dropping redundant wake notifications can never lose `ready`, `fallback`, `frame`, `cursor`, or `config`.
@@ -679,28 +971,44 @@ struct X11PoolCapState {
   mut gen : Int
   mut ready : Bool
   mut fallback : Bool
+  mut bad_frame : Bool
   mut paste_id : Int64
   mut paste_ok : Bool
   mut pastes_inflight : Int
-  mut frame : Option[Bytes]
+  mut frame : Option[X11PoolCapFrame]
   mut cursor : Option[String]
-  mut config : Option[(Int, Int)]
+  mut config_seq : Int
+  mut latest_config : Option[X11PoolCapConfig]
 }
 
 fn X11PoolCapState::new() -> X11PoolCapState {
-  X11PoolCapState::{ gen: 0, ready: false, fallback: false, paste_id: 0L, paste_ok: false, pastes_inflight: 0, frame: None, cursor: None, config: None }
+  X11PoolCapState::{
+    gen: 0,
+    ready: false,
+    fallback: false,
+    bad_frame: false,
+    paste_id: 0L,
+    paste_ok: false,
+    pastes_inflight: 0,
+    frame: None,
+    cursor: None,
+    config_seq: 0,
+    latest_config: None,
+  }
 }
 
 fn X11PoolCapState::bump_gen(self : X11PoolCapState) -> Int {
   self.gen += 1
   self.ready = false
   self.fallback = false
+  self.bad_frame = false
   self.paste_id = 0L
   self.paste_ok = false
   self.pastes_inflight = 0
   self.frame = None
   self.cursor = None
-  self.config = None
+  self.config_seq = 0
+  self.latest_config = None
   self.gen
 }
 
@@ -744,9 +1052,38 @@ fn X11PoolCapState::set_fallback(self : X11PoolCapState, gen : Int) -> Bool {
   true
 }
 
-fn X11PoolCapState::set_frame(self : X11PoolCapState, gen : Int, jpg : Bytes) -> Bool {
+fn X11PoolCapState::set_bad_frame(self : X11PoolCapState, gen : Int) -> Bool {
   if self.gen != gen { return false }
-  self.frame = Some(jpg)
+  self.bad_frame = true
+  true
+}
+
+/// Ingests a `stillfail-screen-linux` `OUT_CONFIG` (`kind == 2`) payload into `X11PoolCapState`:
+/// in H.264 mode, empty `avcC` is ignored without bumping `config_seq` so pre-config frames never stall.
+fn x11_pool_ingest_native_config(st : X11PoolCapState, gen : Int, want_h264 : Bool, payload : Bytes) -> Bool {
+  if payload.length() < 8 { return false }
+  let cw = screen_u32(payload, 0).to_int()
+  let ch = screen_u32(payload, 4).to_int()
+  if cw <= 0 || ch <= 0 { return false }
+  let avcc = if payload.length() > 8 { payload.slice(8, payload.length()) } else { Bytes::new(0) }
+  if want_h264 && avcc.length() == 0 { return false }
+  st.set_config(gen, cw, ch, avcc)
+}
+
+/// Ingests a `stillfail-screen-linux` `OUT_FRAME` (`kind == 3`) payload into `X11PoolCapState`:
+/// truncated (`< 9` bytes) or invalid-AVCC H.264 payloads set `bad_frame` so `native_asked` never stalls.
+fn x11_pool_ingest_native_frame(st : X11PoolCapState, gen : Int, want_h264 : Bool, payload : Bytes) -> Bool {
+  if payload.length() < 9 || (want_h264 && !x11_pool_valid_avcc(payload, 9)) {
+    return st.set_bad_frame(gen)
+  }
+  let is_key = (payload[0].to_int() & 1) == 1
+  let frame_bytes = x11_pool_native_frame_bytes(want_h264, payload)
+  st.set_frame(gen, is_key, frame_bytes)
+}
+
+fn X11PoolCapState::set_frame(self : X11PoolCapState, gen : Int, key : Bool, data : Bytes) -> Bool {
+  if self.gen != gen { return false }
+  self.frame = Some(X11PoolCapFrame::{ key, data, config_seq: self.config_seq })
   true
 }
 
@@ -756,9 +1093,10 @@ fn X11PoolCapState::set_cursor(self : X11PoolCapState, gen : Int, shape : String
   true
 }
 
-fn X11PoolCapState::set_config(self : X11PoolCapState, gen : Int, w : Int, h : Int) -> Bool {
+fn X11PoolCapState::set_config(self : X11PoolCapState, gen : Int, w : Int, h : Int, avcc : Bytes) -> Bool {
   if self.gen != gen { return false }
-  self.config = Some((w, h))
+  self.config_seq += 1
+  self.latest_config = Some(X11PoolCapConfig::{ seq: self.config_seq, width: w, height: h, avcc })
   true
 }
 
@@ -1033,6 +1371,7 @@ fn run_pool_x11_in(
   let mut native_write_box : Option[host_runtime::Mailbox[X11PoolWriteOp]] = None
   let mut native_ready = false
   let mut native_asked = false
+  let h264_gate = X11PoolH264Gate::new()
   let mut last_cursor = "default"
   let mut viewer : Option[PoolBrowserViewer] = None
   let mut sent = 0
@@ -1095,7 +1434,7 @@ fn run_pool_x11_in(
             while true {
               match scanner.take_frame() {
                 Some(jpg) => {
-                  let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, jpg) })
+                  let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, true, jpg) })
                   if updated { let _ = cap_wake.try_send(()) }
                 }
                 None => break
@@ -1111,7 +1450,7 @@ fn run_pool_x11_in(
     tok
   }
 
-  let start_native_capture = fn(gen : Int, bin : String, scale_w : Int, scale_h : Int) -> Option[(host_runtime::CancelToken, proc::Child, host_runtime::Mailbox[X11PoolWriteOp])] {
+  let start_native_capture = fn(gen : Int, bin : String, scale_w : Int, scale_h : Int, want_h264 : Bool, bitrate : Int) -> Option[(host_runtime::CancelToken, proc::Child, host_runtime::Mailbox[X11PoolWriteOp])] {
     let wb_opened : Result[host_runtime::Mailbox[X11PoolWriteOp], String] = host_runtime::Mailbox::new(512)
     let wb = match wb_opened { Ok(b) => b; Err(_) => return None }
     let cap_env = x11_pool_sanitize_screen_env(env_map, display, xauth_path)
@@ -1124,9 +1463,7 @@ fn run_pool_x11_in(
         return None
       }
     }
-    let ask_json = base_codec::json_stringify(base_codec::json_obj([
-      input_word("codec", "jpeg"), input_int("maxWidth", scale_w), input_int("maxHeight", scale_h), input_int("fps", 15),
-    ])) + "\n"
+    let ask_json = x11_pool_screen_start_json(want_h264, scale_w, scale_h, bitrate=bitrate)
     if !wb.try_send(X11PoolWriteOp::Packet(ask_json)) {
       wb.stop()
       wb.release(w)
@@ -1248,15 +1585,11 @@ fn run_pool_x11_in(
                   let updated = cap_state.with_lock(fn(st) { st.set_ready(gen) })
                   if updated { let _ = cap_wake.try_send(()) }
                 }
-              } else if kind == 2 && payload.length() >= 8 {
-                let cw = screen_u32(payload, 0).to_int()
-                let ch = screen_u32(payload, 4).to_int()
-                if cw > 0 && ch > 0 {
-                  let updated = cap_state.with_lock(fn(st) { st.set_config(gen, cw, ch) })
-                  if updated { let _ = cap_wake.try_send(()) }
-                }
-              } else if kind == 3 && payload.length() >= 9 {
-                let updated = cap_state.with_lock(fn(st) { st.set_frame(gen, payload.slice(9, payload.length())) })
+              } else if kind == 2 {
+                let updated = cap_state.with_lock(fn(st) { x11_pool_ingest_native_config(st, gen, want_h264, payload) })
+                if updated { let _ = cap_wake.try_send(()) }
+              } else if kind == 3 {
+                let updated = cap_state.with_lock(fn(st) { x11_pool_ingest_native_frame(st, gen, want_h264, payload) })
                 if updated { let _ = cap_wake.try_send(()) }
               } else if kind == 4 {
                 if let Ok(doc) = base_codec::json_parse(payload.to_string()) {
@@ -1325,16 +1658,23 @@ fn run_pool_x11_in(
     let gen = cap_state.with_lock(fn(st) { st.bump_gen() })
     if use_native {
       if let Some(bin) = screen_linux_bin {
-        if let Some((tok, child, wb)) = start_native_capture(gen, bin, scale_w, scale_h) {
+        if let Some((tok, child, wb)) = start_native_capture(gen, bin, scale_w, scale_h, h264_gate.viewer_h264, h264_gate.bitrate) {
           cap_stop = Some(tok)
           native_child = Some(child)
           native_write_box = Some(wb)
           native_ready = false
           native_asked = false
+          h264_gate.on_capture_started(h264_gate.viewer_h264)
           return
         }
       }
       use_native = false
+    }
+    h264_gate.on_fallback_jpeg(w=scale_w, h=scale_h)
+    if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(None, 1.0) {
+      if send_frame(viewer, 1, cfg_json) {
+        h264_gate.mark_config_sent(seq=cfg_seq)
+      }
     }
     cap_stop = Some(start_ffmpeg_capture(gen, width, height, scale_w, scale_h, q_idx))
   }
@@ -1342,7 +1682,14 @@ fn run_pool_x11_in(
   let fallback_native = fn() -> Unit {
     if use_native {
       use_native = false
-      if viewer.is_some() { start_capture(out_w, out_h, quality_idx) }
+      if viewer.is_some() {
+        let (fb_w, fb_h) = x11_pool_fallback_dims(h264_gate)
+        out_w = fb_w
+        out_h = fb_h
+        start_capture(fb_w, fb_h, quality_idx)
+      } else {
+        h264_gate.on_fallback_jpeg(w=h264_gate.requested_bounds_w, h=h264_gate.requested_bounds_h)
+      }
     }
   }
 
@@ -1361,7 +1708,10 @@ fn run_pool_x11_in(
         PoolBrowserCommand::Join(v) => {
           if let Some(old) = viewer { old.end("replaced") }
           stop_capture()
+          let want_h264 = v.h264
           viewer = Some(v)
+          use_native = screen_linux_bin.is_some()
+          h264_gate.reset_for_viewer(want_h264, w=width, h=height)
           sent = 0
           quality_idx = 0
           out_w = width
@@ -1371,9 +1721,9 @@ fn run_pool_x11_in(
           let title = x11_pool_window_title(w, env_map)
           let _ = send_frame(viewer, 6, x11_pool_tabs_json(title))
           let _ = send_frame(viewer, 3, x11_pool_state_json(title))
-          let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
-            input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
-          ])))
+          if !want_h264 {
+            let _ = send_frame(viewer, 1, pool_browser_config_json(out_w, out_h, 1.0))
+          }
           let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", "default")])))
           start_capture(out_w, out_h, quality_idx)
         }
@@ -1439,22 +1789,33 @@ fn run_pool_x11_in(
               Some(PoolBrowserAction::Resize(fit)) => {
                 // Keep Xvfb framebuffer and Chromium window fixed at 1280x900 so normalized coordinates never drift;
                 // scale output frames via `stillfail-screen-linux` `IN_BOUNDS` or ffmpeg `-vf scale=out_w:out_h`.
-                let (nw, nh) = x11_pool_clamp_size(fit.width, fit.height)
-                if nw != out_w || nh != out_h {
+                if let Some((nw, nh, h264_pkt)) = h264_gate.maybe_resize(fit.width, fit.height) {
                   out_w = nw
                   out_h = nh
-                  let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
-                    input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
-                  ])))
-                  if native_child.is_some() {
-                    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
-                    match write_native(screen_packet(8, bounds_json), false) {
-                      X11PoolWriteRes::Sent => ()
-                      X11PoolWriteRes::Fallback => fallback_native()
-                      X11PoolWriteRes::Full => abort_native_overflow()
+                  if let Some(pkt) = h264_pkt {
+                    if native_child.is_some() {
+                      match write_native(pkt, false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
                     }
                   } else {
-                    start_capture(out_w, out_h, quality_idx)
+                    if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(None, 1.0) {
+                      if send_frame(viewer, 1, cfg_json) {
+                        h264_gate.mark_config_sent(seq=cfg_seq)
+                      }
+                    }
+                    if native_child.is_some() {
+                      let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+                      match write_native(screen_packet(8, bounds_json), false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
+                    } else {
+                      start_capture(out_w, out_h, quality_idx)
+                    }
                   }
                 }
               }
@@ -1509,26 +1870,29 @@ fn run_pool_x11_in(
         }
       }
     }
-    // Drain pure wake notifications; authoritative state is read atomically from `cap_state`.
+    // Drain pure wake notifications; read control flags first so `fallback_native()` can `bump_gen()`
+    // before any `latest_config` snapshot is read for the viewer.
     while cap_wake.receive().is_some() {}
     let mut got_ready = false
     let mut got_fallback = false
+    let mut got_bad_frame = false
     let mut got_cursor : Option[String] = None
-    let mut got_config : Option[(Int, Int)] = None
     cap_state.with_lock(fn(st) {
       if st.ready { got_ready = true; st.ready = false }
       if st.fallback { got_fallback = true; st.fallback = false }
+      if st.bad_frame { got_bad_frame = true; st.bad_frame = false }
       if st.cursor.is_some() { got_cursor = st.cursor; st.cursor = None }
-      if st.config.is_some() { got_config = st.config; st.config = None }
     })
     if got_ready && native_child.is_some() { native_ready = true }
-    if let Some((cw, ch)) = got_config {
-      if cw != out_w || ch != out_h {
-        out_w = cw
-        out_h = ch
-        let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
-          input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
-        ])))
+    if got_bad_frame && native_child.is_some() {
+      native_asked = false
+      if h264_gate.active_h264 {
+        h264_gate.await_idr = true
+        match write_native(x11_pool_keyframe_packet(), false) {
+          X11PoolWriteRes::Sent => ()
+          X11PoolWriteRes::Fallback => fallback_native()
+          X11PoolWriteRes::Full => abort_native_overflow()
+        }
       }
     }
     if let Some(shape) = got_cursor {
@@ -1541,39 +1905,91 @@ fn run_pool_x11_in(
 
     if let Some(cur) = viewer {
       if !cur.clipboard { clip_due = 0L }
+      // Read `latest_config` AFTER `fallback_native()` / `got_bad_frame` so pre-fallback helper
+      // configs can never leak into a newly started fallback JPEG stream.
+      let mut fresh_cfg : Option[X11PoolCapConfig] = None
+      let mut peeked_frame : Option[X11PoolCapFrame] = None
+      cap_state.with_lock(fn(st) {
+        fresh_cfg = st.latest_config
+        if sent < 2 { peeked_frame = st.frame }
+      })
+      if let Some((cfg_seq, cfg_json)) = h264_gate.prepare_config(fresh_cfg, 1.0) {
+        if send_frame(viewer, 1, cfg_json) {
+          h264_gate.mark_config_sent(seq=cfg_seq)
+        }
+      }
       if sent < 2 {
-        let mut jpg_opt : Option[Bytes] = None
-        cap_state.with_lock(fn(st) {
-          if st.frame.is_some() {
-            jpg_opt = st.frame
-            st.frame = None
-          }
-        })
-        if let Some(jpg) = jpg_opt {
-          // Always clear `native_asked` on frame consumption so a dropped wake notification never deadlocks `IN_NEXT`.
-          if native_child.is_some() { native_asked = false }
-          if jpg.length() > POOL_BROWSER_OUT {
-            if native_child.is_some() {
-              let (sw, sh) = x11_pool_clamp_size(out_w * 4 / 5, out_h * 4 / 5)
-              out_w = sw
-              out_h = sh
-              let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
-              match write_native(screen_packet(8, bounds_json), false) {
-                X11PoolWriteRes::Sent => ()
-                X11PoolWriteRes::Fallback => fallback_native()
-                X11PoolWriteRes::Full => abort_native_overflow()
+        if let Some(peeked) = peeked_frame {
+          if h264_gate.can_consume_frame(peeked) {
+            let mut frame_opt : Option[X11PoolCapFrame] = None
+            cap_state.with_lock(fn(st) {
+              if let Some(f) = st.frame {
+                if h264_gate.can_consume_frame(f) {
+                  frame_opt = Some(f)
+                  st.frame = None
+                }
               }
-            } else {
-              if quality_idx < 4 { quality_idx += 1 }
-              else {
-                let (sw, sh) = x11_pool_clamp_size(out_w * 4 / 5, out_h * 4 / 5)
-                out_w = sw
-                out_h = sh
+            })
+            if let Some(cap_frame) = frame_opt {
+              // Always clear `native_asked` on frame consumption so a dropped wake notification never deadlocks `IN_NEXT`.
+              if native_child.is_some() { native_asked = false }
+              match h264_gate.decide_frame(cap_frame) {
+                X11PoolFrameAction::Keep => ()
+                X11PoolFrameAction::Drop => ()
+                X11PoolFrameAction::BadAvcc => {
+                  if native_child.is_some() {
+                    match write_native(x11_pool_keyframe_packet(), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => fallback_native()
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  }
+                }
+                X11PoolFrameAction::Oversized => {
+                  if let Some((_, recovery_pkt)) = h264_gate.on_oversized_frame() {
+                    if native_child.is_some() {
+                      match write_native(recovery_pkt, false) {
+                        X11PoolWriteRes::Sent => ()
+                        X11PoolWriteRes::Fallback => fallback_native()
+                        X11PoolWriteRes::Full => abort_native_overflow()
+                      }
+                    }
+                  } else if native_child.is_some() {
+                    let (sw, sh) = x11_pool_clamp_size(h264_gate.requested_bounds_w * 4 / 5, h264_gate.requested_bounds_h * 4 / 5)
+                    out_w = sw
+                    out_h = sh
+                    h264_gate.requested_bounds_w = sw
+                    h264_gate.requested_bounds_h = sh
+                    let bounds_json = base_codec::json_stringify(base_codec::json_obj([input_int("maxWidth", out_w), input_int("maxHeight", out_h)]))
+                    match write_native(screen_packet(8, bounds_json), false) {
+                      X11PoolWriteRes::Sent => ()
+                      X11PoolWriteRes::Fallback => fallback_native()
+                      X11PoolWriteRes::Full => abort_native_overflow()
+                    }
+                  } else {
+                    if quality_idx < 4 { quality_idx += 1 }
+                    else {
+                      let (sw, sh) = x11_pool_clamp_size(h264_gate.requested_bounds_w * 4 / 5, h264_gate.requested_bounds_h * 4 / 5)
+                      out_w = sw
+                      out_h = sh
+                      h264_gate.requested_bounds_w = sw
+                      h264_gate.requested_bounds_h = sh
+                    }
+                    start_capture(out_w, out_h, quality_idx)
+                  }
+                }
+                X11PoolFrameAction::Send => {
+                  if let Ok(wire) = x11_pool_bytes_frame(2, cap_frame.data) {
+                    if cur.out.try_send(wire) {
+                      sent += 1
+                    } else if h264_gate.active_h264 && native_child.is_some() {
+                      h264_gate.await_idr = true
+                      let _ = write_native(x11_pool_keyframe_packet(), false)
+                    }
+                  }
+                }
               }
-              start_capture(out_w, out_h, quality_idx)
             }
-          } else if let Ok(wire) = x11_pool_bytes_frame(2, jpg) {
-            if cur.out.try_send(wire) { sent += 1 }
           }
         }
       }

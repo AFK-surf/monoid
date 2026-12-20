@@ -782,13 +782,18 @@ test "usage_groups_cache: orphan today row adopted drops only today and keeps 31
 test "usage_groups_cache: today row cap and midnight crossing keep cache bounded" (w : World) {
   let db = ugc_store(w, "ugc-today-cap")
   let day0_ms = ugc_midnight(UGC_TODAY, 0L)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<8205 {
-      let at = day0_ms + (if i < 8200 { 900000L } else { 1800000L }) + 1000L
-      ugc_call(t, "cap-" + i.to_string(), at, "sw", "m-" + i.to_string(), 1)
-    }
+  // The same call as ugc_call with n = 1, one model per row.
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let rows = t.run(
+      "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<8204) " +
+      "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) " +
+      "SELECT 'cap-'||i,?1+CASE WHEN i<8200 THEN 901000 ELSE 1801000 END,'sw','claude',1,'p1','cc','m-'||i,1,11,7,3,1,2,1 FROM seq",
+      [sql_db::int64_to_json(day0_ms)],
+    )?
+    debug_assert(rows == 8205, "seed all cap calls")
     Ok(())
   })
+  debug_assert(seeded.is_ok(), "cap seed")
   let from = ugc_midnight(0L, 0L)
   let top = readops_local::i64_top()
   readops_local::clear_usage_groups_cache()

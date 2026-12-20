@@ -16,6 +16,12 @@ test "pool browser framing keeps JPEG binary and checks the client bounds before
   debug_assert(pool_browser_action(17,"") is Some(PoolBrowserAction::Ack))
   debug_assert(pool_browser_action(17,"not empty").is_none())
   debug_assert(pool_browser_action(18,raw.to_string()).is_none())
+  debug_assert(pool_browser_has_cap("clipboard, h264", "h264"))
+  debug_assert(pool_browser_has_cap("H264", "h264"))
+  debug_assert(!pool_browser_has_cap("clipboard", "h264"))
+  debug_assert(pool_browser_config_json(1280, 900, 1.0) == "{\"width\":1280,\"height\":900,\"dpr\":1}")
+  debug_assert(pool_browser_config_json(1280, 900, 1.0, codec=Some("jpeg")) == "{\"width\":1280,\"height\":900,\"dpr\":1,\"codec\":\"jpeg\"}")
+  debug_assert(pool_browser_config_json(1280, 900, 1.0, codec=Some("h264"), description=Some("AQID")) == "{\"width\":1280,\"height\":900,\"dpr\":1,\"codec\":\"h264\",\"description\":\"AQID\"}")
 }
 
 test "pool browser action parser clamps size and limits input to the browser" {

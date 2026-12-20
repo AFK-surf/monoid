@@ -72,6 +72,40 @@ pub fn push_texts_sync() -> Unit {
 }
 
 ///|
+/// Tells iOS's host the person's language (`push.lang`, stillfail_host_pushed_apple.m) for the notification service
+/// extension, which says a station's push in it without the app running: `language` is their choice in the settings
+/// ("system" where they follow the device's), `lang` the language the app shows now. Told on iOS alone
+/// (push_lang_ios.pion; a test turns it on with `push_lang_force`), only when either changed, and never before the
+/// core's prefs are read (never at package init).
+pub fn push_lang_sync(prefs : Option[codec::Json]) -> Unit {
+  if !(push_lang_native() || push_lang_forced.v) {
+    return
+  }
+  if prefs is None {
+    return
+  }
+  let language = settings::text(prefs, "language")
+  let said = (if language == "" { "system" } else { language }) + "\n" + sf::language()
+  if push_lang_told.v == said {
+    return
+  }
+  push_lang_told.v = said
+  let params = codec::Json::Object(
+    collections::ordered_map_from_array([
+      ("language", codec::Json::String(if language == "" { "system" } else { language })),
+      ("lang", codec::Json::String(sf::language())),
+    ]),
+  )
+  hostapi::app_tell("push.lang", params.stringify())
+}
+
+///|
+/// A test's switch for `push_lang_sync` on a host that is not iOS's.
+pub fn push_lang_force(on : Bool) -> Unit {
+  push_lang_forced.v = on
+}
+
+///|
 /// A test's switch for `push_texts_sync` on a host that is not Android's.
 pub fn push_texts_force(on : Bool) -> Unit {
   push_texts_forced.v = on
@@ -134,6 +168,8 @@ fn notices_reset() -> Unit {
   notice_host.v = host_notices()
   push_texts_lang.v = ""
   push_texts_forced.v = false
+  push_lang_told.v = ""
+  push_lang_forced.v = false
 }
 
 ///|

@@ -330,10 +330,10 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
     let heard = fn(event : base_codec::Json) -> Unit {
       if screencast.hear(sid,event,enqueue,is_fitted) { return }
       mouse.hear(event,enqueue)
-      chrome_clipboard_event(clipboard,sid,event)
-      mic.hear(sid,event)
+      chrome_clipboard_event(clipboard,sid,event,enqueue=Some(enqueue))
+      mic.hear(sid,event,enqueue=Some(enqueue))
       login.hear(sid,event)
-      passkeys.hear(sid,event)
+      passkeys.hear(sid,event,enqueue=Some(enqueue))
     }
     let request = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
       call += 1
@@ -371,11 +371,68 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
   })
 }
 
-fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, screencast : Option[ChromeScreencast] = None, drain : Option[(Int,Int) -> Result[Bool,String]] = None, mouse : Option[ChromeMouseCoalescer] = None) -> Result[Unit,String] {
+fn chrome_wait_or_stop(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+  if host_runtime::cancelled(stop) { return true }
+  if ms <= 0L { return false }
+  let until = clock_monotonic_us() + ms * 1000L
+  let wait_ch : Channel[Bool] = Channel::new(1)
+  while !host_runtime::cancelled(stop) {
+    let left_us = until - clock_monotonic_us()
+    if left_us <= 0L { return false }
+    let left_ms = (left_us + 999L) / 1000L
+    let step = if left_ms > 25L { 25L } else { left_ms }
+    // timer: chunked wait so browser screen stop cancels promptly
+    let _ = wait_ch.recv_timeout(step)
+  }
+  true
+}
+
+fn chrome_layout_viewport(metrics : base_codec::Json) -> (base_codec::Json,Bool) {
+  if let Some(vp) = base_codec::json_get(metrics,"cssVisualViewport") {
+    if member_num(vp,"clientWidth").is_some() || member_num(vp,"pageX").is_some() || member_num(vp,"pageY").is_some() {
+      return (vp,true)
+    }
+  }
+  (base_codec::json_get(metrics,"visualViewport").unwrap_or(base_codec::json_null()),false)
+}
+
+fn chrome_viewport_dim(vp : base_codec::Json, key : String, div : Double, fallback : Int) -> Int {
+  match member_num(vp,key) {
+    Some(raw) if raw > 0.0 => {
+      let scaled = (raw / div + 0.5).to_int()
+      if scaled < 16 { 16 } else if scaled > 8192 { 8192 } else { scaled }
+    }
+    _ => fallback
+  }
+}
+
+fn chrome_read_dpr(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String]) -> Option[Double] {
+  match request("Runtime.evaluate",[input_word("expression","window.devicePixelRatio"),("returnByValue",base_codec::json_bool(true))]) {
+    Ok(evaluate) => {
+      let ratio = member_num(base_codec::json_get(evaluate,"result").unwrap_or(base_codec::json_null()),"value").unwrap_or(0.0)
+      if ratio > 0.0 && ratio <= 16.0 { Some(ratio) } else { None }
+    }
+    Err(_) => None
+  }
+}
+
+fn chrome_is_closed_err(err : String) -> Bool {
+  err == "screen closed" || err == "Chrome tab connection closed" || err.contains("connection closed") || err.contains("cannot send")
+}
+
+fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, screencast : Option[ChromeScreencast] = None, drain : Option[(Int,Int) -> Result[Bool,String]] = None, mouse : Option[ChromeMouseCoalescer] = None, wait : Option[(host_runtime::CancelToken,Int64) -> Bool] = None) -> Result[Unit,String] {
+  let wait_fn = wait.unwrap_or(chrome_wait_or_stop)
   let metrics = request("Page.getLayoutMetrics",[])?
-  let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
-  let width = match fit { Some(size) => size.width; None => screen_view_bound(viewport,"clientWidth",1280) }
-  let height = match fit { Some(size) => size.height; None => screen_view_bound(viewport,"clientHeight",900) }
+  let mut last_dpr : Option[Double] = if fit.is_some() { None } else { chrome_read_dpr(request) }
+  let mut observed_dpr : Option[Double] = None
+  let init_dpr = match fit {
+    Some(f) => if f.scale > FIT_SCALE_MOST { FIT_SCALE_MOST } else { f.scale }
+    None => last_dpr.unwrap_or(2.0)
+  }
+  let (viewport,is_css_init) = chrome_layout_viewport(metrics)
+  let init_div = if is_css_init { 1.0 } else { init_dpr }
+  let width = match fit { Some(size) => size.width; None => chrome_viewport_dim(viewport,"clientWidth",init_div,1280) }
+  let height = match fit { Some(size) => size.height; None => chrome_viewport_dim(viewport,"clientHeight",init_div,900) }
   if let Some(sc) = screencast {
     sc.viewport_w = width
     sc.viewport_h = height
@@ -387,13 +444,6 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   let jpeg_q = BrowserJpegQuality::new(base.quality)
   let max_width = base.max_width.to_double()
   let max_height = base.max_height.to_double()
-  let x_scale = max_width/width.to_double()
-  let y_scale = max_height/height.to_double()
-  let reduced = if x_scale < y_scale { x_scale } else { y_scale }
-  let evaluate = request("Runtime.evaluate",[input_word("expression","window.devicePixelRatio"),("returnByValue",base_codec::json_bool(true))])?
-  let ratio = member_num(base_codec::json_get(evaluate,"result").unwrap_or(base_codec::json_null()),"value").unwrap_or(1.0)
-  let dpr = if ratio > 0.0 { ratio } else { 1.0 }
-  let scale = if fit.is_some() { 1.0 } else { (if reduced < 1.0 { reduced } else { 1.0 })/dpr }
   let screencast_params = fn(q : Int) -> Array[(String,base_codec::Json)] {
     [input_word("format","jpeg"),input_int("quality",q),input_int("maxWidth",if base.max_width > 0 { base.max_width } else { 1 }),input_int("maxHeight",if base.max_height > 0 { base.max_height } else { 1 }),input_int("everyNthFrame",1)]
   }
@@ -404,17 +454,95 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     }
   }
   let mut last_capture_ms = 0L
+  let mut first_frame_cache : Option[ScreenVideo] = None
+  let mut first_frame_exhausted = false
+  let mut first_frame_err = ""
+  let take_pending = fn() -> Option[ScreenVideo] {
+    if let Some(sc) = screencast {
+      if let Some(pushed) = sc.pending {
+        sc.pending = None
+        last_capture_ms = clock_monotonic_us()/1000L
+        return Some(pushed)
+      }
+    }
+    None
+  }
   let capture_screenshot = fn() -> Result[Option[ScreenVideo],String] {
-    let cur_w = match screencast { Some(sc) if fit.is_none() => sc.viewport_w; _ => width }
-    let cur_h = match screencast { Some(sc) if fit.is_none() => sc.viewport_h; _ => height }
-    let metrics = request("Page.getLayoutMetrics",[])?
-    let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
-    let x = member_num(viewport,"pageX").unwrap_or(0.0)
-    let y = member_num(viewport,"pageY").unwrap_or(0.0)
-    let clip = base_codec::json_obj([input_num("x",x),input_num("y",y),input_int("width",cur_w),input_int("height",cur_h),input_num("scale",scale)])
-    let reply = request("Page.captureScreenshot",[input_word("format","jpeg"),input_int("quality",jpeg_q.quality),("captureBeyondViewport",base_codec::json_bool(false)),("clip",clip)])?
+    if host_runtime::cancelled(source.stop) { return Err("screen closed") }
+    if let Some(pushed) = take_pending() { return Ok(Some(pushed)) }
+    let fallback_w = match screencast { Some(sc) if fit.is_none() => sc.viewport_w; _ => width }
+    let fallback_h = match screencast { Some(sc) if fit.is_none() => sc.viewport_h; _ => height }
+    let metrics = match request("Page.getLayoutMetrics",[]) {
+      Ok(m) => m
+      Err(e) => {
+        if let Some(pushed) = take_pending() { return Ok(Some(pushed)) }
+        return Err(e)
+      }
+    }
+    let reported_dpr = match fit {
+      Some(f) => if f.scale > FIT_SCALE_MOST { FIT_SCALE_MOST } else { f.scale }
+      None => match chrome_read_dpr(request) {
+        Some(d) => {
+          last_dpr = Some(d)
+          d
+        }
+        None => last_dpr.unwrap_or(2.0)
+      }
+    }
+    let cur_dpr = match observed_dpr {
+      Some(obs) if obs > reported_dpr => obs
+      _ => reported_dpr
+    }
+    let (vp,is_css_vp) = chrome_layout_viewport(metrics)
+    let vp_div = if is_css_vp { 1.0 } else { cur_dpr }
+    let x = member_num(vp,"pageX").unwrap_or(0.0)
+    let y = member_num(vp,"pageY").unwrap_or(0.0)
+    let cur_w = match fit {
+      Some(size) => size.width
+      None => {
+        let mw = chrome_viewport_dim(vp,"clientWidth",vp_div,fallback_w)
+        if let Some(sc) = screencast { sc.viewport_w = mw }
+        mw
+      }
+    }
+    let cur_h = match fit {
+      Some(size) => size.height
+      None => {
+        let mh = chrome_viewport_dim(vp,"clientHeight",vp_div,fallback_h)
+        if let Some(sc) = screencast { sc.viewport_h = mh }
+        mh
+      }
+    }
+    let sx = max_width / (cur_w.to_double() * cur_dpr)
+    let sy = max_height / (cur_h.to_double() * cur_dpr)
+    let m = if sx < sy { sx } else { sy }
+    let clamped = if m < 1.0 { m } else { 1.0 }
+    let cur_scale = if clamped > 0.001 { clamped } else { 0.001 }
+    if host_runtime::cancelled(source.stop) { return Err("screen closed") }
+    if let Some(pushed) = take_pending() { return Ok(Some(pushed)) }
+    let clip = base_codec::json_obj([input_num("x",x),input_num("y",y),input_int("width",cur_w),input_int("height",cur_h),input_num("scale",cur_scale)])
+    let reply = match request("Page.captureScreenshot",[input_word("format","jpeg"),input_int("quality",jpeg_q.quality),("captureBeyondViewport",base_codec::json_bool(false)),("clip",clip)]) {
+      Ok(r) => r
+      Err(e) => {
+        if let Some(pushed) = take_pending() { return Ok(Some(pushed)) }
+        return Err(e)
+      }
+    }
+    if let Some(pushed) = take_pending() { return Ok(Some(pushed)) }
     let raw = match base_codec::base64_decode(tab_string(reply,"data")) { Some(bytes) => bytes; None => return Err("Chrome did not return a JPEG picture") }
     let dims = match base_codec::media_facts_bytes(raw) { Some(dimensions) => dimensions; None => return Err("Chrome did not return a picture size") }
+    if dims.width > base.max_width || dims.height > base.max_height {
+      let dx = dims.width.to_double() / (cur_w.to_double() * cur_scale)
+      let dy = dims.height.to_double() / (cur_h.to_double() * cur_scale)
+      let actual_dpr = if dx > dy { dx } else { dy }
+      if actual_dpr > 0.0 && actual_dpr <= 16.0 {
+        observed_dpr = match observed_dpr {
+          Some(prev) if prev > actual_dpr => Some(prev)
+          _ => Some(actual_dpr)
+        }
+      }
+      return Err("Chrome screenshot exceeded bounds")
+    }
     let video = match screencast {
       Some(sc) => sc.record_screenshot(dims.width,dims.height,raw)
       None => jpeg_screen_video(dims.width,dims.height,raw)
@@ -422,18 +550,87 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     last_capture_ms = clock_monotonic_us()/1000L
     Ok(Some(video))
   }
+  let wait_first = fn(wait_ms : Int64) -> Result[Bool,String] {
+    if host_runtime::cancelled(source.stop) { return Err("screen closed") }
+    if let Some(sc) = screencast {
+      if sc.pending.is_some() { return Ok(true) }
+    }
+    if let Some(drain_fn) = drain {
+      let until = clock_monotonic_us() + wait_ms * 1000L
+      while true {
+        if host_runtime::cancelled(source.stop) { return Err("screen closed") }
+        if let Some(sc) = screencast {
+          if sc.pending.is_some() { return Ok(true) }
+        }
+        let left_us = until - clock_monotonic_us()
+        if left_us <= 0L { return Ok(false) }
+        let left_ms = ((left_us + 999L) / 1000L).to_int()
+        let step = if left_ms > 25 { 25 } else { left_ms }
+        let _ = drain_fn(step,16)?
+      }
+    } else {
+      if wait_fn(source.stop,wait_ms) { return Err("screen closed") }
+    }
+    Ok(false)
+  }
+  let capture_first_with_retry = fn() -> Result[Option[ScreenVideo],String] {
+    if let Some(cached) = first_frame_cache { return Ok(Some(cached)) }
+    if first_frame_exhausted { return Err(first_frame_err) }
+    let backoffs = [500L,1000L]
+    let mut last_err = ""
+    for attempt in 0..<3 {
+      if host_runtime::cancelled(source.stop) {
+        first_frame_exhausted = true
+        first_frame_err = "screen closed"
+        return Err("screen closed")
+      }
+      match capture_screenshot() {
+        Ok(Some(frame)) => {
+          first_frame_cache = Some(frame)
+          return Ok(Some(frame))
+        }
+        Ok(None) => last_err = "Chrome did not return a JPEG picture"
+        Err(e) => {
+          if host_runtime::cancelled(source.stop) || chrome_is_closed_err(e) {
+            first_frame_exhausted = true
+            first_frame_err = e
+            return Err(e)
+          }
+          last_err = e
+        }
+      }
+      if attempt < backoffs.length() {
+        match wait_first(backoffs[attempt]) {
+          Ok(true) => {
+            if let Some(pushed) = take_pending() {
+              first_frame_cache = Some(pushed)
+              return Ok(Some(pushed))
+            }
+          }
+          Ok(false) => ()
+          Err(e) => {
+            first_frame_exhausted = true
+            first_frame_err = e
+            return Err(e)
+          }
+        }
+      }
+    }
+    first_frame_exhausted = true
+    first_frame_err = last_err
+    Err(last_err)
+  }
   let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+    if host_runtime::cancelled(source.stop) { return Err("screen closed") }
+    if first {
+      if let Some(cached) = first_frame_cache { return Ok(Some(cached)) }
+      if first_frame_exhausted { return Err(first_frame_err) }
+    }
     if let Some(sc) = screencast {
       if sc.active {
         if let Some(drain_fn) = drain {
           if first && sc.pending.is_none() {
-            let until = clock_monotonic_us()+1500000L
-            while sc.pending.is_none() && clock_monotonic_us() < until {
-              let left = ((until-clock_monotonic_us()+999L)/1000L).to_int()
-              if left <= 0 { break }
-              let step = if left > 100 { 100 } else { left }
-              let _ = drain_fn(step,16)?
-            }
+            let _ = wait_first(150L)?
           } else {
             let _ = drain_fn(1,32)?
           }
@@ -445,9 +642,10 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
           }
           sc.pending = None
           last_capture_ms = clock_monotonic_us()/1000L
+          if first { first_frame_cache = Some(frame) }
           return Ok(Some(frame))
         }
-        if first { return capture_screenshot() }
+        if first { return capture_first_with_retry() }
         if force {
           if let Some(fresh) = sc.remake_last() { return Ok(Some(fresh)) }
           return capture_screenshot()
@@ -455,12 +653,13 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
         return Ok(None)
       }
     }
+    if first { return capture_first_with_retry() }
     if !h264 && !peek && !original && !force && jpeg_q.min_interval_ms > 0L && last_capture_ms > 0L {
       let elapsed = clock_monotonic_us()/1000L - last_capture_ms
       if elapsed < jpeg_q.min_interval_ms {
-        let wait_ch : Channel[Bool] = Channel::new(1)
-        // timer: pace congested JPEG captures by BrowserJpegQuality.min_interval_ms
-        let _ = wait_ch.recv_timeout(jpeg_q.min_interval_ms - elapsed)
+        if wait_fn(source.stop,jpeg_q.min_interval_ms - elapsed) {
+          return Err("screen closed")
+        }
       }
     }
     capture_screenshot()
@@ -779,7 +978,8 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
       }
     })
   } else { None }
-  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
+  let capture_source = BrowserViewOpen::{..source,stop:host_runtime::CancelToken::any(source.stop,link.stop)}
+  let result = if capture_source.frame_port == 0 { chrome_capture(w,capture_source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,capture_source,id,doc,fit,use,h264=h264) }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }

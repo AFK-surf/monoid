@@ -14,13 +14,21 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
   station_sys::set_world(w)
   let cloud_reads = AtomicInt::new(0)
   let gen = AtomicInt::new(1)
+  let fake_now = AtomicInt::new(1000)
   let inbox = PlaneInbox::new()
   let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-1" }
 
   let ask_rosters = fn() -> Unit {
     let q = ReplyQueue::new(1)
-    let _ = inbox.rosters_to(Reply::{ queue: q, token: 0L, wake: 0L })
-    let _ = q.recv_timeout(5000L)
+    debug_assert(inbox.rosters_to(Reply::{ queue: q, token: 0L, wake: 0L }), "send roster request")
+    debug_assert(match q.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive roster reply")
+  }
+
+  // Two replies can come from the same burst. One more than the limit guarantees a new poll decision.
+  let next_round = fn() -> Unit {
+    for _ in 0..<(PLANE_BURST + 1) {
+      ask_rosters()
+    }
   }
 
   scope(w, fn(s : Scope) -> Unit {
@@ -49,32 +57,37 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
         move key,
         inbox,
         mesh_gen=fn() -> Int { gen.load() },
+        clock_ms=fn() -> Int64 { fake_now.load().to_int64() },
       )
     })
 
-    // Wait for initial loop iteration to complete via one Roster request.
     ask_rosters()
     let baseline = cloud_reads.load()
+    debug_assert(baseline >= 1, "initial round reads cloud.json")
 
-    // Burst 20 rapid Roster requests within < 200ms with unchanged mesh_gen.
     for _ in 0..<20 {
+      let _ = fake_now.fetch_add(9)
       ask_rosters()
     }
+    fake_now.store(1199)
+    next_round()
     let after_burst = cloud_reads.load()
-    debug_assert(after_burst - baseline < 5, "burst of 20 messages must not re-read cloud.json on every message")
+    debug_assert(after_burst == baseline, "no extra cloud.json reads before 200ms")
 
-    // Bumping mesh_gen triggers immediate reload on next loop pass.
+    fake_now.store(1200)
+    next_round()
+    debug_assert(cloud_reads.load() > after_burst, "poll cloud.json at 200ms")
+
     let before_gen_bump = cloud_reads.load()
     let _ = gen.fetch_add(1)
-    ask_rosters()
-    ask_rosters()
+    next_round()
     debug_assert(cloud_reads.load() > before_gen_bump, "mesh_gen bump triggers immediate reload")
 
     // Explicit ReloadCloud triggers immediate reload regardless of 200ms window.
     let before_reload = cloud_reads.load()
     let ch : Channel[Unit] = Channel::new(1)
     let _ = inbox.input.send(PlaneMessage::ReloadCloud(ch))
-    let _ = ch.recv_timeout(5000L)
+    debug_assert(match ch.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive ReloadCloud reply")
     debug_assert(cloud_reads.load() > before_reload, "ReloadCloud triggers immediate reload")
 
     inbox.stop(5000L)

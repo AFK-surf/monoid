@@ -1,0 +1,97 @@
+import "codec"
+import "collections"
+import "signals"
+import "sfapp"
+import "sfbase"
+import "ui"
+
+// iOS's notification service extension says a station's push in the person's language, which the app keeps in their app
+// group (push.lang): the choice ("system" where they follow the device's) and the language shown, told only as either
+// turns, on iOS's host alone (a test turns it on).
+
+///|
+/// The app over a fixture on `platform`, the core's prefs saying the choice `language` (none: follows the device's) and
+/// the language `lang` holds, as they are read each frame. `ios`: this host answers `push.lang` as iOS's does (the
+/// fixture's reset puts it off, so it is said after).
+fn push_lang_tester(platform : Int, ios : Bool, language : signals::Signal[String], lang : signals::Signal[String]) -> ui::Tester {
+  let base = sfapp::fixture_app("home")
+  if ios {
+    sfbase::push_lang_force(true)
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let o = m.copy()
+        o.set("lang", codec::Json::String(lang.get()))
+        if language.get() == "" {
+          o.remove("language")
+        } else {
+          o.set("language", codec::Json::String(language.get()))
+        }
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  } }
+  ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp_pages_test/push_lang_test.pion:34:3")
+}
+
+///|
+fn push_lang_said(language : String, lang : String) -> String {
+  "{\"language\":\"\{language}\",\"lang\":\"\{lang}\"}"
+}
+
+///|
+test "the person's language is told to iOS's host as the choice or the device's, only as either turns" {
+  let language = signals::signal("")
+  let lang = signals::signal("zh")
+  let t = push_lang_tester(1, true, language, lang)
+  t.draw()
+  t.draw()
+  if t.app_told("push.lang") != [push_lang_said("system", "zh")] { panic("first frames: \{t.app_told("push.lang").join(" ")}") }
+  // (the same again tells nothing new)
+  t.draw()
+  if t.app_told("push.lang").length() != 1 { panic("told again: \{t.app_told("push.lang").join(" ")}") }
+  language.set("ja")
+  lang.set("ja")
+  t.draw()
+  t.draw()
+  if t.app_told("push.lang") != [push_lang_said("system", "zh"), push_lang_said("ja", "ja")] { panic("chose ja: \{t.app_told("push.lang").join(" ")}") }
+  // (back to the device's: its language the one shown now)
+  language.set("")
+  lang.set("zh-TW")
+  t.draw()
+  t.draw()
+  if t.app_told("push.lang") != [push_lang_said("system", "zh"), push_lang_said("ja", "ja"), push_lang_said("system", "zh-TW")] { panic("followed the device: \{t.app_told("push.lang").join(" ")}") }
+}
+
+///|
+test "the person's language is told by iOS's host alone, whatever the platform says" {
+  for p in [0, 1, 2, 3] {
+    let t = push_lang_tester(p, false, signals::signal("ja"), signals::signal("ja"))
+    t.draw()
+    t.draw()
+    if t.app_told("push.lang").length() != 0 { panic("push.lang told on platform \{p} by a host that is not iOS's") }
+  }
+}
+
+///|
+test "each fixture starts as a fresh app: what iOS's host was told and the test's switch are forgotten" {
+  let language = signals::signal("")
+  let lang = signals::signal("zh")
+  let first = push_lang_tester(1, true, language, lang)
+  first.draw()
+  first.draw()
+  if first.app_told("push.lang") != [push_lang_said("system", "zh")] { panic("first: \{first.app_told("push.lang").join(" ")}") }
+  // (the same language again, in an app of its own: told again, not taken for the one before)
+  let second = push_lang_tester(1, true, language, lang)
+  second.draw()
+  second.draw()
+  if second.app_told("push.lang") != [push_lang_said("system", "zh")] { panic("second: \{second.app_told("push.lang").join(" ")}") }
+  // (and a host that is not iOS's, after both, tells nothing: the switch did not stay on)
+  let other = push_lang_tester(1, false, language, lang)
+  other.draw()
+  other.draw()
+  if other.app_told("push.lang").length() != 0 { panic("switch left on: \{other.app_told("push.lang").join(" ")}") }
+}

@@ -3190,6 +3190,54 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
   }
 });
 
+test("profilePatch compares quota.seenAt by hour and sends exact turn readings", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const quota: { state: string; checkedAt?: number; seenAt?: number | null; windows: { usedPercent: number }[] } = {
+    state: "ok", checkedAt: 100, seenAt: 100, windows: [{ usedPercent: 10 }],
+  };
+  const profile = { id: "p1", runtime: "claude", quota };
+  const state = { profiles: [profile, { id: "p2", runtime: "claude" }] };
+  events.follow({ overview: async () => structuredClone(state) });
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-seen" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const refresh = async (emit: boolean) => {
+    const start = stream.got.length;
+    events.overviewChanged();
+    await settle();
+    const changes = stream.got.slice(start).filter((e) => e.event === "overview" || e.event === "overview-patch");
+    assert.deepEqual(changes.map((e) => e.event), emit ? ["overview-patch"] : []);
+    if (emit) assert.deepEqual(changes[0]!.data.profilesPatch.set, [profile]);
+  };
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+    quota.checkedAt = quota.seenAt = 200;
+    await refresh(false);
+    quota.seenAt = 3_600_200;
+    await refresh(true);
+    quota.seenAt++;
+    await refresh(false);
+    quota.windows[0]!.usedPercent++;
+    quota.seenAt++;
+    await refresh(true);
+    delete quota.seenAt;
+    await refresh(true);
+    quota.seenAt = null;
+    await refresh(false);
+    quota.seenAt = 3_600_203;
+    await refresh(true);
+    delete quota.checkedAt;
+    await refresh(true);
+    quota.seenAt++;
+    await refresh(false);
+    quota.seenAt += 3_600_000;
+    await refresh(true);
+  } finally {
+    await stream.close();
+  }
+});
+
 test("overview comparable normalization suppresses sub-minute resetsAt/expiry jitter and emits real shifts", async () => {
   const time = testClock();
   const boundaryT = 1_800_000_600_000;

@@ -64,10 +64,16 @@ test "usage_groups_cache: more past groups than were the most before are kept wh
   let db = ugc_store(w, "ugr-wide")
   // 20,000 groups over the 31 past days (each call its own model), more than 16,384.
   let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<20000 {
-      let d = (i % 31).to_int64()
-      ugc_call(t, "wide-" + i.to_string(), ugc_midnight(d, 0L) + 7200000L + (i / 31).to_int64() * 1000L, "sw", "m-" + i.to_string(), i)
-    }
+    // ugc_call with n = i. Keep the same insertion order and fire all usage triggers.
+    let rows = t.run(
+      "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<19999) " +
+      "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) " +
+      "SELECT 'wide-'||i,?1+(i%31)*?2+7200000+(i/31)*1000,'sw','claude'," +
+      "CASE WHEN i%4!=0 THEN i%3 END,CASE WHEN i%5!=0 THEN 'p'||(i%2) END," +
+      "CASE WHEN i%3=0 THEN '' ELSE 'cc' END,'m-'||i,i%2,10+i,i*7,3,1,i+1,1 FROM seq",
+      [sql_db::int64_to_json(ugc_midnight(0L, 0L)), sql_db::int64_to_json(UGC_DAY_MS)],
+    )?
+    debug_assert(rows == 20000, "seed all wide calls")
     Ok(())
   })
   debug_assert(seeded.is_ok(), "seeded")

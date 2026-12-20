@@ -318,10 +318,11 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           ins.lang = host_upkeep::config_lang(w,data)
           let ks = Some(h.keep_sends_fn())
           let mon = h.move_is_on()
+          let console_only = effective_console_only(h.share, data)
           let r = if method == "handover.begin" {
             match hub_handover_in(data,here,home,plane,req) {
-              Ok(None) => ins.answer(w,req,keep_sends=ks,move_on=mon)
-              Ok(Some((prepared,has_hub,has_station))) => match ins.answer(w,prepared,keep_sends=ks,move_on=mon) {
+              Ok(None) => ins.answer(w,req,keep_sends=ks,move_on=mon,console_only=console_only)
+              Ok(Some((prepared,has_hub,has_station))) => match ins.answer(w,prepared,keep_sends=ks,move_on=mon,console_only=console_only) {
                 Ok(answer) => {
                   let mut a = answer
                   if has_hub { a = with_key(a,"hubConnectors",base_codec::json_bool(true)) }
@@ -332,7 +333,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
               }
               Err(why) => Err(why)
             }
-          } else { ins.answer(w,req,keep_sends=ks,move_on=mon) }
+          } else { ins.answer(w,req,keep_sends=ks,move_on=mon,console_only=console_only) }
           // (the gate as the hand-over now stands, before its asker hears: a begin's files come only after its answer, and
           // a begin lets go of older ones of its chats)
           for u in ins.drain_gate_updates() { let (o,ws,uid,t) = u; gate.set(o,ws,uid,t) }
@@ -358,7 +359,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           // (what came here told: the chats that arrived stopped waiting for it go on, move_arrive.pion)
           match arrived_here(data,box,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "move.accounts" || method == "move.uses" || method == "move.setting.values" || method == "move.chats.live" {
-          match peer_accounts(w,data,plane,req,method,h.logins) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+          match peer_accounts(w,data,plane,req,method,h.logins,h.share) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "move.back" {
           h.peer_back(data,plane,lang,req)
         } else if method == "move.told" {
@@ -382,7 +383,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
           match h.claims_answer(w,data,plane,box,req,method,request) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method.starts_with("connect.") {
-          match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+          match connect_answer(w,data,plane,box,req,method,console_only=effective_console_only(h.share,data)) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "session.message" {
           let (_,home) = here_of(plane)
           deliver_peer_letter_in_move(w,data,home,req,box,fwd_pool)
@@ -632,6 +633,10 @@ fn MoveHandle::page_from_held(self : MoveHandle, ws : String, to : String, read 
   }
 }
 
+fn page_needs_peer_accounts(to : String, module : String) -> Bool {
+  to != "" && (module == "" || module == "accounts" || module == "chats" || module == "connects")
+}
+
 fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, given : String, module : String, after : String, limit : Int) -> host_http::Reply {
   let (here,home) = here_of(plane)
   let ws = if asked == "" { home } else { asked }
@@ -648,7 +653,7 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
   let (peer_settings,peer_settings_err) = if to != "" && (module == "" || module == "settings") { fetch_peer_settings(w,data,plane,ws,to) } else { (Map::new(),"") }
-  let (peer_accounts,peer_accounts_err) = if to != "" && (module == "" || module == "accounts") { fetch_peer_accounts(w,data,plane,here,ws,to) } else { (None,"") }
+  let (peer_accounts,peer_accounts_err) = if page_needs_peer_accounts(to, module) { fetch_peer_accounts(w,data,plane,here,ws,to) } else { (None,"") }
   let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
   db.close()
   self.wake_sizes()
@@ -827,9 +832,16 @@ fn MoveHandle::hand_with(
     Ok(db) => {
       let ks = match keys_override { Some(ov) if ov.length() > 0 => ov; _ => host_upkeep::handover_together(db,key) }
       // (a platform's thread stays with its connect unless the connect is Hub-hosted or a Station-hosted routed Slack/Feishu connect)
+      let chat_label = match db.first("SELECT COALESCE(NULLIF(title,''), key) AS label FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+        Ok(Some(r)) => {
+          let l = text_column(r,"label")
+          if l != "" { l } else { key }
+        }
+        _ => key
+      }
       let platform = match db.all("SELECT DISTINCT ts.connect, t.surface FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(ks)))]) { Ok(rows) => { let out : Array[(String,String)] = []; for r in rows { out.push((text_column(r,"connect"),text_column(r,"surface"))) }; Ok(out) }; Err(e) => Err(e.message) }
       db.close()
-      connects_to_carry = pack_chat_connects_described(data,here,home,ws,platform?)?
+      connects_to_carry = pack_chat_connects_described(data,here,home,ws,lang,chat_label,platform?)?
       ks
     }
     Err(e) => return Err(e.message)
@@ -989,19 +1001,19 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let update_hold = host_runtime::UpdateHold::acquire()
         self.sizes.set_quiet(true)
         let (here_id,home_ws) = here_of(plane)
+        let (go_peer_accounts, go_peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)
         match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
           Ok(pdb) => {
             let sname = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
             let (peer_settings, peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
-            let (peer_accounts, peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)
             self.publish_held_plan_with(ws, to, fn() -> Result[host_upkeep::MoveSnapshot,String] {
-              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
+              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err)
             })
             pdb.close()
           }
           Err(_) => ()
         }
-        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy)
+        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy,peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err)
         self.sizes.set_quiet(false)
         update_hold.release()
       }
