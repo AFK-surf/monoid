@@ -71,6 +71,11 @@ const FLAG_KEY: u8 = 0x08;
 const FLAG_RED: u8 = 0x10;
 /// Bit 5 of `Head` flags: sender understands `KIND_ACK` datagrams (older `Head::of` ignores bits 5..7).
 const FLAG_ACK: u8 = 0x20;
+/// Bit 6 of `Head` flags: sender caches recent video data shards and answers `KIND_NACK` datagrams (older `Head::of`
+/// ignores bits 5..7; older senders never set bit 6 so receivers stay silent).
+const FLAG_NACK: u8 = 0x40;
+/// Bit 7 of `Head` flags: marks a retransmitted (RTX) datagram for exact loss attribution on the receiver.
+const FLAG_RTX: u8 = 0x80;
 
 /// Frames of a kind kept while not yet given (the newest; the oldest goes first).
 const WINDOW: usize = 16;
@@ -119,6 +124,34 @@ pub(crate) const ACK_LEN: usize = 18;
 /// The receiving end's report of the loss its frames' shards had (the module's head).
 const KIND_REPORT: u8 = 7;
 pub(crate) const REPORT_LEN: usize = 16;
+/// Compact receiver -> sender packet-level NACK datagram:
+/// `[MAGIC, KIND_NACK, token(4 BE), seq(4 BE), block(1), count(1), shard_idx(1)..]`.
+/// `KIND_NACK & 7 == 0`, so older `Head::of` / `report_of` / `ack_of` ignore it cleanly.
+const KIND_NACK: u8 = 8;
+const NACK_HEAD_LEN: usize = 12;
+const NACK_MAX_INDICES: usize = 16;
+/// Short reorder grace before requesting retransmission of a missing shard (far earlier than `GAP_WAIT_MAX`).
+const NACK_GRACE: Duration = Duration::from_millis(5);
+/// Adaptive tail-shard grace bounds: starts at 20 ms (above 1 Mbps / 800 kbps shard spacing) and expands up to 45 ms
+/// on narrowband links (~400 kbps) so normal serialization intervals never trigger false NACK/RTX storms.
+const NACK_TAIL_GRACE_MIN: Duration = Duration::from_millis(20);
+const NACK_TAIL_GRACE_MAX: Duration = Duration::from_millis(45);
+/// Minimum interval before sending a second NACK for the same block.
+const NACK_RETRY: Duration = Duration::from_millis(25);
+/// Maximum NACKs emitted per block.
+const NACK_MAX_PER_BLOCK: u8 = 2;
+/// Per-view NACK rate limit window and cap to prevent feedback storms.
+const NACK_RATE_WINDOW: Duration = Duration::from_millis(100);
+const NACK_RATE_MAX: usize = 16;
+/// Maximum time a frame with an in-flight NACK is kept alive waiting for RTX before falling back to `give_up`.
+const NACK_WAIT_MAX: Duration = Duration::from_millis(55);
+/// Bounded sender-side RTX ring limits: max retention age (250 ms) and max total payload bytes (2 MiB).
+const RTX_MAX_AGE: Duration = Duration::from_millis(250);
+const RTX_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Rolling budget window capping retransmitted shards to <= 25% of regular send rate.
+const RTX_BUDGET_WINDOW: Duration = Duration::from_millis(250);
+/// Per-shard retransmission cooldown preventing duplicate NACK bursts from resending the same shard immediately.
+const RTX_SHARD_COOLDOWN: Duration = Duration::from_millis(15);
 /// How often the receiving end says the loss, while frames come (sooner with fewer than `REPORT_LEAST` shards counted
 /// only once `REPORT_LONGEST` has gone).
 const REPORT_EVERY: Duration = Duration::from_millis(250);
@@ -153,21 +186,26 @@ const fn gf_tables() -> ([u8; 512], [u8; 256]) {
     (exp, log)
 }
 
-static GF: ([u8; 512], [u8; 256]) = gf_tables();
+const GF_TABLES: ([u8; 512], [u8; 256]) = gf_tables();
 
-fn gf_mul(a: u8, b: u8) -> u8 {
+const fn gf_mul_const(a: u8, b: u8) -> u8 {
     if a == 0 || b == 0 {
         return 0;
     }
-    GF.0[GF.1[a as usize] as usize + GF.1[b as usize] as usize]
+    GF_TABLES.0[GF_TABLES.1[a as usize] as usize + GF_TABLES.1[b as usize] as usize]
+}
+
+fn gf_mul(a: u8, b: u8) -> u8 {
+    gf_mul_const(a, b)
 }
 
 /// `a`'s inverse (`a` not 0).
 fn gf_inv(a: u8) -> u8 {
-    GF.0[255 - GF.1[a as usize] as usize]
+    GF_TABLES.0[255 - GF_TABLES.1[a as usize] as usize]
 }
 
-/// Every product, a row a factor: a shard multiplied by a lookup a byte.
+/// Legacy 64 KiB full-byte LUT, kept in tests for exact byte-for-byte equivalence and throughput comparison.
+#[cfg(test)]
 fn mul_table() -> &'static [[u8; 256]; 256] {
     static TABLE: OnceLock<Box<[[u8; 256]; 256]>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -181,8 +219,9 @@ fn mul_table() -> &'static [[u8; 256]; 256] {
     })
 }
 
-/// `dst += c * src`, byte by byte.
-fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
+/// Reference scalar 64 KiB LUT `dst += c * src` for tests and throughput benchmarking.
+#[cfg(test)]
+fn mul_acc_scalar_lut(dst: &mut [u8], src: &[u8], c: u8) {
     match c {
         0 => {}
         1 => dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= s),
@@ -191,6 +230,196 @@ fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
             dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= row[*s as usize]);
         }
     }
+}
+
+/// Isolated 4-bit split-nibble GF(2^8) SIMD multiply-accumulate (`AVX2` / `SSSE3` on x86_64, `NEON` on aarch64,
+/// with scalar nibble fallback). All `unsafe` in `screen_dgram.rs` lives strictly inside this module.
+mod gf256_simd {
+    use super::gf_mul_const;
+
+    const fn build_split_tables() -> [([u8; 16], [u8; 16]); 256] {
+        let mut tables = [([0u8; 16], [0u8; 16]); 256];
+        let mut c = 0usize;
+        while c < 256 {
+            let mut lo = [0u8; 16];
+            let mut hi = [0u8; 16];
+            let mut n = 0usize;
+            while n < 16 {
+                lo[n] = gf_mul_const(c as u8, n as u8);
+                hi[n] = gf_mul_const(c as u8, (n << 4) as u8);
+                n += 1;
+            }
+            tables[c] = (lo, hi);
+            c += 1;
+        }
+        tables
+    }
+
+    static SPLIT_TABLES: [([u8; 16], [u8; 16]); 256] = build_split_tables();
+
+    #[inline]
+    fn mul_acc_nibble_scalar(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d ^= lo[(s & 0x0f) as usize] ^ hi[(s >> 4) as usize];
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn mul_acc_avx2(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+        use std::arch::x86_64::*;
+        let len = dst.len().min(src.len());
+        let lo_128 = unsafe { _mm_loadu_si128(lo.as_ptr() as *const __m128i) };
+        let hi_128 = unsafe { _mm_loadu_si128(hi.as_ptr() as *const __m128i) };
+        let lo_256 = _mm256_broadcastsi128_si256(lo_128);
+        let hi_256 = _mm256_broadcastsi128_si256(hi_128);
+        let mask_256 = _mm256_set1_epi8(0x0f);
+        let mut i = 0usize;
+        while i + 32 <= len {
+            let v = unsafe { _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i) };
+            let v_lo = _mm256_and_si256(v, mask_256);
+            let v_hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_256);
+            let prod = _mm256_xor_si256(_mm256_shuffle_epi8(lo_256, v_lo), _mm256_shuffle_epi8(hi_256, v_hi));
+            let d = unsafe { _mm256_loadu_si256(dst.as_ptr().add(i) as *const __m256i) };
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().add(i) as *mut __m256i, _mm256_xor_si256(d, prod)) };
+            i += 32;
+        }
+        if i + 16 <= len {
+            let mask_128 = _mm_set1_epi8(0x0f);
+            let v = unsafe { _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i) };
+            let v_lo = _mm_and_si128(v, mask_128);
+            let v_hi = _mm_and_si128(_mm_srli_epi16(v, 4), mask_128);
+            let prod = _mm_xor_si128(_mm_shuffle_epi8(lo_128, v_lo), _mm_shuffle_epi8(hi_128, v_hi));
+            let d = unsafe { _mm_loadu_si128(dst.as_ptr().add(i) as *const __m128i) };
+            unsafe { _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, _mm_xor_si128(d, prod)) };
+            i += 16;
+        }
+        if i < len {
+            mul_acc_nibble_scalar(&mut dst[i..len], &src[i..len], lo, hi);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn mul_acc_ssse3(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+        use std::arch::x86_64::*;
+        let len = dst.len().min(src.len());
+        let lo_128 = unsafe { _mm_loadu_si128(lo.as_ptr() as *const __m128i) };
+        let hi_128 = unsafe { _mm_loadu_si128(hi.as_ptr() as *const __m128i) };
+        let mask_128 = _mm_set1_epi8(0x0f);
+        let mut i = 0usize;
+        while i + 16 <= len {
+            let v = unsafe { _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i) };
+            let v_lo = _mm_and_si128(v, mask_128);
+            let v_hi = _mm_and_si128(_mm_srli_epi16(v, 4), mask_128);
+            let prod = _mm_xor_si128(_mm_shuffle_epi8(lo_128, v_lo), _mm_shuffle_epi8(hi_128, v_hi));
+            let d = unsafe { _mm_loadu_si128(dst.as_ptr().add(i) as *const __m128i) };
+            unsafe { _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, _mm_xor_si128(d, prod)) };
+            i += 16;
+        }
+        if i < len {
+            mul_acc_nibble_scalar(&mut dst[i..len], &src[i..len], lo, hi);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn xor_acc_avx2(dst: &mut [u8], src: &[u8]) {
+        use std::arch::x86_64::*;
+        let len = dst.len().min(src.len());
+        let mut i = 0usize;
+        while i + 32 <= len {
+            let d = unsafe { _mm256_loadu_si256(dst.as_ptr().add(i) as *const __m256i) };
+            let s = unsafe { _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i) };
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().add(i) as *mut __m256i, _mm256_xor_si256(d, s)) };
+            i += 32;
+        }
+        for j in i..len {
+            dst[j] ^= src[j];
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    unsafe fn mul_acc_neon(dst: &mut [u8], src: &[u8], lo: &[u8; 16], hi: &[u8; 16]) {
+        use std::arch::aarch64::*;
+        let len = dst.len().min(src.len());
+        let lo_v = unsafe { vld1q_u8(lo.as_ptr()) };
+        let hi_v = unsafe { vld1q_u8(hi.as_ptr()) };
+        let mask = vdupq_n_u8(0x0f);
+        let mut i = 0usize;
+        while i + 16 <= len {
+            let v = unsafe { vld1q_u8(src.as_ptr().add(i)) };
+            let v_lo = vandq_u8(v, mask);
+            let v_hi = vshrq_n_u8(v, 4);
+            let prod = veorq_u8(vqtbl1q_u8(lo_v, v_lo), vqtbl1q_u8(hi_v, v_hi));
+            let d = unsafe { vld1q_u8(dst.as_ptr().add(i)) };
+            unsafe { vst1q_u8(dst.as_mut_ptr().add(i), veorq_u8(d, prod)) };
+            i += 16;
+        }
+        if i < len {
+            mul_acc_nibble_scalar(&mut dst[i..len], &src[i..len], lo, hi);
+        }
+    }
+
+    pub(super) fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
+        let len = dst.len().min(src.len());
+        if len == 0 || c == 0 {
+            return;
+        }
+        if c == 1 {
+            #[cfg(target_arch = "x86_64")]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                unsafe { xor_acc_avx2(&mut dst[..len], &src[..len]) };
+                return;
+            }
+            dst[..len].iter_mut().zip(&src[..len]).for_each(|(d, s)| *d ^= s);
+            return;
+        }
+        let (lo, hi) = &SPLIT_TABLES[c as usize];
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                unsafe { mul_acc_avx2(&mut dst[..len], &src[..len], lo, hi) };
+                return;
+            }
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                unsafe { mul_acc_ssse3(&mut dst[..len], &src[..len], lo, hi) };
+                return;
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe { mul_acc_neon(&mut dst[..len], &src[..len], lo, hi) };
+            return;
+        }
+        #[allow(unreachable_code)]
+        mul_acc_nibble_scalar(&mut dst[..len], &src[..len], lo, hi);
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_backend() -> &'static str {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                return "avx2";
+            }
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                return "ssse3";
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            return "neon";
+        }
+        #[allow(unreachable_code)]
+        "scalar"
+    }
+}
+
+/// `dst += c * src` in GF(2^8), using SIMD split-nibble lookup when available.
+fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
+    gf256_simd::mul_acc(dst, src, c);
 }
 
 /// Parity row `i`'s factor of data shard `j`, of a block of `k`: a Cauchy matrix's, 1 / (x_i + y_j) with x_i = k + i
@@ -272,6 +501,8 @@ pub(crate) struct Head {
     pub(crate) key: bool,
     pub(crate) red: bool,
     pub(crate) ack_cap: bool,
+    pub(crate) nack_cap: bool,
+    pub(crate) rtx: bool,
     pub(crate) token: u32,
     pub(crate) epoch: u8,
     pub(crate) seq: u32,
@@ -285,7 +516,14 @@ pub(crate) struct Head {
 impl Head {
     fn put(&self, out: &mut Vec<u8>) {
         out.push(MAGIC);
-        out.push((self.kind & 7) | if self.key { FLAG_KEY } else { 0 } | if self.red { FLAG_RED } else { 0 } | if self.ack_cap { FLAG_ACK } else { 0 });
+        out.push(
+            (self.kind & 7)
+                | if self.key { FLAG_KEY } else { 0 }
+                | if self.red { FLAG_RED } else { 0 }
+                | if self.ack_cap { FLAG_ACK } else { 0 }
+                | if self.nack_cap { FLAG_NACK } else { 0 }
+                | if self.rtx { FLAG_RTX } else { 0 },
+        );
         out.extend(self.token.to_be_bytes());
         out.push(self.epoch);
         out.extend(self.seq.to_be_bytes());
@@ -302,6 +540,8 @@ impl Head {
             key: d[1] & FLAG_KEY != 0,
             red: d[1] & FLAG_RED != 0,
             ack_cap: d[1] & FLAG_ACK != 0,
+            nack_cap: d[1] & FLAG_NACK != 0,
+            rtx: d[1] & FLAG_RTX != 0,
             token: u32::from_be_bytes([d[2], d[3], d[4], d[5]]),
             epoch: d[6],
             seq: u32::from_be_bytes([d[7], d[8], d[9], d[10]]),
@@ -427,6 +667,228 @@ pub(crate) fn ack_frame_bytes(ts: u64, wait_us: u32) -> [u8; 17] {
     f
 }
 
+/// Builds a compact `KIND_NACK` datagram requesting missing data shards (`0..MAX_K`) of `(seq, block)`.
+pub(crate) fn nack_bytes(token: u32, seq: u32, block: u8, shards: &[u8]) -> Option<Vec<u8>> {
+    if token == 0 || seq == 0 || block == u8::MAX || shards.is_empty() || shards.len() > NACK_MAX_INDICES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(NACK_HEAD_LEN + shards.len());
+    out.push(MAGIC);
+    out.push(KIND_NACK);
+    out.extend_from_slice(&token.to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.push(block);
+    out.push(shards.len() as u8);
+    let mut seen = 0u64;
+    for &s in shards {
+        if s >= MAX_K as u8 {
+            return None;
+        }
+        let bit = 1u64 << s;
+        if seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+        out.push(s);
+    }
+    Some(out)
+}
+
+/// Parses a `KIND_NACK` datagram into `(token, seq, block, missing_shards)`. Rejects malformed, truncated,
+/// oversized, out-of-range, or duplicate-index packets cleanly without panicking.
+pub(crate) fn nack_of(d: &[u8]) -> Option<(u32, u32, u8, Vec<u8>)> {
+    if d.len() < NACK_HEAD_LEN + 1 || d[0] != MAGIC || d[1] != KIND_NACK {
+        return None;
+    }
+    let token = u32::from_be_bytes([d[2], d[3], d[4], d[5]]);
+    let seq = u32::from_be_bytes([d[6], d[7], d[8], d[9]]);
+    let block = d[10];
+    let count = d[11] as usize;
+    if token == 0 || seq == 0 || block == u8::MAX || count == 0 || count > NACK_MAX_INDICES || d.len() != NACK_HEAD_LEN + count {
+        return None;
+    }
+    let mut seen = 0u64;
+    let mut shards = Vec::with_capacity(count);
+    for &s in &d[NACK_HEAD_LEN..] {
+        if s >= MAX_K as u8 {
+            return None;
+        }
+        let bit = 1u64 << s;
+        if seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+        shards.push(s);
+    }
+    Some((token, seq, block, shards))
+}
+
+struct RtxEntry {
+    id: u64,
+    sent_at: Instant,
+    data: Bytes,
+    last_rtx: Option<Instant>,
+}
+
+#[derive(Default)]
+struct RtxState {
+    next_id: u64,
+    ring: VecDeque<(u64, (u32, u8, u8))>,
+    map: HashMap<(u32, u8, u8), RtxEntry>,
+    total_bytes: usize,
+    regular_times: VecDeque<(Instant, u32)>,
+    regular_total: u32,
+    rtx_times: VecDeque<(Instant, u32)>,
+    rtx_total: u32,
+}
+
+fn push_window(q: &mut VecDeque<(Instant, u32)>, total: &mut u32, now: Instant) {
+    if let Some(back) = q.back_mut().filter(|(at, _)| *at == now) {
+        back.1 = back.1.saturating_add(1);
+    } else {
+        q.push_back((now, 1));
+    }
+    *total = total.saturating_add(1);
+}
+
+fn prune_window(q: &mut VecDeque<(Instant, u32)>, total: &mut u32, now: Instant) {
+    while let Some(&(at, n)) = q.front() {
+        if now.saturating_duration_since(at) <= RTX_BUDGET_WINDOW {
+            break;
+        }
+        q.pop_front();
+        *total = total.saturating_sub(n);
+    }
+}
+
+impl RtxState {
+    fn evict_expired(&mut self, now: Instant) {
+        while let Some(&(id, key)) = self.ring.front() {
+            match self.map.get(&key) {
+                Some(e) if e.id == id => {
+                    if now.saturating_duration_since(e.sent_at) <= RTX_MAX_AGE {
+                        break;
+                    }
+                    self.ring.pop_front();
+                    if let Some(old) = self.map.remove(&key) {
+                        self.total_bytes = self.total_bytes.saturating_sub(old.data.len());
+                    }
+                }
+                _ => {
+                    // Superseded ring slot from a same-key re-insertion: lazily drop in O(1).
+                    self.ring.pop_front();
+                }
+            }
+        }
+    }
+}
+
+/// Strictly bounded sender-side RTX ring (`<= RTX_MAX_AGE` (250 ms) and `<= RTX_MAX_BYTES` (2 MiB), FIFO eviction)
+/// with a per-window retransmission budget cap (`<= 25%` of regular send rate) and per-shard cooldown.
+#[derive(Default)]
+pub(crate) struct RtxCache(StdMutex<RtxState>);
+
+impl RtxCache {
+    pub(crate) fn record(&self, seq: u32, block: u8, shard: u8, payload: Option<Bytes>, now: Instant) {
+        let mut s = self.0.lock().unwrap();
+        let st = &mut *s;
+        prune_window(&mut st.regular_times, &mut st.regular_total, now);
+        push_window(&mut st.regular_times, &mut st.regular_total, now);
+        st.evict_expired(now);
+        let Some(data) = payload else { return };
+        let len = data.len();
+        if len == 0 || len > RTX_MAX_BYTES {
+            return;
+        }
+        let key = (seq, block, shard);
+        let prev_last_rtx = st.map.remove(&key).and_then(|prev| {
+            st.total_bytes = st.total_bytes.saturating_sub(prev.data.len());
+            prev.last_rtx
+        });
+        while st.total_bytes + len > RTX_MAX_BYTES {
+            let Some((id, oldest)) = st.ring.pop_front() else { break };
+            if st.map.get(&oldest).is_some_and(|e| e.id == id) {
+                if let Some(old) = st.map.remove(&oldest) {
+                    st.total_bytes = st.total_bytes.saturating_sub(old.data.len());
+                }
+            }
+        }
+        let id = st.next_id;
+        st.next_id = st.next_id.wrapping_add(1);
+        st.ring.push_back((id, key));
+        st.total_bytes += len;
+        st.map.insert(key, RtxEntry { id, sent_at: now, data, last_rtx: prev_last_rtx });
+        if st.ring.len() > st.map.len().saturating_mul(2).saturating_add(64) {
+            let map = &st.map;
+            st.ring.retain(|(rid, k)| map.get(k).is_some_and(|e| e.id == *rid));
+        }
+    }
+
+    pub(crate) fn handle_nack(&self, seq: u32, block: u8, shards: &[u8], now: Instant) -> Vec<Bytes> {
+        let mut s = self.0.lock().unwrap();
+        let st = &mut *s;
+        prune_window(&mut st.regular_times, &mut st.regular_total, now);
+        prune_window(&mut st.rtx_times, &mut st.rtx_total, now);
+        st.evict_expired(now);
+        let max_rtx = st.regular_total / 4;
+        let mut out = Vec::new();
+        for &shard in shards.iter().take(NACK_MAX_INDICES) {
+            if st.rtx_total >= max_rtx {
+                break;
+            }
+            let Some(entry) = st.map.get_mut(&(seq, block, shard)) else { continue };
+            if entry.last_rtx.is_some_and(|at| now.saturating_duration_since(at) < RTX_SHARD_COOLDOWN) {
+                continue;
+            }
+            entry.last_rtx = Some(now);
+            let mut copy = entry.data.to_vec();
+            if copy.len() > 1 {
+                copy[1] |= FLAG_RTX;
+            }
+            push_window(&mut st.rtx_times, &mut st.rtx_total, now);
+            out.push(Bytes::from(copy));
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self, now: Instant) -> (usize, usize) {
+        let mut s = self.0.lock().unwrap();
+        s.evict_expired(now);
+        (s.map.len(), s.total_bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ring_len(&self) -> usize {
+        self.0.lock().unwrap().ring.len()
+    }
+}
+
+struct RtxGuard {
+    demux: Arc<Demux>,
+    token: u32,
+    rtx: Arc<RtxCache>,
+}
+
+impl Drop for RtxGuard {
+    fn drop(&mut self) {
+        let mut nacks = self.demux.nacks.lock().unwrap();
+        if nacks.get(&self.token).is_some_and(|r| Arc::ptr_eq(r, &self.rtx)) {
+            nacks.remove(&self.token);
+        }
+    }
+}
+
+fn hear_nacks(conn: &Connection, token: u32, rtx: Arc<RtxCache>) -> Option<RtxGuard> {
+    if token == 0 {
+        return None;
+    }
+    tokio::runtime::Handle::try_current().ok()?;
+    let demux = demux_of(None, conn);
+    demux.nacks.lock().unwrap().insert(token, Arc::clone(&rtx));
+    Some(RtxGuard { demux, token, rtx })
+}
+
 /// The loss a view's receiving end said last, and when it was heard.
 #[derive(Default)]
 pub(crate) struct PeerLoss(StdMutex<Option<(f64, Instant)>>);
@@ -493,8 +955,9 @@ impl LossCount {
         let settled = now.saturating_duration_since(p.first) >= SETTLED;
         for b in p.blocks.iter().flatten().filter(|b| b.data.is_none()) {
             let all = if settled { b.k + b.m } else { b.top };
+            let orig_got = b.got.saturating_sub(b.rtx_recovered);
             self.shards += all as u64;
-            self.missing += all.saturating_sub(b.got) as u64;
+            self.missing += all.saturating_sub(orig_got) as u64;
         }
     }
 
@@ -536,7 +999,7 @@ pub(crate) fn datagrams_of(token: u32, kind: u8, key: bool, epoch: u8, seq: u32,
     if cap == 0 {
         return None;
     }
-    let head = |block: u8, blocks: u8, k: u8, m: u8, shard: u8, red: bool| Head { kind, key, red, ack_cap: true, token, epoch, seq, block, blocks, k, m, shard };
+    let head = |block: u8, blocks: u8, k: u8, m: u8, shard: u8, red: bool| Head { kind, key, red, ack_cap: true, nack_cap: true, rtx: false, token, epoch, seq, block, blocks, k, m, shard };
     if kind == FRAME_AUDIO && body.len() <= cap {
         let red = prev.filter(|p| body.len() + p.len() <= cap);
         let mut d = Vec::with_capacity(HEADER_LEN + 2 + body.len() + red.map_or(0, <[u8]>::len));
@@ -695,6 +1158,9 @@ pub(crate) struct MediaOut {
     heard: Option<Heard>,
     /// Datagram ACKs arriving for this view's token, handed to the stream reader via `take_ack_rx`.
     ack_rx: Option<AckRx>,
+    /// Bounded 250 ms / 2 MiB RTX ring of recently sent video data shards, answered directly by `Demux` on `KIND_NACK`.
+    rtx: Arc<RtxCache>,
+    _rtx_guard: Option<RtxGuard>,
     /// A test's: datagrams dropped before they go (each one with this chance, by a seeded draw), the loss the parity is
     /// made for, and no parity at all (to compare with).
     #[cfg(test)]
@@ -725,6 +1191,8 @@ impl MediaOut {
         let heard = hear(&conn, token);
         let has_acked = Arc::new(AtomicBool::new(false));
         let ack_rx = hear_acks(&conn, token, Arc::clone(&has_acked));
+        let rtx = Arc::new(RtxCache::default());
+        let rtx_guard = hear_nacks(&conn, token, Arc::clone(&rtx));
         Some(MediaOut {
             token,
             conn,
@@ -747,6 +1215,8 @@ impl MediaOut {
             last_loss_at: None,
             heard,
             ack_rx,
+            rtx,
+            _rtx_guard: rtx_guard,
             #[cfg(test)]
             lose: None,
             #[cfg(test)]
@@ -1014,6 +1484,7 @@ impl MediaOut {
             video,
             fallback,
             off_flag: if video { Arc::clone(&self.video_off_flag) } else { Arc::clone(&self.audio_off_flag) },
+            rtx: if video { Some(Arc::clone(&self.rtx)) } else { None },
             #[cfg(test)]
             before: self.before,
         })
@@ -1129,6 +1600,7 @@ pub(crate) struct DatagramBatch {
     pub(crate) video: bool,
     pub(crate) fallback: std::ops::Range<usize>,
     pub(crate) off_flag: Arc<AtomicBool>,
+    pub(crate) rtx: Option<Arc<RtxCache>>,
     #[cfg(test)]
     pub(crate) before: bool,
 }
@@ -1187,8 +1659,18 @@ pub(crate) async fn send_datagrams(batch: DatagramBatch) -> Result<bool, String>
                 tokio::task::yield_now().await;
             }
         }
-        match batch.conn.send_datagram_wait(Bytes::from(d)).await {
-            Ok(()) => {}
+        let pkt = Bytes::from(d);
+        let rtx_meta = if batch.video && batch.rtx.is_some() {
+            Head::of(&pkt).map(|h| (h.seq, h.block, h.shard, h.shard < h.k))
+        } else {
+            None
+        };
+        match batch.conn.send_datagram_wait(pkt.clone()).await {
+            Ok(()) => {
+                if let (Some(rtx), Some((seq, block, shard, is_data))) = (&batch.rtx, rtx_meta) {
+                    rtx.record(seq, block, shard, is_data.then_some(pkt), Instant::now());
+                }
+            }
             Err(SendDatagramError::ConnectionLost(e)) => return Err(e.to_string()),
             Err(_) => return Ok(false),
         }
@@ -1212,6 +1694,62 @@ struct Block {
     /// The shards that came (till it was had), and one past the last of them (the loss: `LossCount`).
     got: usize,
     top: usize,
+    /// Most recent shard arrival time for this block (used to detect tail-shard loss).
+    last_at: Instant,
+    /// First time an interior data-shard gap was observed (`0..min(top, k)` missing a shard).
+    gap_since: Option<Instant>,
+    /// Number of `KIND_NACK` datagrams emitted for this block (capped at `NACK_MAX_PER_BLOCK`).
+    nack_sent: u8,
+    /// When the last `KIND_NACK` for this block was emitted.
+    nack_last: Option<Instant>,
+    /// Count of retransmitted (`FLAG_RTX`) data shards used to complete this block, fed into `LossCount`.
+    rtx_recovered: usize,
+}
+
+impl Block {
+    fn missing_below_top(&self) -> usize {
+        (0..self.top.min(self.k)).filter(|&i| self.shards[i].is_none()).count()
+    }
+
+    /// RS-aware NACK gating: when `m > 0` and no later block/frame has arrived, missing `<= m` shards can be
+    /// recovered in 0 RTT once the block's parity shards arrive, so do not fire premature NACKs.
+    fn nack_allowed(&self, has_later: bool) -> bool {
+        if self.data.is_some() || self.have >= self.k || self.nack_sent >= NACK_MAX_PER_BLOCK {
+            return false;
+        }
+        if self.m > 0 && !has_later {
+            return self.missing_below_top() > self.m;
+        }
+        true
+    }
+
+    fn nack_due(&self, has_later: bool, tail_grace: Duration) -> Option<Instant> {
+        if !self.nack_allowed(has_later) {
+            return None;
+        }
+        if self.nack_sent > 0 {
+            return self.nack_last.map(|at| {
+                let retry = at + NACK_RETRY;
+                if self.gap_since.is_none() && !has_later {
+                    retry.max(self.last_at + tail_grace)
+                } else {
+                    retry
+                }
+            });
+        }
+        if let Some(gap) = self.gap_since {
+            Some(gap + NACK_GRACE)
+        } else if has_later {
+            Some(self.last_at + NACK_GRACE)
+        } else {
+            Some(self.last_at + tail_grace)
+        }
+    }
+
+    fn missing_data_shards(&self, include_tail: bool) -> Vec<u8> {
+        let end = if include_tail { self.k } else { self.top.min(self.k) };
+        (0..end).filter(|&i| self.shards[i].is_none()).take(NACK_MAX_INDICES).map(|i| i as u8).collect()
+    }
 }
 
 /// A frame as its blocks come.
@@ -1245,41 +1783,81 @@ impl Pending {
         }
     }
 
-    /// A shard taken in; whether the frame is whole now (a block had counted in `count`).
-    fn take(&mut self, h: &Head, shard: &[u8], now: Instant, count: &mut LossCount) -> bool {
+    /// A shard taken in; returns `(whole, inter_shard_sample)` where `inter_shard_sample` is the observed
+    /// intra-block arrival gap for non-RTX shards (used to adapt `tail_grace` on narrowband links).
+    fn take(&mut self, h: &Head, shard: &[u8], now: Instant, count: &mut LossCount) -> (bool, Option<Duration>) {
         if self.whole.is_some() || h.blocks as usize != self.blocks.len() || h.key != self.key || h.epoch != self.epoch {
-            return false;
+            return (false, None);
         }
         let (k, m) = (h.k as usize, h.m as usize);
-        let block = self.blocks[h.block as usize].get_or_insert_with(|| Block { k, m, shards: vec![None; k + m], have: 0, len: 0, data: None, got: 0, top: 0 });
+        let existed = self.blocks[h.block as usize].is_some();
+        let block = self.blocks[h.block as usize].get_or_insert_with(|| Block {
+            k,
+            m,
+            shards: vec![None; k + m],
+            have: 0,
+            len: 0,
+            data: None,
+            got: 0,
+            top: 0,
+            last_at: now,
+            gap_since: None,
+            nack_sent: 0,
+            nack_last: None,
+            rtx_recovered: 0,
+        });
         if block.k != k || block.m != m || block.data.is_some() || block.shards[h.shard as usize].is_some() || shard.len() < 2 {
-            return false;
+            return (false, None);
         }
+        let inter_shard = if existed && !h.rtx {
+            let dt = now.saturating_duration_since(block.last_at);
+            (dt > Duration::ZERO && dt < Duration::from_millis(100)).then_some(dt)
+        } else {
+            None
+        };
         self.last_activity = now;
+        block.last_at = now;
         let i = h.shard as usize;
+        if h.rtx && i < k {
+            block.rtx_recovered += 1;
+        }
         block.got += 1;
         block.top = block.top.max(i + 1);
         if i >= k {
             if block.len != 0 && block.len != shard.len() {
-                return false;
+                return (false, inter_shard);
             }
             block.len = shard.len();
         } else if h.red && k == 1 {
             // the packet, then the one before it
             let n = u16::from_be_bytes([shard[0], shard[1]]) as usize;
             if 2 + n > shard.len() {
-                return false;
+                return (false, inter_shard);
             }
             if 2 + n < shard.len() {
                 self.prev = Some(shard[2 + n..].to_vec());
             }
             block.shards[i] = Some(shard[..2 + n].to_vec());
             block.have += 1;
-            return self.block_whole(h.block as usize, now, count);
+            return (self.block_whole(h.block as usize, now, count), inter_shard);
         }
         block.shards[i] = Some(shard.to_vec());
         block.have += 1;
-        self.block_whole(h.block as usize, now, count)
+        if block.have < block.k {
+            let has_gap = (0..block.top.min(block.k)).any(|j| block.shards[j].is_none());
+            if has_gap {
+                block.gap_since.get_or_insert(now);
+            } else {
+                block.gap_since = None;
+            }
+        }
+        (self.block_whole(h.block as usize, now, count), inter_shard)
+    }
+
+    fn nack_in_flight(&self, now: Instant) -> bool {
+        self.blocks.iter().flatten().any(|b| {
+            b.data.is_none() && b.nack_last.is_some_and(|at| now.saturating_duration_since(at) < NACK_WAIT_MAX)
+        })
     }
 
     fn block_whole(&mut self, b: usize, now: Instant, count: &mut LossCount) -> bool {
@@ -1334,7 +1912,7 @@ impl Pending {
         }
         block.data = Some(data);
         block.shards = Vec::new();
-        count.had(block.got, block.top);
+        count.had(block.got.saturating_sub(block.rtx_recovered), block.top);
         self.done += 1;
         if self.done < self.blocks.len() {
             return false;
@@ -1370,6 +1948,7 @@ pub(crate) struct Counts {
     pub(crate) red: u64,
     pub(crate) given_up: u64,
     pub(crate) keyframes: u64,
+    pub(crate) nacks: u64,
 }
 
 /// A view's stream, receiving: its frames that come as datagrams (`datagram`) made whole again and put in order, each
@@ -1402,8 +1981,14 @@ pub(crate) struct MediaIn {
     clock: Option<Instant>,
     /// EWMA of observed video shard arrival span / reorder wait in microseconds, driving adaptive `gap_wait()`.
     jitter_us: f64,
+    /// Envelope-tracked intra-block inter-shard spacing in microseconds, driving adaptive `tail_grace()`.
+    inter_shard_us: f64,
     /// Shared flag flipped true once any datagram from the sender carries `FLAG_ACK`.
     peer_ack_cap: Option<Arc<AtomicBool>>,
+    /// True once any datagram from the sender carries `FLAG_NACK` (older senders leave it false).
+    peer_nack_cap: bool,
+    /// Timestamps of recently emitted `KIND_NACK` datagrams for per-view rate limiting.
+    nack_times: VecDeque<Instant>,
 }
 
 /// `[kind, length (u32, big-endian), body]`.
@@ -1441,7 +2026,10 @@ impl MediaIn {
             loss: LossCount::default(),
             clock: None,
             jitter_us: 0.0,
+            inter_shard_us: 0.0,
             peer_ack_cap: None,
+            peer_nack_cap: false,
+            nack_times: VecDeque::new(),
         }
     }
 
@@ -1464,6 +2052,23 @@ impl MediaIn {
         // metro/Wi-Fi jitter spikes keep `gap_wait` above the spike tail without staying high forever.
         let alpha = if sample_us > self.jitter_us { 0.35 } else { 0.03 };
         self.jitter_us += alpha * (sample_us - self.jitter_us);
+    }
+
+    /// Adaptive tail-shard NACK grace: `20 ms` baseline (above 1 Mbps / 800 kbps shard intervals) expanding up to
+    /// `45 ms` on narrowband links (`~400 kbps`, ~24 ms/shard) to eliminate false tail-loss NACKs.
+    pub(crate) fn tail_grace(&self) -> Duration {
+        let target_us = (self.inter_shard_us * 2.0).round() as u64;
+        Duration::from_micros(target_us).clamp(NACK_TAIL_GRACE_MIN, NACK_TAIL_GRACE_MAX)
+    }
+
+    fn record_inter_shard(&mut self, sample: Duration) {
+        let sample_us = sample.as_micros() as f64;
+        if self.inter_shard_us == 0.0 {
+            self.inter_shard_us = sample_us;
+        } else {
+            let alpha = if sample_us > self.inter_shard_us { 0.5 } else { 0.05 };
+            self.inter_shard_us += alpha * (sample_us - self.inter_shard_us);
+        }
     }
 
     /// Whether what the stream carried so far ends between two of its frames.
@@ -1577,6 +2182,9 @@ impl MediaIn {
                 cap.store(true, Ordering::Relaxed);
             }
         }
+        if h.nack_cap {
+            self.peer_nack_cap = true;
+        }
         self.clock = Some(now);
         let shard = &d[HEADER_LEN..];
         let video = h.kind == FRAME_VIDEO;
@@ -1584,7 +2192,7 @@ impl MediaIn {
         if kind.closed || h.seq <= kind.last {
             return;
         }
-        let whole = kind.pending.entry(h.seq).or_insert_with(|| Pending::new(&h, now)).take(&h, shard, now, &mut self.loss);
+        let (whole, inter_shard) = kind.pending.entry(h.seq).or_insert_with(|| Pending::new(&h, now)).take(&h, shard, now, &mut self.loss);
         let jitter_sample = if whole && video {
             let p = kind.pending.get(&h.seq);
             let span = p.map(|p| now.saturating_duration_since(p.first)).unwrap_or(Duration::ZERO);
@@ -1605,6 +2213,11 @@ impl MediaIn {
             let (oldest, p) = kind.pending.pop_first().unwrap();
             self.loss.let_go(&p, now);
             lost_next |= video && oldest == kind.last.wrapping_add(1) && !kind.broken;
+        }
+        if video {
+            if let Some(dt) = inter_shard {
+                self.record_inter_shard(dt);
+            }
         }
         if let Some(sample) = jitter_sample {
             self.record_jitter(sample);
@@ -1668,9 +2281,11 @@ impl MediaIn {
         let next = self.video.last.wrapping_add(1);
         let gap_wait = self.gap_wait();
         let next_p = self.video.pending.get(&next);
+        let has_nack = next_p.is_some_and(|p| p.nack_in_flight(now));
+        let eff_gap_wait = if has_nack { gap_wait.max(GAP_WAIT_MAX) } else { gap_wait };
         let stale_max = |p: &Pending| if p.key { STALE_MAX_KEY } else { STALE_MAX };
         let next_active = next_p.is_some_and(|p| {
-            now.saturating_duration_since(p.last_activity) < gap_wait
+            (now.saturating_duration_since(p.last_activity) < eff_gap_wait || p.nack_in_flight(now))
                 && now.saturating_duration_since(p.first) < stale_max(p)
         });
         let after = self.video.pending.iter().filter(|(s, p)| **s > next && p.whole.is_some()).map(|(s, p)| (*s, p.whole.as_ref().unwrap().1)).last();
@@ -1681,14 +2296,14 @@ impl MediaIn {
                     self.give_up();
                 } else {
                     let from = *self.wait_from.get_or_insert(at);
-                    if now.saturating_duration_since(from) >= gap_wait {
+                    if now.saturating_duration_since(from) >= eff_gap_wait {
                         self.give_up();
                     }
                 }
             }
             Some((_, at)) => {
                 let from = *self.wait_from.get_or_insert(at);
-                if now.saturating_duration_since(from) >= gap_wait
+                if now.saturating_duration_since(from) >= eff_gap_wait
                     || next_p.is_some_and(|p| now.saturating_duration_since(p.first) >= stale_max(p))
                 {
                     self.give_up();
@@ -1766,18 +2381,151 @@ impl MediaIn {
             };
         }
         let gap_wait = self.gap_wait();
-        let wait = self.wait_from.map(|w| w + gap_wait);
         let next = self.video.last.wrapping_add(1);
         let next_p = self.video.pending.get(&next).filter(|p| p.whole.is_none());
+        let has_nack = self.clock.is_some_and(|now| next_p.is_some_and(|p| p.nack_in_flight(now)));
+        let eff_gap_wait = if has_nack { gap_wait.max(GAP_WAIT_MAX) } else { gap_wait };
+        let nack_expire = next_p.and_then(|p| {
+            p.blocks
+                .iter()
+                .flatten()
+                .filter(|b| b.data.is_none())
+                .filter_map(|b| b.nack_last.map(|at| at + NACK_WAIT_MAX))
+                .max()
+        });
+        let wait = self.wait_from.map(|w| {
+            let base = w + eff_gap_wait;
+            if has_nack {
+                nack_expire.map_or(base, |ne| base.min(ne.max(w + gap_wait)))
+            } else {
+                base
+            }
+        });
+        let has_after = self.video.pending.iter().any(|(s, p)| *s > next && p.whole.is_some());
         let active_expire = if self.wait_from.is_some()
             && self.video.pending.iter().any(|(s, p)| *s >= next.wrapping_add(2) && p.whole.is_some())
         {
-            next_p.map(|p| p.last_activity + gap_wait)
+            next_p.map(|p| {
+                if has_nack {
+                    nack_expire.map_or(p.last_activity + eff_gap_wait, |n| (p.last_activity + gap_wait).max(n))
+                } else {
+                    p.last_activity + gap_wait
+                }
+            })
         } else {
             None
         };
-        let stale = next_p.map(|p| (p.last_activity + STALE).min(p.first + if p.key { STALE_MAX_KEY } else { STALE_MAX }));
+        let stale = next_p.map(|p| {
+            let hard = p.first + if p.key { STALE_MAX_KEY } else { STALE_MAX };
+            if has_after && !p.key {
+                hard
+            } else {
+                (p.last_activity + STALE).min(hard)
+            }
+        });
         [wait, active_expire, stale, self.first_frame.map(|(_, at)| at)].into_iter().flatten().min()
+    }
+
+    /// Earliest time `take_nacks` should be called for any incomplete video block when the peer supports `FLAG_NACK`.
+    pub(crate) fn nack_deadline(&self) -> Option<Instant> {
+        if !self.peer_nack_cap || self.video.closed {
+            return None;
+        }
+        let next = self.video.last.wrapping_add(1);
+        let max_seq = self.video.pending.keys().next_back().copied().unwrap_or(0);
+        let tail_grace = self.tail_grace();
+        let mut earliest: Option<Instant> = None;
+        for (&s, p) in &self.video.pending {
+            if p.whole.is_some() || s <= self.video.last {
+                continue;
+            }
+            if self.video.broken {
+                if !p.key {
+                    continue;
+                }
+            } else if s > next.wrapping_add(2) && !p.key {
+                continue;
+            }
+            let has_later_frame = max_seq > s;
+            for (bi, b) in p.blocks.iter().enumerate() {
+                let Some(block) = b else { continue };
+                let has_later_block = p.blocks[bi + 1..].iter().any(Option::is_some);
+                if let Some(due) = block.nack_due(has_later_frame || has_later_block, tail_grace) {
+                    earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                }
+            }
+        }
+        let due = earliest?;
+        if self.nack_times.len() >= NACK_RATE_MAX {
+            if let Some(&oldest) = self.nack_times.front() {
+                return Some(due.max(oldest + NACK_RATE_WINDOW));
+            }
+        }
+        Some(due)
+    }
+
+    /// Collects due `KIND_NACK` datagrams for incomplete video blocks (only when peer advertised `FLAG_NACK`),
+    /// respecting per-block retry caps (`NACK_MAX_PER_BLOCK`) and per-view rate limits (`NACK_RATE_MAX / 100 ms`).
+    pub(crate) fn take_nacks(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        if !self.peer_nack_cap || self.video.closed {
+            return Vec::new();
+        }
+        while let Some(&front) = self.nack_times.front() {
+            if now.saturating_duration_since(front) >= NACK_RATE_WINDOW {
+                self.nack_times.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.nack_times.len() >= NACK_RATE_MAX {
+            return Vec::new();
+        }
+        let next = self.video.last.wrapping_add(1);
+        let max_seq = self.video.pending.keys().next_back().copied().unwrap_or(0);
+        let tail_grace = self.tail_grace();
+        let mut out = Vec::new();
+        for (&s, p) in &mut self.video.pending {
+            if self.nack_times.len() >= NACK_RATE_MAX {
+                break;
+            }
+            if p.whole.is_some() || s <= self.video.last {
+                continue;
+            }
+            if self.video.broken {
+                if !p.key {
+                    continue;
+                }
+            } else if s > next.wrapping_add(2) && !p.key {
+                continue;
+            }
+            let has_later_frame = max_seq > s;
+            let n_blocks = p.blocks.len();
+            for bi in 0..n_blocks {
+                if self.nack_times.len() >= NACK_RATE_MAX {
+                    break;
+                }
+                let has_later_block = p.blocks[bi + 1..].iter().any(Option::is_some);
+                let Some(block) = p.blocks[bi].as_mut() else { continue };
+                let has_later = has_later_frame || has_later_block;
+                let Some(due) = block.nack_due(has_later, tail_grace) else { continue };
+                if now < due {
+                    continue;
+                }
+                let include_tail = has_later || now.saturating_duration_since(block.last_at) >= tail_grace;
+                let missing = block.missing_data_shards(include_tail);
+                if missing.is_empty() {
+                    continue;
+                }
+                if let Some(pkt) = nack_bytes(self.token, s, bi as u8, &missing) {
+                    block.nack_sent += 1;
+                    block.nack_last = Some(now);
+                    self.nack_times.push_back(now);
+                    self.counts.nacks += 1;
+                    out.push(pkt);
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn tick(&mut self, now: Instant) {
@@ -1867,6 +2615,7 @@ pub(crate) struct Demux {
     routes: StdMutex<HashMap<u32, mpsc::Sender<Bytes>>>,
     reports: StdMutex<HashMap<u32, Arc<PeerLoss>>>,
     acks: StdMutex<HashMap<u32, (mpsc::Sender<(u64, u32)>, Arc<AtomicBool>)>>,
+    nacks: StdMutex<HashMap<u32, Arc<RtxCache>>>,
     task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1888,6 +2637,17 @@ fn demuxes() -> &'static StdMutex<HashMap<usize, Weak<Demux>>> {
     ALL.get_or_init(StdMutex::default)
 }
 
+/// Non-blocking datagram send that drops `data` instead of evicting already-queued media datagrams when the
+/// connection's datagram send buffer is saturated (unlike `Connection::send_datagram`, which drops oldest).
+fn try_send_datagram_no_drop(conn: &Connection, data: Bytes) -> bool {
+    if conn.datagram_send_buffer_space() < data.len() {
+        return false;
+    }
+    let mut fut = std::pin::pin!(conn.send_datagram_wait(data));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    matches!(std::future::Future::poll(fut.as_mut(), &mut cx), std::task::Poll::Ready(Ok(())))
+}
+
 /// `conn`'s reader (`slot`'s, or the one started for it elsewhere, or a new one).
 fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demux> {
     let mut slot = slot.map(|s| s.lock().unwrap());
@@ -1899,7 +2659,15 @@ fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demu
     let d = match all.get(&id).and_then(Weak::upgrade) {
         Some(d) => d,
         None => {
-            let d = Arc::new(Demux { id, conn: conn.clone(), routes: StdMutex::default(), reports: StdMutex::default(), acks: StdMutex::default(), task: StdMutex::default() });
+            let d = Arc::new(Demux {
+                id,
+                conn: conn.clone(),
+                routes: StdMutex::default(),
+                reports: StdMutex::default(),
+                acks: StdMutex::default(),
+                nacks: StdMutex::default(),
+                task: StdMutex::default(),
+            });
             let (weak, conn) = (Arc::downgrade(&d), conn.clone());
             let task = tokio::spawn(async move {
                 while let Ok(datagram) = conn.read_datagram().await {
@@ -1918,6 +2686,19 @@ fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demu
                             has_acked.store(true, Ordering::Release);
                             let _ = tx.try_send((ts, wait_us));
                             crate::tally("dgram.ack.heard");
+                        }
+                        continue;
+                    }
+                    if let Some((token, seq, block, shards)) = nack_of(&datagram) {
+                        let rtx = demux.nacks.lock().unwrap().get(&token).cloned();
+                        if let Some(rtx) = rtx {
+                            let to_send = rtx.handle_nack(seq, block, &shards, Instant::now());
+                            for pkt in to_send {
+                                if try_send_datagram_no_drop(&conn, pkt) {
+                                    crate::tally("dgram.rtx.sent");
+                                }
+                            }
+                            crate::tally("dgram.nack.heard");
                         }
                         continue;
                     }
@@ -1979,6 +2760,30 @@ pub(crate) struct MediaRx {
 }
 
 impl MediaRx {
+    fn flush_nacks(&mut self, now: Instant) {
+        for nack in self.media.take_nacks(now) {
+            if self._route.demux.conn.send_datagram(Bytes::from(nack)).is_ok() {
+                crate::tally("dgram.nack.sent");
+            }
+        }
+    }
+
+    /// Combined deadline for frame give-up/keyframe retry and packet-level NACK emission.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        [self.media.deadline(), self.media.nack_deadline()].into_iter().flatten().min()
+    }
+
+    /// Advances receiver timers and transmits any due `KIND_NACK` and `KIND_REPORT` datagrams.
+    pub(crate) fn tick(&mut self, now: Instant) {
+        self.media.tick(now);
+        self.flush_nacks(now);
+        if let Some(report) = self.media.take_report(now) {
+            if self._route.demux.conn.send_datagram(Bytes::copy_from_slice(&report)).is_ok() {
+                crate::tally("dgram.loss.told");
+            }
+        }
+    }
+
     /// Every datagram waiting taken in.
     pub(crate) fn take_waiting(&mut self, first: Option<Bytes>, now: Instant) {
         match first {
@@ -1988,6 +2793,7 @@ impl MediaRx {
         while let Ok(d) = self.rx.try_recv() {
             self.media.datagram(&d, now);
         }
+        self.flush_nacks(now);
         // (the loss its frames had said back to the sending end, which makes its parity for it)
         if let Some(report) = self.media.take_report(now) {
             if self._route.demux.conn.send_datagram(Bytes::copy_from_slice(&report)).is_ok() {
@@ -2811,7 +3617,7 @@ mod tests {
                 if self.inner.video.closed || h.seq <= self.inner.video.last {
                     return;
                 }
-                let whole = self.inner.video.pending.entry(h.seq).or_insert_with(|| Pending::new(&h, now)).take(&h, &d[HEADER_LEN..], now, &mut self.inner.loss);
+                let (whole, _) = self.inner.video.pending.entry(h.seq).or_insert_with(|| Pending::new(&h, now)).take(&h, &d[HEADER_LEN..], now, &mut self.inner.loss);
                 let mut lost_next = false;
                 while self.inner.video.pending.len() > 8 {
                     let (oldest, p) = self.inner.video.pending.pop_first().unwrap();
@@ -3303,5 +4109,589 @@ mod tests {
             ep.close().await;
             let _ = accept.await;
         });
+    }
+
+    #[test]
+    fn simd_gf256_mul_acc_matches_scalar_lut_exhaustively_and_benchmarks() {
+        // 1. Exhaustive: every multiplier c in 0..=255 across all 256 byte values, non-zero dst, and unaligned offsets.
+        let all_bytes: Vec<u8> = (0..=255u8).collect();
+        for c in 0..=255u8 {
+            let mut dst_simd: Vec<u8> = (0..=255u8).map(|i| i.wrapping_mul(73).wrapping_add(19)).collect();
+            let mut dst_ref = dst_simd.clone();
+            mul_acc(&mut dst_simd, &all_bytes, c);
+            mul_acc_scalar_lut(&mut dst_ref, &all_bytes, c);
+            assert_eq!(dst_simd, dst_ref, "mismatch for c={c} on full 256-byte range");
+        }
+
+        // 2. Odd, unaligned, and shard-sized lengths: 1, 7, 15, 16, 31, 32, 33, 1120 bytes (plus +1 unaligned offset).
+        for &len in &[1usize, 7, 15, 16, 31, 32, 33, 1120] {
+            let src_raw: Vec<u8> = (0..len + 3).map(|i| (i as u8).wrapping_mul(131).wrapping_add(7)).collect();
+            for offset in 0..=1 {
+                let src = &src_raw[offset..offset + len];
+                for &c in &[0u8, 1, 2, 3, 17, 127, 128, 254, 255] {
+                    let mut dst_simd: Vec<u8> = (0..len + 3).map(|i| (i as u8).wrapping_mul(53).wrapping_add(c)).collect();
+                    let mut dst_ref = dst_simd.clone();
+                    mul_acc(&mut dst_simd[offset..offset + len], src, c);
+                    mul_acc_scalar_lut(&mut dst_ref[offset..offset + len], src, c);
+                    assert_eq!(dst_simd, dst_ref, "mismatch for len={len} offset={offset} c={c}");
+                }
+            }
+        }
+
+        // 3. Throughput comparison: 160 KB block x 1000 iterations vs legacy 64 KB scalar LUT.
+        let block_len = 160 * 1024;
+        let iters = 1000usize;
+        let src: Vec<u8> = (0..block_len).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)).collect();
+        let mut dst_lut = vec![0x5au8; block_len];
+        let mut dst_simd = vec![0x5au8; block_len];
+
+        let t_lut = std::time::Instant::now();
+        for i in 0..iters {
+            mul_acc_scalar_lut(&mut dst_lut, &src, ((i % 253) + 2) as u8);
+        }
+        let lut_ns = t_lut.elapsed().as_nanos().max(1);
+
+        let t_simd = std::time::Instant::now();
+        for i in 0..iters {
+            mul_acc(&mut dst_simd, &src, ((i % 253) + 2) as u8);
+        }
+        let simd_ns = t_simd.elapsed().as_nanos().max(1);
+        assert_eq!(dst_simd, dst_lut, "1000x160KB accumulation must match scalar LUT byte-for-byte");
+
+        let total_mb = (block_len * iters) as f64 / (1024.0 * 1024.0);
+        let lut_mbs = total_mb / (lut_ns as f64 / 1e9);
+        let simd_mbs = total_mb / (simd_ns as f64 / 1e9);
+        let speedup = lut_ns as f64 / simd_ns as f64;
+        eprintln!(
+            "GF256_SIMD_BENCH ({}x160KB, backend={}): scalar_lut={:.2} ms ({:.1} MB/s) | simd={:.2} ms ({:.1} MB/s) | speedup={:.2}x",
+            iters,
+            gf256_simd::active_backend(),
+            lut_ns as f64 / 1e6,
+            lut_mbs,
+            simd_ns as f64 / 1e6,
+            simd_mbs,
+            speedup,
+        );
+    }
+
+    #[test]
+    fn nack_wire_format_and_backward_compatibility() {
+        // Outgoing datagrams set FLAG_NACK without disturbing kind/key/red/ack_cap.
+        let sent = send(13, &[(FRAME_VIDEO, true, video_body(true, 1, 3_500, 2))], 1, 0.0);
+        let h = Head::of(&sent[0][0]).unwrap();
+        assert!(h.nack_cap && h.ack_cap && h.key && h.kind == FRAME_VIDEO);
+
+        // KIND_NACK roundtrips and is ignored by Head::of, report_of, and ack_of (older peers ignore it).
+        let nack = nack_bytes(13, 42, 0, &[1, 3, 7]).unwrap();
+        assert_eq!(nack.len(), NACK_HEAD_LEN + 3);
+        assert_eq!(nack_of(&nack), Some((13, 42, 0, vec![1, 3, 7])));
+        assert!(Head::of(&nack).is_none());
+        assert!(report_of(&nack).is_none());
+        assert!(ack_of(&nack).is_none());
+
+        // Old sender (FLAG_NACK cleared): receiver never schedules or emits KIND_NACK.
+        let t0 = Instant::now();
+        let mut media = MediaIn::new(13, false);
+        stream_at(&mut media, &config(1), t0);
+        let mut old_dgrams = sent[0].clone();
+        for d in &mut old_dgrams {
+            d[1] &= !FLAG_NACK;
+            assert!(!Head::of(d).unwrap().nack_cap);
+        }
+        // Drop shard 1 of an old-sender frame.
+        for (i, d) in old_dgrams.iter().enumerate() {
+            if i != 1 {
+                media.datagram(d, t0);
+            }
+        }
+        assert_eq!(media.nack_deadline(), None, "old sender without FLAG_NACK must not schedule NACK");
+        assert!(media.take_nacks(t0 + Duration::from_millis(20)).is_empty());
+        assert_eq!(media.counts.nacks, 0);
+    }
+
+    #[test]
+    fn packet_nack_and_rtx_recover_single_and_double_shard_loss_without_keyframe_cliff() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 1. Clean LAN (m = 0) losing 1 interior shard + 1 tail shard on consecutive frames over 40 ms RTT:
+        // recovered in-place via KIND_NACK + RtxCache with zero give_up and zero keyframe requests.
+        let mut media = MediaIn::new(41, false);
+        stream_at(&mut media, &config(1), t0);
+        let rtx = RtxCache::default();
+        let frames: Vec<(u8, bool, Vec<u8>)> = (0..4)
+            .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 8_000, i as u8)))
+            .collect();
+        let sent = send(41, &frames, 1, 0.0);
+        // Record all sent data shards into sender RTX cache.
+        for (fi, dgrams) in sent.iter().enumerate() {
+            let send_t = ms(fi as u64 * 16);
+            for d in dgrams {
+                let h = Head::of(d).unwrap();
+                rtx.record(h.seq, h.block, h.shard, (h.shard < h.k).then(|| Bytes::copy_from_slice(d)), send_t);
+            }
+        }
+
+        // Frame 1 (key) arrives cleanly at t=0.
+        for d in &sent[0] {
+            media.datagram(d, ms(0));
+        }
+        assert_eq!(given(&mut media).len(), 1);
+
+        // Frame 2 (seq=2) loses shards 1 and 4 (2 shards lost with m=0).
+        for (i, d) in sent[1].iter().enumerate() {
+            if i != 1 && i != 4 {
+                media.datagram(d, ms(16));
+            }
+        }
+        // Before NACK_GRACE (5 ms): no NACK yet (out-of-order grace).
+        assert!(media.take_nacks(ms(20)).is_empty());
+        assert_eq!(media.nack_deadline(), Some(ms(21)));
+        // At t=21 ms (NACK_GRACE elapsed): receiver emits 1 compact KIND_NACK for shards [1, 4].
+        let nacks = media.take_nacks(ms(21));
+        assert_eq!(nacks.len(), 1);
+        let (tok, seq, blk, missing) = nack_of(&nacks[0]).unwrap();
+        assert_eq!((tok, seq, blk, missing.clone()), (41, 2, 0, vec![1, 4]));
+
+        // Frame 3 (seq=3) arrives whole at t=32 ms and Frame 4 (seq=4) at t=48 ms while NACK is in flight (40 ms RTT).
+        for d in &sent[2] {
+            media.datagram(d, ms(32));
+        }
+        for d in &sent[3] {
+            media.datagram(d, ms(48));
+        }
+        // Frame 2 must NOT be given up prematurely while its NACK is in flight!
+        assert_eq!(media.counts.given_up, 0);
+        assert!(!media.take_keyframe(ms(48)));
+
+        // Sender receives KIND_NACK at t=41 ms (20 ms one-way) and retransmits only shards [1, 4].
+        let retrans = rtx.handle_nack(seq, blk, &missing, ms(41));
+        assert_eq!(retrans.len(), 2);
+        // Retransmitted shards arrive at receiver at t=61 ms (20 ms one-way) -> frames 2, 3, 4 all delivered!
+        for pkt in &retrans {
+            media.datagram(pkt, ms(61));
+        }
+        assert_eq!(media.counts.given_up, 0, "double-shard loss recovered via NACK+RTX with zero keyframe cliff");
+        assert!(!media.take_keyframe(ms(61)));
+        let delivered = given(&mut media);
+        assert_eq!(delivered.len(), 3);
+        assert_eq!(delivered[0].1, frames[1].2);
+        assert_eq!(delivered[1].1, frames[2].2);
+        assert_eq!(delivered[2].1, frames[3].2);
+
+        // 2. Out-of-order arrival within NACK_GRACE or RS recovery must emit ZERO NACKs.
+        let mut ooo = MediaIn::new(42, false);
+        stream_at(&mut ooo, &config(1), t0);
+        let rs_sent = send(42, &[(FRAME_VIDEO, true, video_body(true, 1, 8_000, 9))], 1, 0.02);
+        // Drop shard 0; remaining data + parity shards recover block immediately via RS.
+        for d in rs_sent[0].iter().skip(1) {
+            ooo.datagram(d, t0);
+        }
+        assert_eq!(given(&mut ooo).len(), 1);
+        assert!(ooo.take_nacks(ms(20)).is_empty());
+        assert_eq!(ooo.counts.nacks, 0);
+    }
+
+    #[test]
+    fn rtx_ring_bounds_budget_cap_and_malformed_nack_defense() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let rtx = RtxCache::default();
+
+        // 1. Time bound: 250 ms retention, evicted past 250 ms. Record 4 regular shards so 4 / 4 = 1 RTX allowed.
+        for i in 0..4u8 {
+            rtx.record(1, 0, i, Some(Bytes::from(vec![1u8; 1000])), ms(0));
+        }
+        assert_eq!(rtx.stats(ms(250)), (4, 4000));
+        assert_eq!(rtx.handle_nack(1, 0, &[0], ms(250)).len(), 1);
+        assert_eq!(rtx.stats(ms(251)), (0, 0));
+        assert!(rtx.handle_nack(1, 0, &[0], ms(251)).is_empty());
+
+        // 2. Byte bound: strictly <= 2 MiB with FIFO eviction.
+        let rtx_mem = RtxCache::default();
+        let shard_sz = 1120usize;
+        let total_insert = (RTX_MAX_BYTES / shard_sz) + 200;
+        for i in 0..total_insert {
+            rtx_mem.record((i / 40 + 1) as u32, 0, (i % 40) as u8, Some(Bytes::from(vec![0xabu8; shard_sz])), ms(10));
+        }
+        let (count, bytes) = rtx_mem.stats(ms(10));
+        assert!(bytes <= RTX_MAX_BYTES, "RTX ring exceeded 2 MiB: {bytes}");
+        assert!(count < total_insert, "oldest entries must be FIFO-evicted");
+        // Earliest entry evicted, latest entry retained.
+        assert!(rtx_mem.handle_nack(1, 0, &[0], ms(10)).is_empty());
+        let last = total_insert - 1;
+        assert_eq!(rtx_mem.handle_nack((last / 40 + 1) as u32, 0, &[(last % 40) as u8], ms(10)).len(), 1);
+
+        // 3. Budget cap (strict <= 25% of regular send rate across 250 ms / 500 ms windows) & per-shard 15 ms cooldown.
+        // Low-traffic guard: 1..=3 regular shards allow 0 RTX (no 200% amplification); 4 regular shards allow 1 RTX.
+        let rtx_low = RtxCache::default();
+        for i in 0..3u8 {
+            rtx_low.record(1, 0, i, Some(Bytes::from(vec![i; 200])), ms(0));
+            assert!(rtx_low.handle_nack(1, 0, &[0], ms(1)).is_empty(), "1..=3 regular shards must allow 0 RTX");
+        }
+        rtx_low.record(1, 0, 3, Some(Bytes::from(vec![3; 200])), ms(2));
+        assert_eq!(rtx_low.handle_nack(1, 0, &[0, 1], ms(3)).len(), 1, "4 regular shards must allow exactly 1 RTX");
+
+        let rtx_cap = RtxCache::default();
+        for i in 0..40u8 {
+            rtx_cap.record(1, 0, i, Some(Bytes::from(vec![i; 500])), ms(0));
+        }
+        // 40 regular shards -> max 10 RTX shards (25%) in this 250 ms window.
+        let req1: Vec<u8> = (0..16).collect();
+        let sent1 = rtx_cap.handle_nack(1, 0, &req1, ms(5));
+        assert_eq!(sent1.len(), 10, "RTX budget must cap at 25% of 40 = 10 shards");
+        // Further NACKs in the same window are dropped (0 amplification).
+        assert!(rtx_cap.handle_nack(1, 0, &[16, 17, 18], ms(10)).is_empty());
+        // Rolling into next 250 ms window with 0 new regular shards must NOT double-borrow previous window's budget.
+        assert!(rtx_cap.handle_nack(1, 0, &[16, 17, 18], ms(250)).is_empty(), "must not double-borrow prev window budget");
+        // Exact sliding-window guards: idle gap or 251 ms expiry must never borrow stale regular traffic.
+        let rtx_idle = RtxCache::default();
+        for i in 0..40u8 {
+            rtx_idle.record(1, 0, i, Some(Bytes::from(vec![i; 200])), ms(0));
+        }
+        for i in 0..3u8 {
+            rtx_idle.record(2, 0, i, Some(Bytes::from(vec![i; 200])), ms(490));
+        }
+        assert!(
+            rtx_idle.handle_nack(2, 0, &[0, 1], ms(530)).is_empty(),
+            "idle gap must not borrow 530 ms old regular budget"
+        );
+        let rtx_edge = RtxCache::default();
+        for i in 0..40u8 {
+            rtx_edge.record(1, 0, i, Some(Bytes::from(vec![i; 200])), ms(0));
+        }
+        for i in 0..3u8 {
+            rtx_edge.record(2, 0, i, Some(Bytes::from(vec![i; 200])), ms(240));
+        }
+        assert!(
+            rtx_edge.handle_nack(2, 0, &[0, 1], ms(251)).is_empty(),
+            "old 40 shards must expire precisely at 251 ms leaving only 3 regular shards (0 RTX)"
+        );
+        // Per-shard cooldown: duplicate NACK for shard 0 within 15 ms is suppressed.
+        let rtx_cd = RtxCache::default();
+        for i in 0..20u8 {
+            rtx_cd.record(1, 0, i, Some(Bytes::from(vec![i; 200])), ms(0));
+        }
+        assert_eq!(rtx_cd.handle_nack(1, 0, &[0], ms(5)).len(), 1);
+        assert!(rtx_cd.handle_nack(1, 0, &[0], ms(15)).is_empty(), "cooldown suppresses duplicate shard within 15 ms");
+        assert_eq!(rtx_cd.handle_nack(1, 0, &[0], ms(20)).len(), 1, "allowed again after 15 ms cooldown");
+
+        // 4. Malformed / flood NACK packets rejected cleanly without panic.
+        assert_eq!(nack_of(&[]), None);
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK]), None);
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]), None); // token == 0
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]), None); // seq == 0
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, u8::MAX, 1, 0]), None); // block == 255
+        assert_eq!(nack_bytes(1, 1, u8::MAX, &[0]), None); // block == 255
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]), None); // count == 0
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, MAX_K as u8]), None); // shard >= MAX_K
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 3, 3]), None); // duplicate shard
+        assert_eq!(nack_of(&[MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 2, 99]), None); // trailing byte
+        let mut oversized = vec![MAGIC, KIND_NACK, 0, 0, 0, 1, 0, 0, 0, 1, 0, (NACK_MAX_INDICES + 1) as u8];
+        oversized.extend(0..=(NACK_MAX_INDICES as u8));
+        assert_eq!(nack_of(&oversized), None); // count > NACK_MAX_INDICES
+
+        // 5. Receiver per-block NACK cap (<= 2) prevents feedback storms.
+        let mut media = MediaIn::new(55, false);
+        stream_at(&mut media, &config(1), t0);
+        let sent = send(55, &[(FRAME_VIDEO, true, video_body(true, 1, 6_000, 1))], 1, 0.0);
+        for d in sent[0].iter().skip(1) {
+            media.datagram(d, ms(0));
+        }
+        assert_eq!(media.take_nacks(ms(5)).len(), 1);
+        assert!(media.take_nacks(ms(10)).is_empty(), "respects NACK_RETRY");
+        assert_eq!(media.take_nacks(ms(30)).len(), 1);
+        assert!(media.take_nacks(ms(80)).is_empty(), "capped at NACK_MAX_PER_BLOCK=2");
+        assert_eq!(media.counts.nacks, 2);
+    }
+
+    #[test]
+    fn narrowband_zero_loss_streams_emit_zero_nacks_and_rs_gating_avoids_premature_nack() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // (a1) 10 ms/shard (simulating city-1M ~9.44 ms/shard) with 0% loss -> 0 NACKs.
+        let mut nb_1m = MediaIn::new(61, false);
+        stream_at(&mut nb_1m, &config(1), t0);
+        let sent_1m = send(61, &[(FRAME_VIDEO, true, video_body(true, 1, 6_000, 1)), (FRAME_VIDEO, false, video_body(false, 2, 6_000, 2))], 1, 0.0);
+        let mut cursor = 0u64;
+        for dgrams in &sent_1m {
+            for d in dgrams {
+                nb_1m.datagram(d, ms(cursor));
+                assert!(nb_1m.take_nacks(ms(cursor)).is_empty());
+                cursor += 10;
+            }
+        }
+        assert_eq!(given(&mut nb_1m).len(), 2);
+        assert_eq!(nb_1m.counts.nacks, 0, "10 ms/shard narrowband stream must emit 0 NACKs");
+
+        // (a2) 25 ms/shard (simulating far-400k ~23.6 ms/shard): cold-start baseline tail_grace is 20 ms, so at t=20 ms
+        // before shard 1 arrives (25 ms) at most 1 cold-start NACK fires; once shard 1 arrives at 25 ms, tail_grace
+        // adapts to >= 45 ms and all remaining shards spaced 25 ms apart emit 0 additional NACKs.
+        let mut nb_400k = MediaIn::new(62, false);
+        stream_at(&mut nb_400k, &config(1), t0);
+        let sent_400k = send(62, &[(FRAME_VIDEO, true, video_body(true, 1, 5_000, 3)), (FRAME_VIDEO, false, video_body(false, 2, 5_000, 4))], 1, 0.0);
+        let mut t_cur = 0u64;
+        let mut cold_nacks = 0usize;
+        for (fi, dgrams) in sent_400k.iter().enumerate() {
+            for (si, d) in dgrams.iter().enumerate() {
+                nb_400k.datagram(d, ms(t_cur));
+                if fi == 0 && si == 0 {
+                    // Cold-start timer fires at t=20 ms (before shard 1 arrives at 25 ms): at most 1 NACK.
+                    cold_nacks = nb_400k.take_nacks(ms(20)).len();
+                    assert!(cold_nacks <= 1);
+                } else {
+                    assert!(nb_400k.tail_grace() >= Duration::from_millis(45));
+                    assert!(nb_400k.take_nacks(ms(t_cur + 24)).is_empty(), "no NACKs after tail_grace adapts to 45 ms");
+                }
+                t_cur += 25;
+            }
+        }
+        assert_eq!(given(&mut nb_400k).len(), 2);
+        assert_eq!(nb_400k.counts.nacks, cold_nacks as u64, "zero additional NACKs after cold-start shard 1");
+
+        // (b) RS-aware gating (m > 0): losing <= m shards without a later frame/block emits 0 NACKs,
+        // while losing > m shards OR having a later frame triggers NACK cleanly.
+        let mut rs_gate = MediaIn::new(63, false);
+        stream_at(&mut rs_gate, &config(1), t0);
+        let rs_frames = send(
+            63,
+            &[(FRAME_VIDEO, false, video_body(false, 1, 10_000, 5)), (FRAME_VIDEO, false, video_body(false, 2, 3_000, 6))],
+            1,
+            0.002,
+        );
+        let h0 = Head::of(&rs_frames[0][0]).unwrap();
+        assert_eq!(h0.m, 1, "expected m=1 parity shard at 0.2% loss");
+        // Drop only 1 data shard (<= m=1): receive shards 0 and 2 (gap of 1).
+        rs_gate.datagram(&rs_frames[0][0], ms(0));
+        rs_gate.datagram(&rs_frames[0][2], ms(1));
+        assert_eq!(rs_gate.nack_deadline(), None, "missing <= m without later frame must not schedule NACK");
+        assert!(rs_gate.take_nacks(ms(20)).is_empty());
+        // Drop a second data shard (> m=1): receive shard 4 (shards 1 and 3 missing -> 2 > m=1).
+        // `gap_since` was recorded at ms(1) when shard 2 first created the gap -> due at ms(1) + NACK_GRACE = ms(6).
+        rs_gate.datagram(&rs_frames[0][4], ms(2));
+        assert_eq!(rs_gate.nack_deadline(), Some(ms(6)));
+        let nacks = rs_gate.take_nacks(ms(6));
+        assert_eq!(nacks.len(), 1);
+        assert_eq!(nack_of(&nacks[0]).unwrap().3, vec![1, 3]);
+
+        // Also verify `has_later == true` allows NACK even when only 1 shard is missing with m=1 (parity missed).
+        let mut rs_later = MediaIn::new(64, false);
+        stream_at(&mut rs_later, &config(1), t0);
+        let rs_frames2 = send(
+            64,
+            &[(FRAME_VIDEO, false, video_body(false, 1, 10_000, 5)), (FRAME_VIDEO, false, video_body(false, 2, 3_000, 6))],
+            1,
+            0.002,
+        );
+        rs_later.datagram(&rs_frames2[0][0], ms(0));
+        rs_later.datagram(&rs_frames2[0][2], ms(1));
+        assert_eq!(rs_later.nack_deadline(), None);
+        // Frame 2 arrives -> has_later = true -> frame 1 can now NACK!
+        rs_later.datagram(&rs_frames2[1][0], ms(16));
+        assert!(rs_later.nack_deadline().is_some());
+        assert_eq!(rs_later.take_nacks(ms(16)).len(), 1);
+    }
+
+    #[test]
+    fn nack_retry_after_gap_filled_advances_deadline_with_zero_busy_wait() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut media = MediaIn::new(65, false);
+        stream_at(&mut media, &config(1), t0);
+        // k=4, m=0 frame (4 data shards: 0, 1, 2, 3).
+        let sent = send(65, &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 7))], 1, 0.0);
+        assert_eq!(Head::of(&sent[0][0]).unwrap().k, 4);
+        // t=0: shards 0 and 2 arrive (interior gap at 1).
+        media.datagram(&sent[0][0], ms(0));
+        media.datagram(&sent[0][2], ms(0));
+        // t=5 ms: first NACK sent for shard 1 (nack_sent=1, nack_last=5 ms).
+        assert_eq!(media.take_nacks(ms(5)).len(), 1);
+        // t=28 ms: shard 1 arrives, filling interior gap; only tail shard 3 remains (top=3, have=3, gap_since=None).
+        media.datagram(&sent[0][1], ms(28));
+        // At t=30 ms (nack_last + 25 ms), nack_deadline MUST be >= last_at + tail_grace (28 + 20 = 48 ms),
+        // never 30 ms in the past, eliminating any tokio::select! busy-wait spin!
+        let dl = media.nack_deadline().unwrap();
+        assert!(dl >= ms(28) + media.tail_grace(), "nack_deadline {dl:?} must wait until last_at + tail_grace");
+        assert!(media.take_nacks(ms(30)).is_empty());
+        let second = media.take_nacks(dl);
+        assert_eq!(second.len(), 1, "at deadline, missing_data_shards must be non-empty and emit 2nd NACK");
+        assert_eq!(nack_of(&second[0]).unwrap().3, vec![3]);
+    }
+
+    #[test]
+    fn flag_rtx_attributes_lan_loss_accurately_and_ignores_reordered_originals() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 1. 1 ms LAN RTX (FLAG_RTX set by RtxCache::handle_nack) is counted in LossCount.missing.
+        let mut media_rtx = MediaIn::new(66, false);
+        stream_at(&mut media_rtx, &config(1), t0);
+        let rtx = RtxCache::default();
+        let sent = send(66, &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 8))], 1, 0.0);
+        for d in &sent[0] {
+            let h = Head::of(d).unwrap();
+            rtx.record(h.seq, h.block, h.shard, Some(Bytes::copy_from_slice(d)), ms(0));
+        }
+        // Drop shard 1; receive shards 0, 2, 3 at t=0.
+        for (i, d) in sent[0].iter().enumerate() {
+            if i != 1 {
+                media_rtx.datagram(d, ms(0));
+            }
+        }
+        let nacks = media_rtx.take_nacks(ms(5));
+        assert_eq!(nacks.len(), 1);
+        let retrans = rtx.handle_nack(1, 0, &[1], ms(5));
+        assert_eq!(retrans.len(), 1);
+        assert!(Head::of(&retrans[0]).unwrap().rtx, "retransmitted shard must carry FLAG_RTX");
+        // RTX arrives 1 ms later (at t=6 ms): must count 1 missing shard even though RTT is 1 ms (< 10 ms).
+        media_rtx.datagram(&retrans[0], ms(6));
+        assert_eq!(given(&mut media_rtx).len(), 1);
+        assert_eq!(media_rtx.loss.missing, 1, "1 ms LAN RTX must record 1 missing shard via FLAG_RTX");
+
+        // 2. Pure 15 ms out-of-order original shard (FLAG_RTX == false) after NACK must NOT count as loss.
+        let mut media_ooo = MediaIn::new(67, false);
+        stream_at(&mut media_ooo, &config(1), t0);
+        let sent2 = send(67, &[(FRAME_VIDEO, true, video_body(true, 1, 4_000, 9))], 1, 0.0);
+        for (i, d) in sent2[0].iter().enumerate() {
+            if i != 1 {
+                media_ooo.datagram(d, ms(0));
+            }
+        }
+        assert_eq!(media_ooo.take_nacks(ms(5)).len(), 1);
+        assert!(!Head::of(&sent2[0][1]).unwrap().rtx);
+        media_ooo.datagram(&sent2[0][1], ms(20)); // original arrives 15 ms after NACK
+        assert_eq!(given(&mut media_ooo).len(), 1);
+        assert_eq!(media_ooo.loss.missing, 0, "delayed original without FLAG_RTX must record 0 missing shards");
+    }
+
+    #[test]
+    fn rtx_cache_same_key_reinsertion_never_exceeds_two_mib_cap() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let rtx = RtxCache::default();
+        // Fill near 2 MiB with unique keys (1,0,0) .. (1,0,n), then repeatedly re-insert key (1,0,0)
+        // with larger payloads to ensure lazy-deleted monotonic entry_id never breaks the 2 MiB invariant.
+        let chunk = 64 * 1024;
+        for i in 0..32u8 {
+            rtx.record(1, 0, i, Some(Bytes::from(vec![i; chunk])), ms(0));
+        }
+        assert_eq!(rtx.stats(ms(0)).1, RTX_MAX_BYTES);
+        // Re-insert the very first key (1, 0, 0) with a 128 KiB payload: must evict old entries to stay <= 2 MiB.
+        rtx.record(1, 0, 0, Some(Bytes::from(vec![0xffu8; 128 * 1024])), ms(1));
+        let (_, bytes_after) = rtx.stats(ms(1));
+        assert!(bytes_after <= RTX_MAX_BYTES, "same-key reinsertion exceeded 2 MiB: {bytes_after}");
+        assert_eq!(rtx.handle_nack(1, 0, &[0], ms(2)).len(), 1);
+        assert_eq!(rtx.handle_nack(1, 0, &[0], ms(20))[0].len(), 128 * 1024);
+
+        // Non-front same-key reinsertion: preserves 15 ms per-shard cooldown and compacts stale ring slots.
+        let rtx_nf = RtxCache::default();
+        for i in 0..8u8 {
+            rtx_nf.record(1, 0, i, Some(Bytes::from(vec![i; 200])), ms(0));
+        }
+        // Trigger RTX on non-front key (1, 0, 5) at t=5 ms.
+        assert_eq!(rtx_nf.handle_nack(1, 0, &[5], ms(5)).len(), 1);
+        // Repeatedly re-insert non-front key (1, 0, 5) 200 times within cooldown: must NOT reset 15 ms cooldown
+        // and must compact stale ring slots so ring stays bounded.
+        for j in 0..200u64 {
+            rtx_nf.record(1, 0, 5, Some(Bytes::from(vec![5; 200])), ms(6 + (j % 4)));
+        }
+        assert!(rtx_nf.handle_nack(1, 0, &[5], ms(15)).is_empty(), "non-front reinsertion must preserve 15 ms cooldown");
+        assert!(rtx_nf.ring_len() <= 8 * 2 + 64, "stale ring slots must be compacted, got {}", rtx_nf.ring_len());
+        assert!(rtx_nf.stats(ms(15)).1 <= RTX_MAX_BYTES);
+    }
+
+    #[test]
+    fn deadline_never_spins_on_stale_while_after_frame_exists_and_nack_extends_wait() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut media = MediaIn::new(68, false);
+        stream_at(&mut media, &config(1), t0);
+        // Keyframe (seq=1) arrives cleanly; P-frame (seq=2) loses shard 1; P-frame (seq=3) arrives whole later.
+        let frames: Vec<(u8, bool, Vec<u8>)> = (0..3)
+            .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+            .collect();
+        let sent = send(68, &frames, 1, 0.0);
+        for d in &sent[0] {
+            media.datagram(d, ms(0));
+        }
+        let _ = given(&mut media);
+
+        // seq=2 receives shards 0, 2, 3 at t=0 (last_activity = 0 -> last_activity + STALE = 80 ms).
+        for (i, d) in sent[1].iter().enumerate() {
+            if i != 1 {
+                media.datagram(d, ms(0));
+            }
+        }
+        // Send NACK #1 at t=5 ms and NACK #2 at t=60 ms -> nack_expire = 60 + 55 = 115 ms.
+        assert_eq!(media.take_nacks(ms(5)).len(), 1);
+        assert_eq!(media.take_nacks(ms(60)).len(), 1);
+        // seq=3 arrives whole at t=70 ms -> wait_from = 70 ms, eff_gap_wait = 45 ms -> wait = 115 ms, STALE_MAX = 120 ms.
+        for d in &sent[2] {
+            media.datagram(d, ms(70));
+        }
+        // At t=85 ms: past last_activity + STALE (80 ms), but BEFORE wait/nack_expire (115 ms) and STALE_MAX (120 ms).
+        media.tick(ms(85));
+        assert_eq!(media.counts.given_up, 0);
+        let dl = media.deadline().expect("must have future deadline");
+        assert!(dl > ms(85), "deadline {dl:?} must be strictly > now (ms(85)) to prevent tokio::select! busy-wait");
+        // Advancing to that deadline must actually advance state (give_up).
+        media.tick(dl);
+        assert_eq!(media.counts.given_up, 1, "reaching deadline must advance state");
+
+        // Incomplete head keyframe + subsequent whole P-frame: deadline must keep 80 ms soft STALE (matching tick()).
+        let mut media_key = MediaIn::new(70, false);
+        stream_at(&mut media_key, &config(1), t0);
+        let key_frames: Vec<(u8, bool, Vec<u8>)> = (0..2)
+            .map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i as u64, 4_000, i as u8)))
+            .collect();
+        let key_sent = send(70, &key_frames, 1, 0.0);
+        // Keyframe (seq=1) receives shards 0, 2, 3 at t=0 (last_activity = 0 -> soft STALE = 80 ms < STALE_MAX_KEY 250 ms).
+        for (i, d) in key_sent[0].iter().enumerate() {
+            if i != 1 {
+                media_key.datagram(d, ms(0));
+            }
+        }
+        // P-frame (seq=2) arrives whole at t=75 ms (wait = 75 + gap_wait >= 87 ms > 80 ms).
+        for d in &key_sent[1] {
+            media_key.datagram(d, ms(75));
+        }
+        let key_dl = media_key.deadline().expect("incomplete head keyframe must have soft STALE deadline");
+        assert_eq!(key_dl, ms(0) + STALE, "head keyframe with later whole frame must wake at last_activity + STALE");
+        media_key.tick(key_dl);
+        assert_eq!(media_key.counts.given_up, 1, "tick(last_activity + STALE) must immediately give up head keyframe");
+    }
+
+    #[test]
+    fn loss_count_let_go_deducts_rtx_recovered_shards() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut media = MediaIn::new(69, false);
+        stream_at(&mut media, &config(1), t0);
+        let rtx = RtxCache::default();
+        let sent = send(69, &[(FRAME_VIDEO, true, video_body(true, 1, 5_000, 1))], 1, 0.0);
+        let k = Head::of(&sent[0][0]).unwrap().k as usize;
+        assert!(k >= 5);
+        for d in &sent[0] {
+            let h = Head::of(d).unwrap();
+            rtx.record(h.seq, h.block, h.shard, Some(Bytes::copy_from_slice(d)), ms(0));
+        }
+        // Drop shards 1 and 2; receive shards 0, 3..k at t=0.
+        for (i, d) in sent[0].iter().enumerate() {
+            if i != 1 && i != 2 {
+                media.datagram(d, ms(0));
+            }
+        }
+        // Recover only shard 1 via FLAG_RTX (shard 2 stays missing, so the block stays incomplete).
+        let retrans = rtx.handle_nack(1, 0, &[1], ms(5));
+        assert_eq!(retrans.len(), 1);
+        assert!(Head::of(&retrans[0]).unwrap().rtx);
+        media.datagram(&retrans[0], ms(6));
+        assert!(given(&mut media).is_empty());
+        // Let the incomplete frame expire via STALE: both originally lost shards (1 and 2) must be counted in missing!
+        media.tick(ms(6) + STALE);
+        assert_eq!(media.counts.given_up, 1);
+        assert_eq!(media.loss.shards, k as u64);
+        assert_eq!(media.loss.missing, 2, "let_go must count both shard 1 (RTX-recovered) and shard 2 (unrecovered)");
     }
 }
