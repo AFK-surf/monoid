@@ -19,8 +19,8 @@ for p in "$@"; do
 done
 
 entry() {
-  jq -cn --arg slot "$1" --arg label "$2" --arg family "$3" --arg lockfile "$4" --arg cache_part "$5" --arg parts "$6" \
-    '{slot: $slot, label: $label, family: $family, lockfile: $lockfile, cache_part: $cache_part, parts: $parts}'
+  jq -cn --arg slot "$1" --arg label "$2" --arg family "$3" --arg lockfile "$4" --arg cache_part "$5" --arg parts "$6" --arg target "${7:-}" \
+    '{slot: $slot, label: $label, family: $family, lockfile: $lockfile, cache_part: $cache_part, parts: $parts, target: $target}'
 }
 
 entries=()
@@ -33,7 +33,7 @@ if [ "${#parts[@]}" -gt 0 ]; then
       case "$spec" in
         shell-apple:darwin-arm64|shell-apple:ios-arm64|shell-apple:ios-sim-arm64)
           t=${spec#*:}
-          entries+=("$(entry "shell-$t" "$t · shell" client client/Cargo.lock "shell-apple-$t" "$spec")") ;;
+          entries+=("$(entry "shell-$t" "$t · shell" client client/Cargo.lock "shell-apple-$t" "$spec" "$t")") ;;
         mesh:darwin-arm64)
           entries+=("$(entry mesh-darwin-arm64 "darwin-arm64 · mesh" mesh station/native/mesh/Cargo.lock mesh-darwin-arm64 "$spec")") ;;
         rescue:darwin-arm64)

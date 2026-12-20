@@ -1605,7 +1605,7 @@ const macMatrix = (runner: string, ...parts: string[]) => {
   const out = execFileSync("bash", ["scripts/mac-natives-matrix.sh", runner, ...parts], { cwd: new URL("..", import.meta.url), encoding: "utf8" });
   const kv = Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   assert.deepEqual(Object.keys(kv).sort(), ["mac_matrix", "natives_mac_manifests"]);
-  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; parts: string };
+  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; target: string; parts: string };
   return { include: (JSON.parse(kv.mac_matrix!) as { include: Entry[] }).include, manifests: kv.natives_mac_manifests! };
 };
 
@@ -1615,7 +1615,7 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   assert.deepEqual(macMatrix(mini, ""), { include: [], manifests: "" });
 
   const light = macMatrix(hosted, "launcher:darwin-arm64");
-  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", parts: "launcher:darwin-arm64" }]);
+  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", target: "", parts: "launcher:darwin-arm64" }]);
   assert.equal(light.manifests, "natives-mac");
 
   // (the failing main: both iOS shells missing)
@@ -1634,6 +1634,9 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   assert.equal(bySlot["default"]!.parts, "launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 helper:darwin-arm64");
   assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64"]);
   assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64"]);
+  for (const target of ["darwin-arm64", "ios-arm64", "ios-sim-arm64"]) {
+    assert.equal(bySlot[`shell-${target}`]!.target, target);
+  }
   // every part once, none dropped
   assert.deepEqual(full.include.flatMap((e) => e.parts.split(" ")).sort(), [...all].sort());
   // each manifest is the natives action's `natives-mac-<sha>` or `natives-mac-*-<sha>`
@@ -1642,11 +1645,11 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
 
   // Mini1 (warm target) keeps one entry with every part, as before
   const one = macMatrix(mini, ...all);
-  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", parts: all.join(" ") }]);
+  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", target: "", parts: all.join(" ") }]);
   assert.equal(one.manifests, "natives-mac");
 });
 
-test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save a target only when main's build was cut", () => {
+test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save shell dependencies and partial targets separately on main", () => {
   const jobs: [string, string, string][] = [["pipeline.yml", jobBlock(pipeline, "natives-mac"), "natives_mac_runner"], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac"), "mac_runner"]];
   for (const [file, block, runner] of jobs) {
     assert.match(block, /^    timeout-minutes: 5$/m, file);
@@ -1661,8 +1664,9 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     // the target: restored for heavy parts, saved under a run key only after main's build failed with time left
     assert.match(block, /actions\/cache\/restore@v6\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native\/\$\{\{ matrix\.cache_part \}\}\n          key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
     const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 1, `${file}: one target save`);
-    assert.match(saves[0]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
+    assert.equal(saves.length, 2, `${file}: separate successful and partial target saves`);
+    assert.match(saves[0]![1]!, /steps\.trim-apple-shell\.outputs\.save == 'true'/);
+    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
     const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
     assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
     assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);
