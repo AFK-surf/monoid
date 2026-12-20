@@ -144,7 +144,7 @@ assert.match(plannedBlock, /^    runs-on: ubuntu-24\.04$/m);
 assert.doesNotMatch(plannedBlock, /uses: /, "nothing to check out or set up");
 assert.doesNotMatch(jobBlock(pipeline, "done"), /planned-out|scripts\/planned/, "done is left as it was");
 
-type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>; outputs?: Record<string, string> };
+type Run = { published?: string; ref?: string; cancelled?: boolean; results?: Record<string, string>; outputs?: Record<string, string> };
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
@@ -154,6 +154,7 @@ function planned(run: Run) {
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(PLANNED_NEEDS.includes(m[1]!), `planned-out reads needs.${m[1]}, which it must list`);
+    if (path === "needs.publish-mac-station-pion-mq.outputs.published") return run.published ?? "";
     return m[3] ? (m[1] === "plan" ? outputs[m[3]] ?? "" : "") : results[m[1]!];
   };
   const ctx: Ctx = { lookup, cancelled: !!run.cancelled, needs: PLANNED_NEEDS.map((n) => results[n]!) };
@@ -209,7 +210,7 @@ const PART_JOBS = Object.values(PUTS).flatMap((p) => p.chain);
 const needsOf = (block: string) =>
   block.match(/^    needs: (.+)$/m)?.[1]?.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()) ?? [];
 
-function evalWorkflowJob(workflow: string, name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+function evalWorkflowJob(workflow: string, name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; published?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
   const block = jobBlock(workflow, name);
   const needs = needsOf(block);
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
@@ -226,12 +227,13 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
+    if (path === "needs.publish-mac-station-pion-mq.outputs.published") return opts.published ?? "";
     return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (m[3] === "missing_natives" ? "" : "false") : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
 
-function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; published?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
   return evalWorkflowJob(pipeline, name, results, opts);
 }
 
@@ -293,6 +295,96 @@ test("the queue runs affected Linux suites and platform checks on the combined t
     for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);
   }
   assert.match(jobBlock(pipeline, "desktop-build"), /timeout-minutes: \$\{\{ github\.event_name != 'workflow_dispatch' && 5 \|\| 10 \}\}/);
+});
+
+test("Mac station reuse: publish reports a hit only after verification and upload", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mac-station-"));
+  try {
+    const file = join(dir, "stillfail-station-pion");
+    const output = join(dir, "output");
+    const run = (mode: string) => {
+      writeFileSync(output, "");
+      const r = spawnSync("bash", ["-c", `
+        node() {
+          case "$*" in
+            "scripts/native.ts key station-pion darwin-arm64") echo 0123456789abcdef01234567 ;;
+            "scripts/native.ts fetch station-pion darwin-arm64") echo "$RUNNER_TEMP" ;;
+            "scripts/native.ts ensure --publish station-pion:darwin-arm64") echo upload; [ "$MODE" != failed ] ;;
+            --input-type=module*) command node "$@" ;;
+            *) exit 2 ;;
+          esac
+        }
+        python3() {
+          [ "$*" = "scripts/ci_mq_native_artifact.py fetch --part station-pion --target darwin-arm64 --native-key 0123456789abcdef01234567 --inbox-dir $RUNNER_TEMP/mq-native-inbox --timeout 30" ] || exit 2
+          if [ "$MODE" = miss ]; then echo hit=false; else echo hit=true; fi
+        }
+        source scripts/mq-mac-station-pion.sh publish
+      `], { cwd: join(import.meta.dirname, ".."), encoding: "utf8",
+        env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, MODE: mode } });
+      return [r.status, r.stdout.includes("upload"), readFileSync(output, "utf8").trim()];
+    };
+    const binary = Buffer.alloc(56);
+    binary.writeUInt32LE(0xfeedfacf);
+    binary.writeUInt32LE(0x0100000c, 4);
+    writeFileSync(file, binary);
+    assert.deepEqual(run("miss"), [0, false, "published=false"]);
+    assert.deepEqual(run("hit"), [0, true, "published=true"]);
+    assert.deepEqual(run("failed"), [1, true, ""]);
+    // LC_SYMTAB with an unaligned symbol table must never reach the publisher.
+    [1, 24, 2, 24, 57, 1].forEach((n, i) => binary.writeUInt32LE(n, [16, 20, 32, 36, 40, 44][i]!));
+    writeFileSync(file, binary);
+    assert.deepEqual(run("invalid"), [1, false, ""]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Mac station reuse: only a confirmed main publication replaces the planned build", () => {
+  const mq = "publish-mac-station-pion-mq", mac = "natives-mac-station-pion";
+  const outputs = { natives_mac_station_pion: "needed" };
+  for (const event of [pr, queue, { event: "workflow_dispatch" }, { event: "push", ref: "refs/heads/topic" }]) {
+    assert.equal(evalJob(mq, {}, { ...event, outputs }), false);
+  }
+  assert.equal(evalJob(mq, {}, { outputs }), true);
+  assert.equal(evalJob(mq, {}, {}), false);
+  assert.equal(evalJob(mq, { plan: "failure" }, { outputs }), false);
+  assert.equal(evalJob(mac, { "natives-mac-shell-station": "cancelled" }, { outputs }), false);
+  assert.equal(evalJob(mac, {}, { cancelled: true, outputs }), false);
+  for (const result of ["success", "skipped", "failure", "cancelled"]) {
+    for (const published of ["true", "false", ""]) {
+      const hit = result === "success" && published === "true";
+      const opts = { outputs, published };
+      assert.equal(evalJob(mac, { [mq]: result }, opts), !hit, result + published);
+      for (const build of ["success", "skipped", "failure", "cancelled"]) {
+        const results = { [mq]: result, [mac]: build };
+        assert.equal(evalJob("done", results, opts), build === "success" || (hit && build === "skipped"));
+        if (build === "skipped") assert.equal(planned({ ...opts, results }), hit ? "success" : "failure");
+      }
+    }
+  }
+  for (const workflow of [pipeline, mainNatives]) {
+    const job = jobBlock(workflow, mq);
+    assert.match(job, /runs-on: ubuntu-24\.04/);
+    assert.match(job, /permissions:\n      contents: write\n      actions: read\n    outputs:/);
+    assert.doesNotMatch(job, /secrets\.|id-token:/);
+    assert.match(job, /run: timeout 75s bash scripts\/mq-mac-station-pion\.sh publish/);
+  }
+});
+
+test("Mac station reuse: only the queue bundle that needs the host waits for it", () => {
+  const bundle = "mac-build-from-host", host = "station-host-macos-build";
+  const opts = { ...queue, outputs: { station: "true", mac_bundle_from_host: "true" } };
+  assert.equal(evalJob("ui-windows", {}, opts), true);
+  assert.equal(evalJob("mac-build", {}, opts), false);
+  assert.equal(evalJob(bundle, {}, opts), true);
+  assert.equal(evalJob(bundle, {}, { ...opts, ...pr }), false);
+  for (const result of ["skipped", "failure", "cancelled"]) assert.equal(evalJob(bundle, { [host]: result }, opts), false);
+  assert.equal(evalJob(bundle, {}, { ...queue, outputs: { release_smoke: "true" } }), false);
+  assert.ok(!needsOf(jobBlock(pipeline, "mac-build")).includes(host));
+  assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(bundle));
+  const producer = jobBlock(pipeline, host);
+  assert.match(producer, /mq-mac-station-pion\.sh verify "\$binary"/);
+  assert.match(producer, /continue-on-error: \$\{\{ needs.plan.outputs.mac_bundle_from_host != 'true' \}\}/);
+  assert.match(jobBlock(pipeline, bundle), /steps: \*mac-bundle-steps/);
+  assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
 });
 
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
@@ -1793,6 +1885,8 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
                 visit("scripts/with-timeout.sh");
+                visit("scripts/mq-mac-station-pion.sh");
+                visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
               } else visit("pion/station-host/tests/windows_lifecycle.mjs");
             }

@@ -800,31 +800,9 @@ jobs:
       - name: Reuse and publish merge_group macOS station-pion artifact
         id: reuse
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          published=false
-          if key="$(node scripts/native.ts key station-pion darwin-arm64)"; then
-            fetch_out="$(python3 scripts/ci_mq_native_artifact.py fetch \
-              --part station-pion \
-              --target darwin-arm64 \
-              --native-key "$key" \
-              --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
-              --timeout 30 || true)"
-            printf '%s\n' "$fetch_out"
-            if printf '%s\n' "$fetch_out" | grep -qx 'hit=true'; then
-              if STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/mq-native-inbox" \
-                node scripts/native.ts ensure --publish station-pion:darwin-arm64; then
-                published=true
-              else
-                echo "mq-native-reuse: publish failed for station-pion:darwin-arm64; falling back to macOS build" >&2
-              fi
-            fi
-          fi
-          echo "published=$published" >> "$GITHUB_OUTPUT"
+        continue-on-error: true
+        run: timeout 75s bash scripts/mq-mac-station-pion.sh publish
 
   publish-mac-station-pion:
     name: publish (mac · station-pion)

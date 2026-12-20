@@ -2225,6 +2225,22 @@ exec "${process.execPath}" "$@"
   assert.equal(pr.linux_readers_matrix, '{"include":[]}');
   assert.equal(runNativesPlan("refs/pull/42/merge", {}, "pull_request").linux_matrix, '{"include":[]}');
   const queue = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42", stationFlags, "merge_group");
+  const fromHost = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42",
+    { station: "true", station_host_macos_build: "true" }, "merge_group");
+  assert.equal(fromHost.mac_bundle_from_host, "true");
+  assert.equal(fromHost.natives_mac_station_pion, "ready");
+  assert.doesNotMatch(fromHost.branch_manifests!, /natives-mac-station-pion/);
+  assert.doesNotMatch(fromHost.missing_mac_main_list!, /station-pion:/);
+  for (const other of [pr, mainOut, queue, runNativesPlan("refs/heads/topic",
+    { station: "true", station_host_macos_build: "true" }, "workflow_dispatch")]) {
+    assert.equal(other.mac_bundle_from_host, "false");
+  }
+  const smoke = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42",
+    { release_smoke: "true", station_host_macos_build: "true" }, "merge_group");
+  for (const ordinary of [queue, smoke]) {
+    assert.equal(ordinary.natives_mac_station_pion, "needed");
+    assert.match(ordinary.branch_manifests!, /natives-mac-station-pion/);
+  }
   assert.match(queue.linux_matrix!, /win32-arm64/);
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_readers_matrix!, /station-pion:linux-arm64/);
@@ -2940,6 +2956,7 @@ test("every Add-MpPreference in the workflows goes on when Defender is unavailab
 function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> {
   const lines = text.split("\n");
   const out: Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> = [];
+  const stepLists = new Map<string, string[]>();
   let inJobs = false;
   let cur: { name: string; lines: string[] } | null = null;
   for (const line of lines) {
@@ -2974,9 +2991,16 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
       const rm = /^    runs-on:\s*(.+?)\s*$/.exec(ln);
       if (rm) runsOn = rm[1]!;
       if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { inStrat = true; inSteps = false; continue; }
-      if (/^    steps:\s*(?:#.*)?$/.test(ln)) {
+      const list = /^    steps:\s*(?:([&*])([\w-]+)\s*)?(?:#.*)?$/.exec(ln);
+      if (list) {
         inStrat = false;
-        inSteps = true;
+        inSteps = list[1] !== "*";
+        if (list[1] === "&") stepLists.set(list[2]!, steps);
+        if (list[1] === "*") {
+          const shared = stepLists.get(list[2]!);
+          assert.ok(shared, `${raw.name} references unknown steps *${list[2]}`);
+          steps.push(...shared);
+        }
         continue;
       }
       if (/^    [A-Za-z0-9_-]+:/.test(ln)) {

@@ -927,7 +927,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
 
   const runGate = (
     results: Record<string, { result: string }>,
-    flags: { unit: string; sessions: string; build: string; linuxSessions: string },
+    flags: { unit: string; sessions: string; build: string; linuxSessions: string; bundle?: string },
   ) =>
     spawnSync("bash", ["-euo", "pipefail", "-c", gateScript], {
       cwd: root,
@@ -939,6 +939,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
         STATION_HOST_MACOS_SESSIONS_REQUIRED: flags.sessions,
         STATION_HOST_MACOS_BUILD_REQUIRED: flags.build,
         STATION_HOST_SESSIONS_REQUIRED: flags.linuxSessions,
+        MAC_BUNDLE_FROM_HOST: flags.bundle ?? "false",
       },
     });
 
@@ -946,6 +947,12 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
   assert.equal(runGate(allOk, { unit: "true", sessions: "true", build: "true", linuxSessions: "true" }).status, 0);
   const allSkipped = Object.fromEntries(allJobs.map((k) => [k, { result: "skipped" }]));
   assert.equal(runGate(allSkipped, { unit: "false", sessions: "false", build: "false", linuxSessions: "false" }).status, 0);
+
+  const required = { unit: "false", sessions: "false", build: "true", linuxSessions: "false", bundle: "true" };
+  assert.notEqual(runGate(allOk, required).status, 0, "the required bundle is missing");
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(runGate({ ...allOk, "mac-build-from-host": { result } }, required).status === 0, result === "success");
+  }
 
   // Each shard independently blocks gate when planned and not success, while unplanned shards may be skipped.
   const shardSpecs: [string, keyof { unit: string; sessions: string; build: string; linuxSessions: string }][] = [
