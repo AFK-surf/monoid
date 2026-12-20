@@ -227,6 +227,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.stop()
         engine_failed = engine.app.host.flags.failed
         set_active_read_cancel(None)
+        remoting.close()
         engine.close()
         engine_closed = true
         return
