@@ -8,7 +8,7 @@ import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
 import type { PasskeyAsk } from "../src/screens/source.ts";
 
 function page() {
-  const context = createContext({ DOMException, AbortController, btoa, atob });
+  const context = createContext({ DOMException, AbortController, btoa, atob, setTimeout, clearTimeout });
   const run = (s: string): any => runInContext(s, context);
   run(`globalThis.window = globalThis; window.top = window;
     window.location = { origin: "https://example.org", hostname: "example.org" };
@@ -255,7 +255,7 @@ test("a viewer without host passkeys never hangs credentials.get, settles pendin
 });
 
 function childFrame(topContext: any, opts: { origin: string; hostname?: string; parent?: any; crossOrigin?: boolean; runNewDoc?: (src: string) => void } = { origin: "https://example.org" }) {
-  const ctx: any = createContext({ DOMException, AbortController, btoa, atob });
+  const ctx: any = createContext({ DOMException, AbortController, btoa, atob, setTimeout, clearTimeout });
   const run = (s: string): any => runInContext(s, ctx);
   ctx.top = opts.crossOrigin
     ? new Proxy({}, { get() { throw new DOMException("Blocked a frame from accessing a cross-origin frame.", "SecurityError"); } })
@@ -417,9 +417,185 @@ test("watchPasskey avoids Runtime.enable and re-adds its binding on top-frame na
   await new Promise<void>((r) => setImmediate(r));
   assert.equal(sent.filter((s) => s.method === "Runtime.addBinding").length, 2, "top-frame navigation re-installs binding without Runtime.enable");
   assert.equal(sent.some((s) => s.method === "Runtime.enable"), false);
+  const evals = sent.filter((s) => s.method === "Runtime.evaluate");
+  assert.ok(evals.some((s) => String(s.params?.expression ?? "").includes("__stillfailPasskeyFlush")), "rebind flushes staged early passkey requests");
 
   stop();
   view.close();
+});
+
+test("passkeyHook stages early credentials.get before navigation rebind, flushes on bind, and honors abort and grace timeout", async () => {
+  // 1. Early credentials.get before Runtime.addBinding -> rebind + __stillfailPasskeyFlush delivers to viewer (nativeCalls === 0) and resolves.
+  const timers: { id: number; ms: number; fn: () => void; cleared: boolean }[] = [];
+  let nextTimer = 1;
+  const ctx = createContext({
+    DOMException,
+    AbortController,
+    btoa,
+    atob,
+    setTimeout: (fn: () => void, ms: number) => {
+      const entry = { id: nextTimer++, ms, fn, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id: number) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+  const run = (s: string): any => runInContext(s, ctx);
+  run(`globalThis.window = globalThis; window.top = window;
+    window.location = { origin: "https://example.org", hostname: "example.org" };
+    window.addEventListener = () => {};
+    window.PublicKeyCredential = class {};
+    window.AuthenticatorAssertionResponse = class {};
+    window.nativeCalls = 0;
+    window.navigator = { credentials: { get: async () => { nativeCalls++; return "native"; } } };
+  `);
+
+  const listeners = new Set<(e: CdpEvent) => void>();
+  const scripts = new Map<string, string>();
+  let holdBinding = true;
+  let seq = 0;
+  const pending = new Set<Promise<unknown>>();
+  const cdp: Cdp = {
+    send(method, params: any = {}) {
+      const p = Promise.resolve().then(() => {
+        if (method === "Page.enable") return {};
+        if (method === "Page.addScriptToEvaluateOnNewDocument") {
+          const id = String(++seq);
+          scripts.set(id, params.source);
+          return { identifier: id };
+        }
+        if (method === "Page.removeScriptToEvaluateOnNewDocument") {
+          scripts.delete(params.identifier);
+          return {};
+        }
+        if (method === "Runtime.addBinding") {
+          if (!holdBinding) {
+            ctx[params.name] = (payload: string) => {
+              for (const f of listeners) f({ sessionId: "S", method: "Runtime.bindingCalled", params: { name: params.name, payload } });
+            };
+          }
+          return {};
+        }
+        if (method === "Runtime.removeBinding") return {};
+        if (method === "Runtime.evaluate") return { result: { value: run(params.expression) } };
+        if (method === "Target.getTargetInfo") return { targetInfo: { url: "https://example.org/login" } };
+        return {};
+      });
+      pending.add(p);
+      void p.finally(() => pending.delete(p));
+      return p;
+    },
+    on(f) { listeners.add(f); return () => listeners.delete(f); },
+    closed: new Promise(() => {}),
+    close() {},
+  };
+  const settle = async () => {
+    while (pending.size) await Promise.all([...pending]);
+    await new Promise<void>((r) => setImmediate(r));
+  };
+  const view = new TabView({ cdp, session: "S", targetId: "T", now: () => 0 });
+  const heard: (PasskeyAsk | null)[] = [];
+  const stop = view.watchPasskey((a) => heard.push(a));
+  await settle();
+
+  // Simulate navigation: hook runs on new document before Runtime.addBinding attaches window[binding].
+  run(`window.res1 = "pending";
+    navigator.credentials.get({ publicKey: { rpId: "example.org", challenge: new Uint8Array([1, 2, 3]) } })
+      .then(v => window.res1 = v.id, e => window.res1 = e.name);`);
+  await settle();
+  assert.equal(heard.length, 0, "staged while binding is not yet attached");
+  assert.equal(run("nativeCalls"), 0, "must not fall through to native while waiting for rebind");
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0]!.ms, 1500);
+
+  // Also stage a second request that gets aborted before rebind arrives.
+  run(`window.ab2 = new AbortController(); window.res2 = "pending";
+    navigator.credentials.get({ signal: ab2.signal, publicKey: { rpId: "example.org", challenge: new Uint8Array([4, 5, 6]) } })
+      .then(v => window.res2 = v.id, e => window.res2 = e.name);
+    ab2.abort();`);
+  await settle();
+  assert.equal(run("res2"), "AbortError");
+  assert.equal(timers[1]!.cleared, true, "abort clears grace fallback timer");
+
+  // Top-frame navigation now attaches Runtime.addBinding and calls __stillfailPasskeyFlush.
+  holdBinding = false;
+  for (const f of listeners) f({ sessionId: "S", method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/login" } } });
+  await settle();
+  assert.equal(timers[0]!.cleared, true, "flush clears grace fallback timer");
+  assert.equal(heard.length, 1, "only non-aborted staged request delivered on flush");
+  const ask = heard[0]!;
+  await view.passkey({ id: ask.id, credential: "Y3JlZA", authenticatorData: "YQ", signature: "c2ln" });
+  await settle();
+  assert.equal(run("res1"), "Y3JlZA");
+  assert.equal(run("nativeCalls"), 0);
+
+  // 2. Fresh navigation where binding never arrives: grace timer fires and falls back cleanly.
+  const freshCtx = createContext({
+    DOMException,
+    AbortController,
+    btoa,
+    atob,
+    setTimeout: (fn: () => void, ms: number) => {
+      const entry = { id: nextTimer++, ms, fn, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id: number) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+  const runFresh = (s: string): any => runInContext(s, freshCtx);
+  runFresh(`globalThis.window = globalThis; window.top = window;
+    window.location = { origin: "https://example.org", hostname: "example.org" };
+    window.addEventListener = () => {};
+    window.PublicKeyCredential = class {};
+    window.AuthenticatorAssertionResponse = class {};
+    window.nativeCalls = 0;
+    window.navigator = { credentials: { get: async () => { nativeCalls++; return "native"; } } };
+  `);
+  for (const src of scripts.values()) runFresh(src);
+  const beforeTimers = timers.length;
+  runFresh(`window.resTimeout = "pending";
+    navigator.credentials.get({ publicKey: { rpId: "example.org", challenge: new Uint8Array([7, 8, 9]) } })
+      .then(v => window.resTimeout = v, e => window.resTimeout = e.name);`);
+  await settle();
+  assert.equal(runFresh("resTimeout"), "pending");
+  assert.equal(timers.length, beforeTimers + 1);
+  timers.at(-1)!.fn();
+  await settle();
+  assert.equal(runFresh("resTimeout"), "native", "grace timeout falls back to native when binding never arrives");
+  assert.equal(runFresh("nativeCalls"), 1);
+
+  stop();
+  view.close();
+});
+
+test("passkeyHook handover falls back to native get() when everBound is true and new owner binding fails", async () => {
+  const p = page();
+  const v1 = p.viewer();
+  await p.settle();
+  const v2 = p.viewer();
+  await p.settle();
+  // v2 is active; start a pending passkey request on v2.
+  p.run("ask()");
+  await p.settle();
+  assert.ok(v2.heard.at(-1));
+  assert.equal(p.run("result"), "pending");
+  // Break v1's binding function so everBound becomes true (typeof === "function") yet calling it throws.
+  const v1Binding = Object.keys(p.run("window")).find((k) => k.startsWith("__stillfailPasskey_") && k !== Object.keys(p.run("window")).filter((x) => x.startsWith("__stillfailPasskey_")).at(-1))!;
+  assert.ok(v1Binding);
+  p.run(`window[${JSON.stringify(v1Binding)}] = () => { throw new Error("binding broken"); }`);
+  // Closing v2 hands the pending request back to v1; since everBound is true and said() fails, it must fall back to native get() instead of hanging.
+  v2.stop();
+  await p.settle();
+  assert.equal(p.run("result"), "native", "handover failure with everBound=true falls back to native credentials.get");
+  assert.equal(p.run("nativeCalls"), 1);
+  v1.stop();
+  await p.settle();
 });
 
 test("watchClipboard idempotently enables Page, avoids Runtime.enable, and re-adds binding on top-frame navigation", async () => {

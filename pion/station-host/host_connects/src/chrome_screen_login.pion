@@ -9,6 +9,9 @@ struct ChromeScreenLogin {
   mut field : String
   mut filled : Bool
   mut origin : String
+  mut nav_gen : Int
+  mut world_context : Int
+  mut rebind_frame : String
 }
 
 struct ChromeScreenLoginPort {
@@ -18,7 +21,7 @@ struct ChromeScreenLoginPort {
 }
 
 fn ChromeScreenLogin::new() -> ChromeScreenLogin {
-  ChromeScreenLogin::{listening:false,changed:false,revision:0,field:"",filled:false,origin:""}
+  ChromeScreenLogin::{listening:false,changed:false,revision:0,field:"",filled:false,origin:"",nav_gen:0,world_context:0,rebind_frame:""}
 }
 
 fn ChromeScreenLogin::report(self : ChromeScreenLogin, field : String, filled : Bool) -> Unit {
@@ -34,9 +37,18 @@ fn ChromeScreenLogin::hear(self : ChromeScreenLogin, sid : String, event : base_
   let params = base_codec::json_get(event,"params").unwrap_or(base_codec::json_null())
   match tab_string(event,"method") {
     "Page.frameNavigated" => {
-      if let Some(frame) = base_codec::json_get(params,"frame") { if base_codec::json_get(frame,"parentId").is_none() { self.report("",false) } }
+      if let Some(frame) = base_codec::json_get(params,"frame") {
+        if base_codec::json_get(frame,"parentId").is_none() {
+          self.nav_gen += 1
+          self.world_context = 0
+          self.report("",false)
+          self.rebind_frame = tab_string(frame,"id")
+        }
+      }
     }
     "Runtime.bindingCalled" if tab_string(params,"name") == "__stillfailLogin" => {
+      let ctx = station_common::json_int_field(params,"executionContextId").unwrap_or(0)
+      if self.world_context <= 0 || ctx != self.world_context { return }
       if let Ok(fields) = base_codec::json_parse(tab_string(params,"payload")) {
         let kind = tab_string(fields,"field")
         let field = if kind == "password" || kind == "username" { kind } else { "" }
@@ -53,13 +65,30 @@ fn chrome_login_frame(request : (String,Array[(String,base_codec::Json)]) -> Res
   match base_codec::json_get(tree,"frame") { Some(frame) => Ok(frame); None => Err("Chrome did not report the tab's main frame") }
 }
 
-fn chrome_login_world(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], frame : base_codec::Json) -> Result[Int,String] {
-  let id = tab_string(frame,"id")
+fn chrome_login_world_id(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], id : String) -> Result[Int,String] {
   if id == "" { return Err("Chrome did not report the sign-in frame") }
   let world = request("Page.createIsolatedWorld",[input_word("frameId",id),input_word("worldName","stillfail-login")])?
   match station_common::json_int_field(world,"executionContextId") {
     Some(context) if context > 0 => Ok(context)
     _ => Err("Chrome did not isolate the tab's login form")
+  }
+}
+
+fn chrome_login_world(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], frame : base_codec::Json) -> Result[Int,String] {
+  chrome_login_world_id(request,tab_string(frame,"id"))
+}
+
+fn chrome_login_install(state : ChromeScreenLogin, request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], frame_id : String) -> Unit {
+  let gen = state.nav_gen
+  if !state.listening { return }
+  if let Ok(ctx) = chrome_login_world_id(request,frame_id) {
+    if !state.listening || state.nav_gen != gen { return }
+    // Bind directly to the isolated world's executionContextId without enabling the CDP Runtime domain.
+    if request("Runtime.addBinding",[input_word("name","__stillfailLogin"),input_int("executionContextId",ctx)]).is_ok() {
+      if !state.listening || state.nav_gen != gen { return }
+      state.world_context = ctx
+      let _ = request("Runtime.evaluate",[input_word("expression",CHROME_LOGIN_HOOK),input_int("contextId",ctx)])
+    }
   }
 }
 
@@ -80,27 +109,33 @@ fn chrome_login_fill_words(doc : base_codec::Json) -> Option[(String,base_codec:
 }
 
 fn chrome_screen_login(state : ChromeScreenLogin, request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String]) -> ChromeScreenLoginPort {
-  let mut script = ""
   let name = input_word("name","__stillfailLogin")
   let watch = fn(driving : Bool) -> Unit {
     if driving == state.listening { return }
     state.listening = driving
+    state.nav_gen += 1
+    state.world_context = 0
+    state.rebind_frame = ""
     state.report("",false)
     if driving {
-      if request("Page.enable",[]).is_err() || request("Runtime.addBinding",[name,input_word("executionContextName","stillfail-login")]).is_err() || request("Runtime.enable",[]).is_err() { return }
-      if let Ok(loaded) = request("Page.addScriptToEvaluateOnNewDocument",[input_word("source",CHROME_LOGIN_HOOK),input_word("worldName","stillfail-login")]) { script = tab_string(loaded,"identifier") }
+      if request("Page.enable",[]).is_err() { return }
       if let Ok(frame) = chrome_login_frame(request) {
-        if let Ok(ctx) = chrome_login_world(request,frame) {
-          let _ = request("Runtime.evaluate",[input_word("expression",CHROME_LOGIN_HOOK),input_int("contextId",ctx)])
-        }
+        chrome_login_install(state,request,tab_string(frame,"id"))
       }
     } else {
       let _ = request("Runtime.removeBinding",[name])
-      if script != "" { let _ = request("Page.removeScriptToEvaluateOnNewDocument",[input_word("identifier",script)]); script = "" }
     }
   }
   let take = fn() -> String {
-    if !state.listening || !state.changed { return "" }
+    if !state.listening { return "" }
+    let mut rebinds = 0
+    while state.rebind_frame != "" && rebinds < 8 {
+      let frame_id = state.rebind_frame
+      state.rebind_frame = ""
+      chrome_login_install(state,request,frame_id)
+      rebinds += 1
+    }
+    if !state.changed { return "" }
     let mut login = base_codec::json_null()
     if state.field != "" {
       let revision = state.revision
