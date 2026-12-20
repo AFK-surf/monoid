@@ -1177,7 +1177,7 @@ fn ClientCore::clear_dirty_rows(self : ClientCore) -> Unit {
 
 fn ClientCore::mark_row_dirty(self : ClientCore, station : String, chat_id : String) -> Unit {
   if chat_id.length() == 0 { return }
-  self.rows_memo.invalidate_station(station)
+  self.rows_memo.invalidate_marks(station)
   let rows = self.pending_dirty_rows
   if rows.length() < DIRTY_LINEAR {
     for row in rows {

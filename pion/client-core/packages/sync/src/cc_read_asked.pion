@@ -150,10 +150,10 @@ fn ClientCore::show_read_asked_ids(
     }
   })
   match res {
-    sql::SqlResult::Ok((true, _)) => {
+    sql::SqlResult::Ok((true, cleared_ids)) => {
       // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
       match cleared_cols[0] {
-        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread))
+        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread), ids=cleared_ids)
         None => ()
       }
       self.note_read_asked(st, thread, n)
