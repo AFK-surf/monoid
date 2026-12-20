@@ -341,13 +341,59 @@ fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, 
   true
 }
 
-/// Seed `profiles_split_proven` and `kept_json` from a cold split-overview load only when SQLite proved the
+/// A readings-only patch can use the primary with overrides. Never publish its count marker to whole-row readers.
+fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst, defer_profiles : Bool = false) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+  let db = b.db
+  let gen = store::station_overview_row_gen_sync(db, self.station)
+  let cache = !db.is_read_only() && !db.is_closed()
+  match self.rd.kept {
+    Some((id, at, fs)) if cache && id == db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
+    _ => ()
+  }
+  let base = match self.rd.kept_base {
+    Some((id, at, value)) if cache && id == db.id && at == gen => value
+    _ => {
+      self.rd.let_go_kept()
+      self.rd.kept_json = None
+      self.rd.profiles_split_proven = false
+      self.rd.pc_reloaded = true
+      match store::get_station_overview_base(db, self.station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+        sql::SqlResult::Ok(Some(value)) => value
+      }
+    }
+  }
+  if base.fields.is_none() { return sql::SqlResult::Ok(None) }
+  if defer_profiles {
+    if cache { self.rd.kept_base = Some((db.id, gen, base)) }
+    return sql::SqlResult::Ok(base.fields)
+  }
+  self.promote_overview_base(db, gen, base, cache)
+}
+
+fn StationEvents::promote_overview_base(self : StationEvents, db : sql::Sql, gen : Int64, base : store::StationOverviewBaseLoaded, cache : Bool) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+  self.rd.kept_base = None
+  match store::load_station_overview_profiles(db, self.station, base) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(loaded) => {
+      if cache && loaded.fields is Some(fs) {
+        self.rd.kept = Some((db.id, gen, fs))
+        self.seed_cold_overview_split(db, gen, base, loaded, fs)
+      }
+      sql::SqlResult::Ok(loaded.fields)
+    }
+  }
+}
+
+/// Seed `profiles_split_proven` and `kept_json` from a cold split-overview load only when the store proved the
 /// companion rows and the stored bytes match canonical serialization byte for byte.
 fn StationEvents::seed_cold_overview_split(
   self : StationEvents,
   db : sql::Sql,
   gen : Int64,
-  loaded : store::StationOverviewLoaded,
+  base : store::StationOverviewBaseLoaded,
+  loaded : store::StationOverviewProfiles,
   fs : Array[(String, base_codec::Json)],
 ) -> Unit {
   if !store::row_cache_trusted(db) || !loaded.split_proven { return }
@@ -355,7 +401,8 @@ fn StationEvents::seed_cold_overview_split(
     Some(s) => s
     None => return
   }
-  match ots_seed_split_kept(loaded.raw, ps_str, fs, fields_json=loaded.fields_json) {
+  let overlay = if base.rows.length() == 0 { None } else { Some((base.original.unwrap_or([]), base.edits.unwrap_or([]))) }
+  match ots_seed_split_kept(base.row.json, ps_str, fs, overlay~, slots=Some(loaded.items)) {
     Some((fields, index, profile_texts)) => {
       self.rd.profiles_split_proven = true
       self.rd.kept_json = Some(OverviewJsonKept::{ db_id: db.id, gen, fields, index, profiles: Some(profile_texts) })

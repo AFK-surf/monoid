@@ -886,7 +886,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
 /// Fetch one station document by `(address, kind)`.
 pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overview") -> sql::SqlResult[Option[StationDocRow]] {
   if kind == "overview" && (has_overview_profiles(db) || has_overview_fields(db)) {
-    return row_typed(db, overview_one(db), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
+    return get_station_overview_doc(db, address)
   }
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }
