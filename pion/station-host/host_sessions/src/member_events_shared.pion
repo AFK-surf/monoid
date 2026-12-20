@@ -405,7 +405,7 @@ fn MemberEvents::fail_shared(self : MemberEvents) -> Unit {
   self.reset_shared()
   self.log.clear()
   for token in self.clients.keys() {
-    let _ = self.clients[token].ask.more("", true)
+    let _ = self.clients[token].ask.try_more("", true)
   }
   for token in self.local_clients.keys() {
     self.local_clients[token].out.stop()

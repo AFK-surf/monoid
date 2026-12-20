@@ -112,6 +112,10 @@ pub struct PlaneInbox {
   retired : AtomicInt
   dark_wake : AtomicInt
   probe_ask : Mutex[Option[PlaneMessage]]
+  drop_streams : Mutex[Map[Int64, Bool]]
+  drop_streams_pending : AtomicInt
+  // One terminal reply per admitted request when the ordinary inbox has no room.
+  actor_answers : Channel[PlaneMessage]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
   host_software : Mutex[String]
@@ -191,9 +195,11 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
     match self.input.recv_timeout(0L) { Ok(Some(m)) => refuse_left(m); _ => break }
   }
   self.drain_probe_ask_on_stop()
+  self.actor_answers.close()
+  let _ = self.take_drop_streams()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -235,6 +241,15 @@ pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String,
   let message=PlaneMessage::Ask(ws,peer,base_codec::json_stringify(request),raw,allow_rig,to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
+  false
+}
+
+// Actor calls use the ordinary peer budget, but never wait for room in the plane.
+pub fn PlaneInbox::try_enqueue_ask_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, allow_rig : Bool = false) -> Bool {
+  let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
+  let message = PlaneMessage::Ask(ws, peer, base_codec::json_stringify(request), raw, allow_rig, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
   false
 }
 
@@ -326,6 +341,13 @@ pub fn PlaneInbox::roster_to(self : PlaneInbox, ws : Option[String], to : Reply)
   let message=PlaneMessage::Roster(ws,to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
+  false
+}
+
+pub fn PlaneInbox::try_roster_to(self : PlaneInbox, ws : Option[String], to : Reply) -> Bool {
+  let message = PlaneMessage::Roster(ws, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
   false
 }
 
@@ -805,6 +827,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   while true {
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
+    p.dispatch_drop_streams(inbox)
     p.dispatch_probe_ask(w, inbox)
     let now=clock_ms()
     let secs=clock_now_ms(w)/1000L

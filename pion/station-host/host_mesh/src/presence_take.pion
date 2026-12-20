@@ -79,9 +79,9 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     DuplexReadAck(token) => p.duplex_read_ack(token)
     DuplexClosed(token) => p.duplex_closed_from_app(token)
     Told(token,status,kind,body) => p.member_told(token,status,kind,body)
-    Streamed(token,status,kind,first,gone) => p.stream_open(token,status,kind,first,gone=gone)
-    More(token,text,end) => p.stream_more(token,text,end)
-    MoreMany(tokens,text) => p.hub_many(tokens,text)
+    Streamed(token,status,kind,first,gone) => { p.dispatch_drop_streams(p.inbox); p.stream_open(token,status,kind,first,gone=gone) }
+    More(token,text,end) => { p.dispatch_drop_streams(p.inbox); p.stream_more(token,text,end) }
+    MoreMany(tokens,text) => { p.dispatch_drop_streams(p.inbox); p.hub_many(tokens,text) }
     ReadyForMore(token) => p.member_ready_when_drained(token)
     Own(ports) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.inbox.set_own_ports(all) }
     CommitRigDue(ws_csv, rig_only_cleaned, reply) => {
