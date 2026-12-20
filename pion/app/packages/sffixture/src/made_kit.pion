@@ -100,6 +100,7 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_runtime = n.runtime
     if mode == "newchat-speed-fast" { n.speed = "fast" }
     if mode == "newchat-speed-ultrafast" { n.speed = "ultrafast" }
+    n.d_speed = n.speed
   }
   // (with models starred: under 喜欢 in its model's panel)
   if mode.ends_with("-liked") {

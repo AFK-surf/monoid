@@ -1967,10 +1967,10 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "pick" if params.get("station") is Some(codec::Json::String(st)) && st.ends_with("/hub") => Some(fix_hub_pick())
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(if f.mode == "chat-model-pop-acp" { fix_session_pick_acp() } else { fix_session_pick() })
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("connect-worker:") =>
-    Some(fix_worker_pick(settings::fixture_worker_model()))
+    Some(fix_worker_pick(o, settings::fixture_worker_model()))
     // a tier of connect k1's automatic run (settings-connect-auto): Opus for high, Sonnet for medium, GPT for low
     "pick" if params.get("of") is Some(codec::Json::String(o)) && (o.starts_with("connect-tier:") || o.starts_with("connect-worker-tier:")) =>
-    Some(fix_worker_pick(if o.ends_with(":high") { "" } else if o.ends_with(":medium") { "claude-sonnet-5" } else { "gpt-6.2-sol" }))
+    Some(fix_worker_pick(o, settings::fixture_tier_model(o, if o.ends_with(":high") { "" } else if o.ends_with(":medium") { "claude-sonnet-5" } else { "gpt-6.2-sol" })))
     "pick" if params.get("of") is Some(codec::Json::String("connect-new:preset")) && preset_model_cleared.v =>
     match fix_pick() {
       codec::Json::Object(o) => {

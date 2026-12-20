@@ -145,7 +145,7 @@ test "an agent's model opens its model picker, where the context limit can be ch
     Some(role) => {
 
       t.click(role, label="300K")
-      let saved = sfapptest::named(calls, "pick.save")
+      let saved = collections::arr_filter(sfapptest::named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "context").is_some() })
       if !(saved.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:122") }
       if !(settings::text(Some(saved[0].params), "station") == "ws1/st1") { panic("assert_eq failed at station_peek_test.mbt:123") }
       if !(settings::text(Some(saved[0].params), "of") == "session:s-c1") { panic("assert_eq failed at station_peek_test.mbt:124") }
@@ -166,7 +166,7 @@ test "a chat's history opens the same model picker to change the context limit" 
   t.tap_text("完整 · 1M")
   t.run_for(ui::move_most_ms)
   t.tap_text("500K")
-  let saved = sfapptest::named(calls, "pick.save")
+  let saved = collections::arr_filter(sfapptest::named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "context").is_some() })
   if !(saved.length() == 1) { panic("assert_eq failed at station_peek_test.mbt:140") }
   if !(settings::text(Some(saved[0].params), "station") == "ws1/st1") { panic("assert_eq failed at station_peek_test.mbt:141") }
   if !(settings::text(Some(saved[0].params), "of") == "session:s-c1") { panic("assert_eq failed at station_peek_test.mbt:142") }

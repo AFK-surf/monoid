@@ -136,7 +136,17 @@ pub fn lock_acp_account(runtime : Option[String], entry : Option[base_codec::Jso
         Some(pid) => Some(pid)
         None => cj_string(accounts[0], "id")
       }
-      _ => cj_string(accounts[0], "id")
+      _ => {
+        for account in accounts {
+          if cj_true(account, "current") {
+            match cj_string(account, "id") {
+              Some(id) => return (Some(id), None)
+              None => ()
+            }
+          }
+        }
+        cj_string(accounts[0], "id")
+      }
     }
   }
   (p, None)

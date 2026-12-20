@@ -447,6 +447,8 @@ test "editing a preset made on a station no longer up picks its model of the com
   t.run_for(ui::move_most_ms)
   if !(shows(t, "常用搭配") && shows(t, "思考深度")) { panic("assertion failed at presets_wbtest.mbt:427: " + runs(t)) }
   (match press(t, "Opus 5.5") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   if !(shows_start(t, "Opus 5.5 · ")) { panic("assertion failed at presets_wbtest.mbt:430: " + runs(t)) }
   if !(collections::arr_iter(calls).all(fn(c) { settings::text(Some(c.params), "station") != "ws1/gone" })) { panic("assertion failed at presets_wbtest.mbt:431: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(c) { c.name }), fn(x) { utf16::debug_quote(x) }))}") }
@@ -722,6 +724,8 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   t.run_for(ui::move_most_ms)
   if !(shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配")) { panic("assertion failed at presets_wbtest.mbt:709: " + runs(t)) }
   (match press(t, "Opus 5.5") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   if !(shows(t, "Opus 5.5 · High · 自动分配")) { panic("assertion failed at presets_wbtest.mbt:712: " + runs(t)) }
   (match press(t, "清除模型") { Ok(v) => v, Err(e) => panic((e).to_string()) })
@@ -730,6 +734,8 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   (match press(t, "不限模型") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
   (match press(t, "Opus 5.5") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   // Create with dirs=[] and bound station + model
   (match press(t, "创建") { Ok(v) => v, Err(e) => panic((e).to_string()) })

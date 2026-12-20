@@ -372,6 +372,8 @@ let fx_connect_stations : collections::OrderedMap[String, Array[String]] = colle
 let fx_connect_auto : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: fixture.mbt:685:1:37:49
+let fx_pick_drafts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+let fx_tier_picks : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 let fx_worker_model : signals::Ref[String] = signals::ref_new("")
 
 // the decision model connect k1's automatic run asks ("": off; settings-connect-auto), fixture_reset clears it
