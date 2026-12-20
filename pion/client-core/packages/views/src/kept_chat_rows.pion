@@ -80,7 +80,16 @@ fn kept_prefix_label(station : String) -> String {
 
 // A null lookup key skips even the primary key seek. An ON condition alone is tested after that seek.
 // A shared prefix binds directly. Otherwise parse the station map once on the first hit.
-fn listed_payload_sql(active_only : Bool, shared : Bool) -> String {
+fn listed_payload_sql(active_only : Bool, shared : Bool, per_row_bypass : Bool = false) -> String {
+  if per_row_bypass {
+    let active = if active_only { "" } else { "j.value->>1=0 AND " }
+    let prefix = if shared { "?2" } else { "(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station))" }
+    let archived = if active_only { "0" } else { "j.value->>1" }
+    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
+    "LEFT JOIN chat_row r ON " + active + "r.station=CASE WHEN j.value->>3 IS NULL THEN j.value->>0 END AND r.id=j.value->>2 " +
+    "AND instr(r.key," + prefix + ")=1 AND r.whole<>'' " +
+    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=" + archived + " AND c.id=j.value->>2"
+  }
   if active_only && shared {
     return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
     "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
@@ -105,31 +114,89 @@ fn listed_payload_sql(active_only : Bool, shared : Bool) -> String {
   "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
 }
 
+// Find owners by their covering indexes before the payload join. If a lookup
+// fails, the caller still checks the session and thread in each saved row.
+fn resolve_overlaid_kept_ids(
+  db : sql::Sql, keys : Array[store::ChatWindowRow],
+  changing_id_map : Map[String, Map[String, ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int, ChatChangeOverlay]],
+) -> Map[String, Bool] {
+  let ids : Map[String, Bool] = Map::new()
+  if changing_id_map.length() == 0 && changing_th_map.length() == 0 { return ids }
+  let seen : Map[String, Bool] = Map::new()
+  let sessions : Array[base_codec::Json] = []
+  let threads : Array[base_codec::Json] = []
+  for wr in keys {
+    if wr.archived != 0 { continue }
+    if row_id_has_changing_overlay(wr.station, wr.id, changing_id_map) {
+      ids.set(memo_key(wr.station, wr.id), true)
+    }
+    if seen.contains(wr.station) { continue }
+    seen.set(wr.station, true)
+    let station = base_codec::json_str(wr.station)
+    if let Some(m) = changing_id_map.get(wr.station) {
+      for key in m.keys() { sessions.push(base_codec::json_arr([station, base_codec::json_str(key)])) }
+    }
+    if let Some(m) = changing_th_map.get(wr.station) {
+      for th in m.keys() { threads.push(base_codec::json_arr([station, base_codec::json_int(th)])) }
+    }
+  }
+  let collect = fn(r : sql::SqlRow) -> Bool {
+    ids.set(memo_key(r.col_text(0), r.col_text(1)), true)
+    true
+  }
+  // During an upgrade, skip each deferred index independently. A missing
+  // index must never turn this optional lookup into a station scan.
+  let select_owner = "SELECT c.station, c.id FROM json_each(?1) AS j CROSS JOIN chat AS c INDEXED BY "
+  if sessions.length() > 0 && !db.indexes_later.contains("chat_session") {
+    let _ = db.query_each(select_owner + "chat_session WHERE c.station = j.value->>0 AND c.session = j.value->>1 AND c.archived = 0",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(sessions)))], collect)
+  }
+  if threads.length() > 0 {
+    let th_parts : Array[String] = []
+    if !db.indexes_later.contains("chat_thread") {
+      th_parts.push(select_owner + "chat_thread WHERE c.station = j.value->>0 AND c.thread = j.value->>1 AND c.archived = 0 AND c.thread IS NOT NULL")
+    }
+    if !db.indexes_later.contains("chat_origin_thread") {
+      th_parts.push(select_owner + "chat_origin_thread WHERE c.station = j.value->>0 AND c.origin_thread = j.value->>1 AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread IS NOT NULL")
+    }
+    if th_parts.length() > 0 {
+      let _ = db.query_each(th_parts.join(" UNION ALL "),
+        [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(threads)))], collect)
+    }
+  }
+  ids
+}
+
 /// Bind a shared prefix or a map keyed by `kept_prefix_label` as ?2. A missing prefix
-/// accepts this version only. A changing station must read the source in this statement.
-fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow], prefixes : Map[String, String], changing : Map[String, Array[store::ChangingRow]]) -> sql::SqlResult[Array[KeptListedRow]] {
+/// accepts this version only. Check session and thread matches before reuse.
+fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow], prefixes : Map[String, String], overlaid_ids : Map[String, Bool]) -> sql::SqlResult[Array[KeptListedRow]] {
   let owners : Array[base_codec::Json] = []
   let wanted : Array[(String, base_codec::Json)] = []
   let named : Map[String, Bool] = Map::new()
+  let mut has_bypass = false
   let mut active_only = true
   let mut common = ""
   let mut shared = true
   for wr in keys {
     if wr.archived != 0 { active_only = false }
-    owners.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
+    let owner = [base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]
+    if wr.archived == 0 && overlaid_ids.length() > 0 && overlaid_ids.contains(memo_key(wr.station, wr.id)) {
+      owner.push(base_codec::json_int(1))
+      has_bypass = true
+    }
+    owners.push(base_codec::json_arr(owner))
     if named.contains(wr.station) { continue }
     named.set(wr.station, true)
-    let prefix = if changing.contains(wr.station) { "\u{0}" } else {
-      match prefixes.get(wr.station) {
-        Some(p) if p.length() > 0 => p
-        _ => store::LISTED_CHAT_KEY_PREFIX
-      }
+    let prefix = match prefixes.get(wr.station) {
+      Some(p) if p.length() > 0 => p
+      _ => store::LISTED_CHAT_KEY_PREFIX
     }
     if common == "" { common = prefix } else if common != prefix { shared = false }
     wanted.push((kept_prefix_label(wr.station), base_codec::json_str(prefix)))
   }
   let out : Array[KeptListedRow] = []
-  match db.query_each(listed_payload_sql(active_only, shared),
+  match db.query_each(listed_payload_sql(active_only, shared, per_row_bypass=has_bypass),
     [
       sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(owners))),
       sql::SqlParam::Text(if shared { common } else { base_codec::json_stringify(base_codec::json_obj(wanted)) }),

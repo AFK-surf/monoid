@@ -948,7 +948,7 @@ pub fn project_chats(
     match memo.rows.get(mk) {
       Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
-        if !prev.answered && prev.asked.is_none() && !changing_by_station.contains(wr.station) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
+        if !prev.answered && prev.asked.is_none() && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
         station_map.get(wr.station) is Some(st) && memo.record_current(prev, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta(wr, st, prev.db_unread, prev.thread, empty_change_overlay(), marks,
           slack_keys.get(wr.station).unwrap_or(""), archive_hint, gone_at(fails_gone_by_station, wr.station, no_gone)) {
@@ -961,7 +961,7 @@ pub fn project_chats(
       } else {
         let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
         let session = j_opt_str(prev.row, "session").unwrap_or(wr.id)
-        if !changing_by_station.contains(wr.station) && !moved_set.contains(memo_key(wr.station, session)) &&
+        if !row_has_changing_overlay(wr.station, wr.id, session, sent_overlay_thread(prev.row), changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, session)) &&
         listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks, prev.db_unread) == prev.meta_fp {
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -975,7 +975,8 @@ pub fn project_chats(
   store::kept_for_language(db, lang)
   let mut need = read_rows
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
-    match kept_listed_payloads(db, read_rows, listed_prefixes, changing_by_station) {
+    let overlaid_ids = resolve_overlaid_kept_ids(db, read_rows, changing_id_map, changing_th_map)
+    match kept_listed_payloads(db, read_rows, listed_prefixes, overlaid_ids) {
       sql::SqlResult::Err(_) => ()
       sql::SqlResult::Ok(rows) => {
         let by_owner : Map[String, KeptListedRow] = Map::new()
@@ -1002,7 +1003,7 @@ pub fn project_chats(
             Some(_) => j_opt_int(state, "asked")
             None => if answered.is_some() && listed_asks(saved) { need.push(wr); continue } else { None }
           }
-          if changing_by_station.contains(wr.station) || key != r.key || j_str(saved, "id") != wr.id {
+          if row_has_changing_overlay(wr.station, wr.id, session, sent_overlay_thread(saved), changing_id_map, changing_th_map) || key != r.key || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
           }
@@ -1070,14 +1071,6 @@ pub fn project_chats(
           continue
         }
         let thread_opt = match held { Some(p) => p.thread; None => j_opt_int(raw, "thread") }
-        let mut ov = empty_change_overlay()
-        match changing_id_map.get(wr.station) {
-          Some(m) => {
-            match m.get(wr.id) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
-            match m.get(session) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
-          }
-          None => ()
-        }
         let changing_thread = match (held, thread_opt) {
           (Some(p), _) => p.ov_thread
           (None, Some(th)) => Some(th)
@@ -1086,10 +1079,7 @@ pub fn project_chats(
             None => None
           }
         }
-        match (changing_thread, changing_th_map.get(wr.station)) {
-          (Some(th), Some(m)) => match m.get(th) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
-          _ => ()
-        }
+        let (ov, row_overlaid) = resolve_row_changing_overlay(wr.station, wr.id, session, changing_thread, changing_id_map, changing_th_map)
 
         let st_fails_gone = gone_at(fails_gone_by_station, wr.station, no_gone)
         let rfp = source_meta(wr, st_brief, db_unread, thread_opt, ov, marks, slack_keys.get(wr.station).unwrap_or(""), archive_hint, st_fails_gone)
@@ -1153,7 +1143,7 @@ pub fn project_chats(
           }
           _ => made()
         }
-        if db.verified_tables.contains("chat_row") && !changing_by_station.contains(wr.station) && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) {
+        if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) {
           match listed_prefixes.get(wr.station) {
             Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread), entry)
             None => ()

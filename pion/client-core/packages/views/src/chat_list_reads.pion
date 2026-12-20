@@ -414,7 +414,8 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
 /// Overlays change rendered rows and exclusions. The next query compares those
 /// exclusions and the database generations before reusing the window or counts.
 pub fn RowsMemo::invalidate_overlay(self : RowsMemo, station : String) -> Unit {
-  self.break_row_span()
+  // Writes to changing leave chat intact. A complete count_commit requires row_told
+  // for every key written in the burst. observe_rows breaks the span for other writes.
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)

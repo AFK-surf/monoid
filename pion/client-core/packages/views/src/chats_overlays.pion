@@ -232,3 +232,41 @@ fn project_pin_folder(out : Array[(String,base_codec::Json)],raw : base_codec::J
   let at = if ov.pin_override.is_some() { ov.pinned_at_override } else { j_opt_int64(raw,"pinFolderAt") }
   if let Some(n) = at { out.push(("pinFolderAt",base_codec::json_int64(n))) }
 }
+
+fn row_id_has_changing_overlay(station : String, id : String, changing_id_map : Map[String, Map[String, ChatChangeOverlay]]) -> Bool {
+  changing_id_map.get(station) is Some(m) && m.contains(id)
+}
+
+fn sent_overlay_thread(sent : base_codec::Json) -> Option[Int] {
+  match j_opt_int(sent, "thread") {
+    Some(th) => Some(th)
+    None => j_opt_int(sent, "originThread")
+  }
+}
+
+fn row_has_changing_overlay(
+  station : String, id : String, session : String, thread : Option[Int],
+  changing_id_map : Map[String, Map[String, ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int, ChatChangeOverlay]],
+) -> Bool {
+  if changing_id_map.get(station) is Some(m) && (m.contains(id) || m.contains(session)) { return true }
+  thread is Some(th) && changing_th_map.get(station) is Some(m) && m.contains(th)
+}
+
+fn resolve_row_changing_overlay(
+  station : String, id : String, session : String, changing_thread : Option[Int],
+  changing_id_map : Map[String, Map[String, ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int, ChatChangeOverlay]],
+) -> (ChatChangeOverlay, Bool) {
+  let mut ov = empty_change_overlay()
+  let mut matched = false
+  if let Some(m) = changing_id_map.get(station) {
+    if let Some(x) = m.get(id) { ov = merge_overlays(ov, x); matched = true }
+    if let Some(x) = m.get(session) { ov = merge_overlays(ov, x); matched = true }
+  }
+  if changing_thread is Some(th) && changing_th_map.get(station) is Some(m) && m.get(th) is Some(x) {
+    ov = merge_overlays(ov, x)
+    matched = true
+  }
+  (ov, matched)
+}
