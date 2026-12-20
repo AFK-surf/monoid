@@ -22,6 +22,20 @@ setupRetireHarness();
 // (a station of the home workspace alone, never reached: named by the share, told of it, shown to the home's members)
 const ELSEWHERE = "e".repeat(64);
 
+async function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(msg)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /// The first `event: overview` a member's stream coming back from `since` is told, as it was sent.
 async function resumedOverview(conn: Connection, since: string): Promise<any> {
   const stream = await conn.openBi();
@@ -378,10 +392,11 @@ test("old v13 store without session_count_meta backfills in background and waits
     const commaConnects = (commaJson.overview?.connects ?? []) as Array<{ id: string }>;
     assert.deepEqual(commaConnects.filter((c) => c.id.startsWith("comma")).map((c) => c.id), ["comma"], `exactly one comma connect created: ${comma.body}`);
     // R9 P1: Retry GoneProf with the original idempotency-key on a fresh connection -> must immediately settle with 200 & original id (never hang or create goneprof-2).
-    const retryGoneProf = await Promise.race([
+    const retryGoneProf = await withTimeout(
       adminCall(home.conn, "POST", "/profiles", { "content-type": "application/json", "idempotency-key": "r10-gone-prof-key" }, goneProfBody),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("idempotent retry of GoneProf hung after disconnect")), 2000)),
-    ]);
+      2000,
+      "idempotent retry of GoneProf hung after disconnect",
+    );
     assert.equal(retryGoneProf.status, 200, `idempotent retry of GoneProf must return 200: ${retryGoneProf.body}`);
     const retryGoneJson = JSON.parse(retryGoneProf.body);
     assert.equal(retryGoneJson.id, "goneprof", `idempotent retry must return original id: ${retryGoneProf.body}`);
@@ -462,10 +477,11 @@ test("old v13 store without session_count_meta backfills in background and waits
     const firstRes = await firstGet;
     assert.equal(firstRes.status, 500, `first parked GET after worker DDL failure must be 500: ${firstRes.body}`);
     assert.match(firstRes.body, /session_count_seen/);
-    const secondRes = await Promise.race([
+    const secondRes = await withTimeout(
       adminCall(connB.conn, "GET", "/overview"),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("second GET /overview hung after permanent worker failure")), 2000)),
-    ]);
+      2000,
+      "second GET /overview hung after permanent worker failure",
+    );
     assert.equal(secondRes.status, 500, `second GET after worker DDL failure must immediately be 500: ${secondRes.body}`);
     assert.match(secondRes.body, /session_count_seen/);
   } finally {
@@ -531,10 +547,11 @@ test("old v13 store without session_count_meta backfills in background and waits
     for (const pending of [...putPromises, ...delPromises]) {
       pending.catch(() => {});
     }
-    await Promise.race([
+    await withTimeout(
       five503Ready,
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`expected 5 concurrent writes to be rejected 503 before COMMIT, got ${rejectedBeforeCommit}`)), 5000)),
-    ]);
+      5000,
+      `expected 5 concurrent writes to be rejected 503 before COMMIT, got ${rejectedBeforeCommit}`,
+    );
     holderC.exec("COMMIT");
     const [getRes, putRes, delRes] = await Promise.all([
       Promise.all(parkedGets),

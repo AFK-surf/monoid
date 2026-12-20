@@ -71,6 +71,7 @@ pub struct ActorRunnerRequest {
 pub struct ActorHooks {
   pub clock : Option[ActorClock]
   pub runner_launches : Option[Channel[ActorRunnerRequest]]
+  pub suppress_host_daemons : Bool
 }
 
 fn hooks_wall_ms(w : World, hooks : Option[ActorHooks]) -> Int64 {

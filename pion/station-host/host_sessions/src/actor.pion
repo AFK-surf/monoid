@@ -139,10 +139,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let _ = ready.send(true)
     // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
     // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
-    if station_sys::os_name() == "linux" {
+    let suppress_host_daemons = match hooks { Some(h) => h.suppress_host_daemons; None => false }
+    if !suppress_host_daemons && station_sys::os_name() == "linux" {
       spawn(outer, fn() -> Unit { host_upkeep::agent_scope_prober(w, data, stop) })
     }
-    if jobs.fence_pending {
+    if !suppress_host_daemons && jobs.fence_pending {
       spawn(outer, fn() -> Unit {
         let _ = fence_probe.resolve(w, stop)
         if box.send(Request::JobFenceReady) { wake() }
@@ -605,7 +606,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         else if remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
-        awake.sync(w, data, jobs, owner)
+        if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
         if let Some(sp) = status_procs {
           sp.sync_runners(owner, active_ids=active_ids)
           if sp.sync(owner.active, owner.warm) {
@@ -1639,7 +1640,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       prep_ready.close()
       host_runtime::cancel(owner.runners_stop)
       host_runtime::cancel(stop)
-      host_upkeep::agent_scope_prober_stop()
+      if !suppress_host_daemons { host_upkeep::agent_scope_prober_stop() }
       connect_inbound.close()
       comma_bridge.rpc_in.close()
       comma_bridge.index_in.close()
@@ -1656,7 +1657,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       counter.wake.close(); counter.done.close(); lengths.reader.close()
       auto_timer.stop()
       counter.cache_wake.ch.close()
-      awake.release(w)
+      if !suppress_host_daemons { awake.release(w) }
       jobs.detach_all_for_handover()
       drain_mcp_traces(traces, mcp_trace_done)
       traces.close()

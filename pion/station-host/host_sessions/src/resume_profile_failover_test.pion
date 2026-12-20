@@ -54,7 +54,7 @@ test "switched_go_on and resume_turn fail over off a withdrawn pool profile inst
   let launches : Channel[ActorRunnerRequest] = Channel::new(8)
   let launched : Channel[String] = Channel::new(8)
   let base = wt_test_owner(dir)
-  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches) }) }
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
 
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
@@ -122,7 +122,7 @@ test "waiting_timers non-refill wakeup fails over off a withdrawn profile before
   let launches : Channel[ActorRunnerRequest] = Channel::new(4)
   let launched : Channel[String] = Channel::new(4)
   let base = wt_test_owner(dir)
-  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches) }) }
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
   owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
 
   scope(w, fn(s : Scope) -> Unit {
