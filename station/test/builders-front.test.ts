@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
+import { freeUdpPort } from "./free-port.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -437,10 +438,7 @@ async function runMeshParity(bin: string, label: string) {
     await holder.close();
 
     // 5. `fixed_port` rebind: bind fixed UDP port with live conn, rebind same key + fixed port with dscp: 20, verify old closes & new accepts on same port!
-    const udpRes = createSocket("udp4");
-    await new Promise<void>((r) => udpRes.bind(0, "127.0.0.1", r));
-    const fixedAddr = `127.0.0.1:${udpRes.address().port}`;
-    await new Promise<void>((r) => udpRes.close(r));
+    const fixedAddr = `127.0.0.1:${await freeUdpPort()}`;
     const fixed1 = await withFront({} as Mesh, fA.socket).bind({ ...baseOpts, bindAddr: fixedAddr, dscp: 10 });
     assert.ok(fixed1.sockets().includes(fixedAddr));
     const fixedOldAcc = fixed1.accept();

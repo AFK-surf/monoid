@@ -5,11 +5,11 @@
 # the agents' door, and the turn ends all_done. The launcher's pid stays the same throughout.
 # e2e.sh <work>   (the bundle built: pnpm run build; the native parts prebuilt: scripts/native.ts)
 set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
 # Exercise the same fixed mesh port through the overlapping update processes, not just a stop/start.
-mesh_port=$(node -e 'const s=require("node:dgram").createSocket("udp4"); s.bind(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+mesh_port=$(node -e 'import(require("node:url").pathToFileURL(process.argv[1])).then(async m => console.log(await m.freeUdpPort("0.0.0.0")))' "$here/test/free-port.ts")
 export STILLFAIL_MESH_BIND_ADDR="0.0.0.0:$mesh_port"
 work=$1
-here=$(cd "$(dirname "$0")/.." && pwd)
 native() { node "$here/../scripts/native.ts" file "$1"; } # prebuilt, or built here (scripts/native.ts)
 load=${E2E_LOAD:-$(native station-load)}
 # E2E_APP: a release (scripts/station-bundle.sh) instead of this checkout: its launcher, its
