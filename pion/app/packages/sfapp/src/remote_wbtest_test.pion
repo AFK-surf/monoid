@@ -1551,9 +1551,104 @@ test "大屏 远程: moving a workspace to its own window transfers tabs and boo
   if !sfbase::remote_space_has(term2) {
     panic("setup: expected term2 open in window \{wid2}")
   }
-  ui::window_close_here(wid2)
+  let released : Array[sfbase::Page] = []
+  t.in_window(wid2, fn() {
+    let saved_shell = sfbase::shell.v
+    sfbase::shell.v = sfbase::Shell::{ ..saved_shell, release: fn(p) {
+      released.push(p)
+      (saved_shell.release)(p)
+    } }
+  })
+  t.close_window_beside(wid2)
   t.run_for(ui::move_most_ms)
   if sfbase::remote_space_has(term2) {
-    panic("expected closing window \{wid2} directly to release term2")
+    panic("expected closing window \{wid2} directly to remove term2")
+  }
+  if released != [term2] {
+    panic("expected closing window \{wid2} directly to release term2 exactly once, got \{released.length()}")
+  }
+}
+
+///|
+test "大屏 远程: unavailable workspace with pinned window refuses reopen and take-back without forwarding" {
+  new_run()
+  let base = fixture_app("place-remote-home")
+  let ws_outage : signals::Signal[Bool] = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "workspaces" && ws_outage.get() {
+      let acct1 = codec::Json::Object(collections::ordered_map_from_array([
+        ("account", codec::Json::Object(collections::ordered_map_from_array([
+          ("sub", codec::Json::String("u1")),
+          ("email", codec::Json::String("u1@example.com")),
+        ]))),
+        ("workspaces", codec::Json::Array([])),
+        ("invitations", codec::Json::Array([])),
+        ("loaded", codec::Json::False),
+        ("error", codec::Json::String("offline")),
+      ]))
+      let acct2 = codec::Json::Object(collections::ordered_map_from_array([
+        ("account", codec::Json::Object(collections::ordered_map_from_array([
+          ("sub", codec::Json::String("u2")),
+          ("email", codec::Json::String("u2@example.com")),
+        ]))),
+        ("workspaces", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("ws2")),
+            ("name", codec::Json::String("WS2")),
+          ])),
+        ])),
+        ("invitations", codec::Json::Array([])),
+        ("loaded", codec::Json::True),
+      ]))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Array([acct1, acct2])) }
+    } else {
+      got
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_wbtest_test.pion:1590")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  sfbase::account_principal_set("u1")
+  sfbase::accounts_subs_sync(["u1", "u2"])
+  sfbase::workspace_owner_set("ws1", "u1")
+  sfbase::workspace_owner_set("ws2", "u2")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: ws1 window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let wid = match sfbase::workspace_window_of("ws1") {
+    Some(id) => id
+    None => panic("setup: ws1 window id missing")
+  }
+  ws_outage.set(true)
+  t.run_for(ui::move_most_ms)
+  if sfbase::workspace_window_of("ws1") != Some(wid) {
+    panic("setup: pinned ws1 window should remain registered during unsettled account read")
+  }
+  if sfbase::workspace_is_member(src, "ws1") {
+    panic("setup: ws1 should not be a member during account outage")
+  }
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  if (sfbase::shell.v.tab)(desk) {
+    panic("expected take_to_remote_space to refuse unavailable workspace even with pinned window")
+  }
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if !sfbase::remote_space_tabs("ws1").is_empty() {
+      panic("expected unavailable take-back not to forward into pinned ws1 window")
+    }
+  })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if !sfbase::remote_space_tabs("ws1").is_empty() {
+      panic("expected unavailable open_page not to forward into pinned ws1 window")
+    }
+  })
+  if sfbase::app.nav.top() != desk {
+    panic("expected unavailable open_page to fall back locally to open_page_here")
   }
 }

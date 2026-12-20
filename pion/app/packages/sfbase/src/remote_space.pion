@@ -396,16 +396,28 @@ fn remote_space_holds(hit : (Page) -> Bool) -> Bool {
 }
 
 ///|
+/// Whether any live shell's navigation stack (optionally excluding the current shell) holds a page matching `p` by
+/// session key (falling back to structural equality when `window_key` is None).
+fn remote_space_nav_holds(p : Page, ignore_self_nav : Bool) -> Bool {
+  let self_sid = current_shell()
+  let same = match window_key(p) {
+    Some(key) => fn(q : Page) { window_key(q) == Some(key) }
+    Option::None => fn(q : Page) { q == p }
+  }
+  any_live_shell(fn() {
+    if ignore_self_nav && current_shell() == self_sid {
+      false
+    } else {
+      collections::arr_any(app.nav.pages(), same)
+    }
+  })
+}
+
+///|
 /// What page `p` a tab held, let go of (Shell's `release`), unless the stack shows it, a window of its own or another
 /// tab holds it still.
 fn remote_space_let_go(p : Page, ignore_self_nav? : Bool) -> Unit {
-  let self_sid = current_shell()
-  let on_nav = if ignore_self_nav.unwrap_or(false) {
-    any_live_shell(fn() { current_shell() != self_sid && app.nav.pages().contains(p) })
-  } else {
-    app.nav.pages().contains(p)
-  }
-  if on_nav || remote_space_has(p) {
+  if remote_space_nav_holds(p, ignore_self_nav.unwrap_or(false)) || remote_space_has(p) {
     return
   }
   match p {
