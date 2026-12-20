@@ -18,6 +18,7 @@ import "sql_db"
 /// `run_session`/`all_session` write one session's turns alone (`sql_db::Db::run_outflow_session`): what is kept of the
 /// other chats' outflowChats answers stands.
 pub struct StoreDb {
+  pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
   pub run_session : (String, Array[base_codec::Json], String) -> Result[Int, sql_db::SqlError]
@@ -32,6 +33,7 @@ pub fn StoreDb::new(
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
+    has_schemas: None,
     all,
     run,
     run_session: fn(s : String, p : Array[base_codec::Json], _k : String) -> Result[Int, sql_db::SqlError] { run(s, p) },
@@ -46,6 +48,7 @@ fn store_db_of(
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
+    has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       db.all(sql, params)
     },
@@ -714,7 +717,7 @@ pub fn ActorsGen::local_store_with_db(
         job_runs::job_runs_bind_turn(on, [owed.0], str_val(a0), owed.1)?
       }
       // (what came of the job runs it took, said as it ends: job_runs `job_runs_turn_ended`)
-      match job_runs::job_runs_turn_ended(job_runs::RunsDb::new(tx.all, tx.run), str_val(a0), str_val(a1), opt_str(a2), opt_str(a3), self.gen.counters.now.to_int64()) {
+      match job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(a0), str_val(a1), opt_str(a2), opt_str(a3), self.gen.counters.now.to_int64()) {
         Ok(jobs) => { for j in jobs { settled.push(j) } }
         Err(e) => return Err(e)
       }
@@ -787,7 +790,7 @@ pub fn ActorsGen::local_store_with_db(
           Err(e) => return Err(e)
         }
         // (the job runs they took, failed with them)
-        match job_runs::job_runs_cut_off(job_runs::RunsDb::new(tx.all, tx.run), str_val(a0), now, self.gen.counters.now.to_int64()) {
+        match job_runs::job_runs_cut_off(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(a0), now, self.gen.counters.now.to_int64()) {
           Ok(jobs) => { for j in jobs { cut.push(j) } }
           Err(e) => return Err(e)
         }

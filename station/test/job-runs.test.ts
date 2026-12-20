@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { reportEndpoint, type Jobs } from "../src/jobs/jobs.ts";
 import { openRigDoor } from "../src/rig/door.ts";
-import { bindJobRuns, jobRunSummaryOf } from "../src/store/job-runs.ts";
+import { DatabaseSync } from "node:sqlite";
+import { bindJobRuns, jobRunSummaryOf, jobRunsTurnEnded, JOB_RUNS_SCHEMA } from "../src/store/job-runs.ts";
 import { Store } from "../src/store/store.ts";
 
 type Run = { id: string; outcome: string; summary: string; message_seq: number | null; trigger_kind: string; trigger_text: string; turn_id: string | null; bound_at: number | null };
@@ -352,5 +353,192 @@ test("the rig door records a report only for its job token", async () => {
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function postDb(): DatabaseSync {
+  const db = new DatabaseSync(":memory:");
+  for (const sql of JOB_RUNS_SCHEMA) db.exec(sql);
+  db.exec("CREATE TABLE entries(thread INTEGER, n INTEGER, kind TEXT, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER, PRIMARY KEY(thread,n));\nCREATE TABLE turns(id TEXT PRIMARY KEY, session_key TEXT, need TEXT);\nINSERT INTO turns VALUES('t','a',NULL);\nCREATE TABLE threads(id INTEGER PRIMARY KEY, home TEXT);\nINSERT INTO threads VALUES(1,'a');\nCREATE TABLE thread_sessions(thread INTEGER PRIMARY KEY, session TEXT, left_at INTEGER);\nINSERT INTO thread_sessions VALUES(1,'a',NULL);\nINSERT INTO job_runs(id,job_id,turn_id,started_at,outcome,trigger_kind) VALUES('r','j','t',3000,'running','wake')");
+  db.exec("CREATE TABLE seq(value INTEGER PRIMARY KEY); WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<405) INSERT INTO seq SELECT n FROM r");
+  db.exec("CREATE TABLE legacy_agent_meta(id INTEGER PRIMARY KEY,version INTEGER,scanned INTEGER);\nINSERT INTO legacy_agent_meta VALUES(1,1,0);\nCREATE TABLE legacy_agent_build(thread INTEGER,at INTEGER,n INTEGER,PRIMARY KEY(thread,at,n)) WITHOUT ROWID;\nCREATE TABLE legacy_agent_times(thread INTEGER,at INTEGER,n INTEGER,PRIMARY KEY(thread,at,n)) WITHOUT ROWID;\nCREATE TABLE legacy_agent_dirty(thread INTEGER,n INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID");
+  return db;
+}
+
+function postTier(db: DatabaseSync, tier: number): void {
+  if (tier === 1) db.exec("CREATE INDEX entries_agent_at ON entries(thread,at) WHERE kind = 'message' AND author_kind = 'agent'");
+  else if (tier === 2) db.exec("DELETE FROM legacy_agent_build; INSERT INTO legacy_agent_build SELECT thread,at,n FROM entries WHERE kind='message' AND author_kind='agent'; UPDATE legacy_agent_meta SET scanned=1");
+}
+
+function expectRun(db: DatabaseSync, summary: string, seq: number | null): void {
+  db.exec("UPDATE job_runs SET outcome='running',summary='',message_seq=NULL,ended_at=NULL");
+  assert.deepEqual(jobRunsTurnEnded(db, "t", "completed", null, "waiting", 6000), ["j"]);
+  const row = db.prepare("SELECT * FROM job_runs").get();
+  assert.deepEqual({ ...row }, {
+    id: "r", job_id: "j", trigger_kind: "wake", started_at: 3000, ended_at: 6000,
+    outcome: seq === null ? "noop" : "changed", summary, trigger_text: "", turn_id: "t",
+    bound_at: null, history_entry: null, message_seq: seq, exit_code: null,
+  });
+}
+
+test("post query plans follow the connection schema and keep the window streaming", () => {
+  const db = postDb();
+  try {
+    const prepare = db.prepare.bind(db);
+    const queries: string[] = [];
+    db.prepare = (sql: string) => {
+      if (sql.includes("CROSS JOIN entries")) queries.push(sql);
+      return prepare(sql);
+    };
+    for (const tier of [3, 2, 1]) {
+      postTier(db, tier);
+      expectRun(db, "", null);
+      assert.equal(queries.length, 1);
+      const sql = queries.pop()!;
+      const args = sql.includes("?5") ? [399, 400] : [400];
+      const plan = prepare("EXPLAIN QUERY PLAN " + sql).all(1, "a", 3000, ...args).map((r) => r.detail).join("\n");
+      assert.doesNotMatch(plan, /SCAN entries/);
+      assert.match(plan, /CO-ROUTINE w/);
+      assert.match(plan, /USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+      if (tier === 1) {
+        assert.match(plan, /COVERING INDEX entries_agent_at/);
+        assert.match(plan, /CO-ROUTINE c/);
+        assert.doesNotMatch(plan, /MATERIALIZE/);
+      } else if (tier === 2) {
+        assert.match(plan, /SEARCH s USING PRIMARY KEY/);
+        assert.match(plan, /SEARCH t USING PRIMARY KEY/);
+      } else {
+        assert.match(plan, /USING INDEX sqlite_autoindex_entries_1/);
+        assert.doesNotMatch(sql, /probe|entries_agent_at/);
+      }
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("the last 400 entries include the boundary and exclude its predecessor", () => {
+  const db = postDb();
+  try {
+    for (const tier of [3, 2, 1]) {
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','person','a','person',4000 FROM seq WHERE value BETWEEN 7 AND 405; INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,5,'message','agent','a','body',4000),(1,6,'message','agent','a','outside',2999)");
+      postTier(db, tier);
+      expectRun(db, "", null);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("UPDATE entries SET at=3000,text='edge' WHERE n=6");
+      postTier(db, tier);
+      expectRun(db, "edge", 6);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("only spaces and empty text are blank to SQLite trim", () => {
+  const db = postDb();
+  try {
+    for (const tier of [3, 2, 1]) {
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,10,'message','agent','a','body',4000),(1,11,'message','agent','a','',4000),(1,12,'message','agent','a','   ',4000)");
+      postTier(db, tier);
+      expectRun(db, "body", 10);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("UPDATE entries SET text='' WHERE n=10");
+      postTier(db, tier);
+      expectRun(db, "", null);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("UPDATE entries SET text='   '||char(10,9)||'  ' WHERE n=12");
+      postTier(db, tier);
+      expectRun(db, "", 12);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("sequence wins within a thread and time wins across threads", () => {
+  const db = postDb();
+  try {
+    for (const tier of [3, 2, 1]) {
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,10,'message','agent','a','older',5000),(1,11,'message','agent','a','latest',4000)");
+      postTier(db, tier);
+      expectRun(db, "latest", 11);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,12,'message','agent','a','tie',4000)");
+      postTier(db, tier);
+      expectRun(db, "tie", 12);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("INSERT INTO thread_sessions VALUES(2,'a',NULL); INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(2,1,'message','agent','a','other',4500)");
+      postTier(db, tier);
+      expectRun(db, "other", 12);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("only messages by the target agent count", () => {
+  const db = postDb();
+  try {
+    for (const tier of [3, 2, 1]) {
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','a','body',4000),(1,2,'message','person','a','person',5000),(1,3,'message','agent','b','other',5000),(1,4,'edit','agent','a','edit',5000),(1,5,'tool','agent','a','tool',5000)");
+      postTier(db, tier);
+      expectRun(db, "body", 1);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("both sides of the probe threshold skip blanks after a clock rollback", () => {
+  const db = postDb();
+  try {
+    for (const tier of [3, 2, 1]) {
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','agent','a',CASE WHEN value=16 THEN ' ' ELSE 'post' END,5000-value FROM seq WHERE value<=16");
+      postTier(db, tier);
+      expectRun(db, "post", 15);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','agent','a',CASE WHEN value=20 THEN '' ELSE 'post' END,5000-value FROM seq WHERE value BETWEEN 17 AND 20");
+      postTier(db, tier);
+      expectRun(db, "post", 19);
+      db.exec("DROP INDEX IF EXISTS entries_agent_at");
+      db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("legacy times exclude dirty builds and stale proposals", () => {
+  const db = postDb();
+  try {
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','a','first',4000),(1,2,'message','agent','a','dirty',4000),(1,3,'message','agent','a','stale',2999)");
+    expectRun(db, "dirty", 2);
+    db.exec("UPDATE legacy_agent_meta SET scanned=1; INSERT INTO legacy_agent_build VALUES(1,4000,1),(1,4000,2); INSERT INTO legacy_agent_dirty VALUES(1,2); INSERT INTO legacy_agent_times VALUES(1,4000,3)");
+    expectRun(db, "first", 1);
+    db.exec("UPDATE entries SET at=4500 WHERE n=2; INSERT INTO legacy_agent_times VALUES(1,4500,2)");
+    expectRun(db, "dirty", 2);
+  } finally {
+    db.close();
+  }
+});
+
+test("large entries settle the same run across all 64 threads", () => {
+  const db = postDb();
+  try {
+    db.exec("INSERT INTO thread_sessions SELECT value,'a',NULL FROM seq WHERE value BETWEEN 2 AND 64; INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT t.thread,s.value,'message','person','a',printf('%016384d',s.value),4000 FROM thread_sessions t CROSS JOIN seq s; UPDATE entries SET author_kind='agent',text='home' WHERE thread=1 AND n=405; UPDATE entries SET author_kind='agent',text='winner',at=5000 WHERE thread=2 AND n=6");
+    for (const tier of [3, 2, 1]) {
+      postTier(db, tier);
+      expectRun(db, "winner", 405);
+    }
+  } finally {
+    db.close();
   }
 });
