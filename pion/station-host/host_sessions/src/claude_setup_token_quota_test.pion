@@ -179,6 +179,13 @@ test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto i
   let ans = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(field(ans, "state") == "ok", "waiter received state=ok, got " + body)
 
+  for kind in ["told","failed"] {
+    let (next,_) = door.tokens.begin_probe("cc-tok",gen,now+60L)
+    debug_assert(!door.probed_at(None,db,owner,None,"cc-tok",gen,info,kind,next,now+70L),"same quota or reused reading")
+  }
+  let (next,_) = door.tokens.begin_probe("cc-tok",gen,now+80L)
+  debug_assert(door.probed_at(None,db,owner,None,"cc-tok",gen,info.replace("0.25","0.36"),"told",next,now+90L),"changed quota")
+
   db.close()
 }
 

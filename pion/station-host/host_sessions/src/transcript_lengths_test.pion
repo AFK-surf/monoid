@@ -10,10 +10,10 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-fn take_length_read(g : TranscriptLengthsGatherer) -> Int64 {
+fn take_length_read(g : TranscriptLengthsGatherer, key~ : String = "s") -> Int64 {
   mtw_assert(g.reader.wake.try_recv() is Ok(Some(true)), "one reader wake")
   let batch = g.reader.drain_pending(clear_wake=true)
-  mtw_assert(batch.length() == 1 && batch[0].0 == "s", "one read for s")
+  mtw_assert(batch.length() == 1 && batch[0].0 == key, "one read for " + key)
   mtw_assert(g.reader.wake.try_recv() is Err(_), "no extra wake")
   batch[0].1
 }

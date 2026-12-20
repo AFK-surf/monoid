@@ -1104,7 +1104,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           owner.borrow.release_slot(key)
           owner.borrow.sync_local_active(owner)
           owner.failed_input.set(key, newest)
-          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner))?
+          if let Err(failure) = finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+            let _ = pending_failover_started(e, keyarg)
+            return Err(failure)
+          }
           return Ok(false)
         }
         Ok(_) => {

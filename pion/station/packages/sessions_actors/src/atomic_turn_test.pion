@@ -78,3 +78,20 @@ test "atomic turn lifecycle publishes only committed session and job changes" {
   assert(writes.join(",") == "bind,end,stop")
   assert(count_msgs_with_key(mem, "changes") == 3)
 }
+
+test "extended endTurn cannot fall back to Node" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::stub(), fn(_ : sessions_core::HubGen) -> Option[StoreDb] { None })
+  let actor = actors.actor("s","claude")
+  let no = base_codec::json_null()
+  let args = [sessions_core::jstr("t"),sessions_core::jstr("completed"),no,no,no,no,sessions_core::jstr("s")]
+  for quiet in [false,true] {
+    if quiet { args.push(base_codec::json_bool(true)) }
+    let mut refused = false
+    actors.current.store_k(actor,"endTurn",args,fn(ex : effect::Exit[base_codec::Json]) -> Unit { refused = ex is Failed(_) })
+    assert(refused)
+  }
+  assert(count_msgs_with_key(mem,"rpc") == 0)
+}

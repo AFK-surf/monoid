@@ -328,7 +328,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       view
     }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
-    let publish = fn() -> Unit { let _ = profiles.flush_status_writes(db, owner.mono_ms()); publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+    let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) })
     let auto_timer = AutoArchiveTimer::new()
     let archive_interval = ArchiveInterval::new()
     let config_file = data + "/config.json"
@@ -576,14 +576,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         settings_submit(w,s,engine,db,owner,k,c,by,dest)
       }
       let settle_ended = fn(key : String, turn : String, error : Option[String], fail_kind : TurnFailKind) -> Unit {
-        let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
+        let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,lengths=Some(lengths),on_stopping=fn(run : Running) -> Unit {
           cancel_model_switch(owner,key,turn~)
           let usage_gen = counter.changed_seq(key)
           let switched = owner.switching.get(key) == Some(turn)
           if switched { let _ = owner.switching.remove(key) }
           // (a person's afresh stopped it before it said a state: never said stopped, rotated, gone on with after)
           let afreshed = match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed) { Err(e) => io_eprintln(w,e); _ => () }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed,lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
           hub_actions_mark_dirty(owner.data, owner.wall_ms(w))
           // (gone on with only once its context was rotated: never in the old one)
           let rotated = clear_after_stopped(w,db,owner,key,turn)
@@ -1595,22 +1595,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(Usage(key,turn,generation,info)) => {
-                let _ = profiles.flush_status_writes(db, owner.mono_ms())
-                match keep_usage(w,db,owner,profiles.tokens,key,turn,generation,info) {
+                match keep_usage_actor(w,db,owner,profiles,key,turn,generation,info,owner.mono_ms()) {
                   Err(err) => io_eprintln(w,err.message)
-                  Ok(Some((id,moved))) => { if moved { profiles.status_moved(id) }; publish() }
+                  Ok(Some((id,moved,changed))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed(events_now()) } }
                   Ok(None) => ()
                 }
               }
               Some(MachineLoginsRead) => match machine_logins { Some(ml) => { profiles.machine_logins_read(w,db,ml,machine_said); remoting.events.overviews.accounts_changed(events_now()) }; None => () }
               Some(Profiled(done)) => {
-                let ok = profiles.done(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins)
+                let (accepted,changed) = profiles.done_result(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins)
                 match done {
                   Checked(_, id, _, _, _, _, _) | HostSaid(_, id, _, _, _, true) if owner.failover.auth_recheck_waiters.contains(id) => { let _ = profiles.flush_status_writes(db, owner.mono_ms()) }
                   _ => ()
                 }
-                settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,ok)
-                if ok {
+                settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,accepted)
+                if changed {
                   match done {
                     Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed(events_now())
                     _ => publish()
@@ -1918,6 +1917,7 @@ fn actor_handle_ended_with(
   data : String,
   now_ms : Int64,
   now_mono_ms : Int64,
+  lengths~ : Option[TranscriptLengthsGatherer] = None,
   on_stopping~ : (Running) -> Unit = fn(_ : Running) -> Unit {},
   on_finished~ : () -> Unit = fn() -> Unit {},
   on_finished_held~ : () -> Unit = fn() -> Unit {},
@@ -2060,14 +2060,14 @@ fn actor_handle_ended_with(
   // (a compaction's end ends no turn: its session idle, its chat told, nothing asked, waited on or named after it,
   // actor_run_lifecycle.pion `compacted_k`)
   if is_compact {
-    match finish_compaction(w_opt, engine, db, key, error, now_ms, fail_kind=fail_kind, owner=Some(owner), data=data) {
+    match finish_compaction(w_opt, engine, db, key, error, now_ms, lengths~, fail_kind=fail_kind, owner=Some(owner), data=data) {
       Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
       _ => ()
     }
     on_finished()
     return false
   }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }
