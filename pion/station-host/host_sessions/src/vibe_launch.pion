@@ -36,7 +36,7 @@ fn vibe_is_usable_venv_python(path : String, os : String) -> Bool {
   } else {
     if bin_name != "bin" { return false }
     let ok_name = base == "python" || base == "python3" ||
-      (base.starts_with("python3.") && vibe_all_ascii_digits(base.slice(8, base.length())))
+    (base.starts_with("python3.") && vibe_all_ascii_digits(base.slice(8, base.length())))
     if !ok_name { return false }
   }
   let venv_root = nodepath::dirname(sep, bin_dir)

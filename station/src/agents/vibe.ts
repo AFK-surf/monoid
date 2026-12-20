@@ -593,12 +593,12 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     const env = vibeEnv(options);
     const start: VibeStart = { command: this.command, args: [], env, resumeMethod: "session/resume", instructions: { hash: "", due: false }, signInUntil };
     if (probe) return start;
-    if ((await stat(BRIDGE).catch(() => null))?.isFile()) {
-      const python = await vibePython(this.command, env);
-      if (python !== null) {
-        start.command = python;
-        start.args = ["-I", BRIDGE];
-      }
+    const python = (await stat(BRIDGE).catch(() => null))?.isFile() ? await vibePython(this.command, env) : null;
+    if (python === null) {
+      log.warn("agents::vibe", "Vibe steering bridge is unavailable. New messages will wait for the next turn.");
+    } else {
+      start.command = python;
+      start.args = ["-I", BRIDGE];
     }
     const hash = instructionsHash(options.instructions);
     if (options.resume !== undefined) {

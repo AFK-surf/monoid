@@ -637,6 +637,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let spec3 = if !in_process_runner {
     apply_vibe_bridge_to_launch(spec2, assets, base_path, os)
   } else { spec2 }
+  if runtime == "vibe" && !in_process_runner && spec3.bridge_script.is_none() {
+    io_eprintln(w, "WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.")
+  }
   let spec = apply_pool_egress_route_to_launch(egress_route, spec3)?
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)

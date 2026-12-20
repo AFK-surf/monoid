@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import inspect
+import sys
 from typing import Any
 
 STEER_METHOD = "monoid/steer"
@@ -311,7 +312,8 @@ def install_bridge() -> bool:
 
 
 def main() -> None:
-    install_bridge()
+    if not install_bridge():
+        print("WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.", file=sys.stderr)
     from vibe.acp.entrypoint import main as vibe_acp_main
 
     vibe_acp_main()

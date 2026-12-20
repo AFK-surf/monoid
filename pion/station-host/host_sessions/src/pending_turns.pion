@@ -478,9 +478,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
   }
 }
 
-// Handles `Request::SteerRejected(key, turn)`: a mid-turn steer RPC (such as Vibe `_monoid/steer`) was rejected
-// or unsupported. Clears `pending` without marking SQLite deliveries as delivered (so the next turn receives them),
-// clears `unread` so `chat_post` is not held, and disables mid-turn steering for the remainder of this turn.
+// Keep the rejected deliveries queued for the next turn. Retrying this batch in the same turn could reject it again.
 fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) -> Unit {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {

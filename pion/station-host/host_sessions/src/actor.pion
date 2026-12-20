@@ -1714,7 +1714,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(false) => ()
               }
               Some(Read(key,turn)) => if handle_turn_read(db,owner,key,turn) { remoting.notified=true }
-              Some(SteerRejected(key,turn)) => handle_turn_steer_rejected(owner,key,turn)
+              Some(SteerRejected(key,turn)) => {
+                io_eprintln(w, "WARN Vibe rejected mid-turn delivery. Queued messages will wait for the next turn.")
+                handle_turn_steer_rejected(owner,key,turn)
+              }
               Some(Ended(key,turn,error,fail_kind)) => settle_ended(key,turn,error,fail_kind)
               Some(other) => { let _ = dispatch_actor_owner_request(owner, other) }
               None => ()

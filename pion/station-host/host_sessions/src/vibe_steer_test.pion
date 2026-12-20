@@ -170,40 +170,40 @@ test "vibe_steer: live acp_exchange delivers 2 Chinese+card steers in both notif
   //   then emits matching `_monoid/steered` + duplicate `_monoid/steered`.
   // - Steer 2: emits matching `_monoid/steered` FIRST, THEN replies `accepted: true`, then finishes `session/prompt`.
   let script =
-    "#!/bin/sh\n" +
-    "pid=''\n" +
-    "steer_n=0\n" +
-    "while IFS= read -r line; do\n" +
-    "  printf '%s\\n' \"$line\" >> '" + log_path + "'\n" +
-    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
-    "  case \"$line\" in\n" +
-    "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-s1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/prompt\"'*)\n" +
-    "      pid=\"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_START\"}}}}\\n'\n" +
-    "      ;;\n" +
-    "    *'\"method\":\"_monoid/steer\"'*)\n" +
-    "      steer_n=$((steer_n + 1))\n" +
-    "      if [ \"$steer_n\" -eq 1 ]; then\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"other-session\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"vibe:stale-0000-0000-0000-000000000000\"}}\\n'\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "      else\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_DONE\"}}}}\\n'\n" +
-    "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
-    "        exit 0\n" +
-    "      fi\n" +
-    "      ;;\n" +
-    "    *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected\"}}\\n' \"$id\" ;;\n" +
-    "  esac\n" +
-    "done\n"
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "steer_n=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + log_path + "'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-s1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      pid=\"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_START\"}}}}\\n'\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      steer_n=$((steer_n + 1))\n" +
+  "      if [ \"$steer_n\" -eq 1 ]; then\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"other-session\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"vibe:stale-0000-0000-0000-000000000000\"}}\\n'\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      else\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-s1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"vibe-s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"LONG_TURN_DONE\"}}}}\\n'\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "        exit 0\n" +
+  "      fi\n" +
+  "      ;;\n" +
+  "    *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"unexpected\"}}\\n' \"$id\" ;;\n" +
+  "  esac\n" +
+  "done\n"
 
   let stop = host_runtime::CancelToken::new()
   let (cp, io) = rdl_spawn_script_io(981001L, dir, "fake-vibe-2steers.sh", script, stop)
@@ -273,23 +273,23 @@ test "vibe_steer: rejected steer (-32601 and accepted=false) emits SteerRejected
 
   // Case A: -32601 Method not found (old Vibe / non-bridged fake)
   let script_err =
-    "#!/bin/sh\n" +
-    "pid=''\n" +
-    "while IFS= read -r line; do\n" +
-    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
-    "  case \"$line\" in\n" +
-    "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
-    "    *'\"method\":\"_monoid/steer\"'*)\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
-    "      exit 0\n" +
-    "      ;;\n" +
-    "  esac\n" +
-    "done\n"
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
   let stop1 = host_runtime::CancelToken::new()
   let (cp1, io1) = rdl_spawn_script_io(981002L, dir, "fake-vibe-rej-err.sh", script_err, stop1)
   let (input1, sessions1, _) = rdl_make_input(home, "k-vibe-rej1", "t-rej1", "", "", "", "", false, stop1)
@@ -313,23 +313,23 @@ test "vibe_steer: rejected steer (-32601 and accepted=false) emits SteerRejected
 
   // Case B: result.accepted == false even with early `_monoid/steered` notification
   let script_false =
-    "#!/bin/sh\n" +
-    "pid=''\n" +
-    "while IFS= read -r line; do\n" +
-    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
-    "  case \"$line\" in\n" +
-    "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-2\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
-    "    *'\"method\":\"_monoid/steer\"'*)\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-2\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":false}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
-    "      exit 0\n" +
-    "      ;;\n" +
-    "  esac\n" +
-    "done\n"
+  "#!/bin/sh\n" +
+  "pid=''\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-rej-2\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*) pid=\"$id\" ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-rej-2\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":false}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
   let stop2 = host_runtime::CancelToken::new()
   let (cp2, io2) = rdl_spawn_script_io(981003L, dir, "fake-vibe-rej-false.sh", script_false, stop2)
   let (input2, sessions2, _) = rdl_make_input(home, "k-vibe-rej2", "t-rej2", "", "", "", "", false, stop2)
@@ -393,25 +393,25 @@ test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read cl
   // must NOT emit Read; only receiving `vibe:old-1` drains BOTH old batches in order (2 Reads), and a subsequent
   // warm turn on `p2` succeeds cleanly!
   let script =
-    "#!/bin/sh\n" +
-    "while IFS= read -r line; do\n" +
-    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
-    "  case \"$line\" in\n" +
-    "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-ho-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
-    "    *'\"method\":\"session/prompt\"'*)\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
-    "      ;;\n" +
-    "    *'\"method\":\"_monoid/steer\"'*)\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"vibe:old-1\"}}\\n'\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
-    "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:ho-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
-    "      exit 0\n" +
-    "      ;;\n" +
-    "  esac\n" +
-    "done\n"
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"vibe\",\"version\":\"3.2.7\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"vibe-ho-1\",\"modes\":{\"currentModeId\":\"auto-approve\"}}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/set_mode\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"_monoid/steer\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"vibe:old-1\"}}\\n'\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-ho-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:ho-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
   let stop = host_runtime::CancelToken::new()
   let (cp, io) = rdl_spawn_script_io(981004L, dir, "fake-vibe-ho.sh", script, stop)
   let spec = acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None)
@@ -453,11 +453,11 @@ test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read cl
   // 1b. Handover with in-flight (sent, unacked) Vibe steer: snapshot stores `vibeInFlight: {id, steered}` with NO text,
   // and successor awaits that exact RPC id without re-sending.
   let script_if =
-    "#!/bin/sh\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:inflight-1\",\"result\":{\"accepted\":true}}\\n'\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-if-1\",\"deliveryId\":\"vibe:inflight-1\"}}\\n'\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:if-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
-    "exit 0\n"
+  "#!/bin/sh\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:inflight-1\",\"result\":{\"accepted\":true}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-if-1\",\"deliveryId\":\"vibe:inflight-1\"}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:if-orig\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
+  "exit 0\n"
   let stop_if = host_runtime::CancelToken::new()
   let (cp_if, io_if) = rdl_spawn_script_io(981006L, dir, "fake-vibe-if.sh", script_if, stop_if)
   let (input_if, sessions_if, _) = rdl_make_input(home, "k-vibe-if", "t-if", "", "", "", "vibe-if-1", false, stop_if)
@@ -601,11 +601,11 @@ test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read cl
 
   // 2. `asked_stop >= 0` (turn aborting via `warm.aborting=true` / `input.stop`) MUST NOT confirm Written/Read.
   let script_stop =
-    "#!/bin/sh\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:cancel-1\",\"result\":{\"accepted\":true}}\\n'\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-stop-1\",\"deliveryId\":\"vibe:cancel-1\"}}\\n'\n" +
-    "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:stop-1\",\"result\":{\"stopReason\":\"cancelled\"}}\\n'\n" +
-    "exit 0\n"
+  "#!/bin/sh\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"vibe:cancel-1\",\"result\":{\"accepted\":true}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-stop-1\",\"deliveryId\":\"vibe:cancel-1\"}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"prompt:stop-1\",\"result\":{\"stopReason\":\"cancelled\"}}\\n'\n" +
+  "exit 0\n"
   let stop3 = host_runtime::CancelToken::new()
   let (cp3, io3) = rdl_spawn_script_io(981005L, dir, "fake-vibe-stop.sh", script_stop, stop3)
   let turn_stop3 = host_runtime::CancelToken::new()
