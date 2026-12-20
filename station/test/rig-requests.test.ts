@@ -261,8 +261,42 @@ test("security mode: a rig is the workspace's once its person signed for it with
   const personal = ed();
   assert.match(addRefusal(add(personal), WS, RIG, lock, () => new Set([personal.id]), 3000)!, /does not know as that member's own/, "not bound: their own lock is not the workspace's word");
   const chain = signed({ v: 1, ws: "person:pat", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "pat", device: { key: personal.id, id: ed().hex, label: "first" } } }, personal);
+  const unbound = lock;
   lock = apply(lock, signed({ v: 1, ws: WS, seq: 1, prev: lock.head, at: 2000, kind: "person", body: { sub: "pat", person: entryHash(chain) } }, pat.signer), 2000);
   assert.equal(addRefusal(add(personal), WS, RIG, lock, (g) => (g === entryHash(chain) ? new Set([personal.id]) : new Set()), 3000), null);
+  const cloud = movedStation(movedWorld(WS), 0, false);
+  let current = lock;
+  cloud.locked = () => ({ state: current });
+  let changes = 0;
+  cloud.rigsChanged = () => { changes++; };
+  const db = new DatabaseSync(":memory:");
+  try {
+    const adds = new RigAdds({ db, cloud, chain: (g) => g === entryHash(chain) ? [chain] : null, now: () => 3000 });
+    const newer = add(personal, { at: 2100 });
+    const older = add(pat.signer);
+    assert.equal(adds.take(WS, RIG, newer), null);
+    const writes = () => db.prepare("SELECT total_changes() AS n").get()!.n;
+    const before = writes();
+    assert.equal(adds.take(WS, RIG, older), null);
+    assert.equal(writes(), before);
+    assert.equal(changes, 1);
+    assert.deepEqual(adds.get(WS, RIG.id), newer);
+    const pin = add(personal);
+    assert.equal(adds.take(WS, RIG, older, pin), null);
+    assert.deepEqual(adds.get(WS, RIG.id), newer);
+    assert.deepEqual(adds.getPin(WS, RIG.id), pin);
+    const sameSecond = add(pat.signer, { at: 2100 });
+    assert.equal(adds.take(WS, RIG, sameSecond), null);
+    assert.deepEqual(adds.get(WS, RIG.id), sameSecond);
+    assert.equal(adds.take(WS, RIG, newer), null);
+    current = unbound;
+    assert.equal(adds.holds(WS, RIG), false);
+    assert.equal(adds.take(WS, RIG, older), null);
+    assert.deepEqual(adds.get(WS, RIG.id), older);
+    assert.equal(adds.holds(WS, RIG), true);
+  } finally {
+    db.close();
+  }
   // Out of the workspace, their rigs go with them.
   lock = apply(lock, signed({ v: 1, ws: WS, seq: 2, prev: lock.head, at: 2500, kind: "member.remove", body: { sub: "pat" } }, alice.signer), 2500);
   assert.match(addRefusal(add(pat.signer), WS, RIG, lock, none, 3000)!, /no member who adds rigs here/);

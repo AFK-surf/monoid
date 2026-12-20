@@ -89,12 +89,19 @@ export class RigAdds {
   take(ws: string, rig: Rig, signed: unknown, pin: unknown = null): string | null {
     const lock = this.#cloud.locked(ws === this.#cloud.home() ? null : ws)?.state ?? null;
     if (lock === null) return "this workspace is not in security mode here: its rigs are the control plane's to say";
-    const why = addRefusal(signed, ws, rig, lock, (genesis, sub) => this.#keys(genesis, sub), this.#now());
+    const now = this.#now();
+    const keys = (genesis: string, sub: string) => this.#keys(genesis, sub);
+    const why = addRefusal(signed, ws, rig, lock, keys, now);
     if (why !== null) return why;
+    // A delayed rig.proof can predate a re-vouch. Only a proof that still holds can take precedence.
+    const prev = this.get(ws, rig.id);
+    const keepPrev = prev !== null && wellFormed("add", prev) && (signed as Signed<AddBody>).body.at < prev.body.at
+      && addRefusal(prev, ws, rig, lock, keys, now) === null;
     const pinJson = pin !== undefined && pin !== null && wellFormed("add", pin) ? JSON.stringify(pin) : null;
+    if (keepPrev && pinJson === null) return null;
     this.#db.prepare(
       "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?, ?, ?, ?) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
-    ).run(ws, rig.id, JSON.stringify(signed), pinJson);
+    ).run(ws, rig.id, JSON.stringify(keepPrev ? prev : signed), pinJson);
     this.#checked.delete(`${ws}\0${rig.id}`);
     this.#cloud.rigsChanged?.();
     return null;
