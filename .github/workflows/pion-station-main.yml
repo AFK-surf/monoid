@@ -1991,7 +1991,7 @@ jobs:
 
   # A station handed between the engines by the real launcher (tests/e2e/cross-engine-handover.test.ts) and a chat moved
   # between a Node station and this host and back (cross-engine-move.test.ts): a job of their own, its setting up done
-  # side by side in one step (the host's headers, Node's packages, the natives), the cases in three processes.
+  # side by side in one step (the host's headers, Node's packages, the natives), the suites in separate processes.
   station-host-engines:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
     if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) && needs.station-host-linux-bin.result == 'success' }}
@@ -2098,7 +2098,10 @@ jobs:
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           export STILLFAIL_STAGED_BIN_DIR="${unit_tmp:-$RUNNER_TEMP}/bin-stage"
-          node station/src/main.ts status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
+          # Build the Node release once. Each handover still starts a fresh process.
+          pnpm --dir station run build:node
+          export STILLFAIL_ENGINE_MAIN="$PWD/station/dist/main.js"
+          node "$STILLFAIL_ENGINE_MAIN" status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           source /dev/stdin <<< "$TAP_SUITES"
@@ -2113,12 +2116,12 @@ jobs:
                      engines:waiting engines:warm engines:all-runtimes engines:front engines:stall-{0..3})
           fi
           pids=()
-          # Bounded 6-slot FIFO semaphore so the 6 longest LPT suites (including all deliberate stalls) start
-          # together while shorter suites backfill without 15-way CPU thrashing on 4-core runners.
+          # Start the waiting timers and the first move alongside the four deliberate stalls.
+          # Keep the remaining suites queued to bound process and memory use on 4-core runners.
           mkfifo "$RUNNER_TEMP/engines-slots.fifo"
           exec 3<>"$RUNNER_TEMP/engines-slots.fifo"
           rm -f "$RUNNER_TEMP/engines-slots.fifo"
-          for _ in 1 2 3 4 5 6; do printf '\n' >&3; done
+          for _ in 1 2 3 4 5 6 7 8; do printf '\n' >&3; done
           for suite in "${engines[@]}"; do
             read -r -u 3
             load_suite "$suite"
