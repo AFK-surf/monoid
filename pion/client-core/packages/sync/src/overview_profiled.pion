@@ -79,9 +79,11 @@ fn OverviewCache::drop_borrow_delta(self : OverviewCache, station : String, delt
     self.borrow_overviews.remove(station)
   }
   if d.model_changed || d.fit_changed {
+    self.ov_index_cache.remove(station)
     self.model_let_go(station)
   }
   if d.profiled_changed || d.fit_changed {
+    self.liked_profiles.remove(station)
     self.profiled_overviews.remove(station)
     self.page_pool = None
     self.pool_profiles.remove(station)
