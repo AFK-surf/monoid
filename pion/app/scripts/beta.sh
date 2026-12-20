@@ -30,6 +30,8 @@
 #                                        build scripts, not its tests, docs, CI planners or CI) changed since the build
 #                                        that feed names now (or BEFORE_SHA for ios), else no: main's push makes and
 #                                        puts a package only then
+#   pion/app/scripts/beta.sh put-files win|win-arm64     upload and check the installer, leave the feed and receipt in $C/hand
+#   pion/app/scripts/beta.sh publish-windows win|win-arm64 [JOBS]   verify that handoff on Linux, make deltas and publish
 #   pion/app/scripts/beta.sh publish win|win-arm64|linux|linux-arm64
 #                                        what `win` or `linux` made put (scripts/release-put.sh) with the deltas to it
 #                                        from the builds before (scripts/release-deltas.ts, STILLFAIL_DELTAS_SECONDS: 60 s
@@ -157,6 +159,7 @@ changed() {
   # scripts/release-deltas.ts's: iOS's are neither, so these are theirs alone)
   local src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" scripts/release-sign.ts scripts/release-included.ts scripts/changelog.ts
     shared/release-keys.ts shared/release-signed.ts scripts/release-deltas.ts scripts/delta.ts scripts/delta-fast.c shared/delta.ts)
+  case $part in win|win-arm64) src+=(pion/app/scripts/preview-win.mjs) ;; esac
   prev=$(released "$part")
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
@@ -409,6 +412,55 @@ deltas_deadline() {
   echo "$dl"
 }
 
+# --files removes each uploaded file. Keep a link for check_put, including
+# retries where release-put found the same bytes and issued no new ETag.
+put_checked() {
+  local dir=$1 f
+  shift
+  mkdir -p "$C/check/win"
+  rm -rf "$C/put-receipts"
+  for f in "$@"; do ln -f "$dir/$f" "$C/check/$f"; done
+  STILLFAIL_PUT_RECEIPTS="$C/put-receipts" sh "$REPO/scripts/release-put.sh" --files "$dir"
+  for f in "$@"; do check_put "$f" "$C/check/$f"; done
+}
+
+put_files() {
+  local part=$1 dir hand=$C/hand f
+  dir=$(cd "$RELEASE_DIR/$part" && pwd)
+  local files=()
+  for f in "$dir"/win/*.exe "$dir"/win/*.exe.raw.zst; do
+    if [ -f "$f" ]; then files+=("win/${f##*/}"); fi
+  done
+  [ "${#files[@]}" -gt 0 ]
+  put_checked "$dir" "${files[@]}"
+  rm -rf "$hand"
+  mkdir -p "$hand"
+  cp "$dir/$part/mbui/latest.json" "$hand/latest.json"
+  {
+    shasum -a 256 "$hand/latest.json"
+    for f in "${files[@]}"; do shasum -a 256 "$C/check/$f"; done
+  } | cut -d' ' -f1 > "$hand/receipt"
+}
+
+publish_windows() {
+  local part=$1 dir dl f
+  local files=()
+  dir=$(mktemp -d "$C/publish.XXXXXX")
+  (cd "$REPO" && node pion/app/scripts/preview-win.mjs "$part" "$C/hand" "$dir")
+  dl=$(deltas_deadline)
+  if [ "$dl" -gt 0 ]; then
+    node "$REPO/scripts/release-deltas.ts" "$dir" --releases "$ORIGIN/releases" --deadline "$dl" --jobs "${2:-2}" || echo "beta: no deltas" >&2
+  fi
+  # The installer and raw form are already in R2. Only the new deltas go up.
+  rm -f "$dir"/win/*.exe "$dir"/win/*.exe.raw.zst
+  for f in "$dir"/win/*.delta; do
+    if [ -f "$f" ]; then files+=("win/${f##*/}"); fi
+  done
+  if [ "${#files[@]}" -gt 0 ]; then put_checked "$dir" "${files[@]}"; fi
+  sh "$REPO/scripts/release-put.sh" --feeds "$dir"
+  summary "- published $ORIGIN/releases/$part/mbui/latest.json, $ORIGIN/releases/latest/$part-mbui"
+}
+
 publish() {
   local part=${1:-} t0=$(now) name n dir dl
   dir=$RELEASE_DIR/$part
@@ -446,6 +498,10 @@ case "${1:-}" in
   win) win ;;
   linux) linux ;;
   changed) changed "$2" "${3:-}" ;;
+  put-files|publish-windows)
+    case $2 in win|win-arm64) ;; *) exit 1 ;; esac
+    C=$(cd "$C" && pwd)
+    if [ "$1" = put-files ]; then put_files "$2"; else publish_windows "$2" "${3:-2}"; fi ;;
   publish) publish "$2" ;;
   deltas-deadline) deltas_deadline "${2:-}" ;;
   *) sed -n '2,20p' "$0"; exit 1 ;;

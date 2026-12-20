@@ -2618,3 +2618,32 @@ test("each station shard downloads only delta inputs and shares one worker pool 
   assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
   assert.equal(block.match(/release-put\.sh --files/g)?.length, 1);
 });
+
+test("preview publishes each successful Windows build only on main pushes", () => {
+  const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
+  const block = jobBlock(preview, "publish-windows");
+  assert.match(block, /^    needs: \[windows, windows-arm64\]$/m);
+  assert.match(jobBlock(preview, "windows-arm64-setup"), /^    needs: windows-arm64$/m);
+  const steps = docs[".github/workflows/preview.yml"]!.jobs!["publish-windows"]!.steps!;
+  const downloads = steps.filter(s => s.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(downloads.map(s => s.id), ["x64", "arm64"]);
+  const results = ["success", "failure", "skipped", "cancelled"];
+  for (const x of results) for (const a of results) {
+    for (const [event, ref] of [["push", "main"], ["push", "topic"], ["pull_request", "main"], ["workflow_dispatch", "main"]] as const) {
+      const values: Record<string, string> = {
+        "github.repository_owner": "AFK-surf", "github.ref": "refs/heads/" + ref, "github.event_name": event,
+        "needs.windows.result": x, "needs.windows-arm64.result": a, "steps.native.outcome": "success",
+      };
+      const ctx = { needs: [x, a], cancelled: false, lookup: (key: string) => values[key] };
+      const expected = event === "push" && ref === "main" ? [x === "success", a === "success"] : [false, false];
+      const run = runs(jobIf(block), ctx);
+      assert.equal(run, expected.some(Boolean));
+      assert.deepEqual(downloads.map(s => run && runs(s.if, { ...ctx, needs: [] })), expected);
+      assert.equal(runs(jobIf(block), { ...ctx, cancelled: true }), false);
+    }
+  }
+  // A failed first download must not suppress the second or its publish step.
+  const ctx = { needs: ["failure"], cancelled: false, lookup: (k: string) => k === "steps.x64.outcome" ? "failure" : "success" };
+  assert.ok(runs(downloads[1]!.if, ctx));
+  assert.ok(runs(steps.at(-1)!.if, ctx));
+});
