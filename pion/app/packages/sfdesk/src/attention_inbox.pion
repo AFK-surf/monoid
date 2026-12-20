@@ -772,16 +772,9 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
   }
   let v = Some(i)
   let chat = attention_chat(i)
-  // (an unread chat opened from the inbox, which reads it: kept there read first, where it is, before its chat reads
-  // it, so the row never leaves the list between the two)
-  match src {
-    Some(s) if sfbase::inbox_on(s) && !attention_read_kept(i) => {
-      let k = settings::text(v, "kind")
-      if k == "done" || k == "wait" || k == "alert" {
-        attention_keep(s, i, false)
-      }
-    }
-    _ => ()
+  let keep_src = match src {
+    Some(s) if attention_keep_on_open(s, i) => Some(s)
+    _ => None
   }
   wide.attention_pick.set(attention_key(i))
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
@@ -798,6 +791,7 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
     _ => sfbase::app.nav.push(.Chat(chat))
   }
   show_page()
+  if keep_src is Some(s) { sfbase::after_page_opens(fn() { attention_keep(s, i, false) }) }
 }
 
 ///|
