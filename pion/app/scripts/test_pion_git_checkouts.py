@@ -68,15 +68,24 @@ def files(d: Path) -> set[str]:
 
 
 class CheckoutsTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.td = tempfile.TemporaryDirectory()
-        self.root = Path(self.td.name)
+    @classmethod
+    def setUpClass(cls) -> None:
+        repos = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(repos.cleanup)
+        root = Path(repos.name)
         # invar-like: two revs, the second with a WebView2 fetcher that leaves a mark beside it.
-        self.invar, self.irevs = make_repo(self.root, "invar", [
+        cls.invar_repo, cls.irevs = make_repo(root, "invar", [
             {"packages/ui/pion.toml": "[package]\n", "packages/host/native/h.c": "", "web/app.js": ""},
             {"packages/host/tools/fetch-webview2.sh": 'touch "$(dirname "$0")/fetched"\n'},
         ])
-        self.pp, self.prevs = make_repo(self.root, "pion-packages", [{"packages/a/pion.toml": "[package]\n"}])
+        cls.pp_repo, cls.prevs = make_repo(root, "pion-packages", [{"packages/a/pion.toml": "[package]\n"}])
+
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        # Each test can remove or change its repositories without affecting the next.
+        self.invar = shutil.copytree(self.invar_repo, str(self.root / "invar.git"))
+        self.pp = shutil.copytree(self.pp_repo, str(self.root / "pion-packages.git"))
         self.app = lock(self.root / "app.lock", [(self.invar, self.irevs[1], "packages/host"),
                                                  (self.pp, self.prevs[0], "packages/a")])
         self.ui = lock(self.root / "ui.lock", [(self.invar, self.irevs[0], "packages/ui")])

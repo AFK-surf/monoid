@@ -38,14 +38,18 @@ Verifies:
     malformed `fps` exit 2.
 """
 from __future__ import annotations
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -57,7 +61,27 @@ sys.path.insert(0, SCRIPT_DIR)
 import ci_run_sharded_tests as runner_mod
 
 
+def write_json(data, path: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
 def run_runner(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    # Exercise the same parser and entry point without starting Python for each case.
+    # The compiler and test binaries still run as child processes.
+    argv = [RUNNER, *args]
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err):
+        try:
+            code = runner_mod.main()
+        except SystemExit as exc:
+            if not isinstance(exc.code, int):
+                raise
+            code = exc.code
+    return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
+
+
+def run_cli(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, RUNNER] + args,
         capture_output=True,
@@ -72,15 +96,15 @@ def main() -> int:
         pkg = os.path.join(tmp, "pkg")
         os.makedirs(os.path.join(pkg, "src"))
         os.makedirs(os.path.join(pkg, "native"))
-        open(os.path.join(pkg, "pion.toml"), "w").write(
+        Path(pkg, "pion.toml").write_text(
             '[package]\nname = "shard_selftest"\nversion = "0.1.0"\n\n'
             '[link.linux]\nc_sources = ["native/early_exit.c"]\n\n'
             '[link.macos]\nc_sources = ["native/early_exit.c"]\n'
         )
-        open(os.path.join(pkg, "native", "early_exit.c"), "w").write(
+        Path(pkg, "native", "early_exit.c").write_text(
             "#include <unistd.h>\nvoid pion_selftest_exit0(void) { _exit(0); }\n"
         )
-        open(os.path.join(pkg, "src", "a_suite_test.pion"), "w").write(
+        Path(pkg, "src", "a_suite_test.pion").write_text(
             'extern "C" fn c_exit0() -> Unit = "pion_selftest_exit0"\n\n'
             'test "case_pass" {\n'
             "  let x = 1 + 1\n"
@@ -93,7 +117,7 @@ def main() -> int:
             '  panic("fail: expected_exact_needle_42")\n'
             "}\n"
         )
-        open(os.path.join(pkg, "src", "b_clean_test.pion"), "w").write(
+        Path(pkg, "src", "b_clean_test.pion").write_text(
             'test "clean_pass" {\n'
             '  if 2 + 2 != 4 { panic("bad") }\n'
             "}\n\n"
@@ -103,7 +127,7 @@ def main() -> int:
         )
 
         # 1) Counterexample: [case_pass, case_early_exit (_exit(0)), case_panic] in one batch
-        r1 = run_runner([pkg, "--shard", "1/1", "--include-file-substr", "a_suite", "--chunk-size", "8", "--jobs", "1"], env)
+        r1 = run_cli([pkg, "--shard", "1/1", "--include-file-substr", "a_suite", "--chunk-size", "8", "--jobs", "1"], env)
         if r1.returncode != 1 or "passed=1, expected_upstream_red=0, unexpected_failed=2" not in r1.stdout:
             sys.stderr.write(f"CASE 1 FAILED (rc={r1.returncode}):\n{r1.stdout}\n{r1.stderr}\n")
             return 1
@@ -113,7 +137,7 @@ def main() -> int:
         print("PASS 1/10: premature _exit(0) + panic batch rejected (passed=1, unexpected_failed=2)")
 
         # 2) Zero-match filter -> exit 2
-        r2 = run_runner([pkg, "--shard", "1/1", "--include-file-substr", "does_not_exist"], env)
+        r2 = run_cli([pkg, "--shard", "1/1", "--include-file-substr", "does_not_exist"], env)
         if r2.returncode != 2:
             sys.stderr.write(f"CASE 2 FAILED (expected rc=2, got {r2.returncode}):\n{r2.stdout}\n{r2.stderr}\n")
             return 1
@@ -198,9 +222,9 @@ def main() -> int:
 
         # 4) Allowlist with WRONG signature -> exit 1
         wrong_allow = os.path.join(tmp, "wrong_allow.json")
-        json.dump(
+        write_json(
             {"tests": {"clean_known_panic": {"expected_lines": ["different_reason", "second line"]}}},
-            open(wrong_allow, "w"),
+            wrong_allow,
         )
         r4 = run_runner(
             [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", wrong_allow, "--jobs", "1"],
@@ -213,7 +237,7 @@ def main() -> int:
 
         # 5) Allowlist with EXACT ordered lines -> exit 0, expected_upstream_red=1
         exact_allow = os.path.join(tmp, "exact_allow.json")
-        json.dump(
+        write_json(
             {
                 "tests": {
                     "clean_known_panic": {
@@ -224,7 +248,7 @@ def main() -> int:
                     }
                 }
             },
-            open(exact_allow, "w"),
+            exact_allow,
         )
         r5 = run_runner(
             [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", exact_allow, "--jobs", "1"],
@@ -237,7 +261,7 @@ def main() -> int:
 
         # 6) Allowlisted test that now passes -> emits ::notice::
         pass_allow = os.path.join(tmp, "pass_allow.json")
-        json.dump(
+        write_json(
             {
                 "tests": {
                     "clean_pass": {"expected_lines": ["never"]},
@@ -249,7 +273,7 @@ def main() -> int:
                     },
                 }
             },
-            open(pass_allow, "w"),
+            pass_allow,
         )
         r6 = run_runner(
             [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", pass_allow, "--jobs", "1"],
@@ -262,7 +286,7 @@ def main() -> int:
 
         # 7) Geometric regression counterexample: `346×8` allowlisted vs `346×80` actual -> MUST exit 1
         prefix_allow = os.path.join(tmp, "prefix_allow.json")
-        json.dump(
+        write_json(
             {
                 "tests": {
                     "clean_known_panic": {
@@ -273,7 +297,7 @@ def main() -> int:
                     }
                 }
             },
-            open(prefix_allow, "w"),
+            prefix_allow,
         )
         r7 = run_runner(
             [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", prefix_allow, "--jobs", "1"],
@@ -287,17 +311,17 @@ def main() -> int:
         # 8) Target-gated non-native test file alphabetically BEFORE a failing native test file -> MUST exit 1
         tpkg = os.path.join(tmp, "target_pkg")
         os.makedirs(os.path.join(tpkg, "src"))
-        open(os.path.join(tpkg, "pion.toml"), "w").write(
+        Path(tpkg, "pion.toml").write_text(
             '[package]\nname = "target_shift_selftest"\nversion = "0.1.0"\n\n'
             '[targets]\n"src/a_wasm_only_test.pion" = ["wasm32", "wasm"]\n'
         )
-        open(os.path.join(tpkg, "src", "a_wasm_only_test.pion"), "w").write(
+        Path(tpkg, "src", "a_wasm_only_test.pion").write_text(
             'test "wasm_only_test" {\n  ()\n}\n'
         )
-        open(os.path.join(tpkg, "src", "b_native_fail_test.pion"), "w").write(
+        Path(tpkg, "src", "b_native_fail_test.pion").write_text(
             'test "native_fail" {\n  panic("must fail native")\n}\n'
         )
-        open(os.path.join(tpkg, "src", "c_native_pass_test.pion"), "w").write(
+        Path(tpkg, "src", "c_native_pass_test.pion").write_text(
             'test "native_pass" {\n  ()\n}\n'
         )
         r8 = run_runner(
@@ -336,7 +360,7 @@ def main() -> int:
             sys.stderr.write(f"CASE 10 FAILED: invalid --fps expected exit 2, got {r10_bad.returncode}\n")
             return 1
         fake_bin = os.path.join(os.path.dirname(tpkg), "fake_fps_testbin.py")
-        open(fake_bin, "w").write("\n".join([
+        Path(fake_bin).write_text("\n".join([
             "#!/usr/bin/env python3",
             "import os, sys",
             "tok = sys.argv[2]",
@@ -359,13 +383,13 @@ def main() -> int:
 
         # 11) --weights-file LPT partitioning (exact disjoint union), heavy-singleton isolation, and invalid weight rejection
         w_file = os.path.join(tmp, "weights.json")
-        json.dump(
+        write_json(
             {
                 "heavy_singleton_s": 15.0,
                 "tests": {"a.pion::t0": 80.0, "a.pion::t1": 50.0, "a.pion::t2": 40.0},
                 "files": {"a.pion": 5.0},
             },
-            open(w_file, "w"),
+            w_file,
         )
         hs, tw, fw = runner_mod.load_weights(w_file)
         items = [(i, "a.pion", f"t{i}") for i in range(6)]
@@ -386,7 +410,7 @@ def main() -> int:
             sys.stderr.write(f"CASE 11 FAILED: heavy singletons not isolated heaviest-first: {wchunks}\n")
             return 1
         bad_w = os.path.join(tmp, "bad_weights.json")
-        json.dump({"tests": {"a.pion::t0": -1.0}}, open(bad_w, "w"))
+        write_json({"tests": {"a.pion::t0": -1.0}}, bad_w)
         r11_bad = run_runner([exact_pkg, "--shard", "1/1", "--weights-file", bad_w], env)
         if r11_bad.returncode != 2:
             sys.stderr.write(f"CASE 11 FAILED: invalid weights expected exit 2, got {r11_bad.returncode}\n")
@@ -417,14 +441,14 @@ def main() -> int:
             return 1
 
         saved_bin = os.path.join(tmp, "saved", "exact.testbin")
-        r12_save = run_runner(
+        r12_save = run_cli(
             [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--save-testbin", saved_bin],
             env,
         )
         if r12_save.returncode != 0 or not os.path.isfile(saved_bin):
             sys.stderr.write(f"CASE 12-save FAILED (rc={r12_save.returncode}):\n{r12_save.stdout}\n{r12_save.stderr}\n")
             return 1
-        r12_reuse = run_runner(
+        r12_reuse = run_cli(
             [exact_pkg, "--shard", "1/1", "--include-file", "beta_test.pion", "--reuse-testbin", saved_bin],
             env,
         )
@@ -454,18 +478,19 @@ def main() -> int:
         bad_tests_bin = os.path.join(tmp, "saved", "bad_tests.testbin")
         shutil.copy2(saved_bin, bad_tests_bin)
         os.chmod(bad_tests_bin, 0o755)
-        orig_meta = json.load(open(runner_mod.testbin_meta_path(saved_bin), encoding="utf-8"))
+        with open(runner_mod.testbin_meta_path(saved_bin), encoding="utf-8") as f:
+            orig_meta = json.load(f)
         bad_meta = dict(orig_meta, tests=["stale test"])
-        json.dump(bad_meta, open(runner_mod.testbin_meta_path(bad_tests_bin), "w", encoding="utf-8"))
+        write_json(bad_meta, runner_mod.testbin_meta_path(bad_tests_bin))
         r12_bad_tests = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", bad_tests_bin], env)
         if r12_bad_tests.returncode != 2:
             sys.stderr.write(f"CASE 12-bad-tests FAILED: expected exit 2, got {r12_bad_tests.returncode}\n")
             return 1
         # Tampered binary (binary_sha256 mismatch) -> exit 2
         tampered_bin = os.path.join(tmp, "saved", "tampered.testbin")
-        open(tampered_bin, "wb").write(b"#!/bin/sh\nexit 0\n")
+        Path(tampered_bin).write_bytes(b"#!/bin/sh\nexit 0\n")
         os.chmod(tampered_bin, 0o755)
-        json.dump(orig_meta, open(runner_mod.testbin_meta_path(tampered_bin), "w", encoding="utf-8"))
+        write_json(orig_meta, runner_mod.testbin_meta_path(tampered_bin))
         r12_tampered = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", tampered_bin], env)
         if r12_tampered.returncode != 2:
             sys.stderr.write(f"CASE 12-tampered FAILED: expected exit 2, got {r12_tampered.returncode}\n")
@@ -474,7 +499,7 @@ def main() -> int:
         no_exec_bin = os.path.join(tmp, "saved", "no_exec.testbin")
         shutil.copy2(saved_bin, no_exec_bin)
         os.chmod(no_exec_bin, 0o644)
-        json.dump(orig_meta, open(runner_mod.testbin_meta_path(no_exec_bin), "w", encoding="utf-8"))
+        write_json(orig_meta, runner_mod.testbin_meta_path(no_exec_bin))
         r12_no_exec = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", no_exec_bin], env)
         if r12_no_exec.returncode != 2:
             sys.stderr.write(f"CASE 12-no-exec FAILED: expected exit 2, got {r12_no_exec.returncode}\n")
@@ -483,7 +508,7 @@ def main() -> int:
 
         # 13) pionc's build-only JSON contract, through a stand-in `pionc` (PIONC) whose answer MODE picks
         stub_pionc = os.path.join(tmp, "stub_pionc.py")
-        open(stub_pionc, "w").write("\n".join([
+        Path(stub_pionc).write_text("\n".join([
             "#!/usr/bin/env python3",
             "import json, os, sys",
             "args = sys.argv[1:]",
@@ -569,7 +594,7 @@ def main() -> int:
         # independent pass counts, motion-only failure attribution, --motion-known-fail-file,
         # --motion-shard, and fail-closed CLI validation)
         motion_stub_pionc = os.path.join(tmp, "motion_stub_pionc.py")
-        open(motion_stub_pionc, "w").write("\n".join([
+        Path(motion_stub_pionc).write_text("\n".join([
             "#!/usr/bin/env python3",
             "import json, os, sys",
             "args = sys.argv[1:]",
@@ -649,7 +674,7 @@ def main() -> int:
             return 1
         # --motion-known-fail-file matches motion-only failure cleanly
         m_kf = os.path.join(tmp, "motion_kf.json")
-        json.dump({"tests": {"exact_alpha": {"expected_lines": ["motion jitter at 120fps"]}}}, open(m_kf, "w"))
+        write_json({"tests": {"exact_alpha": {"expected_lines": ["motion jitter at 120fps"]}}}, m_kf)
         r14_kf = run_runner(
             [
                 exact_pkg,
@@ -684,8 +709,8 @@ def main() -> int:
         # tester switches are read), and the environment Invar never reads is refused, never silently run.
         sw_pkg = os.path.join(tmp, "switch_pkg")
         os.makedirs(os.path.join(sw_pkg, "src"))
-        open(os.path.join(sw_pkg, "pion.toml"), "w").write('[package]\nname = "switch_selftest"\nversion = "0.1.0"\n')
-        open(os.path.join(sw_pkg, "src", "switch_test.pion"), "w").write(
+        Path(sw_pkg, "pion.toml").write_text('[package]\nname = "switch_selftest"\nversion = "0.1.0"\n')
+        Path(sw_pkg, "src", "switch_test.pion").write_text(
             'let sw_motion : Option[String] = build_define("INVAR_TEST_MOTION")\n\n'
             'let sw_fps : Option[String] = build_define("INVAR_TEST_FPS")\n\n'
             "fn sw_or(v : Option[String]) -> String {\n"
@@ -725,7 +750,7 @@ def main() -> int:
                 return 1
         # (a known-fail entry for one rate alone: that rate's pass expects the red, every other rate's holds it to passing)
         kf15 = os.path.join(tmp, "kf15.json")
-        json.dump({"tests": {"switches": {"fps": [60], "expected_lines": ["built with motion=judge fps=60"]}}}, open(kf15, "w"))
+        write_json({"tests": {"switches": {"fps": [60], "expected_lines": ["built with motion=judge fps=60"]}}}, kf15)
         r15k = run_runner([sw_pkg, "--shard", "1/1", "--fps", "60,120", "--judge", "--known-fail-file", kf15], env)
         if (
             r15k.returncode != 1
@@ -736,7 +761,7 @@ def main() -> int:
             sys.stderr.write(f"CASE 15-fps-known FAILED (rc={r15k.returncode}):\n{r15k.stdout}\n{r15k.stderr}\n")
             return 1
         for bad_fps in ([], [0], ["60"], 60, [True]):
-            json.dump({"tests": {"switches": {"fps": bad_fps, "expected_lines": ["x"]}}}, open(kf15, "w"))
+            write_json({"tests": {"switches": {"fps": bad_fps, "expected_lines": ["x"]}}}, kf15)
             r15kb = run_runner([sw_pkg, "--shard", "1/1", "--fps", "60", "--known-fail-file", kf15], env)
             if r15kb.returncode != 2 or "'fps' that is not" not in r15kb.stderr:
                 sys.stderr.write(f"CASE 15-fps-bad FAILED ({bad_fps!r}, rc={r15kb.returncode}):\n{r15kb.stdout}\n{r15kb.stderr}\n")
