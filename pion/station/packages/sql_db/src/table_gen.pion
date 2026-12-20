@@ -324,6 +324,29 @@ pub fn rig_adds_cache_gen() -> Option[Int] {
   if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
 }
 
+// The sessions DDL (station_store core_ddl) has no foreign keys. The sessions_original_runtime
+// trigger writes only original_runtime. No builder or store trigger writes paths. Moving a row behind
+// the page cursor can hide a conflict too, so watch SQLite's three names for the rowid.
+let SESSION_PATHS_COLUMNS : ImmArray[String] = ["key", "workspace", "cwd", "rowid", "_rowid_", "oid"]
+
+fn session_paths_write_touches(tbl : String, sql : String) -> Bool {
+  tbl == "sessions" && update_touches_any(sql, SESSION_PATHS_COLUMNS)
+}
+
+let SHARED_SESSION_PATHS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_SESSION_PATHS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn session_paths_write_gen() -> Int { SHARED_SESSION_PATHS_GEN.load() }
+
+/// Whether a commit of this process that may change session paths is under way.
+pub fn session_paths_committing() -> Bool { SHARED_SESSION_PATHS_COMMITTING.load() > 0 }
+
+/// The session paths generation, none while a commit that may change it is under way.
+pub fn session_paths_cache_gen() -> Option[Int] {
+  let g0 = session_paths_write_gen()
+  if !session_paths_committing() && session_paths_write_gen() == g0 { Some(g0) } else { None }
+}
+
 // Accounts' last checks and allowances (host_sessions profile_status_kept.pion) read only `profile_status`. No trigger
 // or foreign key writes `profile_status`. A commit of this process that may change it moves the generation twice, as
 // `rig_adds`'s does, so what was read of one file is kept for every connection of the process on it: another
@@ -1559,6 +1582,7 @@ fn bump_all_shared_writes() -> Unit {
   tell_projects_live([ProjectsLiveTouch::All], true)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1)
   tell_profile_status([ProfileStatusTouch::All], true)
   let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
   tell_jobs_added([JobAddedTouch::All])
@@ -1696,7 +1720,7 @@ fn Db::flush_shared_writes(self : Db) -> Unit {
 
 fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
   if !succeeded && self.pending_profile_status_write { self.note_profile_status(ProfileStatusTouch::All) }
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
@@ -1704,6 +1728,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
   self.end_answers_commit()
   self.end_thread_project_commit()
   self.end_rig_adds_commit()
+  self.end_session_paths_commit()
   self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
@@ -1782,6 +1807,24 @@ fn Db::end_rig_adds_commit(self : Db) -> Unit {
     let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
     let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(-1)
     self.committing_rig_adds = false
+  }
+}
+
+/// Before SQLite commits what may change session paths: its generation moved and held as committing.
+fn Db::begin_session_paths_commit(self : Db) -> Unit {
+  if !self.committing_session_paths {
+    self.committing_session_paths = true
+    let _ = SHARED_SESSION_PATHS_COMMITTING.fetch_add(1)
+    let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_session_paths_commit(self : Db) -> Unit {
+  if self.committing_session_paths {
+    let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1)
+    let _ = SHARED_SESSION_PATHS_COMMITTING.fetch_add(-1)
+    self.committing_session_paths = false
   }
 }
 
@@ -2251,6 +2294,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_rig_adds_write = false
     if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
   }
+  if self.pending_session_paths_write {
+    self.pending_session_paths_write = false
+    if !self.committing_session_paths { let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1) }
+  }
   if self.pending_profile_status_write {
     self.pending_profile_status_write = false
     tell_profile_status(self.pending_profile_status_touches, !self.committing_profile_status)
@@ -2285,6 +2332,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_touches.clear()
   self.pending_thread_project_write = true
   self.pending_rig_adds_write = true
+  self.pending_session_paths_write = true
   self.note_profile_status(ProfileStatusTouch::All)
   self.pending_pending_cards_write = true
   self.pending_jobs_added_write = true
@@ -2337,6 +2385,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
         self.pending_thread_project_write = true
       }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
+      if session_paths_write_touches(tbl, sql) { self.pending_session_paths_write = true }
       if tbl == "profile_status" { self.note_profile_status(self.profile_status_touch) }
       if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }

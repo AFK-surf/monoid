@@ -627,6 +627,42 @@ test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing ba
   expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
 }
 
+test "session_paths_write_gen tracks path writes and uncertain changes with committing barrier" {
+  let db = Db::mock_for_test(42L)
+  for sql in [
+    "INSERT INTO sessions VALUES('a','b','c')",
+    "REPLACE INTO sessions VALUES('a','b','c')",
+    "DELETE FROM sessions",
+    "UPDATE sessions SET key='x'",
+    "UPDATE sessions SET title='x', workspace='y'",
+    "UPDATE sessions SET cwd='z'",
+    "UPDATE sessions SET rowid=1",
+    "CREATE TABLE t(x)",
+    "WITH x AS (SELECT 1) DELETE FROM t",
+    "ROLLBACK",
+  ] {
+    let before = session_paths_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(session_paths_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET title='x', archived_at=1, state=0, runtime='r', model='m' WHERE key='a'",
+    "INSERT INTO _noise VALUES(1)",
+    "DELETE FROM jobs",
+  ] {
+    let before = session_paths_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(session_paths_write_gen() == before, "stays: " + sql)
+  }
+  let bc = session_paths_write_gen()
+  db.begin_session_paths_commit()
+  expect(session_paths_committing() && session_paths_cache_gen() == None && session_paths_write_gen() == bc + 1, "held while committing")
+  db.end_session_paths_commit()
+  expect(!session_paths_committing() && session_paths_cache_gen() == Some(bc + 2), "released after commit")
+}
+
 test "profile_status_write_gen tracks profile_status writes, DDL and rollbacks alone with committing barrier" {
   let db = Db::mock_for_test(43L)
   for sql in [

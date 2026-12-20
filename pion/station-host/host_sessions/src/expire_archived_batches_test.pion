@@ -476,7 +476,7 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
   debug_assert(page() is More && reads == 0 && tried.length() == 0, "no full scan or lease on first page")
   debug_assert(page() is More && reads == 131 && tried.join(",") == "a064", "first retained")
   debug_assert(page() is More && reads == 131 && sizes.length() == 2, "yield after remainder of page")
-  debug_assert(page() is More && reads == 262 && tried.join(",") == "a064,a130", "next room not starved")
+  debug_assert(page() is More && reads == 131 && tried.join(",") == "a064,a130", "next room not starved")
   match page() {
     Done(Some(at)) => debug_assert(at == age + 2L && sizes.join(",") == "64,64,3", "deadline and one ordered pass")
     _ => panic("expected end of sweep")
