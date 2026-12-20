@@ -214,6 +214,10 @@ pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] 
   }
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
+    // P1-4: EnterpriseHubOnly workspaces never auto-dial direct P2P links.
+    if self.trust_mode_of(ws).hub_only() {
+      continue
+    }
     let view = match store::get_workspace(self.db, ws) {
       sql::SqlResult::Ok(Some(row)) =>
       match base_codec::json_parse(row.json) {

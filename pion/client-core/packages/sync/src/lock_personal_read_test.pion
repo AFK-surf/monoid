@@ -26,7 +26,7 @@ struct PrStation {
   routes : Map[String, (Int, String)]
   held : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
   /// The requests that, to a station the Hub carries with no P2P link up, dial one (`hub_iroh_only` and
-  /// `hub_may_dial_p2p`, as `HubWrappedStation::route_k` judges them).
+  /// `hub_may_dial_p2p`, as `Transport::route_k` judges them).
   dials : Array[String]
 }
 

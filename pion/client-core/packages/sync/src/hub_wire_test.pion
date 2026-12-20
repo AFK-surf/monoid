@@ -74,7 +74,7 @@ struct FakeHub {
   rt : effect::Runtime
   sh : shell::Shell
   pool : HubClientPool
-  station : HubWrappedStation
+  station : Transport
   calls : Array[FakeHubCall]
   sent : Array[HubFrame]
   text : Array[base_codec::Json]
@@ -160,7 +160,7 @@ fn FakeHub::new(
       k(effect::Exit::Succeeded(()))
     },
   }
-  let station = HubWrappedStation::new(pool, workspace, "station", fn() -> Bool { allowed[0] },
+  let station = Transport::new(pool, workspace, "station", fn() -> Bool { allowed[0] },
     fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
       credentials.push(fresh)
       k(effect::Exit::Succeeded(if fresh { "fresh-credential" } else { "credential" }))
@@ -416,15 +416,15 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
 }
 
 /// A station of `h`'s Hub whose own P2P link is up as `up` says (`hub-wire.ts` `#inner.net`), allowed as `allowed` says.
-fn hub_dial_station(h : FakeHub, up : Array[Bool], allowed : Array[Bool]) -> HubWrappedStation {
-  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { allowed[0] },
+fn hub_dial_station(h : FakeHub, up : Array[Bool], allowed : Array[Bool]) -> Transport {
+  Transport::new(h.pool, "a", "station", fn() -> Bool { allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
     mesh_net=Some(fn() -> Option[base_codec::Json] { if up[0] { Some(base_codec::json_obj([])) } else { None } }))
 }
 
 fn hub_dial_ask(
-  h : FakeHub, station : HubWrappedStation, method : String, path : String, headers : Array[(String, String)],
+  h : FakeHub, station : Transport, method : String, path : String, headers : Array[(String, String)],
 ) -> effect::Exit[HttpReply] {
   let out : Array[effect::Exit[HttpReply]] = []
   let tr = station.transport()
@@ -862,7 +862,7 @@ test "hub wire reports Hub way/net with inner P2P reading, drives on demand and 
   let on_demand : Array[Bool] = []
   let mut standby = false
   let mut holds = 0
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
@@ -1060,7 +1060,7 @@ test "hub wire delivers only the addressed station's host and job events" {
   let h = FakeHub::new()
   let first_events : Array[Bytes] = []
   let second_events : Array[Bytes] = []
-  let second = HubWrappedStation::new(h.pool, "a", "other", fn() -> Bool { true },
+  let second = Transport::new(h.pool, "a", "other", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("other-credential")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events)
   let path = "/events?host=1&job=job&lines=50"
@@ -1242,7 +1242,7 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
   let h = FakeHub::new()
   let on_demand : Array[Bool] = []
   let mesh_ended : Array[String] = []
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams,
@@ -1779,7 +1779,7 @@ test "hub wire station_trace records actual per-request stillfail.path for Hub, 
   let core = ch_core(h.rt, ChStation::new())
   core.client_reports.enabled = true
   core.client_reports.on = Some(true)
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
@@ -1841,7 +1841,7 @@ test "hub wire station_trace releases span_paths after P2P events headers and co
   let core = ch_core(h.rt, ChStation::new())
   core.client_reports.enabled = true
   core.client_reports.on = Some(true)
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { false },
     fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams,
@@ -2086,11 +2086,11 @@ test "hub wire cold /events semaphore is scoped per SharedHubLink across distinc
   }
   let st_names_a : Array[String] = []
   for i in 0..<8 { st_names_a.push("sa" + i.to_string()) }
-  let ws_a_stations : Array[HubWrappedStation] = []
+  let ws_a_stations : Array[Transport] = []
   for s in st_names_a {
-    ws_a_stations.push(HubWrappedStation::new(pool, "wa", s, fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev))
+    ws_a_stations.push(Transport::new(pool, "wa", s, fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev))
   }
-  let st_b = HubWrappedStation::new(pool, "wb", "sb0", fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev)
+  let st_b = Transport::new(pool, "wb", "sb0", fn() { true }, fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, dummy_tr, dummy_sx, dummy_ev)
   // Fill all 8 cold /events slots on Hub A (none receive `made`).
   for i in 0..<8 {
     let w = ws_a_stations[i]
@@ -2116,7 +2116,7 @@ test "file exchange span records actual per-request direct path while Hub is onl
   let station = FileStation::new()
   let core = dl_core(h.rt, station, KeptSim::new(h.rt))
   let mesh_sx = SxStation::new()
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, OPS_WS, "s1", fn() -> Bool { true },
     fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
     station.transport(), mesh_sx.streams(), h.station.mesh_events,
@@ -2233,7 +2233,7 @@ test "hub wire 30s timeout runs async P2P fallback on caller fiber and delivers 
     request_k: fn(_m, _p, _hs, _b, k) { started[0] += 1; mesh_reply.wait_k(k) },
     stream_k: h.station.mesh_transport.stream_k,
   }
-  let wrap = HubWrappedStation::new(h.pool, "a", "station", fn() { true },
+  let wrap = Transport::new(h.pool, "a", "station", fn() { true },
     fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, tr, h.station.mesh_streams, h.station.mesh_events)
   let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
   hub_must(hub_hold_writer(link0), "reserve outgoing for earlier traffic")
@@ -2784,7 +2784,7 @@ test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P w
       k(effect::Exit::Succeeded(()))
     },
   }
-  let station = HubWrappedStation::new(
+  let station = Transport::new(
     h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     mesh_tr, streams_over(mesh_tr), h.station.mesh_events,

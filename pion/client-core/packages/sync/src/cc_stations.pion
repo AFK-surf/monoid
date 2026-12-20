@@ -107,9 +107,9 @@ pub fn ClientCore::attach_station_transport(
   // (what waits out the station's lock refusal before its stream opens again: `MeshStationTransport::wait_ordinary_lock_k`)
   mesh_lock_wait_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
-  // (whether the Hub carrying it is heard now, where a Hub wraps it: `HubWrappedStation::hub_alive`)
+  // (whether the Hub carrying it is heard now, where a Hub wraps it: `Transport::hub_alive`)
   hub_alive : Option[() -> Bool] = None,
-  // (told as a stream over that Hub is established: `HubWrappedStation::note_events_established`)
+  // (told as a stream over that Hub is established: `Transport::note_events_established`)
   hub_established : Option[() -> Unit] = None,
   upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
 ) -> Unit {

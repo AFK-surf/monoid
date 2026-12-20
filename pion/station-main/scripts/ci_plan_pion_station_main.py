@@ -1241,6 +1241,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/beta-deadline-test.sh",
     "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",
+    "scripts/check-hub-routing.sh",
     "scripts/check-listeners.ts",
     "scripts/ci-needs.py",
     "scripts/ci-time.ts",

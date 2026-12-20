@@ -99,6 +99,7 @@ fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) 
     if call.id != id || call.reply.is_done() { continue }
     // (answered: let go of now, so a wake asked again goes to the Hub again rather than to this one's answer)
     self.wakes.remove(key)
+    (self.stream_ended)()
     if j_str(frame, "type") == "client.wake.ok" && j_str(frame, "status") == "online" {
       if let Some(heard) = self.life.get(key) { self.life.set(key, HubLife::{ ..heard, status: HubStationLife::Online }) }
       (self.presence)()
@@ -146,6 +147,7 @@ fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : Str
     }, fn(_ : effect::Exit[Option[Unit]]) -> Unit {
       if self.wakes.get(key) is Some(call) && call.id == id {
         self.wakes.remove(key)
+        (self.stream_ended)()
       }
       let _ = reply.fail(hub_error("station_wake_timeout"))
       done(effect::Exit::Succeeded(()))

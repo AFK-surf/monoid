@@ -743,9 +743,9 @@ pub struct StationEvents {
   // `hub_alive`, not `heard_at`, says whether it lives; false while none is open
   mut hub_live : Bool
   mut next_hub_bypass : Bool
-  // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
+  // whether the Hub carrying the station is heard now (`Transport::hub_alive`); none: no Hub wraps it
   pub mut hub_alive : Option[() -> Bool]
-  // told as a stream over the Hub is established, its first event come (`HubWrappedStation::note_events_established`)
+  // told as a stream over the Hub is established, its first event come (`Transport::note_events_established`)
   pub mut hub_established : Option[() -> Unit]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
   mut heard_wall_at : Int64
