@@ -2090,14 +2090,24 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         return false
       }
       // (or let in after it was held, as it comes out: its way, as one that comes)
+      let row_opt = (list.row)(k)
       let comes = collections::ordered_map_contains_mapkey(out_plans, k) ||
-      (match (list.row)(k) {
+      (match row_opt {
         Some(r) => chat_body_comes(r.entry)
+        Option::None => false
+      })
+      let instant_msg = signals::untracked(fn() { sfbase::classic_instant_reply.get() }) &&
+      (match row_opt {
+        Some(r) =>
+        match r.entry {
+          sfbase::Entry::Said(_) | sfbase::Entry::Out(_) => true
+          _ => false
+        }
         Option::None => false
       })
       // (the moment it came by data, as its cause is taken: an agent's line's first words come in glyph by glyph from
       // then (working_said_node's `came`); none where it is simply there, or came by an answer at once)
-      if comes && !view::answering_now() {
+      if comes && !instant_msg && !view::answering_now() {
         came_at.set(k, sf::dmax(v.cause_at(), stage.shows_at(k)))
       } else {
         came_at.remove(k)
@@ -2111,14 +2121,14 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         // on the list's one way, never the line left folded and empty under it till the turn is said over (old view's
         // chat_tick: `answered`); one held goes as it is let in)
         if comes && !view::answering_now() {
-          match collections::opt_map((list.row)(k), fn(r) { r.entry }) {
+          match collections::opt_map(row_opt, fn(r) { r.entry }) {
             Some(.Said(m)) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" =>
             chat_turn_out(v, here, turns, m)
             _ => ()
           }
         }
       }
-      comes
+      if instant_msg { false } else { comes }
     }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, ask_older), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
     // scrolling through a chat's history comes to, nothing made or let go for it (chat_body_shape); what moves as it
     // comes (what came by data, what was sent from here) only once its coming is over (chat_body_settled); what has

@@ -398,16 +398,18 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 /// pointer, its words in its tip; pressed, its turn asked to stop (session.stop). Read out a button.
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
-  // (a ring in its icon's place from the press till its station answers)
-  let stopping : signals::Signal[Bool] = signals::signal(false)
+  // Share agent_stop_key / sfbase::doing with composer stopOnEmpty and Esc so pressing another stop entry deduplicates.
+  let stop_ref = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let stopping = fn() { sfbase::doing(agent_stop_key(stop_ref, a().key)) }
   sf::action_box_node(v, label, fn(_) {
-    guard !here_moving_refused(here) && !stopping.untracked() else { return }
-    stopping.set(true)
-    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"), ok=fn(_) { stopping.set(false) }, failed=fn() { stopping.set(false) })
+    let key = signals::untracked(a).key
+    let k = agent_stop_key(stop_ref, key)
+    guard !here_moving_refused(here) && !sfbase::doing(k) else { return }
+    sfbase::act(src, sf::t("web-pages.chat.stop"), k, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
     let hot = fn() { sf::lit_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
-    b.pick(fn() { stopping.get() }, fn(at, on) {
+    b.pick(stopping, fn(at, on) {
       if on {
         sf::spinner_node(at, size=stop_icon, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
       } else {
@@ -423,7 +425,7 @@ fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       }
     }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::tip_node(here.tips, b, label) |> ignore
-  }, disabled=fn() { stopping.get() }, loc="src/sfpages/message_working_node.pion@stillfail")
+  }, disabled=stopping, loc="src/sfpages/message_working_node.pion@stillfail")
   |> ignore
 }
 

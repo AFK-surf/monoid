@@ -8,6 +8,20 @@ import "view"
 // 经典模式 (ClassicPage): per-device switches to give monoid traditional AI harness interactions.
 
 ///|
+/// Whether chat `r`'s composer currently holds focus with an active IME composition.
+pub fn chat_composing(r : sfbase::ChatRef) -> Bool {
+  collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) &&
+  w.field.focused() &&
+  w.field.composing()
+}
+
+///|
+/// Whether any open composer currently holds focus with an active IME composition.
+pub fn any_composer_composing() -> Bool {
+  collections::ordered_map_values_iter(sfbase::writings).any(fn(w) { w.field.focused() && w.field.composing() })
+}
+
+///|
 /// Handle Esc in an open chat when `classic.escStop` is on: stop running or queued agents (not idle watches).
 /// Returns true when Esc was consumed.
 pub fn chat_esc_stop(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {

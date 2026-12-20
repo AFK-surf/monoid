@@ -1764,16 +1764,19 @@ fn lone_chat_escape(root : view::View, src : sfbase::Source, wid : Int) -> Bool 
   guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
   guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
   if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open() || ui::picked_now() is Some(_) { return false }
-  if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && w.field.focused() && w.field.composing() {
+  if sfpages::any_composer_composing() {
     return false
   }
   if sfpages::find_chat() == sfpages::chat_key(r) {
     if sfpages::find_composing() { return false }
     sfpages::find_forget()
+  } else if sfdesk::window_side_close(wid) {
+    // (its own panel open: that closed first, never stopping the main chat)
+    ()
   } else if sfpages::chat_esc_stop(src, r) {
     ()
-  } else if !sfdesk::window_side_close(wid) {
-    // (its own panel open: that closed first, the window kept; none: the window)
+  } else {
+    // (no panel open and no running agent stopped: close the window)
     lone_closed(root)
   }
   true

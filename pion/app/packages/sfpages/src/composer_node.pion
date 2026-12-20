@@ -1898,13 +1898,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           }
           match head() {
             Some(h) => {
-              let out : Array[sfbase::Agent] = []
+              let active : Array[sfbase::Agent] = []
+              let watching : Array[sfbase::Agent] = []
               for a in h.agents {
-                if a.key != "" && (a.status == "running" || a.status == "queued" || a.status_lead == "watch") {
-                  out.push(a)
+                if a.key != "" {
+                  if a.status == "running" || a.status == "queued" {
+                    active.push(a)
+                  } else if a.status_lead == "watch" {
+                    watching.push(a)
+                  }
                 }
               }
-              out
+              if !active.is_empty() { active } else { watching }
             }
             Option::None => []
           }

@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "sfnoel"
 import "signals"
 import "ui"
 import "view"
@@ -193,6 +194,26 @@ fn frame_escape(blur : () -> Unit) -> Bool {
     return false
   }
   true
+}
+
+///|
+/// Whether a frame, modal, search bar, or selection overlay currently owns Escape above a side chat.
+fn side_escape_blocked() -> Bool {
+  let wid = ui::current_window_id()
+  let same_shell = wid == sfbase::window_shell_of(wid)
+  signals::untracked(fn() {
+    window_keys_covered() ||
+    (same_shell && (wide.editing.get() || sfpages::renaming())) ||
+    sfbase::tab_full.get() is Some(_) ||
+    sfpages::find_chat() != "" ||
+    sf::menu_open_key() != "" ||
+    sfbase::preview_open() ||
+    sfpages::publish_open() ||
+    sfbase::viz_full_open() ||
+    sfnoel::noel_open() ||
+    sfnoel::recap_open() ||
+    ui::picked_now() is Some(_)
+  })
 }
 
 ///|

@@ -87,6 +87,19 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   // (on a phone's sheet, the sheet's own opaque solid ground when solid_panel, else transparent over glass: side_ground_of)
   let ground_of = sfpages::side_ground_of(p)
   p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // Stop this side chat before Escape bubbles to the host window's panel-close / main-chat stop path.
+  p.on_action("frame.escape", fn(_) {
+    if side_escape_blocked() || sfpages::chat_composing(c) {
+      return false
+    }
+    if sfbase::pk.ts != "" {
+      sfbase::pick_clear()
+      true
+    } else {
+      sfpages::chat_esc_stop(own, c)
+    }
+  })
+  |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
   // (under a sheet's head drawn over it on a blur (sf::sheet_head_cover_of): its list going on under the head, as a
