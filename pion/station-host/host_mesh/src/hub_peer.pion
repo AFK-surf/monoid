@@ -395,7 +395,7 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
 fn Plane::hub_notify_dir(self : Plane, ws : String) -> Unit {
   let dir = match self.inbox.mesh_dir.lock() { Some(ch) => Some(ch); None => None }
   self.inbox.mesh_dir.unlock()
-  match dir { Some(ch) => { let _ = ch.send(MeshDirMsg::HubChanged(ws)) }; None => () }
+  match dir { Some(ch) => ch.notify_hub(ws); None => () }
 }
 
 fn Plane::hub_state_put_tracked(

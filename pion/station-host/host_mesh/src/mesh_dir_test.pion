@@ -777,3 +777,89 @@ test "R6 P2: enroll_take_line scans multi-chunk lines incrementally and advances
   debug_assert(enroll_take_line(ec) == Ok(Some("{\"b\":3}")), "pipelined third line extracted via head_off")
   debug_assert(enroll_take_line(ec) == Ok(None) && ec.bytes_len == 4 && ec.head_off == 17 && ec.scan_ci == 1, "trailing partial preserved via head_off")
 }
+
+fn md_full_inbox() -> MeshDirInbox {
+  let inbox = MeshDirInbox::new()
+  for _ in 0..<256 { debug_assert(inbox.input.try_send(MeshDirMsg::Changed), "fill directory input") }
+  debug_assert(!inbox.input.try_send(MeshDirMsg::Changed), "directory input is full")
+  inbox
+}
+
+test "mesh_dir coalesces hub changes when no wake fits" {
+  let inbox = md_full_inbox()
+  for _ in 0..<4000 { inbox.notify_hub("ws-a") }
+  for _ in 0..<100 { inbox.notify_hub("ws-b") }
+  let dirty = inbox.take_hub_dirty()
+  debug_assert(dirty.length() == 2 && dirty.contains("ws-a") && dirty.contains("ws-b"), "one change per workspace")
+  debug_assert(!inbox.has_pending(), "all changes taken")
+  inbox.close()
+}
+
+test "mesh_dir admits watch control messages in FIFO order under backpressure" {
+  let inbox = md_full_inbox()
+  for i in 0..<MESH_DIR_ENROLL_MAX {
+    debug_assert(inbox.send_enroll(WatchUpdate(99L, i.to_string())), "accept update")
+  }
+  debug_assert(!inbox.send_enroll(Enroll(100L, "remote", "line")), "reject excess enrollment")
+  debug_assert(!inbox.send_enroll(WatchUpdate(99L, "extra")), "reject excess update")
+  debug_assert(inbox.send_enroll(WatchFlushed(99L)), "accept flush")
+  debug_assert(inbox.send_enroll(WatchClosed(99L)), "accept close")
+  let batch = inbox.take_enroll()
+  debug_assert(batch.length() == 258 && !inbox.has_pending(), "take the entire queue")
+  for i in 0..<MESH_DIR_ENROLL_MAX {
+    match batch[i] {
+      WatchUpdate(eid, line) => debug_assert(eid == 99L && line == i.to_string(), "updates in order")
+      _ => panic("expected update")
+    }
+  }
+  debug_assert(batch[256] is WatchFlushed(99L) && batch[257] is WatchClosed(99L), "flush then close")
+  inbox.close()
+}
+
+test "mesh_dir close drops queued work and refuses further messages" {
+  let inbox = MeshDirInbox::new()
+  let plane = PlaneInbox::new()
+  let _ = plane.mesh_dir.lock()
+  plane.mesh_dir.set(Some(inbox))
+  plane.mesh_dir.unlock()
+  inbox.notify_hub(MD_WS)
+  debug_assert(inbox.send_enroll(WatchUpdate(99L, "queued")), "queued before close")
+  inbox.close()
+  inbox.notify_hub(MD_WS)
+  debug_assert(!inbox.send_enroll(Enroll(100L, "remote", "line")), "enrollment stopped")
+  debug_assert(!inbox.send_enroll(WatchClosed(99L)), "control stopped")
+  debug_assert(!inbox.has_pending(), "no pending work after close")
+  debug_assert(plane.mesh_tool("list", MD_WS, "", "", "") is Err("mesh directory stopped"), "tool stopped")
+}
+
+fn md_next_roster(plane : PlaneInbox) -> Reply {
+  while true {
+    match plane.input.recv() {
+      Some(MeshRosters(to)) => return to
+      Some(_) => ()
+      None => panic("plane stopped before roster request")
+    }
+  }
+  panic("missing roster request")
+}
+
+test "mesh_dir wakes on a hub change and requests a roster for an unknown workspace" (w : World) {
+  station_sys::set_world(w)
+  let data = mh_mk_dir("mesh-dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  db.close()
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data, "", false)
+    let h = MeshDirHandle::start(w, s, data, seed_hex(md_seed(1)), p.inbox)
+    let first = md_next_roster(p.inbox)
+    // Finish the initial request before the tool answers. Only hub_changed can ask again.
+    let r = PeerReply::{ token: first.token, result: Ok(PeerAnswer::of(base_codec::json_null(), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+    debug_assert(h.inbox.input.send(Heard(r)), "answer initial request")
+    debug_assert(p.inbox.mesh_tool("list", MD_WS, "", "", "") is Err("mesh workspace is not ready"), "workspace unknown")
+    p.hub_notify_dir(MD_WS)
+    let next = md_next_roster(p.inbox)
+    debug_assert(next.token != first.token, "hub change requested a fresh roster")
+    h.stop()
+  })
+  mh_rm_dir(data)
+}
