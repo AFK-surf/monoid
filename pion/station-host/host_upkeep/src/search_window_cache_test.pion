@@ -262,3 +262,20 @@ test "window T9 repeated full invalidations pause fills until a quiet repeat" (w
   debug_assert(once[6] == 32 && again == [0,0,0,0,0,0,0], "single wipe after hit")
   sw_close(dir,db)
 }
+
+test "window ignores turns and opened child writes and clears for a new session" (w : World) {
+  let (dir, db) = sw_store(w, "churn")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn','s','turn',1)", []).is_ok(), "turn")
+  debug_assert(db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,led) VALUES('','child','','s','child','child','running',1,1)", []).is_ok(), "child")
+  let (expected, _) = sw_measure(db, dir)
+  for i in 0..<301 {
+    debug_assert(db.run_outflow_session("UPDATE turns SET ended_at=? WHERE id='turn'", [base_codec::json_int(i)], "s").is_ok(), "touch turn")
+    debug_assert(db.run_opened_view_child("UPDATE opened_chats SET state=? WHERE child_station='' AND child='child'", [base_codec::json_str(i.to_string())], "child", true).is_ok(), "touch child")
+  }
+  let (got, sql) = sw_measure(db, dir)
+  debug_assert(got == expected && sql == [0,0,0,0,0,0,0], "unrelated writes " + spbh_join_ints(sql))
+  debug_assert(db.run_usage_session("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('fresh','ember','thread','claude','cc','/work','fresh',1,1)", [], "fresh").is_ok(), "named insert")
+  let (_, cold) = sw_measure(db, dir)
+  debug_assert(cold[6] == 32, "new session clears windows")
+  sw_close(dir, db)
+}

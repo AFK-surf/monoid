@@ -22,7 +22,7 @@ let SHARED_OUTFLOW_CHATS_COMMITTING : AtomicInt = AtomicInt::new(0)
 pub let OUTFLOW_TOUCH_MAX_PER_COMMIT : Int = 64
 
 /// How many touches are kept (each a commit's thread, session or every chat), the oldest let go first.
-let OUTFLOW_TOUCH_RING_MOST : Int = 256
+let OUTFLOW_TOUCH_RING_MOST : Int = 2048
 
 /// What a commit may have changed of an outflowChats answer.
 pub enum OutflowTouch {
@@ -32,15 +32,14 @@ pub enum OutflowTouch {
 }
 
 struct OutflowTouchRing {
-  /// (the commit's number, 0 every chat 1 a thread 2 a session, the thread, the session), oldest first. (Kept as
-  /// plain values: what a lock shares between threads holds only what the runtime freezes as shared.)
-  told : Array[(Int, Int, Int64, String)]
+  threads : Map[Int64, Int]
+  sessions : Map[String, Int]
   mut seq : Int
-  /// The newest commit number let go of (what was told at or before it is not known).
-  mut dropped : Int
+  mut dropped_threads : Int
+  mut dropped_sessions : Int
 }
 
-let SHARED_OUTFLOW_RING : Mutex[OutflowTouchRing] = Mutex::new(OutflowTouchRing::{ told: [], seq: 0, dropped: 0 })
+let SHARED_OUTFLOW_RING : Mutex[OutflowTouchRing] = Mutex::new(OutflowTouchRing::{ threads: Map::new(), sessions: Map::new(), seq: 0, dropped_threads: 0, dropped_sessions: 0 })
 
 /// Whether a commit of this process that may change an outflowChats answer is under way.
 pub fn outflow_chats_committing() -> Bool { SHARED_OUTFLOW_CHATS_COMMITTING.load() > 0 }
@@ -54,53 +53,80 @@ fn capture_outflow_gen() -> Option[(Int, Int)] {
   if outflow_chats_committing() { None } else { out }
 }
 
-/// The number of the last commit told and the threads and sessions the commits told after `since` named (each once):
+/// The latest commit sequence and two unordered sets of unique thread and session keys touched since the cursor:
 /// none where one of them named every chat or is no longer kept.
 pub fn outflow_chats_touched_since(since_seq : Int) -> Option[(Int, Array[Int64], Array[String])] {
   let mut out : Option[(Int, Array[Int64], Array[String])] = None
   SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit {
-    if since_seq < r.dropped { return }
+    if since_seq < r.dropped_threads || since_seq < r.dropped_sessions || since_seq > r.seq { return }
     let ts : Array[Int64] = []
     let ss : Array[String] = []
-    let seen_t : Map[Int64, Bool] = Map::new()
-    let seen_s : Map[String, Bool] = Map::new()
-    for e in r.told {
-      let (g, kind, t, s) = e
-      if g <= since_seq { continue }
-      if kind == 1 {
-        if !seen_t.contains(t) {
-          seen_t.set(t, true)
-          ts.push(t)
-        }
-      } else if kind == 2 {
-        let k = schema_own_str(s)
-        if !seen_s.contains(k) {
-          seen_s.set(k, true)
-          ss.push(k)
-        }
-      } else {
-        return
-      }
+    if since_seq != r.seq {
+      for id in r.threads.keys() { if r.threads[id] > since_seq { ts.push(id) } }
+      for k in r.sessions.keys() { if r.sessions[k] > since_seq { ss.push(schema_own_str(k)) } }
     }
     out = Some((r.seq, ts, ss))
   })
   out
 }
 
-/// One commit told (a new number) and the generation moved with it: the touches it named.
+/// The latest commit sequence and an unordered set of unique thread IDs, independent of session eviction.
+pub fn outflow_threads_touched_since(since_seq : Int) -> Option[(Int, Array[Int64])] {
+  let mut out : Option[(Int, Array[Int64])] = None
+  SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit {
+    if since_seq < r.dropped_threads || since_seq > r.seq { return }
+    let ids : Array[Int64] = []
+    if since_seq != r.seq {
+      for id in r.threads.keys() { if r.threads[id] > since_seq { ids.push(id) } }
+    }
+    out = Some((r.seq, ids))
+  })
+  out
+}
+
 fn tell_outflow_chats(touches : Array[OutflowTouch]) -> Unit {
   SHARED_OUTFLOW_RING.with_lock(fn(r : OutflowTouchRing) -> Unit {
     r.seq = r.seq + 1
     for t in touches {
       match t {
-        OutflowTouch::All => r.told.push((r.seq, 0, 0L, ""))
-        OutflowTouch::Thread(id) => r.told.push((r.seq, 1, id, ""))
-        OutflowTouch::Session(k) => r.told.push((r.seq, 2, 0L, schema_own_str(k)))
+        OutflowTouch::All => {
+          r.threads.clear()
+          r.sessions.clear()
+          r.dropped_threads = r.seq
+          r.dropped_sessions = r.seq
+          break
+        }
+        OutflowTouch::Thread(id) => r.threads.set(id, r.seq)
+        OutflowTouch::Session(k) => r.sessions.set(schema_own_str(k), r.seq)
       }
     }
-    while r.told.length() > OUTFLOW_TOUCH_RING_MOST {
-      let (old, _, _, _) = r.told.remove(0)
-      r.dropped = old
+    while r.threads.length() > OUTFLOW_TOUCH_RING_MOST {
+      let keys = r.threads.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = r.threads[oldest]
+      for key in keys {
+        let seq = r.threads[key]
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.threads.remove(oldest)
+      if min_seq > r.dropped_threads { r.dropped_threads = min_seq }
+    }
+    while r.sessions.length() > OUTFLOW_TOUCH_RING_MOST {
+      let keys = r.sessions.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = r.sessions[oldest]
+      for key in keys {
+        let seq = r.sessions[key]
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.sessions.remove(oldest)
+      if min_seq > r.dropped_sessions { r.dropped_sessions = min_seq }
     }
     let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
   })
@@ -294,10 +320,103 @@ pub fn thread_project_write_gen() -> Int { SHARED_THREAD_PROJECT_GEN.load() }
 /// Whether a commit of this process that may change `threads.project` is under way.
 pub fn thread_project_committing() -> Bool { SHARED_THREAD_PROJECT_COMMITTING.load() > 0 }
 
-/// The `threads.project` generation, none while a commit that may change it is under way.
+let THREAD_PROJECT_RING_MOST : Int = 2048
+
+struct ThreadProjectRing {
+  threads : Map[Int64, Int]
+  mut seq : Int
+  mut dropped : Int
+}
+
+let SHARED_THREAD_PROJECT_RING : Mutex[ThreadProjectRing] = Mutex::new(ThreadProjectRing::{ threads: Map::new(), seq: 0, dropped: 0 })
+
+fn capture_thread_project_gens() -> Option[(Int, Int)] {
+  if thread_project_committing() { return None }
+  let mut out : Option[(Int, Int)] = None
+  SHARED_THREAD_PROJECT_RING.with_lock(fn(r : ThreadProjectRing) -> Unit {
+    out = Some((thread_project_write_gen(), r.seq))
+  })
+  match out {
+    Some((g, _)) if !thread_project_committing() && thread_project_write_gen() == g => out
+    _ => None
+  }
+}
+
 fn capture_thread_project_gen() -> Option[Int] {
-  let g0 = thread_project_write_gen()
-  if !thread_project_committing() && thread_project_write_gen() == g0 { Some(g0) } else { None }
+  match capture_thread_project_gens() { Some((g, _)) => Some(g); None => None }
+}
+
+pub fn thread_project_touched_since(since_seq : Int) -> Option[(Int, Array[Int64])] {
+  let mut out : Option[(Int, Array[Int64])] = None
+  SHARED_THREAD_PROJECT_RING.with_lock(fn(r : ThreadProjectRing) -> Unit {
+    if since_seq < r.dropped || since_seq > r.seq { return }
+    let ids : Array[Int64] = []
+    if since_seq != r.seq {
+      for k in r.threads.keys() { if r.threads[k] > since_seq { ids.push(k) } }
+    }
+    out = Some((r.seq, ids))
+  })
+  out
+}
+
+fn tell_thread_project(all : Bool, threads : Array[Int64], bump_gen : Bool) -> Unit {
+  SHARED_THREAD_PROJECT_RING.with_lock(fn(r : ThreadProjectRing) -> Unit {
+    r.seq = r.seq + 1
+    if all {
+      r.threads.clear()
+      r.dropped = r.seq
+    } else {
+      for tid in threads { r.threads.set(tid, r.seq) }
+      while r.threads.length() > THREAD_PROJECT_RING_MOST {
+        let keys = r.threads.keys()
+        let mut oldest = keys[0]
+        for k in keys { if r.threads[k] < r.threads[oldest] { oldest = k } }
+        let seq = r.threads[oldest]
+        let _ = r.threads.remove(oldest)
+        if seq > r.dropped { r.dropped = seq }
+      }
+    }
+    if bump_gen { let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1) }
+  })
+}
+
+fn Db::record_all_thread_projects(self : Db) -> Unit {
+  self.pending_thread_project_write = true
+  self.pending_thread_project_all = true
+  self.pending_thread_project_threads.clear()
+}
+
+fn Db::record_thread_project(self : Db, tid : Int64) -> Unit {
+  self.pending_thread_project_write = true
+  if self.pending_thread_project_all || self.pending_thread_project_threads.contains(tid) { return }
+  if self.pending_thread_project_threads.length() >= OUTFLOW_TOUCH_MAX_PER_COMMIT {
+    self.record_all_thread_projects()
+  } else {
+    self.pending_thread_project_threads.push(tid)
+  }
+}
+
+fn Db::note_thread_project_write(self : Db) -> Unit {
+  if self.projects_live_returning == 2 {
+    self.thread_project_returning_hit = true
+    // Arm the existing pre-step barrier; an empty RETURNING publishes no touch.
+    self.pending_thread_project_write = true
+    return
+  }
+  match self.projects_live_touch {
+    Some(ProjectsLiveTouch::Thread(id)) => self.record_thread_project(id)
+    _ => self.record_all_thread_projects()
+  }
+}
+
+fn Db::publish_thread_project(self : Db) -> Unit {
+  if !self.pending_thread_project_write { return }
+  if self.pending_thread_project_all || self.pending_thread_project_threads.length() > 0 {
+    tell_thread_project(self.pending_thread_project_all, self.pending_thread_project_threads, !self.committing_thread_project)
+  }
+  self.pending_thread_project_threads.clear()
+  self.pending_thread_project_all = false
+  self.pending_thread_project_write = false
 }
 
 let THREAD_PROJECT_THREADS_COLUMNS : ImmArray[String] = ["project", "id", "rowid", "_rowid_", "oid"]
@@ -760,7 +879,7 @@ let SHARED_OPENED_VIEW_COMMITTING : AtomicInt = AtomicInt::new(0)
 pub let OPENED_VIEW_TOUCHES_MOST : Int = 64
 
 /// How many opened-view touches are kept in the ring, oldest dropped first.
-let OPENED_VIEW_RING_MOST : Int = 256
+let OPENED_VIEW_RING_MOST : Int = 2048
 
 /// What a commit may have changed of the opened chats view.
 pub enum OpenedViewTouch {
@@ -773,15 +892,16 @@ pub enum OpenedViewTouch {
 }
 
 struct OpenedViewTouchRing {
-  /// (commit seq, kind: 0 All / 1 Child / 2 Link / 3 Session / 4 SessionInserted / 5 Parent, key1, key2, affects_waiting),
-  /// oldest first. Kept as plain values so the runtime freezes them as shared.
-  told : Array[(Int, Int, String, String, Bool)]
+  sessions : Map[String, (Int, Int, Int)]
+  children : Map[String, (Int, Int)]
+  links : Map[String, (Int, String, String, Int)]
+  parents : Map[String, (Int, Int)]
   mut seq : Int
-  /// The newest commit number dropped (what was told at or before it is no longer known).
-  mut dropped : Int
+  mut dropped_sessions : Int
+  mut dropped_opened : Int
 }
 
-let SHARED_OPENED_VIEW_RING : Mutex[OpenedViewTouchRing] = Mutex::new(OpenedViewTouchRing::{ told: [], seq: 0, dropped: 0 })
+let SHARED_OPENED_VIEW_RING : Mutex[OpenedViewTouchRing] = Mutex::new(OpenedViewTouchRing::{ sessions: Map::new(), children: Map::new(), links: Map::new(), parents: Map::new(), seq: 0, dropped_sessions: 0, dropped_opened: 0 })
 
 pub fn opened_view_write_gen() -> Int { SHARED_OPENED_VIEW_GEN.load() }
 
@@ -795,60 +915,149 @@ pub fn opened_view_told_seq() -> Int {
   n
 }
 
-/// The touches told after `since_seq`, in commit order: none if `since_seq` was dropped or any commit named `All`;
-/// `Some([])` when `since_seq == r.seq`.
+/// An unordered set of invalidations. Waiting is affected if any touch after the cursor affected it.
 pub fn opened_view_touched_since(since_seq : Int) -> Option[Array[OpenedViewTouch]] {
   let mut out : Option[Array[OpenedViewTouch]] = None
   SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
-    if since_seq < r.dropped { return }
-    if since_seq == r.seq {
-      out = Some([])
-      return
+    if since_seq < r.dropped_sessions || since_seq < r.dropped_opened || since_seq > r.seq { return }
+    let ts : Array[OpenedViewTouch] = []
+    out = Some(ts)
+    if since_seq == r.seq { return }
+    for k in r.sessions.keys() {
+      let (g, aw, inserted) = r.sessions[k]
+      if g > since_seq { ts.push(OpenedViewTouch::Session(schema_own_str(k), aw > since_seq)) }
+      if inserted > since_seq { ts.push(OpenedViewTouch::SessionInserted(schema_own_str(k))) }
     }
-    let touches : Array[OpenedViewTouch] = []
-    for e in r.told {
-      let (g, kind, a, b, aw) = e
-      if g <= since_seq { continue }
-      if kind == 1 {
-        touches.push(OpenedViewTouch::Child(schema_own_str(a), aw))
-      } else if kind == 2 {
-        touches.push(OpenedViewTouch::Link(schema_own_str(a), schema_own_str(b), aw))
-      } else if kind == 3 {
-        touches.push(OpenedViewTouch::Session(schema_own_str(a), aw))
-      } else if kind == 4 {
-        touches.push(OpenedViewTouch::SessionInserted(schema_own_str(a)))
-      } else if kind == 5 {
-        touches.push(OpenedViewTouch::Parent(schema_own_str(a), aw))
-      } else {
-        return
-      }
+    for k in r.links.keys() {
+      let (g, p, c, aw) = r.links[k]
+      if g > since_seq { ts.push(OpenedViewTouch::Link(schema_own_str(p), schema_own_str(c), aw > since_seq)) }
     }
-    out = Some(touches)
+    for k in r.children.keys() {
+      let (g, aw) = r.children[k]
+      if g > since_seq { ts.push(OpenedViewTouch::Child(schema_own_str(k), aw > since_seq)) }
+    }
+    for k in r.parents.keys() {
+      let (g, aw) = r.parents[k]
+      if g > since_seq { ts.push(OpenedViewTouch::Parent(schema_own_str(k), aw > since_seq)) }
+    }
   })
   out
 }
 
-/// Record one commit's opened-view touches in the ring; optionally advance `SHARED_OPENED_VIEW_GEN` under the lock.
+pub fn opened_view_sessions_touched_since(since_seq : Int) -> Option[(Array[String], Bool)] {
+  let mut out : Option[(Array[String], Bool)] = None
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    if since_seq < r.dropped_sessions || since_seq > r.seq { return }
+    let keys : Array[String] = []
+    let mut inserted = false
+    if since_seq != r.seq {
+      for k in r.sessions.keys() {
+        let (g, _, i) = r.sessions[k]
+        if i > since_seq { inserted = true }
+        if g > since_seq || i > since_seq { keys.push(schema_own_str(k)) }
+      }
+    }
+    out = Some((keys, inserted))
+  })
+  out
+}
+
+fn session_latest(s : (Int, Int, Int)) -> Int { if s.0 > s.2 { s.0 } else { s.2 } }
+
 fn tell_opened_view(touches : Array[OpenedViewTouch], bump_gen : Bool) -> Unit {
   SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
     r.seq = r.seq + 1
     for t in touches {
       match t {
-        OpenedViewTouch::All => r.told.push((r.seq, 0, "", "", true))
-        OpenedViewTouch::Child(c, aw) => r.told.push((r.seq, 1, schema_own_str(c), "", aw))
-        OpenedViewTouch::Link(p, c, aw) => r.told.push((r.seq, 2, schema_own_str(p), schema_own_str(c), aw))
-        OpenedViewTouch::Session(k, aw) => r.told.push((r.seq, 3, schema_own_str(k), "", aw))
-        OpenedViewTouch::SessionInserted(k) => r.told.push((r.seq, 4, schema_own_str(k), "", false))
-        OpenedViewTouch::Parent(p, aw) => r.told.push((r.seq, 5, schema_own_str(p), "", aw))
+        OpenedViewTouch::All => {
+          r.sessions.clear()
+          r.children.clear()
+          r.parents.clear()
+          r.links.clear()
+          r.dropped_sessions = r.seq
+          r.dropped_opened = r.seq
+          break
+        }
+        OpenedViewTouch::Session(k, aw) => {
+          let prev = r.sessions.get(k).unwrap_or((0, 0, 0))
+          r.sessions.set(schema_own_str(k), (r.seq, if aw { r.seq } else { prev.1 }, prev.2))
+        }
+        OpenedViewTouch::SessionInserted(k) => {
+          let prev = r.sessions.get(k).unwrap_or((0, 0, 0))
+          r.sessions.set(schema_own_str(k), (prev.0, prev.1, r.seq))
+        }
+        OpenedViewTouch::Link(p, c, aw) => {
+          let k = p.length().to_string() + ":" + p + ":" + c
+          let prev = match r.links.get(k) { Some(v) => v.3; None => 0 }
+          r.links.set(schema_own_str(k), (r.seq, schema_own_str(p), schema_own_str(c), if aw { r.seq } else { prev }))
+        }
+        OpenedViewTouch::Child(k, aw) => {
+          let prev = r.children.get(k).unwrap_or((0, 0))
+          r.children.set(schema_own_str(k), (r.seq, if aw { r.seq } else { prev.1 }))
+        }
+        OpenedViewTouch::Parent(k, aw) => {
+          let prev = r.parents.get(k).unwrap_or((0, 0))
+          r.parents.set(schema_own_str(k), (r.seq, if aw { r.seq } else { prev.1 }))
+        }
       }
     }
-    while r.told.length() > OPENED_VIEW_RING_MOST {
-      let (old, _, _, _, _) = r.told.remove(0)
-      r.dropped = old
+    while r.sessions.length() > OPENED_VIEW_RING_MOST {
+      let keys = r.sessions.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = session_latest(r.sessions[oldest])
+      for key in keys {
+        let seq = session_latest(r.sessions[key])
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.sessions.remove(oldest)
+      if min_seq > r.dropped_sessions { r.dropped_sessions = min_seq }
     }
-    if bump_gen {
-      let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+    while r.children.length() > OPENED_VIEW_RING_MOST {
+      let keys = r.children.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = r.children[oldest].0
+      for key in keys {
+        let seq = r.children[key].0
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.children.remove(oldest)
+      if min_seq > r.dropped_opened { r.dropped_opened = min_seq }
     }
+    while r.links.length() > OPENED_VIEW_RING_MOST {
+      let keys = r.links.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = r.links[oldest].0
+      for key in keys {
+        let seq = r.links[key].0
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.links.remove(oldest)
+      if min_seq > r.dropped_opened { r.dropped_opened = min_seq }
+    }
+    while r.parents.length() > OPENED_VIEW_RING_MOST {
+      let keys = r.parents.keys()
+      let mut oldest = keys[0]
+      let mut min_seq = r.parents[oldest].0
+      for key in keys {
+        let seq = r.parents[key].0
+        if seq < min_seq {
+          oldest = key
+          min_seq = seq
+        }
+      }
+      let _ = r.parents.remove(oldest)
+      if min_seq > r.dropped_opened { r.dropped_opened = min_seq }
+    }
+    if bump_gen { let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1) }
   })
 }
 
@@ -1682,7 +1891,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   tell_projects_live([ProjectsLiveTouch::All], true)
-  let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
+  tell_thread_project(true, [], true)
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
   let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1)
   let _ = SHARED_SESSIONS_CONV_GEN.fetch_add(1)
@@ -1821,8 +2030,13 @@ fn Db::flush_shared_writes(self : Db) -> Unit {
   self.flush_shared_writes_with(true)
 }
 
-fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
+fn Db::note_shared_write_result(self : Db, succeeded : Bool) -> Unit {
+  if !succeeded && self.pending_thread_project_write { self.record_all_thread_projects() }
   if !succeeded && self.pending_profile_status_write { self.note_profile_status(ProfileStatusTouch::All) }
+}
+
+fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
+  self.note_shared_write_result(succeeded)
   if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
@@ -2127,6 +2341,19 @@ fn Db::note_projects_live_write(self : Db) -> Unit {
 /// What a write returning its rows (`Db::all_opened_view_sessions`: each one's `key`; `Db::all_projects_live_threads`:
 /// each one's `id`) told, once it stepped: none for no row, everything for a row with none or more than are named.
 fn Db::note_projects_live_returning_rows(self : Db, rows : Array[Map[String, base_codec::Json]]) -> Unit {
+  if self.thread_project_returning_hit {
+    self.thread_project_returning_hit = false
+    if rows.length() > OUTFLOW_TOUCH_MAX_PER_COMMIT {
+      self.record_all_thread_projects()
+    } else {
+      for row in rows {
+        match row.get("id") {
+          Some(base_codec::Json::Num(d, r)) if r == "" && double_is_i64_integer(d) => self.record_thread_project(d.to_int64())
+          _ => { self.record_all_thread_projects(); break }
+        }
+      }
+    }
+  }
   let hit = self.projects_live_returning_hit
   self.projects_live_returning_hit = false
   if !hit || rows.length() == 0 { return }
@@ -2164,6 +2391,8 @@ fn Db::note_projects_live_returning_rows(self : Db, rows : Array[Map[String, bas
 
 /// A write returning its rows failed as it stepped: what it wrote before is not known, so everything.
 fn Db::note_projects_live_returning_failed(self : Db) -> Unit {
+  if self.thread_project_returning_hit { self.record_all_thread_projects() }
+  self.thread_project_returning_hit = false
   let hit = self.projects_live_returning_hit
   self.projects_live_returning_hit = false
   if !hit { return }
@@ -2408,10 +2637,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   }
   self.publish_projects_live()
-  if self.pending_thread_project_write {
-    self.pending_thread_project_write = false
-    if !self.committing_thread_project { let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1) }
-  }
+  self.publish_thread_project()
   if self.pending_rig_adds_write {
     self.pending_rig_adds_write = false
     if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
@@ -2456,7 +2682,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_projects_live_all = true
   self.pending_projects_live_touches.clear()
-  self.pending_thread_project_write = true
+  self.record_all_thread_projects()
   self.pending_rig_adds_write = true
   self.pending_session_paths_write = true
   self.pending_sessions_conv_write = true
@@ -2511,7 +2737,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if thread_project_write_touches(tbl, sql) &&
       !(self.outflow_returning == 1 && is_plain_insert_threads_sql(sql)) &&
       !(self.outflow_thread is Some(_) && is_plain_delete_sql(sql, "threads")) {
-        self.pending_thread_project_write = true
+        self.note_thread_project_write()
       }
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
       if session_paths_write_touches(tbl, sql) { self.pending_session_paths_write = true }
