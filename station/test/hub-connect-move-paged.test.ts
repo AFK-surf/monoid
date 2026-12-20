@@ -308,3 +308,90 @@ test("Node hubMigration single-session unshadows local route and preserves empty
   assert.deepEqual(rEmpty.threads, [{ channel: "", threadTs: "", station: HERE }]);
   assert.equal(rEmpty.next, null);
 });
+
+test("Node hubMigration prepare(paged: true) preflights and rolls back cleanly on feishuThreads failure", async (t) => {
+  const f = fakeHub();
+  t.after(() => f.client.stop());
+  await f.opened;
+
+  const data = await mkdtemp(join(tmpdir(), "hub-move-prepare-rollback-node-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const store = Store.open(join(data, "stillfail.db"));
+  t.after(() => store.close());
+
+  const feishu = { appId: "cli_demo", appSecret: "sec_demo" };
+
+  // (a) Preflight feishuThreads.snapshot throws -> connector stays enabled, no hubTransfer, no reconcile, no peer broadcast.
+  const rawA = { connects: [{ id: "f-preflight", workspace: WORKSPACE, kind: "feishu", feishu, bind: { runtime: "claude" }, enabled: true } as Record<string, any>] };
+  const toldA: string[] = [];
+  let reconcileA = 0;
+  const wcA = new WorkspaceConnects({
+    data,
+    hub: () => ({ chatOf: () => undefined, config: () => hubConfig(rawA, data) }) as any,
+    store,
+    feishuThreads: {
+      snapshot: () => { throw new Error("corrupt feishu-threads.json"); },
+      import: async () => {},
+      drop: async () => {},
+    },
+    config: { raw: () => rawA, updateSoon: async (write) => write(rawA) },
+    bus: { ask: async (peer: string) => { toldA.push(peer); return {}; }, on: () => {} },
+    here: () => HERE,
+    home: () => WORKSPACE,
+    names: () => null,
+    stations: () => [{ id: "peer-1" }],
+    connectorHub: () => f.client,
+    reconcileConnect: async () => { reconcileA += 1; },
+  });
+  t.after(() => wcA.remote.written());
+
+  await assert.rejects(
+    wcA.hubMigration(WORKSPACE, "f-preflight", "prepare", { paged: true }),
+    /corrupt feishu-threads\.json/,
+  );
+  assert.equal(rawA.connects[0]!.enabled, true);
+  assert.equal(rawA.connects[0]!.hubTransfer, undefined);
+  assert.equal(reconcileA, 0);
+  assert.deepEqual(toldA, []);
+
+  // (b) Preflight succeeds, post-pause feishuThreads.snapshot throws ->
+  // config rolled back (enabled: true, hubTransfer removed), forgetHub called, reconcileConnect called to resume, no peer broadcast.
+  const rawB = { connects: [{ id: "f-rollback", workspace: WORKSPACE, kind: "feishu", feishu, bind: { runtime: "claude" }, enabled: true } as Record<string, any>] };
+  const toldB: string[] = [];
+  const reconcilesB: Array<[string, string]> = [];
+  let snapshotCalls = 0;
+  const wcB = new WorkspaceConnects({
+    data,
+    hub: () => ({ chatOf: () => undefined, config: () => hubConfig(rawB, data) }) as any,
+    store,
+    feishuThreads: {
+      snapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return { chats: {}, topics: {}, seen: {} };
+        throw new Error("post-pause snapshot failed");
+      },
+      import: async () => {},
+      drop: async () => {},
+    },
+    config: { raw: () => rawB, updateSoon: async (write) => write(rawB) },
+    bus: { ask: async (peer: string) => { toldB.push(peer); return {}; }, on: () => {} },
+    here: () => HERE,
+    home: () => WORKSPACE,
+    names: () => null,
+    stations: () => [{ id: "peer-1" }],
+    connectorHub: () => f.client,
+    reconcileConnect: async (kind, id) => { reconcilesB.push([kind, id]); },
+  });
+  t.after(() => wcB.remote.written());
+
+  await assert.rejects(
+    wcB.hubMigration(WORKSPACE, "f-rollback", "prepare", { paged: true }),
+    /post-pause snapshot failed/,
+  );
+  assert.equal(snapshotCalls, 2);
+  assert.equal(rawB.connects[0]!.enabled, true);
+  assert.equal(rawB.connects[0]!.hubTransfer, undefined);
+  assert.equal(wcB.remote.hubAlias(WORKSPACE, "f-rollback"), null);
+  assert.deepEqual(reconcilesB, [["feishu", "f-rollback"], ["feishu", "f-rollback"]]);
+  assert.deepEqual(toldB, []);
+});
