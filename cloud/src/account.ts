@@ -13,6 +13,22 @@ const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired"
 const CLASSIC_KEYS: readonly ClassicSwitchId[] = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"];
 const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_KEYS);
 const USER_CLASSIC_KEY = "user-classic";
+const MAX_CLASSIC_RECENT_OPS = 64;
+const MAX_CLASSIC_OP_ID_LEN = 128;
+type StoredClassicState = ClassicState & { recent_ops?: string[] };
+
+function normalizeClassicOps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string" && item.length > 0 && item.length <= MAX_CLASSIC_OP_ID_LEN && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out.length > MAX_CLASSIC_RECENT_OPS ? out.slice(out.length - MAX_CLASSIC_RECENT_OPS) : out;
+}
 
 function normalizeClassic(raw: unknown): ClassicPrefs {
   const out: ClassicPrefs = {};
@@ -363,19 +379,44 @@ export class Account extends DurableObject<Env> {
     }
   }
 
-  /** The account's synced Classic mode switches (GET /v1/me/classic and `/v1/me`). */
-  classicState(): ClassicState {
-    const stored = this.ctx.storage.kv.get<ClassicState>(USER_CLASSIC_KEY);
-    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev <= 0) {
-      return { classic: {}, rev: 0 };
+  #storedClassicState(): { classic: ClassicPrefs; rev: number; recent_ops: string[] } {
+    const stored = this.ctx.storage.kv.get<StoredClassicState>(USER_CLASSIC_KEY);
+    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev < 0) {
+      return { classic: {}, rev: 0, recent_ops: [] };
     }
-    return { classic: normalizeClassic(stored.classic), rev: Math.floor(stored.rev) };
+    return {
+      classic: normalizeClassic(stored.classic),
+      rev: Math.floor(stored.rev),
+      recent_ops: normalizeClassicOps(stored.recent_ops),
+    };
   }
 
-  /** Merge a per-key Classic mode patch, increment `rev` only on change, and notify connected devices. */
-  patchClassic(rawPatch: unknown): { ok: true; classic: ClassicPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_classic" } {
+  /** The account's synced Classic mode switches (GET /v1/me/classic and `/v1/me`). */
+  classicState(): ClassicState {
+    const cur = this.#storedClassicState();
+    return cur.rev <= 0 ? { classic: {}, rev: 0 } : { classic: cur.classic, rev: cur.rev };
+  }
+
+  /** Merge a per-key Classic mode patch, skipping keys whose `ops[key]` id was already applied, increment `rev` only on change, and notify connected devices. */
+  patchClassic(rawPatch: unknown, rawOps?: unknown): { ok: true; classic: ClassicPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_classic" } {
     if (rawPatch === null || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
       return { ok: false, error: "invalid_classic" };
+    }
+    let ops: Record<string, string> | undefined;
+    if (rawOps !== undefined) {
+      if (rawOps === null || typeof rawOps !== "object" || Array.isArray(rawOps)) {
+        return { ok: false, error: "invalid_classic" };
+      }
+      const opsObj = rawOps as Record<string, unknown>;
+      ops = {};
+      for (const key of Object.keys(opsObj)) {
+        if (!CLASSIC_KEY_SET.has(key)) return { ok: false, error: "invalid_classic" };
+        const opId = opsObj[key];
+        if (typeof opId !== "string" || opId.length === 0 || opId.length > MAX_CLASSIC_OP_ID_LEN) {
+          return { ok: false, error: "invalid_classic" };
+        }
+        ops[key] = opId;
+      }
     }
     const patch = rawPatch as Record<string, unknown>;
     const keys = Object.keys(patch);
@@ -384,19 +425,37 @@ export class Account extends DurableObject<Env> {
       const value = patch[key];
       if (typeof value !== "boolean" && value !== null) return { ok: false, error: "invalid_classic" };
     }
-    const cur = this.classicState();
+    const cur = this.#storedClassicState();
+    const seenOps = new Set(cur.recent_ops);
+    const nextOps = [...cur.recent_ops];
     const merged: Record<string, unknown> = { ...cur.classic };
+    let opsChanged = false;
     for (const key of keys) {
+      const opId = ops && typeof ops[key] === "string" ? ops[key] : undefined;
+      if (opId && seenOps.has(opId)) continue;
       if (patch[key] === true) merged[key] = true;
       else delete merged[key];
+      if (opId) {
+        seenOps.add(opId);
+        nextOps.push(opId);
+        opsChanged = true;
+      }
+    }
+    if (nextOps.length > MAX_CLASSIC_RECENT_OPS) {
+      nextOps.splice(0, nextOps.length - MAX_CLASSIC_RECENT_OPS);
     }
     const next = normalizeClassic(merged);
+    const makeRecord = (classic: ClassicPrefs, rev: number): StoredClassicState =>
+      nextOps.length > 0 ? { classic, rev, recent_ops: nextOps } : { classic, rev };
     const changed = CLASSIC_KEYS.some((key) => Boolean(cur.classic[key]) !== Boolean(next[key]));
     if (!changed) {
+      if (opsChanged) {
+        this.ctx.storage.kv.put(USER_CLASSIC_KEY, makeRecord(cur.classic, cur.rev));
+      }
       return { ok: true, classic: cur.classic, rev: cur.rev, changed: false };
     }
     const rev = cur.rev + 1;
-    this.ctx.storage.kv.put(USER_CLASSIC_KEY, { classic: next, rev });
+    this.ctx.storage.kv.put(USER_CLASSIC_KEY, makeRecord(next, rev));
     this.#broadcastEvent({ type: "classic", classic: next, rev });
     return { ok: true, classic: next, rev, changed: true };
   }

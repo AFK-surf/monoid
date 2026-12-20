@@ -647,7 +647,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).classicState()));
     }
     if (method === "PATCH") {
-      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic);
+      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic, input.ops);
       if (!res.ok) return reply({ error: res.error }, 400);
       if (res.changed && sockets.where(env) === "primary") {
         await dir.userClassicChanged(sub, res.classic, res.rev);

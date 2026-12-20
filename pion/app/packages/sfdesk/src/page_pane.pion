@@ -444,7 +444,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Experimental) =>
     made("experimental", fn(a, core, here, _stint, frame, width) { sfpages::experimental_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Classic) =>
-    made("classic", fn(a, core, _here, _stint, frame, width) { sfpages::classic_node(a, core, on_back=core.pop, frame=frame, width=width) })
+    made("classic", fn(a, core, here, _stint, frame, width) { sfpages::classic_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Tags) =>
     // (where it is as the page is made, the settings' `here` then: a creation snapshot, untracked, as the pages' frame takes it)
     made("tags", fn(a, core, here, _stint, frame, width) { sfpages::tags_page_node(a, src, core, signals::untracked(here), on_back=core.pop, frame=frame, width=width) })

@@ -232,6 +232,7 @@ fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) ->
 fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let mut fill_flag = false
   let mut classic_raw : Option[base_codec::Json] = None
+  let mut account_raw : Option[base_codec::Json] = None
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
     base_codec::Json::Obj(pairs) => {
@@ -244,12 +245,27 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
           }
         } else if k == "classic" {
           classic_raw = Some(v)
+        } else if k == "account" {
+          account_raw = Some(v)
         } else {
           patch_pairs.push((k, v))
         }
       }
     }
     _ => ()
+  }
+  match account_raw {
+    Some(base_codec::Json::Str(a)) =>
+    if a.length() > 0 {
+      if patch_pairs.length() > 0 || classic_raw.is_none() {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+      }
+      if self.membership.effective_sub() != a {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unauthenticated", message: "account_not_signed_in" }))
+      }
+    }
+    Some(_) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+    None => ()
   }
   let mut classic_patch : Option[Array[(String, Bool)]] = None
   let mut classic_clear = false
@@ -271,7 +287,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   }
   if patch_pairs.length() == 0 && classic_patch.is_some() {
     match classic_patch {
-      Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear, Some(cur_prefs))
+      Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
       None => ()
     }
     self.device_touch("prefs")
@@ -291,7 +307,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Ok(doc) => doc
       }
       match classic_patch {
-        Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear, Some(cur_prefs))
+        Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
         None => ()
       }
       if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {

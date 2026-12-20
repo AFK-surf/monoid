@@ -542,6 +542,9 @@ fn emit_auth_key_confirmed_refresh(sess : RuntimeSession, ws : String, key : Str
 }
 
 fn is_device_prefs_write_call(call_name : String, params : base_codec::Json) -> Bool {
+  if call_name == "prefs.set" && is_classic_only_prefs_params(params) {
+    return false
+  }
   call_policy(call_name).device_prefs_write ||
   call_name.starts_with("chat.tabs.") ||
   (call_name == "station.updateNotice" &&

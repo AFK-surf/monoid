@@ -212,7 +212,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // gap before it)
         let stop_visible = fn() {
           !src.read_only &&
-          (sfbase::classic_working_stop.get() || (sf::lit_in_node(area) && (here.view)().agents.length() > 1)) &&
+          (sfbase::classic_on_station(here.station, "workingStop") || (sf::lit_in_node(area) && (here.view)().agents.length() > 1)) &&
           !(row.offline)() &&
           !(row.archived)() &&
           !(row.moving)()

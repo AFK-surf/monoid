@@ -5,6 +5,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -28,7 +29,7 @@ pub fn any_composer_composing() -> Bool {
 /// Handle Esc in an open chat when `classic.escStop` is on: stop running or queued agents (not idle watches).
 /// Returns true when Esc was consumed.
 pub fn chat_esc_stop(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
-  guard sfbase::classic_esc_stop.untracked() && !src.read_only && !sfbase::chat_moving(src, r) else { return false }
+  guard sfbase::classic_on_station_now(r.station, "escStop") && !src.read_only && !sfbase::chat_moving(src, r) else { return false }
   if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && ((w.field.focused() && w.field.composing()) || recall_on(w.key)) {
     return false
   }
@@ -77,7 +78,8 @@ fn classic_desc_key(id : String) -> String {
 }
 
 ///|
-pub fn classic_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn classic_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+  let sub = fn() { here().sub }
   let wide = fn() { sf::width_is_wide(width) }
   let blocks = fn() {
     if wide() {
@@ -97,15 +99,15 @@ pub fn classic_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
     blocks,
     fn(b, key) {
       if key == "all" {
-        classic_all_card_node(b, core, wide)
+        classic_all_card_node(b, core, sub, wide)
       } else if key.starts_with("row:") {
-        classic_pair_row_node(b, core, key)
+        classic_pair_row_node(b, core, sub, key)
       } else {
         let id = key.replace("card:", "")
         let is_last = id == "instantReply"
         b.box(fn(wrap) {
           wrap.padding(.Is((0.0, 0.0, 0.0, if is_last { 0.0 } else { 12.0 })), loc="src/sfpages/classic.pion@stillfail") |> ignore
-          classic_feature_card_node(wrap, core, id)
+          classic_feature_card_node(wrap, core, sub, id)
         }, loc="src/sfpages/classic.pion@stillfail")
         |> ignore
       }
@@ -141,13 +143,16 @@ fn classic_count_pill_node(parent : view::View, count : () -> Int) -> Unit {
 }
 
 ///|
-fn classic_all_card_node(parent : view::View, core : settings::Core, wide : () -> Bool) -> Unit {
+fn classic_all_card_node(parent : view::View, core : settings::Core, sub : () -> String, wide : () -> Bool) -> Unit {
   let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
-  let count = fn() { settings::classic_count_from(prefs()) }
+  let count = fn() { settings::classic_count_from(prefs(), sub=sub()) }
   let all_title = fn() { sf::t("web-pages.classic.all.title") }
   let all_note = fn() { sf::t("web-pages.classic.all.description") }
-  let all_on = fn() { settings::classic_all_on(core) }
-  let set_all = fn(on : Bool) { settings::set_classic_all(core, on) }
+  let all_on = fn() { settings::classic_all_on(core, sub=sub()) }
+  let set_all = fn(on : Bool) {
+    let target_sub = signals::untracked(sub)
+    settings::set_classic_all(core, on, sub=target_sub)
+  }
   parent.box(fn(wrap) {
     wrap.padding(.By(fn() { (0.0, 0.0, 0.0, if wide() { 16.0 } else { 12.0 }) }), loc="src/sfpages/classic.pion@stillfail") |> ignore
     wrap.box(fn(card) {
@@ -201,7 +206,7 @@ fn classic_all_card_node(parent : view::View, core : settings::Core, wide : () -
 }
 
 ///|
-fn classic_pair_row_node(parent : view::View, core : settings::Core, row_key : String) -> Unit {
+fn classic_pair_row_node(parent : view::View, core : settings::Core, sub : () -> String, row_key : String) -> Unit {
   let (left_id, right_id) = match row_key {
     "row:0" => ("stopOnEmpty", "escStop")
     "row:1" => ("workingStop", "composerOpen")
@@ -215,7 +220,7 @@ fn classic_pair_row_node(parent : view::View, core : settings::Core, row_key : S
       for id in [left_id, right_id] {
         r.box(fn(slot) {
           slot.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-          classic_feature_card_node(slot, core, id)
+          classic_feature_card_node(slot, core, sub, id)
         }, loc="src/sfpages/classic.pion@stillfail")
         |> ignore
       }
@@ -226,8 +231,8 @@ fn classic_pair_row_node(parent : view::View, core : settings::Core, row_key : S
 }
 
 ///|
-fn classic_feature_card_node(parent : view::View, core : settings::Core, id : String) -> Unit {
-  let on = fn() { settings::classic_on(core, id) }
+fn classic_feature_card_node(parent : view::View, core : settings::Core, sub : () -> String, id : String) -> Unit {
+  let on = fn() { settings::classic_on(core, id, sub=sub()) }
   let title = fn() { sf::t(classic_title_key(id)) }
   let note = fn() { sf::t(classic_desc_key(id)) }
   parent.box(fn(card) {
@@ -245,7 +250,10 @@ fn classic_feature_card_node(parent : view::View, core : settings::Core, id : St
         |> ignore
         hdr.box(fn(s) {
           s.shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail") |> ignore
-          sf::switch_node(s, on, fn(next) { settings::set_classic(core, id, next) }, title, loc="src/sfpages/classic.pion@stillfail")
+          sf::switch_node(s, on, fn(next) {
+            let target_sub = signals::untracked(sub)
+            settings::set_classic(core, id, next, sub=target_sub)
+          }, title, loc="src/sfpages/classic.pion@stillfail")
         }, loc="src/sfpages/classic.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/classic.pion@stillfail")

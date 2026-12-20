@@ -160,3 +160,67 @@ test("classic mode switches migrate across clouds and are erased on account dele
     await into.close();
   }
 });
+
+test("classic mode PATCH ops are idempotent per key and never undo newer device toggles", async () => {
+  const h = await harness();
+  try {
+    const alice1Tokens = await h.login("alice");
+    const alice2Tokens = await h.login("alice");
+    const alice1 = h.as(alice1Tokens);
+    const alice2 = h.as(alice2Tokens);
+    const sock2 = await listen(h, alice2Tokens.access_token);
+
+    // Invalid ops payloads are refused with 400 invalid_classic without mutating state.
+    for (const badOps of [null, [], { unknown: "op-1" }, { stopOnEmpty: 123 }, { stopOnEmpty: "" }, { stopOnEmpty: "x".repeat(129) }]) {
+      const res = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: badOps });
+      assert.equal(res.status, 400, JSON.stringify(badOps));
+      assert.deepEqual(await res.json(), { error: "invalid_classic" });
+    }
+    assert.deepEqual(await (await alice1("GET", "/v1/me/classic")).json(), { classic: {}, rev: 0 });
+
+    // Device A enables stopOnEmpty (rev 1); HTTP reply is assumed dropped.
+    const r1 = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: { stopOnEmpty: "op-a1" } });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(await r1.json(), { classic: { stopOnEmpty: true }, rev: 1 });
+    assert.deepEqual(await sock2.take(), [{ type: "classic", classic: { stopOnEmpty: true }, rev: 1 }]);
+
+    // GET /v1/me/classic never leaks recent_ops.
+    assert.deepEqual(await (await alice2("GET", "/v1/me/classic")).json(), { classic: { stopOnEmpty: true }, rev: 1 });
+
+    // Device B turns stopOnEmpty off (rev 2).
+    const r2 = await alice2("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: false }, ops: { stopOnEmpty: "op-b1" } });
+    assert.equal(r2.status, 200);
+    assert.deepEqual(await r2.json(), { classic: {}, rev: 2 });
+    assert.deepEqual(await sock2.take(), [{ type: "classic", classic: {}, rev: 2 }]);
+
+    // Device A replays op-a1: skipped as already applied, rev stays 2, no event pushed.
+    const replay = await alice1("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true }, ops: { stopOnEmpty: "op-a1" } });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { classic: {}, rev: 2 });
+    assert.deepEqual(await sock2.take(), []);
+
+    // Mixed batch: op-a1 (already applied) + op-a2 (new escStop: true) applies only escStop -> rev 3.
+    const mixed = await alice1("PATCH", "/v1/me/classic", {
+      classic: { stopOnEmpty: true, escStop: true },
+      ops: { stopOnEmpty: "op-a1", escStop: "op-a2" },
+    });
+    assert.equal(mixed.status, 200);
+    assert.deepEqual(await mixed.json(), { classic: { escStop: true }, rev: 3 });
+    assert.deepEqual(await sock2.take(), [{ type: "classic", classic: { escStop: true }, rev: 3 }]);
+
+    // No-op write with opId is still recorded so a later replay after another device flips does not undo B.
+    const noop = await alice1("PATCH", "/v1/me/classic", { classic: { autoScroll: false }, ops: { autoScroll: "op-a-noop" } });
+    assert.equal(noop.status, 200);
+    assert.deepEqual(await noop.json(), { classic: { escStop: true }, rev: 3 });
+    const flipOn = await alice2("PATCH", "/v1/me/classic", { classic: { autoScroll: true }, ops: { autoScroll: "op-b-on" } });
+    assert.equal(flipOn.status, 200);
+    assert.deepEqual(await flipOn.json(), { classic: { autoScroll: true, escStop: true }, rev: 4 });
+    const replayNoop = await alice1("PATCH", "/v1/me/classic", { classic: { autoScroll: false }, ops: { autoScroll: "op-a-noop" } });
+    assert.equal(replayNoop.status, 200);
+    assert.deepEqual(await replayNoop.json(), { classic: { autoScroll: true, escStop: true }, rev: 4 });
+
+    sock2.ws.close();
+  } finally {
+    await h.close();
+  }
+});

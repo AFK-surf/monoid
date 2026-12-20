@@ -523,8 +523,8 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::experimental_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Classic) =>
-    made("classic", fn(p, core, _here, _stint, told, _acts) {
-      sfpages::classic_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    made("classic", fn(p, core, here, _stint, told, _acts) {
+      sfpages::classic_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Tags) =>
     made("tags", fn(p, core, here, _stint, told, _acts) {

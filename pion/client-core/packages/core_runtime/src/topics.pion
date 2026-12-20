@@ -207,9 +207,9 @@ fn emit_topic_refresh_sliced(
   if sess.stopped {
     return RefreshLeft::Done
   }
-  // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`)
+  // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`, `classicByAccount`)
   // (what a hidden page of this slot left behind is this slot's router's, as `set_in_view` said it)
-  if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare") && !is_primary_slot(sess) && !deferred_only {
+  if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare" || topic_name == "prefs") && !is_primary_slot(sess) && !deferred_only {
     emit_topic_refresh(slot_dev(sess), topic_name)
     return RefreshLeft::Done
   }

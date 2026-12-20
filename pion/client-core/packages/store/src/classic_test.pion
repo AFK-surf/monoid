@@ -88,7 +88,14 @@ test "classic_sync: patch validation, overlay, JSON and SQLite round-trip" {
     None => panic("expected Some effective")
   }
   let serialized = cl_text(classic_sync_to_json(parsed))
-  cl_must(serialized == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true},\"rev\":4,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false}}", "serialized got: " + serialized)
+  cl_must(serialized == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true},\"rev\":4,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{},\"next_op_seq\":0}", "serialized got: " + serialized)
+
+  let parsed_ops = match classic_sync_from_json(cl_parse("{\"classic\":{\"escStop\":true},\"rev\":2,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{\"autoScroll\":\"dev1:3:100\",\"escStop\":\"orphan-op\"},\"next_op_seq\":3}")) {
+    Some(d) => d
+    None => panic("expected ops doc")
+  }
+  let ops_serialized = cl_text(classic_sync_to_json(parsed_ops))
+  cl_must(ops_serialized == "{\"classic\":{\"escStop\":true},\"rev\":2,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{\"autoScroll\":\"dev1:3:100\"},\"next_op_seq\":3}", "ops serialized got: " + ops_serialized)
 
   let m = RowCacheMockDb::new()
   let db = rc_open(m)
@@ -106,5 +113,17 @@ test "classic_sync: patch validation, overlay, JSON and SQLite round-trip" {
       cl_must(cl_text(classic_sync_to_json(got)) == serialized, "round-trip json")
     }
     _ => panic("expected round-trip doc")
+  }
+  match put_classic_sync_doc(db, parsed_ops) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put ops: " + e.to_string())
+  }
+  match get_classic_sync_doc(db) {
+    sql::SqlResult::Ok(Some(got)) => {
+      cl_must(got.rev == 2, "ops round-trip rev")
+      cl_must(got.next_op_seq == 3, "ops round-trip seq")
+      cl_must(cl_text(classic_sync_to_json(got)) == ops_serialized, "ops round-trip json")
+    }
+    _ => panic("expected ops round-trip doc")
   }
 }

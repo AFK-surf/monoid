@@ -52,12 +52,46 @@ fn classic_copy_map(src : Map[String, Bool]) -> Map[String, Bool] {
   out
 }
 
+fn classic_copy_str_map(src : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => out.set(k, v)
+      None => ()
+    }
+  }
+  out
+}
+
 fn classic_copy_doc(doc : store::ClassicSyncDoc) -> store::ClassicSyncDoc {
   store::ClassicSyncDoc::{
     classic: classic_copy_map(doc.classic),
     rev: doc.rev,
     pending: classic_copy_map(doc.pending),
+    pending_ops: classic_copy_str_map(doc.pending_ops),
+    next_op_seq: doc.next_op_seq,
   }
+}
+
+fn classic_ops_json(pending : Map[String, Bool], ops : Map[String, String]) -> base_codec::Json {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for id in store::classic_keys() {
+    if pending.contains(id) {
+      match ops.get(id) {
+        Some(op_id) if op_id.length() > 0 => pairs.push((id, base_codec::json_str(op_id)))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn ClientCore::classic_next_op_id(self : ClientCore, doc : store::ClassicSyncDoc, key : String) -> String {
+  let _ = key
+  doc.next_op_seq += 1
+  let dev = if self.device_id.length() > 0 { self.device_id } else { "dev" }
+  let raw = dev + ":" + doc.next_op_seq.to_string() + ":" + self.rt.now().to_string()
+  if raw.length() > 128 { raw.slice(0, 128) } else { raw }
 }
 
 fn classic_pending_is_empty(doc : store::ClassicSyncDoc) -> Bool {
@@ -117,36 +151,14 @@ fn classic_retry_delay_ms(attempt : Int) -> Int {
   }
 }
 
-fn ClientCore::load_classic_sync_doc(self : ClientCore, legacy_prefs : Option[base_codec::Json] = None) -> store::ClassicSyncDoc {
+fn ClientCore::load_classic_sync_doc(self : ClientCore) -> store::ClassicSyncDoc {
   match self.classic_sync.override_doc {
     Some(doc) => return classic_copy_doc(doc)
     None => ()
   }
   match store::get_classic_sync_doc(self.db) {
     sql::SqlResult::Ok(Some(doc)) => doc
-    sql::SqlResult::Ok(None) => {
-      let prefs_opt = match legacy_prefs {
-        Some(p) => Some(p)
-        None => match self.current_prefs_doc() {
-          sql::SqlResult::Ok(p) => Some(p)
-          sql::SqlResult::Err(_) => None
-        }
-      }
-      let pending : Map[String, Bool] = Map::new()
-      match prefs_opt {
-        Some(p) => {
-          let m = store::classic_map_from_json(base_codec::json_get(p, "classic"))
-          for k in m.keys() {
-            if m.get(k) == Some(true) {
-              pending.set(k, true)
-            }
-          }
-        }
-        None => ()
-      }
-      store::ClassicSyncDoc::{ classic: Map::new(), rev: 0, pending: pending }
-    }
-    sql::SqlResult::Err(_) => store::classic_sync_empty()
+    sql::SqlResult::Ok(None) | sql::SqlResult::Err(_) => store::classic_sync_empty()
   }
 }
 
@@ -173,9 +185,8 @@ fn ClientCore::apply_local_classic_patch(
   entries : Array[(String, Bool)],
   fill : Bool,
   clear_all : Bool,
-  legacy_prefs : Option[base_codec::Json],
 ) -> Unit {
-  let doc = self.load_classic_sync_doc(legacy_prefs=legacy_prefs)
+  let doc = self.load_classic_sync_doc()
   if fill && clear_all && store::classic_sync_effective(doc).is_some() {
     return
   }
@@ -186,6 +197,7 @@ fn ClientCore::apply_local_classic_patch(
       continue
     }
     doc.pending.set(k, v)
+    doc.pending_ops.set(k, self.classic_next_op_id(doc, k))
     self.classic_sync.next_key_gen += 1
     self.classic_sync.key_gen.set(k, self.classic_sync.next_key_gen)
     changed = true
@@ -197,6 +209,28 @@ fn ClientCore::apply_local_classic_patch(
   self.classic_sync.retry_count = 0
   self.classic_sync.retry_gen += 1
   self.flush_classic_push()
+}
+
+fn ClientCore::schedule_classic_retry(self : ClientCore, epoch : Int64, sub : String) -> Unit {
+  if self.classic_sync.retry_count < CLASSIC_RETRY_MAX {
+    let delay = classic_retry_delay_ms(self.classic_sync.retry_count)
+    self.classic_sync.retry_count += 1
+    self.classic_sync.retry_gen += 1
+    let rgen = self.classic_sync.retry_gen
+    self.rt.after_with(
+      delay,
+      fn() -> Unit {
+        if self.account_epoch == epoch &&
+        self.membership.effective_sub() == sub &&
+        self.classic_sync.retry_gen == rgen &&
+        !self.classic_sync.cloud_unsupported {
+          self.flush_classic_push()
+        }
+      },
+      true,
+      "account:classic",
+    )
+  }
 }
 
 fn ClientCore::flush_classic_push(self : ClientCore) -> Unit {
@@ -215,12 +249,29 @@ fn ClientCore::flush_classic_push(self : ClientCore) -> Unit {
   if classic_pending_is_empty(doc) {
     return
   }
+  let mut minted_ops = false
+  for k in doc.pending.keys() {
+    match doc.pending_ops.get(k) {
+      Some(op_id) if op_id.length() > 0 => ()
+      _ => {
+        doc.pending_ops.set(k, self.classic_next_op_id(doc, k))
+        minted_ops = true
+      }
+    }
+  }
+  if minted_ops {
+    self.save_classic_sync_doc(doc, false)
+  }
   let sent_pending = classic_copy_map(doc.pending)
+  let sent_ops = classic_copy_str_map(doc.pending_ops)
   let sent_gen : Map[String, Int] = Map::new()
   for k in sent_pending.keys() {
     sent_gen.set(k, self.classic_sync.key_gen.get(k).unwrap_or(0))
   }
-  let body = base_codec::json_obj([("classic", classic_pending_json(sent_pending))])
+  let body = base_codec::json_obj([
+    ("classic", classic_pending_json(sent_pending)),
+    ("ops", classic_ops_json(sent_pending, sent_ops)),
+  ])
   let epoch = self.account_epoch
   let may_send = fn() -> Bool {
     self.account_epoch == epoch && self.membership.effective_sub() == sub
@@ -252,8 +303,6 @@ fn ClientCore::on_classic_push_result(
   self.classic_sync.inflight = false
   match res {
     Ok(payload) => {
-      let cur = self.load_classic_sync_doc()
-      let before_eff = classic_effective_key(cur)
       let server_rev = match base_codec::json_get(payload, "rev") {
         Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 2147483647.0 => {
           let i = n.to_int()
@@ -269,18 +318,24 @@ fn ClientCore::on_classic_push_result(
         }
         None => None
       }
-      match (server_rev, server_classic) {
-        (Some(rev), Some(classic)) =>
-        if rev > cur.rev || (rev == cur.rev && cur.rev == 0) {
-          cur.classic = classic
-          cur.rev = rev
+      let (rev, classic) = match (server_rev, server_classic) {
+        (Some(r), Some(c)) => (r, c)
+        _ => {
+          self.schedule_classic_retry(epoch, sub)
+          return
         }
-        _ => ()
+      }
+      let cur = self.load_classic_sync_doc()
+      let before_eff = classic_effective_key(cur)
+      if rev >= cur.rev {
+        cur.classic = classic
+        cur.rev = rev
       }
       for k in sent_gen.keys() {
         let cur_gen = self.classic_sync.key_gen.get(k).unwrap_or(0)
         if cur_gen == sent_gen.get(k).unwrap_or(0) {
           cur.pending.remove(k)
+          cur.pending_ops.remove(k)
         }
       }
       self.save_classic_sync_doc(cur, false)
@@ -304,25 +359,7 @@ fn ClientCore::on_classic_push_result(
         self.classic_sync.retry_gen += 1
         return
       }
-      if self.classic_sync.retry_count < CLASSIC_RETRY_MAX {
-        let delay = classic_retry_delay_ms(self.classic_sync.retry_count)
-        self.classic_sync.retry_count += 1
-        self.classic_sync.retry_gen += 1
-        let rgen = self.classic_sync.retry_gen
-        self.rt.after_with(
-          delay,
-          fn() -> Unit {
-            if self.account_epoch == epoch &&
-            self.membership.effective_sub() == sub &&
-            self.classic_sync.retry_gen == rgen &&
-            !self.classic_sync.cloud_unsupported {
-              self.flush_classic_push()
-            }
-          },
-          true,
-          "account:classic",
-        )
-      }
+      self.schedule_classic_retry(epoch, sub)
     }
   }
 }
@@ -368,12 +405,13 @@ fn ClientCore::apply_cloud_classic_from_me(self : ClientCore, sub : String, me_r
   }
   match base_codec::json_get(me_raw, "user_classic") {
     Some(uc) => self.absorb_cloud_classic(sub, uc)
-    None => {
-      let cur = self.load_classic_sync_doc()
-      if !classic_pending_is_empty(cur) {
-        self.flush_classic_push()
-      }
-    }
+    None => ()
+  }
+  let cur = self.load_classic_sync_doc()
+  if !classic_pending_is_empty(cur) && !self.classic_sync.inflight && !self.classic_sync.cloud_unsupported {
+    self.classic_sync.retry_count = 0
+    self.classic_sync.retry_gen += 1
+    self.flush_classic_push()
   }
 }
 

@@ -239,7 +239,7 @@ test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individu
     cl_must(t.query(.Switch, label="空输入时发送键变为停止") is Some(_), at + ": stopOnEmpty switch")
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
     cl_must(faults.is_empty(), at + ": audit faults:\n" + faults.join("\n"))
-    cl_must(!signals::untracked(fn() { sfbase::classic_stop_on_empty.get() }), at + ": off by default")
+    cl_must(!sfbase::classic_on_station("", "stopOnEmpty"), at + ": off by default")
     let before_all = calls.length()
     t.click(.Switch, label="全部开启")
     t.run_for(ui::move_most_ms)
@@ -249,12 +249,12 @@ test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individu
     for id in ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply"] {
       cl_must(cl_kept(src, id), at + ": all on kept " + id)
     }
-    cl_must(signals::untracked(fn() { sfbase::classic_stop_on_empty.get() }), at + ": stopOnEmpty signal on")
-    cl_must(signals::untracked(fn() { sfbase::classic_esc_stop.get() }), at + ": escStop signal on")
-    cl_must(signals::untracked(fn() { sfbase::classic_composer_open.get() }), at + ": composerOpen signal on")
-    cl_must(signals::untracked(fn() { sfbase::classic_auto_scroll.get() }), at + ": autoScroll signal on")
-    cl_must(signals::untracked(fn() { sfbase::classic_working_stop.get() }), at + ": workingStop signal on")
-    cl_must(signals::untracked(fn() { sfbase::classic_instant_reply.get() }), at + ": instantReply signal on")
+    cl_must(sfbase::classic_on_station_now("", "stopOnEmpty"), at + ": stopOnEmpty signal on")
+    cl_must(sfbase::classic_on_station_now("", "escStop"), at + ": escStop signal on")
+    cl_must(sfbase::classic_on_station_now("", "composerOpen"), at + ": composerOpen signal on")
+    cl_must(sfbase::classic_on_station_now("", "autoScroll"), at + ": autoScroll signal on")
+    cl_must(sfbase::classic_on_station_now("", "workingStop"), at + ": workingStop signal on")
+    cl_must(sfbase::classic_on_station_now("", "instantReply"), at + ": instantReply signal on")
     t.click(.Switch, label="空输入时发送键变为停止")
     t.run_for(ui::move_most_ms)
     let faults_mix = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
@@ -309,8 +309,8 @@ test "classic stopOnEmpty, composerOpen, text revert and Enter guard on chat-wor
   cl_must(t.query(.Button, label="停止当前任务") is Option::None, "default off: send is not stop")
   cl_set(t, src, ["stopOnEmpty", "composerOpen", "autoScroll", "instantReply"], true)
   cl_must(t.query(.Button, label="停止当前任务") is Some(_), "stopOnEmpty: empty composer shows stop button while working")
-  cl_must(signals::untracked(fn() { sfbase::classic_auto_scroll.get() }), "autoScroll signal on")
-  cl_must(signals::untracked(fn() { sfbase::classic_instant_reply.get() }), "instantReply signal on")
+  cl_must(sfbase::classic_on_station_now("ws1/st1", "autoScroll"), "autoScroll signal on")
+  cl_must(sfbase::classic_on_station_now("ws1/st1", "instantReply"), "instantReply signal on")
   // Enter on empty composer must NOT trigger stop (unfocused or focused)
   t.key(ui::key_enter)
   t.run_for(ui::move_most_ms)
@@ -636,7 +636,7 @@ test "classic instantReply: skips send flight barrier and agent spit hold" {
     t.type_text("即时消息测试")
     t.run_for(ui::move_most_ms)
     let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
-    let has_flight = sfpages::composer_sent_from_node(src, w) is Some(_)
+    let has_flight = sfpages::composer_sent_from_node(src, w, station="ws1/st1") is Some(_)
     t.click(.Button, label=sf::t("web-main.composer.send"))
     sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
     t.draw()
@@ -656,4 +656,144 @@ test "classic instantReply: skips send flight barrier and agent spit hold" {
   cl_must(off_flight && !on_flight, "instantReply skips send flight origin (off=" + off_flight.to_string() + ", on=" + on_flight.to_string() + ")")
   cl_must(!off_reply_early && off_reply_late, "default holds agent reply before Fold+Float (off_early=" + off_reply_early.to_string() + ", off_late=" + off_reply_late.to_string() + ")")
   cl_must(on_reply_early, "instantReply skips agent spit hold (off_flight=" + off_flight.to_string() + ", on_flight=" + on_flight.to_string() + ", off_early=" + off_reply_early.to_string() + ", off_late=" + off_reply_late.to_string() + ", on_early=" + on_reply_early.to_string() + ")")
+}
+
+test "classic multi-account: Settings Classic page and station queries isolate A->B->A and settle remote flips" {
+  sfapp::new_run()
+  sf::set_words(sfbase::fill)
+  let acct_a : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let acct_b : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let ver : signals::Signal[Int] = signals::signal(0)
+  let prefs_calls : Array[codec::Json] = []
+  let map_to_json = fn(m : collections::OrderedMap[String, Bool]) -> codec::Json {
+    let pairs : Array[(String, codec::Json)] = []
+    let it = collections::ordered_map_iter_lazy(m)
+    while true {
+      match (it.next)() {
+        Some((k, true)) => pairs.push((k, codec::Json::True))
+        Some(_) => ()
+        Option::None => break
+      }
+    }
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let prefs_val = fn() -> Option[codec::Json] {
+    let cba = collections::ordered_map_from_array([
+      ("acct-a", map_to_json(acct_a)),
+      ("acct-b", map_to_json(acct_b)),
+    ])
+    let root = collections::ordered_map_from_array([
+      ("classic", map_to_json(acct_a)),
+      ("classicByAccount", codec::Json::Object(cba)),
+    ])
+    Some(codec::Json::Object(root))
+  }
+  let apply_patch = fn(target : collections::OrderedMap[String, Bool], patch : codec::Json) {
+    match patch {
+      codec::Json::Object(m) => {
+        let it = collections::ordered_map_iter_lazy(m)
+        while true {
+          match (it.next)() {
+            Some((k, codec::Json::True)) => target.set(k, true)
+            Some((k, _)) => target.remove(k)
+            Option::None => break
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let base = sffixture::fixture("settings-classic")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let underlying = (base.topic_read)(name, params)
+      if name == "prefs" {
+        let v = ver.get()
+        sfbase::Topic::{ ..underlying, value: prefs_val(), version: underlying.version + v + 1 }
+      } else {
+        underlying
+      }
+    },
+    call: fn(name, params, reply) {
+      if name == "prefs.set" {
+        prefs_calls.push(params)
+        let who = settings::text(Some(params), "account")
+        match settings::field(Some(params), "classic") {
+          Some(patch) => {
+            if who == "acct-b" {
+              apply_patch(acct_b, patch)
+            } else {
+              apply_patch(acct_a, patch)
+            }
+            ver.set(ver.untracked() + 1)
+          }
+          Option::None => ()
+        }
+        reply(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, reply)
+      }
+    },
+  }
+  let here_a = settings::Here::{ workspace: "ws-a", name: "Personal", sub: "acct-a", email: "a@example.com", person: "Alice", picture: "" }
+  let here_b = settings::Here::{ workspace: "ws-b", name: "Work", sub: "acct-b", email: "b@example.com", person: "Alice Work", picture: "" }
+  let on_b : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let cur_here = fn() { if on_b.get() { here_b } else { here_a } }
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let core = sfbase::settings_core(src, w)
+  sfbase::workspace_owner_set("ws-a", "acct-a")
+  sfbase::workspace_owner_set("ws-b", "acct-b")
+  sfbase::account_principal_sig.set("acct-a")
+  sfbase::features_from_prefs(prefs_val())
+  let frame = fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: true } }
+  let t = ui::Tester::new(
+    ui::old_views_here,
+    tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.reacts(fn() { ver.get() }, fn(_) { sfbase::features_from_prefs(prefs_val()) })
+      sfpages::classic_node(root, core, cur_here, on_back=fn() { }, frame=frame)
+    },
+    w=1280.0,
+    h=900.0,
+    platform=0,
+    loc="src/sfapp_pages_test/classic_test.pion@stillfail",
+  )
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "stopOnEmpty"), "A initially off")
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "B initially off")
+
+  // Switch to B and toggle stopOnEmpty on via Settings Classic UI.
+  on_b.set(true)
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="空输入时发送键变为停止")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 1, "one prefs.set for B")
+  cl_must(settings::text(Some(prefs_calls[0]), "account") == "acct-b", "prefs.set targets acct-b")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "B station stopOnEmpty on")
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "stopOnEmpty"), "A station unaffected by B write")
+  cl_must(settings::classic_count_from(prefs_val(), sub="acct-b") == 1, "acct-b count 1")
+  cl_must(settings::classic_count_from(prefs_val(), sub="acct-a") == 0, "acct-a count 0")
+
+  // Remote flip on B turns stopOnEmpty off and workingStop on (must settle optimistic choice).
+  acct_b.remove("stopOnEmpty")
+  acct_b.set("workingStop", true)
+  ver.set(ver.untracked() + 1)
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "stopOnEmpty"), "remote flip clears optimistic stopOnEmpty on B")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "remote flip turns workingStop on for B")
+  cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "workingStop"), "A unaffected by remote push on B")
+
+  // Switch back to A and toggle escStop on.
+  on_b.set(false)
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="按 Esc 停止当前任务")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 2, "second prefs.set for A")
+  cl_must(settings::text(Some(prefs_calls[1]), "account") == "acct-a", "prefs.set targets acct-a")
+  cl_must(sfbase::classic_on_station_now("ws-a/st-a", "escStop"), "A escStop on")
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "escStop"), "B escStop still off")
+  cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "B workingStop preserved")
+  cl_must(!sfbase::classic_on_account("\u{3}revoked", "workingStop"), "revoked sentinel returns false")
+  cl_must(!sfbase::classic_on_account("\u{3}pending", "workingStop"), "pending sentinel returns false")
 }

@@ -167,7 +167,8 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["experimental", map("bool"), { default: true, doc: "Experimental features turned on on this device (设置 → 实验性功能), by feature id; unknown or graduated ids are ignored." }],
     ["features", map("bool"), { default: true, doc: "Each of the device's own features (`FEATURES` but those a station decides, which its overview's `features` says) on or off on this device (from `testChannel` and `experimental`): all the app reads of them." }],
     ["experimentalItems", vec("ExperimentalItem"), { default: true, doc: "Experimental features visible in 设置 › 实验性功能 on this channel, in registry order." }],
-    ["classic", opt(map("bool")), { default: true, skipNone: true, doc: "Classic mode switches turned on on this device (Settings > Classic Mode), by switch id; omitted when all are off." }],
+    ["classic", opt(map("bool")), { default: true, skipNone: true, doc: "Classic mode switches turned on for the primary account (Settings > Classic Mode), by switch id; omitted when all are off." }],
+    ["classicByAccount", opt(map(map("bool"))), { default: true, skipNone: true, doc: "Per-account classic mode switches keyed by signed-in account sub; each signed-in account maps to its currently enabled switches (`{}` when all are off); omitted when signed out." }],
   ], { doc: "What this device keeps of how its person likes it (the `prefs` topic, `prefs.set`), and what it is." }),
   ExperimentalItem: struct([
     ["id", "String", { doc: "The feature's id in `FEATURES` (`board`, `cmdQuote`, …)." }],

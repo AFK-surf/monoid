@@ -200,7 +200,71 @@ fn route_topic(dev : RuntimeSession, topic : protocol::Topic, owned : Bool = fal
 /// deferred slot is still opening locally, returns `Wait` so the call queues until local mount completes; once every
 /// local slot has mounted (or failed), unknown workspaces return `NoAccess` and fall back to the primary immediately
 /// without waiting on the network. The device's own calls always go to the primary.
+fn is_classic_only_prefs_params(params : base_codec::Json) -> Bool {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let mut has_classic = false
+      for i in 0..<fs.length() {
+        let (k, _) = fs[i]
+        if k == "classic" {
+          has_classic = true
+        } else if k != "account" && k != "fill" {
+          return false
+        }
+      }
+      has_classic
+    }
+    _ => false
+  }
+}
+
+fn validate_prefs_set_ingress(params : base_codec::Json) -> Option[String] {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let mut has_classic = false
+      let mut classic_val : Option[base_codec::Json] = None
+      let mut has_non_classic_key = false
+      let mut has_account = false
+      let mut account_nonempty = false
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if k == "classic" {
+          has_classic = true
+          classic_val = Some(v)
+        } else if k == "account" {
+          has_account = true
+          match v {
+            base_codec::Json::Str(s) => if s.length() > 0 { account_nonempty = true }
+            _ => return Some("invalid:account")
+          }
+        } else if k != "fill" {
+          has_non_classic_key = true
+        }
+      }
+      if has_account && account_nonempty && (has_non_classic_key || !has_classic) {
+        return Some("invalid:account")
+      }
+      match classic_val {
+        Some(raw) =>
+        match store::validate_classic_patch(raw) {
+          Err(msg) => return Some(msg)
+          Ok(_) => ()
+        }
+        None => ()
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) -> SlotRoute {
+  if name == "prefs.set" {
+    match opt_str_param(params, "account") {
+      Some(a) if a.length() > 0 && is_classic_only_prefs_params(params) => return route_account(dev, a)
+      _ => ()
+    }
+  }
   // (the device's own calls, whatever workspace they name (`prefs.set`'s `workspace`), by the primary and told to the
   // others: `tell_other_slots`)
   if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
@@ -370,12 +434,22 @@ fn dispatch_routed_call(
   if !admit_call(s, raw, id, name, params) {
     return
   }
+  if name == "prefs.set" {
+    match validate_prefs_set_ingress(params) {
+      Some(msg) => {
+        emit_call_err(s, id, "invalid_params", msg)
+        return
+      }
+      None => ()
+    }
+  }
   if !physical_equal(s, dev) {
     note_call(dev, id, slot_sub(s))
   }
   // (a device call told to the other slots first: what the primary answers, and the topics it says again, made of
   // every slot as it stands after it)
-  let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name)
+  let is_classic_only = name == "prefs.set" && is_classic_only_prefs_params(params)
+  let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name) && !is_classic_only
   if told_first {
     shadow_hold()
     tell_other_slots(dev, name, params, req)
@@ -388,7 +462,7 @@ fn dispatch_routed_call(
     // (said again to a slot opened after it: `replay_device_calls`)
     record_told_call(dev, name, params)
   }
-  if physical_equal(s, dev) && slots_multi(dev) && !told_first {
+  if physical_equal(s, dev) && slots_multi(dev) && !told_first && !is_classic_only {
     tell_other_slots(dev, name, params, req)
   }
 }
@@ -605,7 +679,7 @@ fn strip_prefs_params(params : base_codec::Json, drop_ws~ : Bool = false) -> Opt
       let mut has_non_fill = false
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if k == "classic" || (drop_ws && k == "workspace") { continue }
+        if k == "classic" || k == "account" || (drop_ws && k == "workspace") { continue }
         if k != "fill" { has_non_fill = true }
         out.push((k, v))
       }

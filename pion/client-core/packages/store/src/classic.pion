@@ -3,8 +3,10 @@
 import "base_codec"
 import "sql"
 
-/// SQLite `account_doc` row name storing this account's synced classic state (`{ classic, rev, pending }`).
+/// SQLite `account_doc` row name storing this account's synced classic state (`{ classic, rev, pending, pending_ops, next_op_seq }`).
 pub let CLASSIC_SYNC_DOC_NAME : String = "classic_sync"
+
+let MAX_CLASSIC_OP_ID_LEN : Int = 128
 
 /// Known classic mode switch ids, sorted in ASCII order.
 let CLASSIC_KEYS : Array[String] = [
@@ -21,6 +23,8 @@ pub struct ClassicSyncDoc {
   pub mut classic : Map[String, Bool]
   pub mut rev : Int
   pub pending : Map[String, Bool]
+  pub pending_ops : Map[String, String]
+  pub mut next_op_seq : Int
 }
 
 /// Copy of all known classic mode switch ids in ASCII order.
@@ -39,7 +43,7 @@ pub fn is_classic_key(id : String) -> Bool {
 
 /// Empty synced classic mode document (`rev = 0`).
 pub fn classic_sync_empty() -> ClassicSyncDoc {
-  ClassicSyncDoc::{ classic: Map::new(), rev: 0, pending: Map::new() }
+  ClassicSyncDoc::{ classic: Map::new(), rev: 0, pending: Map::new(), pending_ops: Map::new(), next_op_seq: 0 }
 }
 
 fn classic_non_neg_int(j : base_codec::Json) -> Option[Int] {
@@ -143,7 +147,44 @@ pub fn classic_sync_from_json(raw : base_codec::Json) -> Option[ClassicSyncDoc] 
     }
     None => ()
   }
-  Some(ClassicSyncDoc::{ classic: classic, rev: rev, pending: pending })
+  let pending_ops : Map[String, String] = Map::new()
+  match base_codec::json_get(raw, "pending_ops") {
+    Some(po) =>
+    match po {
+      base_codec::Json::Obj(_) => {
+        for id in CLASSIC_KEYS {
+          match base_codec::json_get(po, id) {
+            Some(base_codec::Json::Str(op_id)) if op_id.length() > 0 && op_id.length() <= MAX_CLASSIC_OP_ID_LEN =>
+            if pending.contains(id) {
+              pending_ops.set(id, op_id)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let next_op_seq = match base_codec::json_get(raw, "next_op_seq") {
+    Some(v) => classic_non_neg_int(v).unwrap_or(0)
+    None => 0
+  }
+  Some(ClassicSyncDoc::{ classic: classic, rev: rev, pending: pending, pending_ops: pending_ops, next_op_seq: next_op_seq })
+}
+
+fn classic_ops_map_to_json(pending : Map[String, Bool], ops : Map[String, String]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for id in CLASSIC_KEYS {
+    if pending.contains(id) {
+      match ops.get(id) {
+        Some(op_id) if op_id.length() > 0 && op_id.length() <= MAX_CLASSIC_OP_ID_LEN =>
+        out.push((id, base_codec::json_str(op_id)))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(out)
 }
 
 /// Serialize `ClassicSyncDoc` deterministically for SQLite persistence.
@@ -152,6 +193,8 @@ pub fn classic_sync_to_json(doc : ClassicSyncDoc) -> base_codec::Json {
     ("classic", classic_map_to_json(doc.classic, false)),
     ("rev", base_codec::json_int(doc.rev)),
     ("pending", classic_map_to_json(doc.pending, true)),
+    ("pending_ops", classic_ops_map_to_json(doc.pending, doc.pending_ops)),
+    ("next_op_seq", base_codec::json_int(doc.next_op_seq)),
   ])
 }
 
