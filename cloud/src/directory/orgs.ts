@@ -3,7 +3,7 @@ import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, UNDER, WORKSPACE_ROLES, accessOf, can, controlHolders, controlOf, controlRole, customRole, iamTargets, legacyRole, lineage, maxExpiry, pathEnd, permissionsOf, roleOf, workspacesNaming, workspacesOfSub, type Control, type RoleDef, type ScopeType } from "./org-iam";
-import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseUiPolicy, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
+import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseTransportMode, parseUiPolicy, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
 
 // ── enterprise orgs (RFD v4.1) ───────────────────────────────────────────
 // An org is a tenant above workspaces: its people (org_members, and emails invited before they signed in, org_invited),
@@ -1640,7 +1640,7 @@ export class DirectoryOrgs {
       pools.set(r.workspace as string, [...(pools.get(r.workspace as string) ?? []), { id: r.pool_id as string, allow_vault_inject: r.allow_vault_inject === 1 }]);
     }
     const nullable = (v: unknown) => (v === null || v === undefined ? null : v === 1);
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.allow_guests_override, w.allow_external_xshare_override, w.agent_station, w.ui_config
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.allow_guests_override, w.allow_external_xshare_override, w.agent_station, w.ui_config
       FROM workspaces w WHERE w.org = ?${pick} ORDER BY w.created_at, w.id`, ...args).map((w) => {
       const ws = w.id as string;
       const chosen = (w.agent_station as string | null) ?? null;
@@ -1651,6 +1651,7 @@ export class DirectoryOrgs {
         stations: stations.get(ws)?.stations ?? 0, rigs: stations.get(ws)?.rigs ?? 0,
         max_members: (w.max_members as number | null) ?? null, max_stations: (w.max_stations as number | null) ?? null,
         hub_enabled: w.hub_enabled === 1,
+        transport_mode: w.transport_mode === "hub_only" ? "hub_only" : "hybrid",
         allow_guests_override: nullable(w.allow_guests_override), allow_external_xshare_override: nullable(w.allow_external_xshare_override),
         agent_station: primary, pools: pools.get(ws) ?? [],
         // (one kept before the org's defaults said what matches them read without it)
@@ -1681,19 +1682,23 @@ export class DirectoryOrgs {
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
     const manager = can(c, "workspaces.manage", (team?.path as string | undefined) ?? null);
     if (!manager && (!flag(row.allow_member_create_ws) || team !== null)) fail(403, "forbidden");
+    if (!manager && (input.hub_enabled !== undefined || input.transport_mode !== undefined)) fail(403, "forbidden");
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const limits = this.#subLimits(input);
+    const hub = input.hub_enabled === undefined ? undefined : asFlag(input.hub_enabled);
+    const transportMode = input.transport_mode === undefined ? undefined : parseTransportMode(input.transport_mode);
+    if (transportMode === "hub_only" && !this.#host.hubUrlFor(hub === 1 ? 1 : null)) fail(409, "transport_mode_requires_hub");
     if ((this.#db.one("SELECT COUNT(*) AS n FROM workspaces WHERE org = ?", id)!.n as number) >= (row.max_workspaces as number)) fail(429, "org_workspaces_full");
     const ws = ulid();
     const now = nowSeconds();
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ws, name, sub, now, id, team?.id ?? null, limits.max_members ?? null, limits.max_stations ?? null);
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id, max_members, max_stations, hub_enabled, transport_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ws, name, sub, now, id, team?.id ?? null, limits.max_members ?? null, limits.max_stations ?? null, hub === 1 ? 1 : null, transportMode ?? null);
       if (!manager) {
         this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at) VALUES (?, ?, 'user', ?, 'ws_admin', 'workspace', ?, ?, 'created', ?)", `b_${ulid()}`, id, sub, ws, sub, now);
         moved = [this.#project(id, ws, now)];
       }
-      this.#audit(id, sub, "org.workspace.create", { kind: "workspace", id: ws, label: name }, { team_id: team?.id ?? null, ...limits });
+      this.#audit(id, sub, "org.workspace.create", { kind: "workspace", id: ws, label: name }, { team_id: team?.id ?? null, ...limits, ...(hub !== undefined ? { hub_enabled: hub === 1 } : {}), ...(transportMode !== undefined ? { transport_mode: transportMode ?? "hybrid" } : {}) });
     });
     this.#announce(moved);
     this.#host.adminChanged("workspaces");
@@ -1712,6 +1717,7 @@ export class DirectoryOrgs {
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const limits = this.#subLimits(input);
     const hub = input.hub_enabled === undefined ? undefined : asFlag(input.hub_enabled);
+    const transportMode = input.transport_mode === undefined ? undefined : parseTransportMode(input.transport_mode);
     const team = input.team_id === undefined ? undefined : input.team_id === null ? null : this.#team(id, input.team_id);
     if (team !== undefined) this.#need(c, "workspaces.manage", team?.path ?? null);
     const guests = input.allow_guests_override === undefined ? undefined : nullableFlag(input.allow_guests_override);
@@ -1731,23 +1737,30 @@ export class DirectoryOrgs {
         if (ui.users.some((u) => !known.has(u))) fail(404, "member_not_found");
       }
     }
-    if (name === undefined && hub === undefined && team === undefined && guests === undefined && xshare === undefined && ui === undefined && Object.keys(limits).length === 0) fail(400, "invalid_request");
+    if (name === undefined && hub === undefined && transportMode === undefined && team === undefined && guests === undefined && xshare === undefined && ui === undefined && Object.keys(limits).length === 0) fail(400, "invalid_request");
+    const prevHub = w.hub_enabled === 1 ? 1 : null;
+    const prevMode: "hub_only" | null = w.transport_mode === "hub_only" ? "hub_only" : null;
+    const effectiveHub = hub !== undefined ? (hub === 1 ? 1 : null) : w.hub_enabled;
+    const effectiveMode = transportMode !== undefined ? transportMode : ((w.transport_mode as string | null) ?? null);
+    if (effectiveMode === "hub_only" && !this.#host.hubUrlFor(effectiveHub)) fail(409, "transport_mode_requires_hub");
+    const hubOrModeChanged = (hub !== undefined && (hub === 1 ? 1 : null) !== prevHub) || (transportMode !== undefined && transportMode !== prevMode);
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       if (name !== undefined) this.#db.run("UPDATE workspaces SET name = ? WHERE id = ?", name, ws);
       for (const [column, value] of Object.entries(limits)) this.#db.run(`UPDATE workspaces SET ${column} = ? WHERE id = ?`, value, ws);
       if (hub !== undefined) this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", hub === 1 ? 1 : null, ws);
+      if (transportMode !== undefined) this.#db.run("UPDATE workspaces SET transport_mode = ? WHERE id = ?", transportMode, ws);
       if (team !== undefined) this.#db.run("UPDATE workspaces SET team_id = ? WHERE id = ?", team?.id ?? null, ws);
       if (guests !== undefined) this.#db.run("UPDATE workspaces SET allow_guests_override = ? WHERE id = ?", guests, ws);
       if (xshare !== undefined) this.#db.run("UPDATE workspaces SET allow_external_xshare_override = ? WHERE id = ?", xshare, ws);
       if (ui) this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", ui.next ? JSON.stringify(ui.next) : null, ws);
       if (guests !== undefined) moved = this.#dropGuests(id, ws);
       this.#audit(id, sub, "org.workspace.update", { kind: "workspace", id: ws, label: name ?? (w.name as string) },
-        { ...(name !== undefined ? { name } : {}), ...limits, ...(hub !== undefined ? { hub_enabled: hub === 1 } : {}), ...(team !== undefined ? { team_id: team?.id ?? null } : {}),
+        { ...(name !== undefined ? { name } : {}), ...limits, ...(hub !== undefined ? { hub_enabled: hub === 1 } : {}), ...(transportMode !== undefined ? { transport_mode: transportMode ?? "hybrid" } : {}), ...(team !== undefined ? { team_id: team?.id ?? null } : {}),
           ...(guests !== undefined ? { allow_guests_override: guests } : {}), ...(xshare !== undefined ? { allow_external_xshare_override: xshare } : {}), ...(ui ? { ui_config: ui.next } : {}) });
     });
     this.#announce(moved);
-    if (hub !== undefined) this.#host.hubChanged(ws);
+    if (hubOrModeChanged) this.#host.hubChanged(ws);
     this.#host.changed(ws, true, name !== undefined ? this.#db.invitees(ws) : [], null, "all", name !== undefined && this.#db.peerWorkspaces(ws).length > 0);
     if (name !== undefined) this.#host.notifyStationPeers(ws);
     this.#told(id, "workspaces", "overview");

@@ -10,9 +10,9 @@ import {
   parseHubServiceJwt,
   verifyHubServiceJwtSignature,
 } from "../hub-identity";
-import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry } from "../types";
+import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry, WorkspaceTransportMode } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { DirectoryError, LIST, OUTBOX_MAX_DELAY, fail } from "./types";
+import { DirectoryError, LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
 export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
@@ -392,12 +392,31 @@ export class DirectoryHub {
     return this.#host.managedWakeTarget(workspace, station);
   }
 
-  /** Toggles a workspace on or off the Hub allowlist from the Admin Console, immediately pushing to stations & members. */
-  setWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {
-    if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
-    this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", enabled ? 1 : null, workspace);
-    this.hubChanged(workspace);
-    return { id: workspace, hub_enabled: enabled };
+  /** Toggles a workspace on or off the Hub allowlist (and optionally its org `transport_mode`) from the Admin Console, immediately pushing to stations & members. */
+  setWorkspaceHub(workspace: string, enabled: boolean, rawTransportMode?: unknown): { id: string; hub_enabled: boolean; transport_mode?: WorkspaceTransportMode } {
+    const ws = this.#db.one("SELECT org, hub_enabled, transport_mode FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const parsedMode = rawTransportMode === undefined ? undefined : parseTransportMode(rawTransportMode);
+    if (parsedMode === "hub_only" && !ws.org) fail(400, "transport_mode_requires_org");
+    const prevHub = ws.hub_enabled === 1 ? 1 : null;
+    const prevMode: "hub_only" | null = ws.transport_mode === "hub_only" ? "hub_only" : null;
+    const effectiveHub = enabled ? 1 : null;
+    const effectiveMode: "hub_only" | null = parsedMode !== undefined ? parsedMode : prevMode;
+    if (effectiveMode === "hub_only" && !this.urlForWorkspace(effectiveHub)) fail(409, "transport_mode_requires_hub");
+    const changed = prevHub !== effectiveHub || prevMode !== effectiveMode;
+    if (parsedMode !== undefined) {
+      this.#db.run("UPDATE workspaces SET hub_enabled = ?, transport_mode = ? WHERE id = ?", effectiveHub, parsedMode, workspace);
+    } else {
+      this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", effectiveHub, workspace);
+    }
+    if (changed) {
+      this.hubChanged(workspace);
+      this.#host.changed(workspace, true, [], null, "none");
+    }
+    return {
+      id: workspace,
+      hub_enabled: enabled,
+      ...(ws.org ? { transport_mode: effectiveMode === "hub_only" ? "hub_only" : "hybrid" } : {}),
+    };
   }
 
   /** Tells a workspace's whole stations, its members and the operator's console that its Hub was turned on or off
