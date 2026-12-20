@@ -2,7 +2,31 @@
 // app's `libstillfail_shell` exports them (client/shell/src/sqlite_ffi.rs), passed to the system's SQLite, which a test
 // links where it has no shell.
 
+#include "../../../../station/packages/sqlite_ffi/native/tmpdir_guard_test.c"
+#include <errno.h>
 #include <sqlite3.h>
+
+// One test puts URI punctuation in a subdirectory. Remove the entire rig, including its parent.
+void sql_native_test_rm_rf(const char *path) {
+    const char *root = getenv("STILLFAIL_PION_TEST_TMP_GUARD");
+    if (!root || !*root || !path || strstr(path, "..") || strncmp(path, root, strlen(root))) return;
+    const char *suffix = path + strlen(root);
+    if (strncmp(suffix, "/sql-native-test-", sizeof "/sql-native-test-" - 1)) return;
+    char name[NAME_MAX + 1];
+    size_t n = strcspn(suffix + 1, "/");
+    if (n > NAME_MAX) return;
+    memcpy(name, suffix + 1, n);
+    name[n] = 0;
+    int fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    remove_tree_at(fd, name, 0);
+    close(fd);
+}
+
+int sql_native_test_gone(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == -1 && errno == ENOENT;
+}
 
 int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) { return sqlite3_open_v2(filename, db, flags, vfs); }
 int sf_sqlite3_close_v2(sqlite3 *db) { return sqlite3_close_v2(db); }

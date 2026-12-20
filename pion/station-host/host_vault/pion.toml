@@ -37,3 +37,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/run_socket.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

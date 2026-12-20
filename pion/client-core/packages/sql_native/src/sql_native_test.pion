@@ -27,6 +27,8 @@ struct Rig {
 
 extern "C" fn rig_getenv(name : Ptr) -> Ptr = "getenv"
 extern "C" fn rig_strlen(text : Ptr) -> Int64 = "strlen"
+extern "C" fn rig_rm_rf(path : Ptr) -> Unit = "sql_native_test_rm_rf"
+extern "C" fn rig_gone(path : Ptr) -> Int = "sql_native_test_gone"
 extern "C" fn rig_getpid() -> Int = "getpid"
 
 fn rig_tmpdir() -> String {
@@ -65,6 +67,9 @@ fn rig(under : String = "") -> Rig {
 
 fn Rig::done(self : Rig) -> Unit {
   uninstall()
+  let path = self.dir + "\u{0}"
+  rig_rm_rf(str_data_ptr(path))
+  must(rig_gone(str_data_ptr(path)) == 1, "temporary directory remains: " + self.dir)
   must(self.asked.length() == 0, "the shell was asked " + self.asked.join(","))
 }
 
