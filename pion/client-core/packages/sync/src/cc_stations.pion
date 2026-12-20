@@ -271,6 +271,7 @@ pub fn ClientCore::attach_station_transport(
   self.retry_failed_linked_meta_for_station(station)
   self.search_station_attached(station)
   self.puts_rebind_station(station)
+  self.jobs_station_attached(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity

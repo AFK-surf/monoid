@@ -123,6 +123,10 @@ let notice_drawer_serial : signals::Ref[Int] = signals::ref_new(0)
 let notice_drawer_open : signals::Ref[Option[(Int, signals::Signal[Option[sfbase::ChatRef]])]] = signals::ref_new(Option::None)
 let side_sheet_open : signals::Ref[Int] = signals::ref_new(0)
 let notice_drawer_chat : ui::WindowSlot[Option[sfbase::ChatRef]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
+let init_notice_drawer : Unit = {
+  ui::window_kept_ref(notice_drawer_open, fn() { Option::None })
+  ui::window_kept_ref(side_sheet_open, fn() { 0 })
+}
 
 /// Whether the first page was shown as `first_page_ms` ran out before what it shows was answered, and waits to tell
 /// when it is (first_page_ready_timing).
