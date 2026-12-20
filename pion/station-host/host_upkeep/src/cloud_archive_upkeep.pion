@@ -399,6 +399,29 @@ fn CloudArchive::scan_status(self : CloudArchive, db : sql_db::Db, anchor : Stri
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(_) => return CloudScan::Check }
   if conv.blocked.is_some() { return CloudScan::Settled }
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(_) => return CloudScan::Check }
+  classify_scan_status(conv, receipts, targets, now, days)
+}
+
+fn CloudArchive::resolve_batched_status(self : CloudArchive, db : sql_db::Db, entry : station_store::CloudScanEntry, targets : Array[station_replica::NormalizedS3Target], now : Int64, days : Int, evict_held : Bool) -> CloudScan {
+  let conv = entry.conv
+  if conv.blocked.is_some() { return CloudScan::Settled }
+  let tentative = classify_scan_status(conv, entry.receipts, targets, now, days)
+  // Holds only ever suppress work. A held eviction is already skipped by the caller.
+  if tentative is CloudScan::Settled { return CloudScan::Settled }
+  if tentative is CloudScan::Check && evict_held { return CloudScan::Check }
+  if entry.needs_sql_guard {
+    let keys : Array[String] = []
+    for m in conv.members { keys.push(m.key) }
+    match station_store::cloud_conversation_blocked(db, conv.threads, keys) {
+      Ok(Some(_)) => return CloudScan::Settled
+      Ok(None) => ()
+      Err(_) => return CloudScan::Check
+    }
+  }
+  tentative
+}
+
+fn classify_scan_status(conv : station_store::CloudConversation, receipts : Array[station_store::CloudReceipt], targets : Array[station_replica::NormalizedS3Target], now : Int64, days : Int) -> CloudScan {
   if conv.evicted {
     if receipts.length() > 0 {
       let mut held = false
@@ -555,13 +578,35 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   while more && checked < check_most {
     let page = catalog_sql(station_store::cloud_archived_sessions(db,self.cursor,through,limit=64))?
     if page.length()==0 { self.cursor=None; break }
+    let mut batch : Option[Map[String, station_store::CloudScanEntry]] = None
+    if !derived_only {
+      let anchors : Array[String] = []
+      let added : Map[String, Bool] = Map::new()
+      for row in page {
+        if !seen.contains(row.anchor) && !added.contains(row.anchor) {
+          anchors.push(row.anchor)
+          added.set(row.anchor, true)
+        }
+      }
+      if anchors.length() > 0 {
+        (self.cfg.yield_asks)()
+        if self.is_stopping() { return Ok(done) }
+        if let Ok(entries) = station_store::cloud_scan_inputs_batch(db, anchors) { batch = entries }
+      }
+    }
     for s in page {
       (self.cfg.yield_asks)()
       if self.is_stopping() { return Ok(done) }
       if checked>=check_most { break }
       let anchor = s.anchor
       if seen.contains(anchor) { self.cursor=Some(s); continue }
-      let status = if derived_only { CloudScan::Check } else { self.scan_status(db, anchor, targets, now, days) }
+      let status = if derived_only { CloudScan::Check } else {
+        let entry = match batch { Some(entries) => entries.get(anchor); None => None }
+        match entry {
+          Some(input) => self.resolve_batched_status(db, input, targets, now, days, evict_held)
+          None => self.scan_status(db, anchor, targets, now, days)
+        }
+      }
       let needs = match status { CloudScan::Seal => true; _ => false }
       if needs && to_seal>=self.cfg.seal_most { more=false; break }
       seen.set(anchor, true)
