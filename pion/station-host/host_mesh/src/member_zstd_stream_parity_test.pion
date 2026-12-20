@@ -12,8 +12,11 @@ import "station_common"
 import "station_sys"
 
 fn mzs_wait_shell(id : Int64) -> host_shim::ShellDone {
-  for _ in 0..<200 {
-    match host_shim::wait(200L) {
+  let deadline = host_shim::now_ms() + 40000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 200L { left } else { 200L }) {
       Some(ShellDone(d)) if d.id == id => return d
       _ => ()
     }

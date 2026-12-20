@@ -212,9 +212,11 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
     Ok(DisplayChild::{
       read_chunk: fn() -> String {
         let sb = StringBuilder()
-        let mut tries = 0
-        while tries < 16 {
-          match host_shim::wait(10L) {
+        let deadline = host_shim::now_ms() + 160L
+        while host_shim::now_ms() < deadline {
+          let left = deadline - host_shim::now_ms()
+          if left <= 0L { break }
+          match host_shim::wait(if left < 10L { left } else { 10L }) {
             Some(host_shim::HostEvent::Sys(eid, payload)) if eid == ev_id => {
               match station_sys::decode_sys_event(payload) {
                 Some(station_sys::SysEvent::ProcStdout(bs)) => sb.write_string(bs.to_string())
@@ -226,7 +228,6 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
             Some(_) => ()
             None => break
           }
-          tries = tries + 1
         }
         sb.to_string()
       },

@@ -306,6 +306,39 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   debug_assert(fmt_aw == "[\"#42\",\"FB-99\",\"commit 0123456789ab\",\">= 0.2.0\",\"> 0.1.9\"]", "format_auto_when_labels mismatch: " + fmt_aw)
 }
 
+test "parity(logins): successive login managers never reuse a child event id" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-login-events-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir login events")
+  let starter = station_devices::LoginStarter::{
+    by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
+    workspace: None, chat: None, chat_title: None,
+  }
+  let mut previous = LOGIN_EVENTS - 1L
+  for _ in 0..<2 {
+    let lg = open_logins(dir)
+    let view = match lg.start(["sh", "-c", "exit 0"], None, starter, None) {
+      Ok(v) => v
+      Err(e) => panic("login start failed: " + e)
+    }
+    let event = lg.procs[view.id].event
+    debug_assert(event >= LOGIN_EVENTS && event < LOGIN_EVENTS + 4294967296L, "child event in login range")
+    debug_assert(event > previous, "a new manager must not reuse a previous child event")
+    previous = event
+    let deadline = host_shim::now_ms() + 10000L
+    while lg.procs.contains(view.id) {
+      let left = deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(left) {
+        Some(host_shim::HostEvent::Sys(eid, bytes)) => { let _ = lg.on_sys(eid, bytes) }
+        _ => ()
+      }
+    }
+    debug_assert(!lg.procs.contains(view.id), "login exited before reopening")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-logins-live-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
@@ -331,6 +364,9 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
   let env_out_path = dir + "/child-env.txt"
   let script = "#!/bin/sh\nprintf 'GIT_COUNT=%s\\n' \"$GIT_CONFIG_COUNT\" > '" + env_out_path + "'\n\"$BROWSER\" 'https://accounts.example.com/oauth?state=s1'\necho 'Enter code ABCD-1234'\n"
   debug_assert(station_sys::write_file_atomic(script_path, script.to_bytes(), mode=448), "write fake-login.sh")
+  while host_shim::wait(0L).is_some() {}
+  // Queue more wakes than the old pump could handle before the child can send anything.
+  for _ in 0..<32 { wake() }
   let view = match lg.start(["sh", script_path], None, starter, None) {
     Ok(v) => v
     Err(e) => panic("real login start failed: " + e)
@@ -340,11 +376,14 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
   // Event-driven pump until child exits (zero sleep_ms), capturing .opened before cleanup on exit.
   let opened_path = dir + "/run/logins/" + view.id + ".opened"
   let mut opened_seen = ""
-  let mut wait_iters = 0
-  while lg.procs.contains(view.id) && wait_iters < 20 {
-    wait_iters = wait_iters + 1
-    match host_shim::wait(500L) {
+  let mut wakes = 0
+  let deadline = host_shim::now_ms() + 10000L
+  while lg.procs.contains(view.id) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 500L { left } else { 500L }) {
       Some(host_shim::HostEvent::Sys(eid, bytes)) => {
+        if eid == 1L { wakes += 1 }
         if opened_seen == "" {
           match station_sys::read_file_strict(opened_path) {
             Ok(b) if b.length() > 0 => opened_seen = b.to_string()
@@ -357,6 +396,7 @@ test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git
       _ => ()
     }
   }
+  debug_assert(wakes >= 32, "pump took all queued wakes before child exit")
   debug_assert(!lg.procs.contains(view.id), "login child exited cleanly")
   debug_assert(host_runtime::update_holds_count() == holds_before, "UpdateHold released on exit")
 

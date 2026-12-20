@@ -353,8 +353,11 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
     }
     host_shim::shell_call(lengths_shell_id, op, raw, payload)
     let mut got : Option[host_shim::ShellDone] = None
-    for _ in 0..<200 {
-      match host_shim::wait(50L) {
+    let lengths_deadline = host_shim::now_ms() + 10000L
+    while host_shim::now_ms() < lengths_deadline {
+      let left = lengths_deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(if left < 50L { left } else { 50L }) {
         Some(ShellDone(d)) if d.id == lengths_shell_id => { got = Some(d); break }
         Some(ShellDone(d)) if d.id == other_shell_id => { other_done_seen = true }
         _ => ()
@@ -367,8 +370,11 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let len_zst = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(n) => n; None => panic("expected compressed length 3") }
   // Drain any still-pending other_shell_id completion if lengths_shell_id finished first.
   if !other_done_seen {
-    for _ in 0..<50 {
-      match host_shim::wait(20L) {
+    let other_deadline = host_shim::now_ms() + 1000L
+    while host_shim::now_ms() < other_deadline {
+      let left = other_deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(if left < 20L { left } else { 20L }) {
         Some(ShellDone(d)) if d.id == other_shell_id => { other_done_seen = true; break }
         _ => ()
       }

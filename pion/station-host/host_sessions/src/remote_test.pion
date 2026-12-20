@@ -170,10 +170,12 @@ test "open_remoting_opt persists low-disk pause across restart, holds in Soft, a
       Err(e) => res3[0] = "ERR:" + e.message
     }
   })
-  let mut steps = 0
-  while res3[0] == "PENDING" && steps < 200 {
+  let deadline = host_shim::now_ms() + 4000L
+  while res3[0] == "PENDING" && host_shim::now_ms() < deadline {
     st2.engine.tr.drain()
-    match host_shim::wait(20L) {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 20L { left } else { 20L }) {
       Some(host_shim::HostEvent::ShellDone(d)) => {
         let _ = st2.pending_shell.remove(d.id)
         st2.engine.tr.on_shell_done(d)
@@ -181,7 +183,6 @@ test "open_remoting_opt persists low-disk pause across restart, holds in Soft, a
       _ => ()
     }
     st2.engine.tr.drain()
-    steps = steps + 1
   }
   debug_assert(!g2.is_paused(), "gen2 clears pause on Ok")
   debug_assert(res3[0] == "OK", "gen2 Ok must allow task.prepare, got: " + res3[0])

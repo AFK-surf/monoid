@@ -127,10 +127,11 @@ test "parity(orphan-runners): live orphan child without socket is retained fail-
   let _ = station_sys::proc_kill(cpid, station_sys::SIG_KILL, false)
   let _ = jl_wait_exit(919001L, host_shim::now_ms() + 5000L)
   let _ = cp.close()
-  let mut deadline = 0
-  while deadline < 100 && station_sys::proc_kill(cpid, station_sys::SIG_PROBE, false) == 0 {
-    let _ = host_shim::wait(10L)
-    deadline += 1
+  let deadline = host_shim::now_ms() + 1000L
+  while host_shim::now_ms() < deadline && station_sys::proc_kill(cpid, station_sys::SIG_PROBE, false) == 0 {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    let _ = host_shim::wait(if left < 10L { left } else { 10L })
   }
   let soonest = trim_left_runners(owner, now + keep + 1L)
   debug_assert(soonest == -1L && !owner.left.contains(orphan_id), "exited orphan must be reaped by trim_left_runners")

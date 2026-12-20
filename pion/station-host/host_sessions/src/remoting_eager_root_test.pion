@@ -111,17 +111,18 @@ test "host_sessions: early task.prepare before Remoting::start writes under data
   }
 
   let pump = fn(done : () -> Bool) -> Unit {
-    let mut i = 0
-    while !done() && i < 2000 {
+    let deadline = host_shim::now_ms() + 10000L
+    while !done() && host_shim::now_ms() < deadline {
       engine.tr.drain()
-      match host_shim::wait(5L) {
+      let left = deadline - host_shim::now_ms()
+      if left <= 0L { break }
+      match host_shim::wait(if left < 5L { left } else { 5L }) {
         Some(host_shim::HostEvent::ShellDone(d)) => {
           engine.tr.on_shell_done(d)
           engine.tr.drain()
         }
         _ => ()
       }
-      i += 1
     }
     ds_must(done(), "timed out waiting for peer RPC reply")
   }
