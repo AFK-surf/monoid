@@ -96,7 +96,9 @@ fn pool_browser_route(req : host_http::Request, box : host_runtime::Mailbox[Requ
       return host_http::HijackDecision::Reject(pool_refused(400,"a pool browser stream needs an HTTP upgrade",None))
     }
   }
-  let clipboard = !opening && host_connects::pool_browser_has_cap(req.head.header(host_connects::POOL_BROWSER_CAPS_HEADER).unwrap_or(""),"clipboard")
+  let caps_header = req.head.header(host_connects::POOL_BROWSER_CAPS_HEADER).unwrap_or("")
+  let clipboard = !opening && host_connects::pool_browser_has_cap(caps_header,"clipboard")
+  let h264 = !opening && host_connects::pool_browser_has_cap(caps_header,"h264")
   let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
   host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
     let handle = connects.clone()
@@ -111,7 +113,7 @@ fn pool_browser_route(req : host_http::Request, box : host_runtime::Mailbox[Requ
           Err(rep) => host_connects::write_drive_watch_error_fd(w,fd,rep)
           Ok(access) => {
             if opening { pool_send_open(w,fd,id,access,connects,still_pool) }
-            else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool,clipboard=clipboard) }
+            else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool,clipboard=clipboard,h264=h264) }
           }
         }
       })

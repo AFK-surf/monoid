@@ -16,6 +16,7 @@ pub struct PoolBrowserViewer {
   out : host_runtime::Mailbox[String]
   ended : Mutex[String]
   clipboard : Bool
+  h264 : Bool
 }
 
 pub enum PoolBrowserCommand {
