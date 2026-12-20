@@ -942,6 +942,10 @@ export class TabView implements ScreenView {
     }
   }
 
+  isEnded(): boolean {
+    return this.#ended;
+  }
+
   async input(event: ScreenInput) {
     if (this.#ended) return;
     if (event.t !== "pointer" || event.kind !== "move") this.#p.used?.();
@@ -959,10 +963,11 @@ export class TabView implements ScreenView {
         if (event.kind === "down") {
           if (this.#at === null || this.#at.x !== at.x || this.#at.y !== at.y) {
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: buttonOf(before), buttons: before }, session);
+            if (this.#ended) throw new Error("TabView has ended");
           }
           this.#at = at;
           this.#buttons = event.buttons;
-          const button = buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before);
+          const button = event.button ?? (buttonOf(event.buttons & ~before) === "none" ? "left" : buttonOf(event.buttons & ~before));
           const now = this.#p.now();
           this.#lastHumanActionAt = now;
           const c = this.#click;
@@ -975,8 +980,10 @@ export class TabView implements ScreenView {
         this.#lastHumanActionAt = this.#p.now();
         const releasedMask = before & ~event.buttons;
         const released = buttonOf(releasedMask);
-        const button = released === "none" ? this.#click.button : released;
-        const clearBit = releasedMask !== 0 ? releasedMask : button === "left" ? 1 : button === "right" ? 2 : button === "middle" ? 4 : 0;
+        const button = event.button ?? (released === "none" ? this.#click.button : released);
+        const clearBit = event.button !== undefined
+          ? (event.button === "left" ? 1 : event.button === "right" ? 2 : 4)
+          : (releasedMask !== 0 ? releasedMask : button === "left" ? 1 : button === "right" ? 2 : button === "middle" ? 4 : 0);
         this.#buttons = event.buttons & ~clearBit;
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button, buttons: this.#buttons, clickCount: Math.max(1, this.#click.count) }, session);
         return;

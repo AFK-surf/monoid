@@ -26,14 +26,14 @@ export const OPUS_MAX = 1275;
 export type Region = { x: number; y: number; w: number; h: number };
 
 /// One encoded frame: H.264 or H.265 as length-prefixed NAL units (AVCC, HVCC), or a whole JPEG. `ts`: microseconds, rising.
-export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array };
+export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array; pageUrl?: string };
 
 /// A person's input; coordinates are 0..1 of the screen (the whole of it, whatever part the frames show). `mods`: bit 0 alt, 1 ctrl, 2 meta, 3 shift (CDP's order).
 /// A move may carry how far the person's pointer moved (`dx`, `dy`: the screen's pixels, -10000..10000), and with
 /// `relative` it is only that: the screen's app holds the pointer (`ScreenView.watchPointerLock`), which goes nowhere
 /// while the move is posted as one of its own; a down or up with `relative` presses where the pointer is, never at x, y.
 export type ScreenInput =
-  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; dx?: number; dy?: number; relative?: boolean }
+  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; button?: "left" | "right" | "middle"; dx?: number; dy?: number; relative?: boolean }
   | { t: "wheel"; x: number; y: number; dx: number; dy: number }
   | { t: "key"; kind: "down" | "up"; key: string; code: string; mods: number }
   | { t: "text"; text: string }
@@ -146,6 +146,10 @@ export interface ScreenView {
   why?(): string | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
+  /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
+  isEnded?(): boolean;
+  /// Requests a fresh frame directly from the source (e.g. a round-trip after input on one-way streams), or null when ended.
+  freshFrame?(): Promise<Frame | null>;
   /// The source's clipboard set (of a type its `clipboard()` names), then, with `paste`, pasted where its focus is (the
   /// machine's paste key, a tab's insertion). Only a view a person drives is asked.
   setClipboard?(clip: Clip, paste: boolean): Promise<void>;
