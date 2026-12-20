@@ -29,9 +29,11 @@ struct ArchivedPage {
   done : Bool
 }
 
+let ARCHIVE_AFTER : String = "SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?"
+
 fn archive_first_ord(b : sql::Burst, station : String, after : Option[Double], ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[Double]] {
   let (query, params) = match after {
-    Some(ord) => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?", [sql::SqlParam::Text(station), sql::SqlParam::Double(ord), sql::SqlParam::Int(size + 1)])
+    Some(ord) => (ARCHIVE_AFTER, [sql::SqlParam::Text(station), sql::SqlParam::Double(ord), sql::SqlParam::Int(size + 1)])
     None => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord LIMIT ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(size + 1)])
   }
   let mut found : Option[Double] = None
@@ -138,10 +140,13 @@ fn archive_places(existing : Array[Option[Double]], before : Option[Double], aft
 }
 
 fn archive_places_fit(places : Array[Double], before : Option[Double], after : Option[Double]) -> Bool {
+  if before is Some(b) && !b.is_finite() { return false }
+  if after is Some(a) && !a.is_finite() { return false }
   let mut last = before
   for ord in places {
+    if !ord.is_finite() { return false }
     match last {
-      Some(lo) if ord <= lo => return false
+      Some(lo) if !(ord > lo) => return false
       _ => ()
     }
     last = Some(ord)
@@ -149,6 +154,105 @@ fn archive_places_fit(places : Array[Double], before : Option[Double], after : O
   match (last, after) {
     (Some(lo), Some(hi)) => lo < hi
     _ => true
+  }
+}
+
+let ARCHIVE_REBALANCE_CAP : Int = 256
+
+// Leave room for subsequent pages even where a large ordinal makes adjacent doubles far apart.
+fn archive_rebalance_target_width(lo : Double, hi : Double) -> Double {
+  let largest = if lo.abs() > hi.abs() { lo.abs() } else { hi.abs() }
+  let scale = if largest > 1.0 { largest } else { 1.0 }
+  let width = scale * 1.0e-9
+  if width > 0.25 { width } else { 0.25 }
+}
+
+fn archive_local_layout(lo : Double, bound_hi : Option[Double], size : Int, moved_count : Int) -> Option[(Array[Double], Array[Double])] {
+  let total = size + moved_count
+  let mut combined : Array[Double] = []
+  match bound_hi {
+    None => {
+      let start = lo.floor() + 1.0
+      for i in 0..<size { combined.push(start + i.to_double()) }
+      let moved_start = start + size.to_double() + ARCHIVE_PAGE_ROOM
+      for i in 0..<moved_count { combined.push(moved_start + i.to_double()) }
+    }
+    Some(hi) => {
+      let span = hi - lo
+      let split = lo + span * (if moved_count <= size { 0.75 } else { 0.5 })
+      let step = archive_page_bounded_step(lo, split, size)
+      for i in 0..<size { combined.push(lo + step * (i + 1).to_double()) }
+      for j in 0..<moved_count {
+        combined.push(split + (hi - split) * (j + 1).to_double() / (moved_count + 1).to_double())
+      }
+      // At the cap the gap may only fit if we give up the space reserved for following pages.
+      if !archive_places_fit(combined, Some(lo), bound_hi) {
+        combined = []
+        for i in 0..<total { combined.push(lo + span * (i + 1).to_double() / (total + 1).to_double()) }
+      }
+    }
+  }
+  if !archive_places_fit(combined, Some(lo), bound_hi) { return None }
+  let page : Array[Double] = []
+  let moved : Array[Double] = []
+  for i in 0..<size { page.push(combined[i]) }
+  for i in size..<total { moved.push(combined[i]) }
+  Some((page, moved))
+}
+
+// Read one untouched row beyond the cap to distinguish an upper bound from the end of the archive.
+// Finish the cursor before moving any of its index entries.
+fn archive_rebalance(b : sql::Burst, st : sql::SqlParam, lo : Double, ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[(Array[Double], Bool)]] {
+  let moved : Array[(String, Double)] = []
+  let mut layout : Option[(Array[Double], Array[Double])] = None
+  let mut capped = false
+  let params = [st, sql::SqlParam::Double(lo), sql::SqlParam::Int(size + ARCHIVE_REBALANCE_CAP + 1)]
+  match b.query_each(ARCHIVE_AFTER, params, fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(0)
+    if ids.get(id).is_some() { return true }
+    let hi = r.col_double(1)
+    let count = moved.length()
+    // chat_ord breaks ties by rowid. Never leave part of a tie behind at the upper bound.
+    let strictly_after = count > 0 && hi > moved[count - 1].1
+    capped = count >= ARCHIVE_REBALANCE_CAP
+    if strictly_after && (capped || hi - lo >= archive_rebalance_target_width(lo, hi)) {
+      layout = archive_local_layout(lo, Some(hi), size, count)
+    }
+    if capped || layout.is_some() { return false }
+    moved.push((id, hi))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if layout.is_none() && !capped && moved.length() > 0 {
+    layout = archive_local_layout(lo, None, size, moved.length())
+  }
+  match layout {
+    None => sql::SqlResult::Ok(None)
+    Some((page, places)) => {
+      // Restore ORDER BY ord, id within the bounded prefix before assigning distinct places.
+      for i in 1..<moved.length() {
+        let row = moved[i]
+        let mut j = i
+        while j > 0 && store::chat_many_before(row.1, row.0, moved[j - 1].1, moved[j - 1].0) {
+          moved[j] = moved[j - 1]
+          j -= 1
+        }
+        moved[j] = row
+      }
+      let mut changed = false
+      for i in 0..<moved.length() {
+        match b.run_typed(
+          "UPDATE chat SET ord = ? WHERE station = ? AND archived = 1 AND id = ?",
+          params=[sql::SqlParam::Double(places[i]), st, sql::SqlParam::Text(moved[i].0)],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+        }
+      }
+      sql::SqlResult::Ok(Some((page, changed)))
+    }
   }
 }
 
@@ -301,22 +405,37 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       if archive_places_fit(cand, page.prev_ord, first) {
         places = cand
       } else {
-        // (the gap holds no more doubles: integer places after `prev_ord`, the untouched rows after it moved past them)
-        places = []
-        let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
-        for i in 0..<size { places.push(start + i.to_double()) }
-        match first {
-          Some(next) if next <= places[end] => {
-            let shift = places[end] - next + ARCHIVE_PAGE_ROOM
-            match b.run_typed(
-              "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
-              params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
-            ) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+        let local = match (page.prev_ord, first) {
+          (Some(lo), Some(_)) => match archive_rebalance(b, st, lo, ids, size) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(result) => result
+          }
+          _ => None
+        }
+        match local {
+          Some((positions, moved)) => {
+            places = positions
+            if moved { changed = true }
+          }
+          None => {
+            // (the gap holds no more doubles: integer places after `prev_ord`, the untouched rows after it moved past them)
+            places = []
+            let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
+            for i in 0..<size { places.push(start + i.to_double()) }
+            match first {
+              Some(next) if next <= places[end] => {
+                let shift = places[end] - next + ARCHIVE_PAGE_ROOM
+                match b.run_typed(
+                  "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
+                  params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
+                ) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+                }
+              }
+              _ => ()
             }
           }
-          _ => ()
         }
       }
     }
