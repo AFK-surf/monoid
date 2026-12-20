@@ -430,7 +430,7 @@ fn publish_overview(
     let payload = base_codec::json_stringify(ov)
     // Publish only to the local-admin SessionEvents stream so the numbered Admin
     // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
-    let sent = events.send(host_http::Publication::{ name: "overview", data: payload })
+    let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
     match member_events {
       Some(me) => {
         me.overviews.emails = batch.emails.current
