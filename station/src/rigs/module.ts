@@ -193,6 +193,11 @@ export class RigSnapshotOrder {
     return true;
   }
 
+  current(key: string): { boot: string; rev: number } | undefined {
+    const cur = this.#seen.get(key);
+    return cur ? { boot: cur.boot, rev: cur.rev } : undefined;
+  }
+
   forget(key: string): void {
     this.#seen.delete(key);
   }
@@ -384,6 +389,7 @@ export const RigsLive = Layer.effectDiscard(
               chain: (r.chain ?? null) as Json,
             });
             if (got?.delivered !== true) throw new Error("child station adopted grant but rig is not reached yet");
+            order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
             return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
           }
           const got = await ask(r.rig, { method: "rig.grant", workspace: r.ws, signed: r.signed as unknown as Json, chain: (r.chain ?? null) as Json });
@@ -799,7 +805,8 @@ export const RigsLive = Layer.effectDiscard(
         ...(Array.isArray(request?.chain) ? { chain: request.chain } : {}),
       });
       if (adopted.status === "denied") throw new PeerRefused(adopted.why || "refused by rig");
-      return { delivered: adopted.delivered === true, until: adopted.until ?? b.exp };
+      const cur = adopted.status === "granted" && adopted.delivered === true ? order.current(key(ws, b.rig)) : undefined;
+      return { delivered: adopted.delivered === true, until: adopted.until ?? b.exp, ...(cur ? { boot: cur.boot, rev: cur.rev } : {}) };
     });
 
     remote.bus.on("rig.delegate.release", async (peer, request, workspace) => {
