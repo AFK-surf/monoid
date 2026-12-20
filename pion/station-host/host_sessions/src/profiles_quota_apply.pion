@@ -25,6 +25,7 @@ fn ProfileDoor::apply_quota_reset_done(
     owner.failover.reset_allowance(db, id, account_key=acc_key)
   }
   if quota_text != "" {
+    if self.tokens.status_writes.rows.contains(id) { let _ = self.flush_status_writes(db, owner.mono_ms()) }
     match base_codec::json_parse(quota_text) {
       Ok(q) => match w_opt {
         Some(w) => keep_quota(w, db, id, q)
@@ -121,8 +122,10 @@ fn ProfileDoor::apply_quota_checked(
   cloud : Option[base_codec::Json],
   words : host_upkeep::Words,
   stands~ : Bool = true,
+  coalesce~ : Bool = false,
+  now_mono~ : Int64 = 0L,
 ) -> (Bool, base_codec::Json, Option[String]) {
-  let (prev_check, stored) = status_of(db, id)
+  let (prev_check, stored) = self.status_of_with_pending(db, id)
   if !self.quota_answer_current(id, ticket, login_gen) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)
   }
@@ -141,6 +144,14 @@ fn ProfileDoor::apply_quota_checked(
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now)
   let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)
   let mut notify_err : Option[String] = None
+  let clears_revoked = !unanswered && field(clean_quota, "state") == "ok" && match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
+  let defer_write = coalesce && !signed_out && !clears_revoked
+  if !defer_write && self.tokens.status_writes.rows.contains(id) {
+    match self.flush_status_writes(db, now_mono) {
+      Err(e) => return (false, stored.unwrap_or(base_codec::json_null()), Some(e.message))
+      Ok(_) => ()
+    }
+  }
   if signed_out {
     let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
     let detail = field(clean_quota, "detail")
@@ -160,7 +171,7 @@ fn ProfileDoor::apply_quota_checked(
       Ok(_) => ()
       Err(e) => notify_err = Some(e)
     }
-  } else if !unanswered && field(clean_quota, "state") == "ok" {
+  } else if clears_revoked {
     // (accounts/index.ts `codexLogin`: the provider taking the login again clears what its refusal kept)
     match prev_check {
       Some(Obj(f)) if prop(base_codec::json_obj(f), "codexRevoked") is Bool(true) => {
@@ -175,10 +186,14 @@ fn ProfileDoor::apply_quota_checked(
   }
   if !keep_standing {
     let was_blocked = match stored { Some(q) => field(q, "state") == "blocked"; None => false }
-    let _ = db.run_profile_status_profile(
-      "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
-    )
+    if defer_write {
+      self.tokens.status_writes.queue(id, None, Some((base_codec::json_stringify(clean_quota), None)), now_mono)
+    } else {
+      let _ = db.run_profile_status_profile(
+        "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
+        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
+      )
+    }
     if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
     if quota_moved(stored, clean_quota) { self.status_moved(id) }
   }
