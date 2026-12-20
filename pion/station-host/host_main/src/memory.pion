@@ -154,7 +154,7 @@ fn sample_self_memory_once(
 }
 
 /// One trend line of what the station holds now (memory_trend.pion), after the cadence's trim.
-fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version : String, commit : String, pressure : String, monitor : Option[HealthMonitor] = None) -> Unit {
+fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version : String, commit : String, pressure : String, monitor : Option[HealthMonitor] = None) -> TrendSample {
   let status = if station_sys::os_name() == "linux" { fs_read(w, "/proc/self/status").unwrap_or("") } else { "" }
   let (vm_data, rss_anon, status_threads) = parse_proc_status_memory(status)
   let threads = if status_threads > 0 { status_threads } else { host_thread_count() }
@@ -181,6 +181,17 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
     Err(e) => io_eprintln(w, e)
     Ok(_) => ()
   }
+  sample
+}
+
+fn emit_memory_heartbeat_if_due(w : World, heartbeat : MemoryHeartbeatState, sample : TrendSample) -> Bool {
+  match heartbeat.on_sample(sample) {
+    Some(fields) => {
+      host_upkeep::station_log_info(w, "memory", "memory heartbeat", fields)
+      true
+    }
+    None => false
+  }
 }
 
 fn run_self_memory_governor(
@@ -202,6 +213,7 @@ fn run_self_memory_governor(
   let boot = g_process_start_ms.lock()
   g_process_start_ms.unlock()
   let trend = MemoryTrendLog::new(data + "/run")
+  let heartbeat = MemoryHeartbeatState::new()
   let init_total = pressure.total_bytes()
   let gov_total = if init_total > 0L { init_total } else { 16L * host_upkeep::SELF_MEM_GIB }
   let governor = host_upkeep::SelfMemoryGovernor::new(host_upkeep::SelfMemoryConfig::defaults(started), gov_total)
@@ -223,7 +235,8 @@ fn run_self_memory_governor(
       },
       fn() -> Unit { trim_process_idle(w) },
     )
-    record_memory_trend(w, trend, boot, version, commit, level, monitor=monitor)
+    let sample = record_memory_trend(w, trend, boot, version, commit, level, monitor=monitor)
+    let _ = emit_memory_heartbeat_if_due(w, heartbeat, sample)
   }
   poll.close(w)
 }

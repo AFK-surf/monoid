@@ -1,6 +1,7 @@
 // The station's memory trend (memory_trend.pion): /proc/self/status read, the file appended across processes and cut
 // to its newest half past its bound, its slopes and its releases summed up, and `stillfail heap` carrying the summary.
 import "base_codec"
+import "host_upkeep"
 import "os"
 import "station_sys"
 
@@ -318,5 +319,78 @@ test "memory trend: the footprint and thread count read here are never negative,
     debug_assert(phys == 0L && threads == 0, "Linux reads /proc/self/status instead")
   } else {
     debug_assert(phys > 0L && threads > 0, "said here: " + phys.to_string() + " " + threads.to_string())
+  }
+}
+
+test "memory heartbeat: report the last sample and reset peaks and lag every ten ticks" {
+  let heartbeat = MemoryHeartbeatState::new()
+  for tick in 1..<21 {
+    let ts = 1000L + tick.to_int64() * 30000L
+    let sample = mt_sample(7, 1000L, ts, "test", 0L, tick.to_int64(), phys=100L + tick.to_int64())
+    let current = if tick == 3 {
+      TrendSample::{ ..sample, rss_anon: 900L, phys_footprint: 800L, loop_lag_over_50ms: 2, loop_lag_max_ms: 240L }
+    } else { sample }
+    let report = heartbeat.on_sample(current)
+    if tick == 10 || tick == 20 {
+      let j = base_codec::json_obj(report.unwrap_or([]))
+      if tick == 10 {
+        debug_assert(mt_num(j, ["uptimeMs"]) == 300000.0, "five minutes")
+        debug_assert(mt_num(j, ["rssAnonBytes"]) == 10.0 && mt_num(j, ["physFootprintBytes"]) == 110.0, "last sample")
+        debug_assert(mt_num(j, ["windowMaxRssAnonBytes"]) == 900.0 && mt_num(j, ["windowMaxPhysFootprintBytes"]) == 800.0, "third sample")
+        debug_assert(mt_num(j, ["loopLagOver50msCount"]) == 11.0 && mt_num(j, ["loopLagMaxMs"]) == 240.0, "first window")
+      } else {
+        debug_assert(mt_num(j, ["windowMaxRssAnonBytes"]) == 20.0 && mt_num(j, ["windowMaxPhysFootprintBytes"]) == 120.0, "fresh peaks include tick twenty")
+        debug_assert(mt_num(j, ["loopLagOver50msCount"]) == 10.0 && mt_num(j, ["loopLagMaxMs"]) == 85.0, "fresh lag")
+      }
+    } else {
+      debug_assert(report is None, "early report at tick " + tick.to_string())
+    }
+  }
+  let early = mt_sample(7, 1000L, 999L, "test", 0L, 0L)
+  debug_assert(mt_num(base_codec::json_obj(memory_heartbeat_fields(early, 0L, 0L, 0, 0L)), ["uptimeMs"]) == 0.0, "clock moved back")
+}
+
+test "memory heartbeat: OTLP keeps all field names, types and values" {
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L, phys=8192L)
+  for _ in 0..<9 { let _ = heartbeat.on_sample(sample) }
+  let fields = heartbeat.on_sample(sample).unwrap_or([])
+  debug_assert(fields.length() == 22, "heartbeat field count")
+  let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
+  let record = host_upkeep::log_record(line, "/Users/lin")
+  debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")
+  debug_assert(mt_get(record, ["body", "stringValue"]) is Str(body) && body == "memory heartbeat", "message")
+  let attrs : Array[(String, base_codec::Json)] = []
+  match mt_get(record, ["attributes"]) {
+    Arr(items) => {
+      for item in items {
+        if mt_get(item, ["key"]) is Str(key) { attrs.push((key, mt_get(item, ["value"]))) }
+      }
+    }
+    _ => debug_assert(false, "missing attributes")
+  }
+  let values = base_codec::json_obj(attrs)
+  debug_assert(mt_get(values, ["log.target", "stringValue"]) is Str(target) && target == "memory", "target")
+  debug_assert(mt_get(values, ["log.pressure", "stringValue"]) is Str(pressure) && pressure == "normal", "pressure")
+  let expected : Array[(String, String)] = [
+    ("pid", "7"), ("bootMs", "1000"), ("uptimeMs", "300000"), ("rssBytes", "1052672"),
+    ("rssAnonBytes", "4096"), ("physFootprintBytes", "8192"), ("windowMaxRssAnonBytes", "4096"),
+    ("windowMaxPhysFootprintBytes", "8192"), ("slabLiveBytes", "32768"), ("medLiveBytes", "2048"),
+    ("largeLiveBytes", "8192"), ("sqliteBytes", "3145728"), ("cHeapUsedBytes", "201326592"),
+    ("cHeapArenaBytes", "268435456"), ("turnsActive", "3"), ("runnersWarm", "5"), ("jobsInMemory", "2"),
+    ("threads", "12"), ("openFds", "40"), ("loopLagOver50msCount", "10"), ("loopLagMaxMs", "85"),
+  ]
+  for pair in expected {
+    debug_assert(mt_get(values, ["log." + pair.0, "intValue"]) is Str(value) && value == pair.1, pair.0)
+  }
+}
+
+test "memory heartbeat: the governor can report with no station log" (w : World) {
+  host_upkeep::set_station_log(None)
+  let heartbeat = MemoryHeartbeatState::new()
+  let sample = mt_sample(7, 0L, 300000L, "test", 0L, 4096L)
+  for tick in 1..<11 {
+    let emitted = emit_memory_heartbeat_if_due(w, heartbeat, sample)
+    debug_assert(emitted == (tick == 10), "tick " + tick.to_string())
   }
 }
