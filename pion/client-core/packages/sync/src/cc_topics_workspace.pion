@@ -609,7 +609,18 @@ fn ClientCore::profile_rows_sig_from_stations(
   sb.to_string()
 }
 
+/// A broad notice can change any station's contribution. Recheck every list, retaining its rows
+/// and per-station parts for comparison within the same authorization.
+fn ClientCore::stale_profile_rows_memos(self : ClientCore) -> Unit {
+  for cache in [self.profile_rows_memo, self.profiles_overview_rows_memo] {
+    for ws in cache.keys() {
+      match cache.get(ws) { Some(kept) => kept.db_gen = PR_STALE; None => () }
+    }
+  }
+}
+
 fn ClientCore::clear_profile_rows_memos(self : ClientCore) -> Unit {
+  self.view_refresh.cancel_all_profile_rows_evictions()
   self.profile_rows_memo.clear()
   self.profiles_overview_rows_memo.clear()
   self.profile_parts.clear()
@@ -634,6 +645,7 @@ fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String, sta
     }
   }
   if drop_parts {
+    if ws.length() > 0 { self.view_refresh.cancel_profile_rows_eviction(ws) }
     self.profile_parts.forget_workspace(ws, stations=stations)
   }
 }

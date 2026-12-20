@@ -29,6 +29,7 @@ struct ViewRefresh {
   /// What the round's steps spent, the waits between them aside (`core.flush`).
   mut spent : ViewRoundSpent
   idle_profiles : Map[String, effect::Fiber[Unit]]
+  idle_profile_rows : Map[String, effect::Fiber[Unit]]
   reports : ViewFlushReports
 }
 
@@ -203,6 +204,7 @@ fn ViewRefresh::new() -> ViewRefresh {
     round: 0,
     spent: ViewRoundSpent::new(fn() -> Int64 { 0L }),
     idle_profiles: Map::new(),
+    idle_profile_rows: Map::new(),
     reports: ViewFlushReports::{ sent_at: None, rounds: 0, elapsed: 0L, worst: None },
   }
 }
@@ -211,6 +213,7 @@ fn ViewRefresh::clear(self : ViewRefresh) -> Unit {
   for ws in self.idle_profiles.keys() {
     self.cancel_profiles_eviction(ws)
   }
+  self.cancel_all_profile_rows_evictions()
   self.pending.clear()
   self.order = []
   let wake = self.wake
@@ -238,6 +241,46 @@ fn ViewRefresh::cancel_profiles_eviction(self : ViewRefresh, ws : String) -> Uni
     }
     None => ()
   }
+}
+
+fn ViewRefresh::cancel_profile_rows_eviction(self : ViewRefresh, ws : String) -> Unit {
+  match self.idle_profile_rows.get(ws) {
+    Some(fiber) => {
+      self.idle_profile_rows.remove(ws)
+      fiber.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn ViewRefresh::cancel_all_profile_rows_evictions(self : ViewRefresh) -> Unit {
+  for ws in self.idle_profile_rows.keys() {
+    self.cancel_profile_rows_eviction(ws)
+  }
+}
+
+fn ClientCore::profile_rows_shown(self : ClientCore, ws : String) -> Bool {
+  for shown in self.all_active_topics() {
+    if shown.name == "profiles" && self.profiles_scope(shown) == ws { return true }
+  }
+  false
+}
+
+fn ClientCore::profile_rows_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = self.profiles_scope(topic)
+  let refresh = self.view_refresh
+  if self.profile_rows_shown(ws) || refresh.idle_profile_rows.contains(ws) { return }
+  let fiber = self.rt.fork_quiet_named("profiles rows eviction", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: all windows of the workspace share the same list until its last viewer has left for a minute.
+    effect::sleep_later_k(VIEW_IDLE_MS, true, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        refresh.idle_profile_rows.remove(ws)
+        if !self.profile_rows_shown(ws) { self.profile_rows_memo.remove(ws) }
+      }
+      done(ex)
+    })
+  })
+  refresh.idle_profile_rows.set(ws, fiber)
 }
 
 fn ClientCore::profiles_overview_scope(self : ClientCore, topic : protocol::Topic) -> String {
