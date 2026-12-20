@@ -231,6 +231,13 @@ fn ca_zstd_all(plain : Bytes) -> Result[Bytes, String] {
   }
 }
 
+fn ca_stream_uploader(cat : Catalog, path : String, ctx : station_replica::Sfb1Context, nonce : Bytes) -> Result[station_replica::S3StreamUploader, String] {
+  match cat.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => station_replica::S3StreamUploader::from_sink(cat.sink, path, cat.key, ctx, nonce, tracked=true)
+    station_replica::ReplicaSinkKind::ByoS3 => station_replica::S3StreamUploader::new(cat.client, path, cat.key, ctx, nonce, tracked=true)
+  }
+}
+
 fn ca_s3_put(client : station_replica::S3Client, key : String, body : Bytes) -> Result[Unit, String] {
   match client.object_request("PUT", key, Map::new(), body) {
     Ok(_) => Ok(())
@@ -574,7 +581,11 @@ fn ArchiveWriter::known(self : ArchiveWriter,id : String) -> Result[Bool,String]
     }
   } else {
     if !cat.valid_object(value) { return Err(catalog_bad) }
-    if !cas_exists(cat.client,value)? {
+    let exists = match cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => match catalog_s3((cat.sink.head_object)(value))? { Some(n) => n > 0L; None => false }
+      station_replica::ReplicaSinkKind::ByoS3 => cas_exists(cat.client,value)?
+    }
+    if !exists {
       cat.retire(value)?
       cat.set(id,None)?
       return Ok(false)
@@ -683,7 +694,7 @@ fn CloudArchive::put_blob(self : CloudArchive, writer : ArchiveWriter, session :
       cat.upload(obj_key,station_replica::sfb1_seal(cat.key,ctx,packed,ca_nonce()?)?)?
     } else {
       let digest = crypto::Sha256::new()
-      let uploader = station_replica::S3StreamUploader::new(cat.client, obj_key, cat.key, ctx, ca_nonce()?,tracked=true)?
+      let uploader = ca_stream_uploader(cat, obj_key, ctx, ca_nonce()?)?
       let h = match station_sys::file_open_ro(file) {
         Ok(f) => f
         Err(rc) => { uploader.abort(); return Err("cannot open " + file + " (" + rc.to_string() + ")") }
@@ -742,7 +753,7 @@ fn ArchiveWriter::chat(self : ArchiveWriter, anchor : String, archive_id : Strin
         if size < 524288L { first.push(chunk); return Ok(()) }
         path = cat.allocate("chat")
         let ctx = cat.ctx(station_replica::cloud_chat_logical(archive_id))
-        let out = station_replica::S3StreamUploader::new(cat.client,path,cat.key,ctx,ca_nonce()?,tracked=true)?
+        let out = ca_stream_uploader(cat,path,ctx,ca_nonce()?)?
         stream = Some(out)
         enc = zstd_enc_open()?
         for part in first { push(out,part,false)? }

@@ -7,7 +7,14 @@ import "station_replica"
 fn LiveView::put(self : LiveView, key : String, path : String, bytes : Bytes, tagged : Bool = false) -> Result[Unit,String] {
   let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:if tagged { self.tag } else { self.origin },logical_path:path}
   let body = station_replica::sfb1_seal(self.key,ctx,bytes,ca_nonce()?)?
-  match self.client.object_request("PUT",key,Map::new(),body) {
+  let res = match self.cat.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match (self.cat.sink.put_immutable)(key,body) {
+      Ok(_) => Ok(Bytes::new(0))
+      Err(e) => Err(e)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT",key,Map::new(),body)
+  }
+  match res {
     Ok(_) => Ok(())
     Err(Offline) => Err("S3 request failed or timed out")
     Err(Cancelled) => Err("S3 request cancelled")
@@ -44,7 +51,11 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
     let hint = self.base+"origin.enc"
     let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:self.tag,logical_path:"origin"}
     let body = station_replica::sfb1_seal(self.key,ctx,self.origin.to_bytes(),ca_nonce()?)?
-    match self.client.put_conditional(hint,body,None) {
+    let hint_res = match self.cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => (self.cat.sink.put_conditional)(hint,body,None)
+      station_replica::ReplicaSinkKind::ByoS3 => self.client.put_conditional(hint,body,None)
+    }
+    match hint_res {
       Ok(_) => ()
       Err(e) if station_replica::is_s3_conflict(e) => {
         match self.get(hint,"origin",head=true)? {
@@ -87,23 +98,27 @@ struct LiveInventory {
   broken : Map[String,Bool]
 }
 
-fn live_exists(client : station_replica::S3Client, path : String) -> Result[Bool,String] {
-  match catalog_s3(station_replica::s3_head_object(client,path))? {
+fn live_exists_sink(sink : station_replica::ReplicaSink, path : String) -> Result[Bool,String] {
+  match catalog_s3(station_replica::sink_head_object(sink,path))? {
     Some(n) if n > 0L => Ok(true)
     Some(_) => Err("Invalid S3 object size")
     None => Ok(false)
   }
 }
 
+fn live_exists(client : station_replica::S3Client, path : String) -> Result[Bool,String] {
+  live_exists_sink(client.to_sink(),path)
+}
+
 // Budget LIST by distinct physical names. An incomplete listing says nothing
 // about unseen names. Check each of those with HEAD before using the result.
-fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
+fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
   let pending : Map[String,Bool] = Map::new()
   let held : Map[String,Bool] = Map::new()
   for hash in paths.keys() { pending.set(paths[hash],true) }
   let mut budget = pending.length()/16
   if budget > 0 {
-    let complete = catalog_s3(station_replica::s3_list_prefix_pages(client,prefix,fn(page) {
+    let complete = catalog_s3(station_replica::sink_list_prefix_pages(sink,prefix,fn(page) {
       for path in page {
         if pending.contains(path) {
           let _ = pending.remove(path)
@@ -115,8 +130,12 @@ fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map
     }))?
     if complete { return Ok(held) }
   }
-  for path in pending.keys() { if live_exists(client,path)? { held.set(path,true) } }
+  for path in pending.keys() { if live_exists_sink(sink,path)? { held.set(path,true) } }
   Ok(held)
+}
+
+fn live_objects(client : station_replica::S3Client, prefix : String, paths : Map[String,String]) -> Result[Map[String,Bool],String] {
+  live_objects_sink(client.to_sink(),prefix,paths)
 }
 
 // Visit each catalog leaf once even when the working set exceeds the cache.
@@ -149,12 +168,12 @@ fn LiveView::inventory(self : LiveView, wanted : Map[String,Bool]) -> Result[Liv
     if locator.length() != 4 || !station_replica::is_hash(locator[0]) || !station_replica::is_hash(locator[1]) { return Err("Invalid S3 bundle reference") }
     small.set(hash,self.cat.base+"/objects/bundle/"+locator[0]+".enc")
   }
-  let keys = live_objects(self.client,self.cat.base+"/objects/cas/",objects)?
+  let keys = live_objects_sink(self.cat.sink,self.cat.base+"/objects/cas/",objects)?
   for hash in objects.keys() {
     if keys.contains(objects[hash]) { inv.present.set(hash,true) }
     else { inv.broken.set(hash,true) }
   }
-  let packs = live_objects(self.client,self.cat.base+"/objects/bundle/",small)?
+  let packs = live_objects_sink(self.cat.sink,self.cat.base+"/objects/bundle/",small)?
   let ids : Array[String] = []
   for hash in ordered {
     if packs.contains(small[hash]) {
@@ -216,7 +235,7 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
       cat.forget_small(stored)?
     }
     Some(prior) => {
-      if !inv.broken.contains(stored) && live_exists(self.client,live_key(cat,"cas",prior)?)? {
+      if !inv.broken.contains(stored) && live_exists_sink(self.cat.sink,live_key(cat,"cas",prior)?)? {
         inv.present.set(stored,true)
         return Ok(meta)
       }
@@ -386,11 +405,11 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
         match current.get(batch) { Some(key) => check.set(key,true); None => () }
       }
       if check.length() > 1 {
-        for key in live_list(self.client,self.cat.base+"/objects/log/")? {
+        for key in live_list(self.cat.sink,self.cat.base+"/objects/log/")? {
           if check.contains(key) { available.set(key,true) }
         }
       } else {
-        for key in check.keys() { if live_exists(self.client,key)? { available.set(key,true) } }
+        for key in check.keys() { if live_exists_sink(self.cat.sink,key)? { available.set(key,true) } }
       }
       for key in required.keys() { if !available.contains(key) { return Err("Missing S3 copy batch") } }
     }

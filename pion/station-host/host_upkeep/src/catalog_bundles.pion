@@ -84,11 +84,11 @@ fn Catalog::forget_pack_item(self : Catalog,id : String) -> Result[Unit,String] 
   self.retire(self.base+"/objects/bundle/"+parts[0]+".enc")
 }
 
-/// Reads a bundle's ranges at one ETag, holding the client and the object's name and size alone.
-fn catalog_pack_range(client : station_replica::S3Client, path : String, size : Int64) -> (Int,Int) -> Result[Bytes,String] {
+/// Reads a bundle's ranges at one ETag, holding the sink and the object's name and size alone.
+fn catalog_pack_range(sink : station_replica::ReplicaSink, path : String, size : Int64) -> (Int,Int) -> Result[Bytes,String] {
   let mut etag : Option[String] = None
   fn(offset : Int, length : Int) -> Result[Bytes,String] {
-    let r = catalog_s3(client.get_range(path,Some(offset.to_int64()),length,etag))?
+    let r = catalog_s3((sink.get_range)(path,Some(offset.to_int64()),length,etag))?
     if r.total != size || r.etag != etag.unwrap_or(r.etag) { return Err(catalog_bad) }
     if r.etag != "" { etag = Some(r.etag) }
     Ok(r.body)
@@ -107,7 +107,7 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
   // (a pack kept in `opened` reads through the client alone: one capturing the catalog would keep it forever)
   let range = if eviction {
     fn(offset : Int, length : Int) -> Result[Bytes,String] { self.verified_tail(path,size,offset,length) }
-  } else { catalog_pack_range(self.client,path,size) }
+  } else { catalog_pack_range(self.sink,path,size) }
   let dir = station_replica::open_bundle(self.key,self.ctx("bundles/v1"),descriptor,range)?
   let pack = CatalogPack::{ path:path, dir:dir, range:range }
   if eviction { return Ok(pack) }

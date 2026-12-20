@@ -250,21 +250,21 @@ fn CloudRecovery::remember(self : CloudRecovery, m : station_replica::CloudManif
 
 fn CloudArchive::recover_origin(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,
   client : station_replica::S3Client,key_bytes : Bytes,ws : String,origin : String,now : Int64,
-  slot : String,reads : Map[String,CatalogRead]) -> Result[Option[CloudRecovery],String] {
+  slot : String,reads : Map[String,CatalogRead], sink : Option[station_replica::ReplicaSink] = None) -> Result[Option[CloudRecovery],String] {
   let prior = self.recovery.get(slot)
   // A failed listing or a stale fence must not erase a pending scope.
   self.recovery.set(slot,CloudRecovery::new("","blocked"))
   let cat = if station_replica::is_station(origin) {
     let read = catalog_read(Some(db),t,ws,origin)?
     reads.set(origin,read)
-    Some(Catalog::open(client,ws,origin,None,read=Some(read))?)
+    Some(Catalog::open(client,ws,origin,None,read=Some(read),sink=sink)?)
   } else { None }
   let pages = match cat { Some(c) => c.archive_pages_hash(); None => "" }
   let pass = match prior {
     Some(p) if (p.phase=="a" || p.phase=="conv") && p.pages==pages => p
     _ => CloudRecovery::new(pages,"a")
   }
-  let complete = self.recover_page(t,client,key_bytes,ws,origin,now,cat,pass)?
+  let complete = self.recover_page(t,client,key_bytes,ws,origin,now,cat,pass,sink=sink)?
   if let Some(c) = cat {
     // A retirement can change x: without changing an archive page.
     if complete && prior.is_some() {
@@ -289,7 +289,8 @@ fn CloudArchive::recover_origin(self : CloudArchive,db : sql_db::Db,t : station_
 }
 
 fn CloudArchive::recover_page(self : CloudArchive,t : station_replica::NormalizedS3Target,client : station_replica::S3Client,
-  key_bytes : Bytes,ws : String,origin : String,now : Int64,cat : Option[Catalog],pass : CloudRecovery) -> Result[Bool,String] {
+  key_bytes : Bytes,ws : String,origin : String,now : Int64,cat : Option[Catalog],pass : CloudRecovery, sink : Option[station_replica::ReplicaSink] = None) -> Result[Bool,String] {
+  let eff_sink = match cat { Some(c) => c.sink; None => match sink { Some(s) => s; None => client.to_sink() } }
   let mut left = self.recover_most
   let mut truncated = false
   if pass.phase=="a" {
@@ -314,7 +315,7 @@ fn CloudArchive::recover_page(self : CloudArchive,t : station_replica::Normalize
   let suffix = "/manifest.json.enc"
   let mut fatal = ""
   let mut prev = pass.after
-  let listed = catalog_s3(station_replica::s3_list_prefix_pages(client,prefix,fn(page) {
+  let listed = catalog_s3(station_replica::sink_list_prefix_pages(eff_sink,prefix,fn(page) {
     let paths : Array[String] = []
     for key in page {
       if key<=prev || !key.starts_with(prefix) { fatal=catalog_bad; return false }
@@ -343,7 +344,10 @@ fn CloudArchive::recover_page(self : CloudArchive,t : station_replica::Normalize
       left-=1
       pass.after=key
       let read = fn() -> Result[Unit,String] {
-        let enc = s3_get_capped(client,key,CLOUD_MANIFEST_MOST+1048576)?
+        let enc = match eff_sink.kind {
+          station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(eff_sink,key,CLOUD_MANIFEST_MOST+1048576)?
+          station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(client,key,CLOUD_MANIFEST_MOST+1048576)?
+        }
         let ctx = station_replica::Sfb1Context::{ws:ws,origin:origin,logical_path:station_replica::cloud_manifest_logical(id)}
         let text = station_replica::sfb1_open(key_bytes,ctx,enc)?.to_string()
         let j = match base_codec::json_parse(text) { Ok(v) => v; Err(e) => return Err(e) }
