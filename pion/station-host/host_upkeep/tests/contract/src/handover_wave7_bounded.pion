@@ -237,6 +237,24 @@ fn w7b_looked_held(w : World, a : String, b : String, tag : String, n : Int) -> 
   })
 }
 
+fn w7b_sample(w : World, root : String, n : Int) -> Result[String, String] {
+  let stats = w7b_looked_with(w, root, n)?
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("outs", base_codec::json_int(stats.outs)),
+    ("ins", base_codec::json_int(stats.ins)),
+    ("start_in_reads", base_codec::json_int(stats.start_in_reads)),
+    ("start_dir_scans", base_codec::json_int(stats.start_dir_scans)),
+    ("there_rpcs", base_codec::json_int(stats.there_rpcs)),
+    ("back_rpcs", base_codec::json_int(stats.back_rpcs)),
+    ("trip_in_reads", base_codec::json_int(stats.trip_in_reads)),
+    ("trip_dir_scans", base_codec::json_int(stats.trip_dir_scans)),
+    ("job_trip_bytes", base_codec::json_int(stats.job_trip_bytes)),
+    ("idle_trip_bytes", base_codec::json_int(stats.idle_trip_bytes)),
+    ("lone_job_bytes", base_codec::json_int(stats.lone_job_bytes)),
+    ("plan_job_count", base_codec::json_int(stats.plan_job_count)),
+  ])))
+}
+
 fn w7_handover_bounded_case(w : World, root : String) -> Result[Unit, String] {
   let few = w7b_looked_with(w, root, 30)?
   let many = w7b_looked_with(w, root, 300)?
