@@ -618,7 +618,7 @@ test "overview readings write telemetry T1: held readings patches (counts, conne
   o.sh.dispose()
 }
 
-test "overview readings write telemetry T2: profiles_patch_held (skip_primary && split) records no write" {
+test "overview readings write telemetry T2: only changed profile slots count when the primary is skipped" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let told : Array[String] = []
@@ -631,7 +631,10 @@ test "overview readings write telemetry T2: profiles_patch_held (skip_primary &&
   ps[2] = sab_profile(2, 300, "ok")
   oph_patch(core, Some(ps[2]), [("updates", or_upd_pair("updating", 55, "dl 55%", 1734566400000L, "idle", 0, "", 1734566410000L))])
   or_must(oph_station_writes(sh, sql_at) == 0, "T2: 0 station row writes")
-  or_must(core.take_overview_writes() == "", "T2: profiles_patch_held must not record overview write")
+  let writes = core.take_overview_writes()
+  or_must(writes == "SP:profiles=1", "T2: slot write: " + writes)
+  oph_patch(core, Some(ps[2]), [])
+  or_must(core.take_overview_writes() == "", "T2: identical slot")
   sh.dispose()
 }
 

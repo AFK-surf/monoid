@@ -2,7 +2,7 @@
 // no output (`client/core-ts` keeps none of it):
 //
 // - each workspace's `inbox_state_shown`, held by what it was read of: the account's handle (`Sql.id`), who the
-//   device is there (`progress_who`), the `workspace_pref` table's generation, and the prefs (those held over SQLite
+//   device is there (`progress_who`), the `workspace_pref` table's generation or staged text, and the prefs (those held over SQLite
 //   by reference, else the `account_doc` table's generation). Any write or `ROLLBACK` of either table, a read-only
 //   handle (another program writes it) or a record held for an open batch (`heard_pending_get`) reads it again; one
 //   read again that comes out of the same text and `failsGone[ws]` keeps the object it made before.
@@ -26,6 +26,7 @@ struct InboxShownHeld {
   db_id : Int
   sub : Option[String]
   mut wp_gen : Int64
+  mut staged : Bool
   mut doc_gen : Int64
   mut over : Option[base_codec::Json]
   raw : Option[String]
@@ -97,7 +98,7 @@ struct InboxRootHeld {
 
 struct InboxMemo {
   mut defer_marks_push : Bool
-  records : store::DbKeyedCache[(String, InboxHeld)]
+  records : store::DbKeyedCache[(String, Option[String], InboxHeld)]
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
@@ -193,12 +194,17 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
   let db = self.db
   let who = self.progress_who(ws)
   let keep = !db.is_read_only() && store::heard_pending_get(db, ws, "inboxState") is None
+  let staged = store::pref_pending_get(db, ws, "inboxState")
   let wp_gen = db.table_generation("workspace_pref")
   let doc_gen = db.table_generation("account_doc")
   let over = self.prefs_override
   let held = if keep { self.inbox_memo.shown.get(ws) } else { None }
   match held {
-    Some(h) if h.db_id == db.id && h.sub == who && h.wp_gen == wp_gen && inbox_prefs_same(h, over, doc_gen) => return h.state
+    Some(h) if h.db_id == db.id && h.sub == who && inbox_prefs_same(h, over, doc_gen) => {
+      if match staged { Some(_) => h.raw == staged; None => !h.staged && h.wp_gen == wp_gen } {
+        return h.state
+      }
+    }
     _ => ()
   }
   let mut prefs_read = true
@@ -229,6 +235,7 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     match held {
       Some(h) if h.db_id == db.id && h.sub == who && h.raw == raw && inbox_opt_json_eq(h.gone, gone) => {
         h.wp_gen = wp_gen
+        h.staged = staged.is_some()
         h.doc_gen = doc_gen
         h.over = over
         return h.state
@@ -237,6 +244,12 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     }
   }
   let kept = match who {
+    // The staged write already kept its decoded state. The view can add legacy dismissals,
+    // so it must own the maps it overlays.
+    Some(sub) if keep && staged.is_some() && raw_read => match self.inbox_record(ws, sub) {
+      Ok(h) => Some(inbox_state_copy(h.state))
+      Err(_) => None
+    }
     Some(sub) if raw_read => match inbox_held_of(raw, sub) {
       Ok(st) => st
       Err(_) => None
@@ -249,7 +262,7 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     return inbox_state_made(kept, gone)
   }
   let state = inbox_state_made(kept, gone)
-  self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, wp_gen, doc_gen, over, raw, gone, state })
+  self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, wp_gen, staged: staged.is_some(), doc_gen, over, raw, gone, state })
   state
 }
 
@@ -374,14 +387,15 @@ fn ClientCore::inbox_carry_fail(self : ClientCore, ws : String, sub : String, id
 /// Callers copy the state and station lists before edits. A failed write leaves the snapshot intact.
 fn InboxMemo::keep_record(self : InboxMemo, db : sql::Sql, ws : String, sub : String, held : InboxHeld) -> Unit {
   if self.records.settle(db) && store::heard_pending_get(db, ws, "inboxState") is None {
-    self.records.put(ws, (sub, held))
+    self.records.put(ws, (sub, store::pref_pending_get(db, ws, "inboxState"), held))
   }
 }
 
 fn InboxMemo::record(self : InboxMemo, db : sql::Sql, ws : String, sub : String) -> Result[InboxHeld, String] {
+  let staged = store::pref_pending_get(db, ws, "inboxState")
   if self.records.settle(db) && store::heard_pending_get(db, ws, "inboxState") is None {
     match self.records.get(ws) {
-      Some((who, held)) if who == sub => return Ok(held)
+      Some((who, pending, held)) if who == sub && pending == staged => return Ok(held)
       _ => ()
     }
   }
