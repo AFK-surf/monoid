@@ -230,8 +230,8 @@ test "settings: 经典模式 sits after 快捷键 and before 本机缓存, shows
   }
 }
 
-test "settings-classic: renders cleanly at 320/390/1280 and toggles individual and all switches" {
-  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individual and all switches" {
+  for win in [(320.0, 568.0, 2), (390.0, 844.0, 2), (600.0, 900.0, 0), (1280.0, 800.0, 0)] {
     let (w, h, platform) = win
     let (t, src, calls) = cl_at("settings-classic", w, h, platform=platform)
     let at = dmath::format_double_shortest(w)
@@ -243,6 +243,8 @@ test "settings-classic: renders cleanly at 320/390/1280 and toggles individual a
     let before_all = calls.length()
     t.click(.Switch, label="全部开启")
     t.run_for(ui::move_most_ms)
+    let faults_on = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults_on.is_empty(), at + ": audit faults (all on):\n" + faults_on.join("\n"))
     cl_must(calls.length() == before_all + 1, at + ": master toggle sends one prefs.set")
     for id in ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply"] {
       cl_must(cl_kept(src, id), at + ": all on kept " + id)
@@ -255,6 +257,8 @@ test "settings-classic: renders cleanly at 320/390/1280 and toggles individual a
     cl_must(signals::untracked(fn() { sfbase::classic_instant_reply.get() }), at + ": instantReply signal on")
     t.click(.Switch, label="空输入时发送键变为停止")
     t.run_for(ui::move_most_ms)
+    let faults_mix = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+    cl_must(faults_mix.is_empty(), at + ": audit faults (partial 5):\n" + faults_mix.join("\n"))
     cl_must(!cl_kept(src, "stopOnEmpty") && cl_kept(src, "escStop"), at + ": single off leaves others on")
     cl_must(settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 5, at + ": partial count is 5")
     t.click(.Switch, label="全部开启")
@@ -264,9 +268,14 @@ test "settings-classic: renders cleanly at 320/390/1280 and toggles individual a
     t.run_for(ui::move_most_ms)
     cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": all off omits classic")
     if w == 320.0 {
-      t.drag(160.0, 480.0, 160.0, 100.0, steps=12)
-      t.drag(160.0, 480.0, 160.0, 100.0, steps=12)
-      t.run_for(ui::move_most_ms)
+      for _ in 0..<10 {
+        match t.query(.Switch, label="关闭消息飞行与吐出动效") {
+          Some(n) => if n.rect.1 >= 80.0 && n.rect.1 + n.rect.3 <= h - 24.0 { break }
+          Option::None => ()
+        }
+        t.drag(160.0, 480.0, 160.0, 100.0, steps=12)
+        t.run_for(ui::move_most_ms)
+      }
       cl_must(t.query(.Switch, label="关闭消息飞行与吐出动效") is Some(_), "320: bottom switch reachable by scrolling")
       t.click(.Switch, label="关闭消息飞行与吐出动效")
       t.run_for(ui::move_most_ms)
