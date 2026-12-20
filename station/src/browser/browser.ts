@@ -100,7 +100,7 @@ export type OpenTabOptions = {
   /// or none: an isolated context of the station's browser, as `stateFile` says.
   home?: () => string | null;
   /// Optional transparent `pool-netns` egress IP/DNS carried on a pool sign-in directive.
-  poolEgress?: { sourceIp: string; dnsServer?: string };
+  poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean };
 };
 
 /// The pages on this machine's loopback: where a sign-in's page comes back to its command.

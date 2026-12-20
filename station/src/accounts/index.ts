@@ -42,7 +42,7 @@ import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
 import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
-import { maskValue, startEnv, withProfileEgress } from "../ops/agent-env.ts";
+import { maskValue, setLoginEgressOverride, startEnv, withProfileEgress } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -410,7 +410,7 @@ export type AccountsDeps = {
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
 /// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "kimi-code-global" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "kimi-code-global" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean; egressProxyUrl?: string };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -1869,7 +1869,7 @@ export class Accounts {
   }
 
   /// POST /profiles/:id/login: a subscription profile signed in (again).
-  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
+  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false, opts?: { egressProxyUrl?: string }): Promise<LoginJob> {
     if (!pool) this.refuseConsoleOnly(lang);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
@@ -1897,13 +1897,13 @@ export class Accounts {
       return this.logins.startKimi({ id, home: profile.home, authBase }, lang);
     }
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
-    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool }, lang);
+    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     let email: string | null = null;
     // A company's Google account signs in again the way it did (as it was made, or as its sign-in's file says).
     if (profile.runtime === "agy") {
       const access = profile.access as { enterprise?: unknown } | undefined;
       const enterprise = access?.enterprise === true || agyCompany(await readFile(agyToken(profile.home), "utf8").catch(() => ""));
-      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}) }, lang);
+      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     }
     if (profile.runtime === "claude") {
       const fromHome = await accountEmailSoon("claude", profile.home);
@@ -1916,7 +1916,7 @@ export class Accounts {
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     // (one on the Google AI Ultra plan signs in to it again: ultra.ts)
     const plan = (profile.access as Json)?.plan;
-    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
+    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
@@ -1926,7 +1926,7 @@ export class Accounts {
   /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID). `plan:
   /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
-  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
+  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false, opts?: { egressProxyUrl?: string }): Promise<{ id: string; job: LoginJob }> {
     if (!pool) this.refuseConsoleOnly(lang);
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
@@ -1950,9 +1950,9 @@ export class Accounts {
       return { id, job: await this.logins.startKimi({ id, home, authBase }, lang) };
     }
     if (input.access === "agy-enterprise") {
-      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}) });
+      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool }, lang) };
+      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang) };
     }
     const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
     if (kiro !== undefined) {
@@ -1967,9 +1967,13 @@ export class Accounts {
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
     if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy", "vibe"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
-    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}) });
+    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
-    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home, pool }, lang) : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}) }, lang);
+    const job = runtime === "cursor"
+      ? await this.logins.startCursor({ id, home }, lang)
+      : runtime === "copilot"
+        ? await this.logins.startCopilot({ id, home, pool, ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang)
+        : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}), ...(opts?.egressProxyUrl !== undefined ? { egressProxyUrl: opts.egressProxyUrl } : {}) }, lang);
     return { id, job };
   }
 
@@ -2261,6 +2265,9 @@ export class Accounts {
       return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }));
     }
     p.created = profileId;
+    if (p.egressProxyUrl !== undefined) {
+      setLoginEgressOverride(profileId, p.egressProxyUrl);
+    }
     this.changed();
     this.afterSignIn(profileId);
     // Kept a while for the page that started it to follow it to the profile.

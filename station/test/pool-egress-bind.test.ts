@@ -192,7 +192,7 @@ describe("profileFetch source_ip binding and egress_strict fail-closed", () => {
       // 2. Unmapped profile under egress_strict fails closed without touching server.
       await assert.rejects(
         () => withProfileEgress("unmapped", () => profileFetch(url)),
-        /egress_strict: pool profile unmapped has no source_ip configured/,
+        /egress_strict: pool profile unmapped has no egress proxy_url or source_ip configured/,
       );
       assert.equal(seenPeers.length, 1);
 

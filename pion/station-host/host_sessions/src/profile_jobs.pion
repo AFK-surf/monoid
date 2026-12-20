@@ -54,9 +54,9 @@ enum ProfileWork {
   // Periodic Kimi Code OAuth scan + renewal (off-actor on `WaitPool`: never reads disk on sessions actor).
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
-  LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken)
-  LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken)
-  LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate)
+  LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken,Option[String])
+  LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
+  LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate,Option[String])
   // Off-actor removal of an unused temporary login home directory.
   RemoveLoginHome(String)
   FinalizeKiroAside(Int, Option[Int64], String, Int64)
@@ -390,29 +390,29 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       }
       self.told(KimiScanDone(base_codec::json_stringify(base_codec::json_arr(arr))))
     }
-    LoginDeviceStart(id,run_id,provider,home,login_cancel) => {
+    LoginDeviceStart(id,run_id,provider,home,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, "") {
-        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, home) {
+        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, home, proxy_url=proxy_url) {
           Ok((g, dev_id, auth_base)) => self.told(LoginDeviceStarted(id, run_id, Ok((g.device_code, g.user_code, g.url, g.expires_in_ms, g.interval_ms, dev_id, auth_base))))
           Err(e) => self.told(LoginDeviceStarted(id, run_id, Err(e)))
         }
         None => self.told(LoginDeviceStarted(id, run_id, Err("unknown provider " + provider)))
       }
     }
-    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,login_cancel) => {
+    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, runtime) {
         Some(kind) => {
-          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier)
+          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier, proxy_url=proxy_url)
           self.told(LoginPolled(id, run_id, outcome))
         }
         None => self.told(LoginPolled(id, run_id, InteractivePollOutcome::Failed("unknown provider")))
       }
     }
-    LoginFinish(id,run_id,provider,runtime,home,fresh,device_id,auth_base,access,refresh,expires_in_ms,org,login_cancel,gate) => {
+    LoginFinish(id,run_id,provider,runtime,home,fresh,device_id,auth_base,access,refresh,expires_in_ms,org,login_cancel,gate,proxy_url) => {
       self.run_login_finish(id, run_id, provider, runtime, login_cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
-        run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, auth_base, access, refresh, expires_in_ms, org)
+        run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, auth_base, access, refresh, expires_in_ms, org, proxy_url=proxy_url)
       })
     }
     RemoveLoginHome(path) => {

@@ -26,8 +26,8 @@
 //   console paused (`role` none and no `workspace_trusted_hosts` said) borrows from no console's record (`paused`).
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
-import { isPoolIpLiteral, parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
-export { isPoolIpLiteral };
+import { isPoolIpLiteral, isPoolProxyUrl, parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused, redactPoolProxyUrl } from "./pool-login.ts";
+export { isPoolIpLiteral, isPoolProxyUrl, redactPoolProxyUrl };
 
 type Json = any;
 
@@ -58,7 +58,7 @@ export const POOL_APPLIED_OPS_STATE_MOST = 64;
 export const POOL_ACCOUNT_EGRESS_MOST = 512;
 export const POOL_ACCOUNT_EGRESS_HOSTS_MOST = 32;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
-export type PoolAccountEgress = { source_ip: string; dns_server?: string; hosts?: string[] };
+export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string };
 
 const EGRESS_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 export const isPoolEgressHost = (v: unknown): v is string =>
@@ -472,12 +472,25 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     for (const [pid, raw] of entries) {
       if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
       if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
-      only(raw, ["source_ip", "dns_server", "hosts"], "account_egress");
-      if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
+      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url"], "account_egress");
+      let sourceIp: string | undefined;
+      if (raw.source_ip !== undefined && raw.source_ip !== null) {
+        if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
+        sourceIp = raw.source_ip;
+      }
+      let proxyUrl: string | undefined;
+      if (raw.proxy_url !== undefined && raw.proxy_url !== null) {
+        if (!isPoolProxyUrl(raw.proxy_url)) throw new PoolConfigError("account_egress: proxy_url must be a valid http:// private or loopback IP literal URL with port");
+        proxyUrl = raw.proxy_url;
+      }
+      if (sourceIp === undefined && proxyUrl === undefined) {
+        throw new PoolConfigError("account_egress: source_ip or proxy_url is required");
+      }
       let dnsServer: string | undefined;
       if (raw.dns_server !== undefined && raw.dns_server !== null) {
         if (!isPoolIpLiteral(raw.dns_server)) throw new PoolConfigError("account_egress: dns_server must be a valid IPv4 or IPv6 literal");
-        if (raw.source_ip.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError("account_egress: source_ip and dns_server must use the same IP family");
+        if (sourceIp === undefined) throw new PoolConfigError("account_egress: dns_server requires source_ip");
+        if (sourceIp.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError("account_egress: source_ip and dns_server must use the same IP family");
         dnsServer = raw.dns_server;
       }
       let hosts: string[] | undefined;
@@ -497,7 +510,12 @@ export function parsePoolConfig(body: unknown): PoolConfig {
         }
         if (keptHosts.length > 0) hosts = keptHosts;
       }
-      parsed[pid] = { source_ip: raw.source_ip, ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}), ...(hosts !== undefined ? { hosts } : {}) };
+      parsed[pid] = {
+        ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
+        ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
+        ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}),
+        ...(hosts !== undefined ? { hosts } : {}),
+      };
     }
     if (entries.length > 0) accountEgress = parsed;
   }
@@ -612,7 +630,10 @@ export function readPoolKept(raw: unknown): PoolKept {
     let count = 0;
     for (const [pid, v] of Object.entries(raw.account_egress)) {
       if (count >= POOL_ACCOUNT_EGRESS_MOST) break;
-      if (!PROFILE_ID.test(pid) || !isObject(v) || !isPoolIpLiteral(v.source_ip)) continue;
+      if (!PROFILE_ID.test(pid) || !isObject(v)) continue;
+      const sourceIp = isPoolIpLiteral(v.source_ip) ? v.source_ip : undefined;
+      const proxyUrl = isPoolProxyUrl(v.proxy_url) ? v.proxy_url : undefined;
+      if (sourceIp === undefined && proxyUrl === undefined) continue;
       const dns = isPoolIpLiteral(v.dns_server) ? v.dns_server : undefined;
       let hosts: string[] | undefined;
       if (Array.isArray(v.hosts)) {
@@ -627,7 +648,12 @@ export function readPoolKept(raw: unknown): PoolKept {
         }
         if (keptHosts.length > 0) hosts = keptHosts;
       }
-      parsed[pid] = { source_ip: v.source_ip, ...(dns !== undefined ? { dns_server: dns } : {}), ...(hosts !== undefined ? { hosts } : {}) };
+      parsed[pid] = {
+        ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
+        ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
+        ...(dns !== undefined ? { dns_server: dns } : {}),
+        ...(hosts !== undefined ? { hosts } : {}),
+      };
       count++;
     }
     if (count > 0) out.account_egress = parsed;

@@ -834,7 +834,7 @@ fn check_profile_checked(
         }
         let plan_str = field(j, "tier")
         let plan = if plan_str != "" { Some(plan_str) } else { None }
-        let probed = agy_quota_probe(w, stop, data, home, false, words, clock_now_ms(w))
+        let probed = agy_quota_probe(w, stop, data, home, false, words, clock_now_ms(w), profile_id=field(profile, "id"))
         match agy_check_quota(probed) { Some(q) => quota_out.push(q); None => () }
         if prop(probed, "signedOut") is Bool(true) {
           return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)

@@ -240,7 +240,7 @@ fn il_run_queued_finish(
   while true {
     match pool.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, auth_base, access, refresh, exp_ms, org, cancel, gate) => {
+        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, auth_base, access, refresh, exp_ms, org, cancel, gate, _proxy_url) => {
           let mut settled_res : Result[LoginSettled, (String, String)] = Err(("station.login.homeFailed", "cancelled"))
           pj.run_login_finish(id, run_id, provider, runtime, cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
             let r = run_interactive_finish_and_settle_with(
@@ -626,7 +626,7 @@ test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi
   while !ran_finish {
     match pool2.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate) => {
+        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate, _proxy_url) => {
           pj.run_login_finish(id, run_id, provider, runtime, cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
             run_interactive_finish_and_settle_with(cancel, gate, pj.data, id, kind, runtime, home, fresh, device_id, access, refresh, exp_ms, org, host_shim::wall_ms(), "http://127.0.0.1:1", curls, "still.fail", Some(words_zh), IlStub::new().http_fn(), updater)
           })
@@ -700,7 +700,7 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
     while !ran {
       match pool.queue.try_recv() {
         Ok(Some(Job::Profile(pj))) => match pj.work {
-          LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate) => {
+          LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate, _proxy_url) => {
             pj.run_login_finish(id, run_id, provider, runtime, cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
               run_interactive_finish_and_settle_with(cancel, gate, pj.data, id, kind, runtime, home, fresh, device_id, access, refresh, exp_ms, org, host_shim::wall_ms(), "http://127.0.0.1:1", curls, "still.fail", Some(words_zh), IlStub::new().http_fn(), updater)
             })
@@ -800,7 +800,7 @@ test "interactive login R5: DELETE /profiles/:id/login route propagates 409 + jo
   while !ran1 {
     match pool.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate) => {
+        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate, _proxy_url) => {
           pj.run_login_finish(id, run_id, provider, runtime, cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
             run_interactive_finish_and_settle_with(cancel, gate, pj.data, id, kind, runtime, home, fresh, device_id, access, refresh, exp_ms, org, host_shim::wall_ms(), "http://127.0.0.1:1", curls, "still.fail", Some(words_zh), IlStub::new().http_fn(), updater)
           })
@@ -842,7 +842,7 @@ test "interactive login R5: DELETE /profiles/:id/login route propagates 409 + jo
   while !ran2 {
     match pool.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate) => {
+        LoginFinish(id, run_id, provider, runtime, home, fresh, device_id, _auth_base, access, refresh, exp_ms, org, cancel, gate, _proxy_url) => {
           pj.run_login_finish(id, run_id, provider, runtime, cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
             run_interactive_finish_and_settle_with(cancel, gate, pj.data, id, kind, runtime, home, fresh, device_id, access, refresh, exp_ms, org, host_shim::wall_ms(), "http://127.0.0.1:1", curls, "still.fail", Some(words_zh), IlStub::new().http_fn(), updater)
           })

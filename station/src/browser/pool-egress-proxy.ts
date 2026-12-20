@@ -9,6 +9,7 @@ import { chmod, rm } from "node:fs/promises";
 import { connect as netConnect, createServer, isIP, type Server, type Socket } from "node:net";
 import { isPublic } from "../links/preview.ts";
 import { wall } from "../ops/fibers.ts";
+import { dialUpstreamProxyConnect, parseUpstreamProxyUrl, type ParsedUpstreamProxy } from "../ops/pool-egress-tcp-proxy.ts";
 
 export const POOL_EGRESS_HEADER_MOST = 16 * 1024;
 export const POOL_EGRESS_HEADER_TIMEOUT_MS = 5_000;
@@ -33,6 +34,8 @@ export type PoolEgressOptions = {
   dialTimeoutMs?: number;
   /// Optional override for max concurrent connections in tests.
   maxConnections?: number;
+  /// Optional upstream HTTP CONNECT proxy URL (skips local DNS and fails closed on upstream error).
+  upstreamProxyUrl?: string;
   /// Optional loopback destination host override for callback forwarding in tests.
   callbackHost?: string;
 };
@@ -150,12 +153,20 @@ export class PoolEgressProxy {
   readonly #dialTimeoutMs: number;
   readonly #maxConns: number;
   readonly #callbackHost: string | undefined;
+  readonly #upstream: ParsedUpstreamProxy | null;
   #active = 0;
   #closed = false;
 
   constructor(options: PoolEgressOptions) {
     this.#o = options;
     this.socketPath = options.socketPath;
+    if (options.upstreamProxyUrl !== undefined) {
+      const parsed = parseUpstreamProxyUrl(options.upstreamProxyUrl);
+      if (parsed === null) throw new Error("invalid upstream proxy URL");
+      this.#upstream = parsed;
+    } else {
+      this.#upstream = null;
+    }
     this.#resolve =
       options.resolve ??
       ((host) => wall.within(POOL_EGRESS_DNS_TIMEOUT_MS, lookup(host, { all: true }), "egress proxy DNS lookup timed out"));
@@ -298,6 +309,30 @@ export class PoolEgressProxy {
     const parsed = parseConnectAuthority(authority);
     if (parsed === null) {
       replyAndClose(client, "403 Forbidden");
+      return;
+    }
+
+    if (this.#upstream !== null) {
+      // Defense in depth: reject non-public IP literals locally without triggering DNS.
+      if (isIP(parsed.host) !== 0 && !isPublic(parsed.host)) {
+        replyAndClose(client, "403 Forbidden");
+        return;
+      }
+      // Zero local DNS: forward CONNECT directly to upstream proxy_url; fail closed with 502 on any error.
+      const tun = await dialUpstreamProxyConnect(this.#upstream, parsed.host, parsed.port, this.#dialTimeoutMs, this.#dial);
+      if (tun === null) {
+        replyAndClose(client, "502 Bad Gateway");
+        return;
+      }
+      if (this.#closed || client.destroyed) {
+        tun.socket.destroy();
+        return;
+      }
+      this.#track(tun.socket);
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (tun.trailing.length > 0) client.write(tun.trailing);
+      if (rest.length > 0) tun.socket.write(rest);
+      this.#bridge(client, tun.socket);
       return;
     }
 

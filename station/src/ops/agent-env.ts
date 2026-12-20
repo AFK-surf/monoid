@@ -7,10 +7,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import dgram from "node:dgram";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { isIP } from "node:net";
+import { connect as netConnect, isIP, type Socket } from "node:net";
+import { join } from "node:path";
 import { Readable } from "node:stream";
+import tls from "node:tls";
 import { CodedRefusal, code, quote } from "./notice-code.ts";
 
 /// What a variable may be called (as a shell takes it).
@@ -146,29 +149,201 @@ const BODILESS = [101, 204, 205, 304];
 /// Pool egress configuration read on demand for outbound requests made on a profile's behalf.
 export type PoolEgressConfig = {
   role: string;
-  account_egress?: Record<string, { source_ip: string; dns_server?: string; hosts?: string[] }>;
+  account_egress?: Record<string, { source_ip?: string; proxy_url?: string; dns_server?: string; hosts?: string[] }>;
   egress_strict?: boolean;
 };
 
 export type PoolEgressRoute =
   | { kind: "default" }
+  | { kind: "proxy"; proxyUrl: string; hosts: string[] }
   | { kind: "bind"; sourceIp: string; dnsServer?: string; hosts: string[] }
   | { kind: "refused"; reason: string };
 
 export type PoolEgressTcpProxyEnsurer = (sourceIp: string, hosts: readonly string[]) => Promise<string>;
+export type PoolEgressUpstreamTcpProxyEnsurer = (proxyUrl: string, hosts: readonly string[]) => Promise<string>;
+
+type LoginEgressOverrideEntry = {
+  proxyUrl: string;
+  prevConfigUrl: string;
+  done: boolean;
+  finishedAtMs: number | null;
+};
+
+/// Grace period after a pool login finishes before its temporary `proxy_url` override expires automatically.
+export const LOGIN_EGRESS_OVERRIDE_TTL_MS = 60_000;
+/// Default TCP dial + HTTP CONNECT handshake timeout when caller provides no `AbortSignal`.
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 15_000;
 
 let poolEgressSource: () => PoolEgressConfig | null = () => null;
+let poolEgressDataDir: string | null = null;
 let poolEgressTcpProxyEnsurer: PoolEgressTcpProxyEnsurer | null = null;
+let poolEgressUpstreamTcpProxyEnsurer: PoolEgressUpstreamTcpProxyEnsurer | null = null;
 const profileEgressStore = new AsyncLocalStorage<string>();
+/// Temporary per-profile `proxy_url` override active during fresh-login / re-login (takes priority over stale `account_egress`).
+const loginEgressOverrides = new Map<string, LoginEgressOverrideEntry>();
+
+function isPrivateOrLoopbackProxyHost(ip: string): boolean {
+  const kind = isIP(ip);
+  if (kind === 4) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    const [a, b] = parts as [number, number, number, number];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (kind === 6) {
+    const clean = ip.split("%")[0]!.toLowerCase();
+    try {
+      const v6 = new URL(`http://[${clean}]/`).hostname.slice(1, -1).toLowerCase();
+      return v6 === "::1" || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isValidPoolProxyUrl(v: unknown): v is string {
+  if (typeof v !== "string" || v.length === 0 || v.length > 2048 || /[\s\r\n\0]/.test(v)) return false;
+  if (!v.startsWith("http://")) return false;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" || (u.pathname !== "" && u.pathname !== "/") || u.search !== "" || u.hash !== "") return false;
+  const rest = v.slice("http://".length);
+  const slash = rest.indexOf("/");
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  const at = authority.lastIndexOf("@");
+  const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+  let portStr = "";
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close < 2 || hostPort[close + 1] !== ":") return false;
+    portStr = hostPort.slice(close + 2);
+  } else {
+    const colon = hostPort.lastIndexOf(":");
+    if (colon <= 0 || hostPort.indexOf(":") !== colon) return false;
+    portStr = hostPort.slice(colon + 1);
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  if (port < 1 || port > 65535) return false;
+  return isPrivateOrLoopbackProxyHost(u.hostname.replace(/^\[|\]$/g, ""));
+}
+
+function redactProxyUrlForError(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (!u.hostname) return "[redacted]";
+    return u.port ? `${u.hostname}:${u.port}` : u.hostname;
+  } catch {
+    return "[redacted]";
+  }
+}
 
 /// Registers where pool egress config is read from (wired by `Sharing`; tests set their own).
-export function readPoolEgressFrom(fn: () => PoolEgressConfig | null): void {
+export function readPoolEgressFrom(fn: () => PoolEgressConfig | null, dataDir?: string | null): void {
   poolEgressSource = fn;
+  if (dataDir !== undefined) poolEgressDataDir = dataDir;
+}
+
+/// Returns whether `egress_strict` is currently enabled in pool config.
+/// Checks in-memory snapshot first (corrupted/throwing -> fail-closed `true`), then `<data>/share/pool.json` when
+/// `dataDir` is known (`ENOENT` -> `false`, unreadable or invalid JSON -> fail-closed `true`).
+export function isPoolEgressStrict(dataDir?: string): boolean {
+  let snap: PoolEgressConfig | null;
+  try {
+    snap = poolEgressSource();
+  } catch {
+    return true;
+  }
+  if (snap !== null) {
+    if (!isObject(snap)) return true;
+    return snap.egress_strict === true;
+  }
+  const dir = dataDir ?? poolEgressDataDir;
+  if (typeof dir === "string" && dir !== "") {
+    let raw: string;
+    try {
+      raw = readFileSync(join(dir, "share", "pool.json"), "utf8"); // sync: fallback only when in-memory pool snapshot is unset; tiny pool.json fail-closed check
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? false : true;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isObject(parsed) ? parsed.egress_strict === true : true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Registers a temporary login-lifecycle `proxy_url` override for `profileId` (takes priority over `account_egress`).
+export function setLoginEgressOverride(profileId: string, proxyUrl: string): void {
+  if (profileId === "" || !isValidPoolProxyUrl(proxyUrl)) return;
+  let prevConfigUrl = "";
+  try {
+    const existing = poolEgressSource()?.account_egress?.[profileId]?.proxy_url;
+    if (typeof existing === "string") prevConfigUrl = existing;
+  } catch {
+    prevConfigUrl = "";
+  }
+  loginEgressOverrides.set(profileId, { proxyUrl, prevConfigUrl, done: false, finishedAtMs: null });
+}
+
+/// Wall-clock ms without importing `effect` (`agent-env.ts` is loaded in contract tests without `station/node_modules`).
+const nowWallMs = (): number => Math.trunc(performance.timeOrigin + performance.now());
+
+/// Marks a login-lifecycle override as finished (`done`), starting its grace TTL and enabling sync-based pruning.
+export function markLoginEgressOverrideDone(profileId: string, nowMs: number = nowWallMs()): void {
+  if (profileId === "") return;
+  const entry = loginEgressOverrides.get(profileId);
+  if (entry === undefined) return;
+  entry.done = true;
+  entry.finishedAtMs = nowMs;
+}
+
+/// Clears a temporary login-lifecycle `proxy_url` override for `profileId`.
+export function clearLoginEgressOverride(profileId: string): void {
+  if (profileId === "") return;
+  loginEgressOverrides.delete(profileId);
+}
+
+/// Clears all temporary login-lifecycle `proxy_url` overrides (e.g. when leaving pool role or in tests).
+export function clearAllLoginEgressOverrides(): void {
+  loginEgressOverrides.clear();
+}
+
+/// Prunes completed (`done`) login-lifecycle overrides once Console syncs the same URL, rotates to a different URL,
+/// or the 60s grace TTL expires.
+export function pruneSyncedLoginEgressOverrides(
+  accountEgress: Record<string, { proxy_url?: string }> | undefined,
+  nowMs: number = nowWallMs(),
+): void {
+  for (const [pid, entry] of [...loginEgressOverrides.entries()]) {
+    if (!entry.done || entry.finishedAtMs === null) continue;
+    const currentConfigUrl = typeof accountEgress?.[pid]?.proxy_url === "string" ? accountEgress[pid]!.proxy_url! : "";
+    if (
+      currentConfigUrl === entry.proxyUrl ||
+      (currentConfigUrl !== "" && currentConfigUrl !== entry.prevConfigUrl) ||
+      nowMs - entry.finishedAtMs >= LOGIN_EGRESS_OVERRIDE_TTL_MS
+    ) {
+      loginEgressOverrides.delete(pid);
+    }
+  }
 }
 
 /// Registers the lazy loopback TCP CONNECT egress proxy ensurer (wired by `AgentsLive`; keeps `agent-env.ts` free of `effect`).
 export function setPoolEgressTcpProxyEnsurer(fn: PoolEgressTcpProxyEnsurer | null): void {
   poolEgressTcpProxyEnsurer = fn;
+}
+
+/// Registers the lazy loopback TCP CONNECT upstream-proxy ensurer (wired by `AgentsLive`).
+export function setPoolEgressUpstreamTcpProxyEnsurer(fn: PoolEgressUpstreamTcpProxyEnsurer | null): void {
+  poolEgressUpstreamTcpProxyEnsurer = fn;
 }
 
 /// Runs `fn` with `profileId` bound as the active profile for nested `profileFetch` calls.
@@ -209,19 +384,46 @@ export function poolEgressHostMatches(rawHost: string, hosts: readonly string[])
 }
 
 /// Resolves outbound egress binding for `profileId` (with optional `shareId` fallback, also read from config.json).
+/// Checks temporary `loginEgressOverrides` first, then `account_egress` (`proxy_url` preferred over `source_ip`).
 /// Supports all roles (`pool`, `consumer`, `none`).
-export function resolvePoolEgress(profileId: string, shareId?: string, poolBorrowed?: boolean): PoolEgressRoute {
-  const pool = poolEgressSource();
-  if (pool === null) return { kind: "default" };
+export function resolvePoolEgress(
+  profileId: string,
+  shareId?: string,
+  poolBorrowed?: boolean,
+  nowMs: number = nowWallMs(),
+): PoolEgressRoute {
   const effectiveShareId = shareId && shareId !== "" ? shareId : profileShareIdFromConfig(profileId);
   const keys = [profileId];
   if (effectiveShareId && effectiveShareId !== profileId) keys.push(effectiveShareId);
   for (const k of keys) {
     if (!k) continue;
+    const override = loginEgressOverrides.get(k);
+    if (override !== undefined) {
+      if (override.done && override.finishedAtMs !== null && nowMs - override.finishedAtMs >= LOGIN_EGRESS_OVERRIDE_TTL_MS) {
+        loginEgressOverrides.delete(k);
+        continue;
+      }
+      if (!isValidPoolProxyUrl(override.proxyUrl)) {
+        return { kind: "refused", reason: `invalid login egress override proxy_url for ${k}` };
+      }
+      return { kind: "proxy", proxyUrl: override.proxyUrl, hosts: [] };
+    }
+  }
+  const pool = poolEgressSource();
+  if (pool === null) return { kind: "default" };
+  for (const k of keys) {
+    if (!k) continue;
     const entry = pool.account_egress?.[k];
-    if (entry !== undefined && typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
+    if (entry === undefined) continue;
+    const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === "string" && h.length > 0) : [];
+    if (entry.proxy_url !== undefined) {
+      if (!isValidPoolProxyUrl(entry.proxy_url)) {
+        return { kind: "refused", reason: `account_egress.${k}: invalid proxy_url` };
+      }
+      return { kind: "proxy", proxyUrl: entry.proxy_url, hosts };
+    }
+    if (typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
       const dnsServer = typeof entry.dns_server === "string" && isIP(entry.dns_server) !== 0 ? entry.dns_server : undefined;
-      const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === "string" && h.length > 0) : [];
       return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts };
     }
   }
@@ -231,7 +433,7 @@ export function resolvePoolEgress(profileId: string, shareId?: string, poolBorro
         poolBorrowed !== undefined ? poolBorrowed : isPoolBorrowedProfile(profileFromConfig(profileId));
       if (!isBorrowed) return { kind: "default" };
     }
-    return { kind: "refused", reason: `egress_strict: pool profile ${profileId || effectiveShareId || ""} has no source_ip configured` };
+    return { kind: "refused", reason: `egress_strict: pool profile ${profileId || effectiveShareId || ""} has no egress proxy_url or source_ip configured` };
   }
   return { kind: "default" };
 }
@@ -298,19 +500,48 @@ export function applyPoolEgressProxyEnv(
   return next;
 }
 
+/// Applies a dedicated login-CLI loopback TCP proxy URL to an environment map:
+/// injects `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
+/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
+export function applyLoginEgressProxyEnv(
+  env: Record<string, string>,
+  localProxyUrl: string,
+): Record<string, string> {
+  return {
+    ...env,
+    HTTPS_PROXY: localProxyUrl,
+    https_proxy: localProxyUrl,
+    HTTP_PROXY: localProxyUrl,
+    http_proxy: localProxyUrl,
+    ALL_PROXY: localProxyUrl,
+    all_proxy: localProxyUrl,
+    NO_PROXY: "localhost,127.0.0.1,::1",
+    no_proxy: "localhost,127.0.0.1,::1",
+  };
+}
+
 /// Resolves pool egress for a CLI launch profile, returning the profile unchanged for `default`,
-/// throwing fail-closed for `refused`, or returning a shallow copy with loopback TCP proxy env attached for `bind`.
+/// throwing fail-closed for `refused`, or returning a shallow copy with loopback TCP proxy env attached for `proxy`/`bind`.
 export async function withPoolEgressProfile<T extends { id: string; [key: string]: unknown }>(
   profile: T,
   ensureProxy: PoolEgressTcpProxyEnsurer | null = poolEgressTcpProxyEnsurer,
+  ensureUpstreamProxy: PoolEgressUpstreamTcpProxyEnsurer | null = poolEgressUpstreamTcpProxyEnsurer,
 ): Promise<T> {
   const share = isObject(profile.share) ? profile.share : undefined;
   const shareId = typeof share?.id === "string" ? share.id : undefined;
   const route = resolvePoolEgress(profile.id, shareId, isPoolBorrowedProfile(profile));
   if (route.kind === "default") return profile;
   if (route.kind === "refused") throw new Error(route.reason);
-  if (ensureProxy === null) throw new Error(`pool egress TCP proxy unavailable for source_ip=${route.sourceIp}`);
-  const proxyUrl = await ensureProxy(route.sourceIp, route.hosts);
+  let proxyUrl: string;
+  if (route.kind === "proxy") {
+    if (ensureUpstreamProxy === null) {
+      throw new Error(`pool egress upstream TCP proxy unavailable for proxy=${redactProxyUrlForError(route.proxyUrl)}`);
+    }
+    proxyUrl = await ensureUpstreamProxy(route.proxyUrl, route.hosts);
+  } else {
+    if (ensureProxy === null) throw new Error(`pool egress TCP proxy unavailable for source_ip=${route.sourceIp}`);
+    proxyUrl = await ensureProxy(route.sourceIp, route.hosts);
+  }
   const existingProfileEnv = isObject(profile.env)
     ? Object.fromEntries(Object.entries(profile.env).filter((e): e is [string, string] => typeof e[1] === "string"))
     : {};
@@ -550,17 +781,132 @@ function nodeRequestResponse(
   });
 }
 
+const CONNECT_HEADER_END = Buffer.from("\r\n\r\n");
+
+/// Executes an HTTP/HTTPS request strictly through an explicit upstream HTTP CONNECT proxy (zero local DNS, fail-closed).
+async function fetchViaHttpConnectProxy(
+  url: string,
+  proxyUrl: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; connectTimeoutMs?: number },
+): Promise<Response> {
+  if (!isValidPoolProxyUrl(proxyUrl)) {
+    throw new Error(`invalid pool egress proxy URL: ${redactProxyUrlForError(proxyUrl)}`);
+  }
+  const target = new URL(url);
+  const proxy = new URL(proxyUrl);
+  const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
+  const proxyPort = proxy.port !== "" ? Number(proxy.port) : 80;
+  const targetHost = target.hostname.replace(/^\[|\]$/g, "");
+  const isHttps = target.protocol === "https:";
+  const targetPort = target.port !== "" ? Number(target.port) : isHttps ? 443 : 80;
+  const authority = targetHost.includes(":") ? `[${targetHost}]:${targetPort}` : `${targetHost}:${targetPort}`;
+  const authHeader =
+    proxy.username !== "" || proxy.password !== ""
+      ? `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`, "utf8").toString("base64")}`
+      : undefined;
+
+  const rawSocket = await new Promise<Socket>((resolve, reject) => {
+    const connectSignal = init.signal ?? AbortSignal.timeout(init.connectTimeoutMs ?? CONNECT_HANDSHAKE_TIMEOUT_MS);
+    if (connectSignal.aborted) {
+      reject(
+        init.signal !== undefined
+          ? (connectSignal.reason instanceof Error ? connectSignal.reason : new Error("request aborted"))
+          : new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} CONNECT handshake timed out`),
+      );
+      return;
+    }
+    let settled = false;
+    const sock = netConnect({ host: proxyHost, port: proxyPort });
+    let buf: Buffer = Buffer.alloc(0);
+    const cleanup = () => {
+      connectSignal.removeEventListener("abort", onAbort);
+      sock.off("connect", onConnect);
+      sock.off("data", onData);
+      sock.off("error", onError);
+      sock.off("close", onClose);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      sock.destroy();
+      reject(err);
+    };
+    const onAbort = () =>
+      fail(
+        init.signal !== undefined
+          ? (connectSignal.reason instanceof Error ? connectSignal.reason : new Error("request aborted"))
+          : new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} CONNECT handshake timed out`),
+      );
+    const onError = (err: Error) => fail(new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} connection failed: ${err.message}`));
+    const onClose = () => fail(new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} closed before CONNECT established`));
+    const onConnect = () => {
+      const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`];
+      if (authHeader !== undefined) lines.push(`Proxy-Authorization: ${authHeader}`);
+      lines.push("", "");
+      sock.write(lines.join("\r\n"));
+    };
+    const onData = (chunk: Buffer) => {
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf(CONNECT_HEADER_END);
+      if (idx < 0) {
+        if (buf.length > 16 * 1024) fail(new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} response header too large`));
+        return;
+      }
+      const firstLine = buf.subarray(0, idx).toString("latin1").split("\r\n")[0] ?? "";
+      if (!/^HTTP\/1\.[01]\s+200(?:\s|$)/.test(firstLine)) {
+        fail(new Error(`egress proxy ${redactProxyUrlForError(proxyUrl)} rejected CONNECT (${firstLine || "empty response"})`));
+        return;
+      }
+      settled = true;
+      cleanup();
+      const trailing = buf.subarray(idx + 4);
+      if (trailing.length > 0) sock.unshift(trailing);
+      resolve(sock);
+    };
+    connectSignal.addEventListener("abort", onAbort, { once: true });
+    sock.once("connect", onConnect);
+    sock.on("data", onData);
+    sock.once("error", onError);
+    sock.once("close", onClose);
+  });
+
+  const conn: Socket = isHttps
+    ? tls.connect({
+        socket: rawSocket,
+        servername: isIP(targetHost) === 0 ? targetHost : undefined,
+      })
+    : rawSocket;
+
+  const oneShotAgent = new (isHttps ? https.Agent : http.Agent)({ keepAlive: false });
+  oneShotAgent.createConnection = () => conn;
+  return nodeRequestResponse(url, init, {
+    agent: oneShotAgent,
+  });
+}
+
 /// `fetch` for a request the station makes on a profile's behalf to its model's service:
-/// when the active profile (or its `share.id` on consumer stations) has an `account_egress` binding whose optional
-/// `hosts` filter matches the target host, binds the outbound socket to `source_ip` (and optionally resolves DNS via
-/// `dns_server` over `source_ip`), failing closed under `egress_strict` without falling back to the default NIC;
+/// when an explicit `proxyUrl` is given or the active profile (or its `share.id` on consumer stations) has an
+/// `account_egress` / `loginEgressOverrides` entry whose optional `hosts` filter matches the target host,
+/// routes via `proxy_url` (explicit HTTP CONNECT, zero local DNS, fail-closed) or binds `source_ip` (and optional
+/// `dns_server`), failing closed under `egress_strict` without falling back to the default NIC;
 /// otherwise routes through `agentEnv` proxy when set, else `fetch`.
-export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string; poolBorrowed?: boolean } = {}): Promise<Response> {
+export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string; poolBorrowed?: boolean; proxyUrl?: string; connectTimeoutMs?: number } = {}): Promise<Response> {
+  if (init.proxyUrl !== undefined) {
+    return fetchViaHttpConnectProxy(url, init.proxyUrl, init);
+  }
   const pid = init.profileId ?? profileEgressStore.getStore();
   if (pid !== undefined) {
     const route = resolvePoolEgress(pid, init.shareId, init.poolBorrowed);
     if (route.kind === "refused") {
       throw new Error(route.reason);
+    }
+    if (route.kind === "proxy") {
+      const parsed = new URL(url);
+      const rawHost = parsed.hostname.replace(/^\[|\]$/g, "");
+      if (poolEgressHostMatches(rawHost, route.hosts)) {
+        return fetchViaHttpConnectProxy(url, route.proxyUrl, init);
+      }
     }
     if (route.kind === "bind") {
       const parsed = new URL(url);

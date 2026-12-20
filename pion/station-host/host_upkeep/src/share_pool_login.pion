@@ -167,9 +167,162 @@ fn pl_is_ipv6(s : String) -> Bool {
   groups == 8
 }
 
+let POOL_PROXY_URL_MOST : Int = 2048
+
+fn pl_parse_hex_u16(s : String) -> Option[Int] {
+  let len = s.length()
+  if len == 0 || len > 4 { return None }
+  let mut acc = 0
+  for i in 0..<len {
+    let c = s.code_unit_at(i)
+    let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { return None }
+    acc = acc * 16 + d
+  }
+  Some(acc)
+}
+
+fn pl_parse_ipv6_groups(s : String) -> Option[Array[Int]] {
+  if !pl_is_ipv6(s) { return None }
+  let dbl = s.index_of("::")
+  let left_vals : Array[Int] = []
+  let right_vals : Array[Int] = []
+  let push_part = fn(part : String, dst : Array[Int], is_last : Bool) -> Bool {
+    if is_last && part.contains(".") {
+      let octs = part.split(".")
+      if octs.length() != 4 { return false }
+      let nums : Array[Int] = []
+      for o in octs {
+        let mut n = 0
+        for i in 0..<o.length() { n = n * 10 + (o.code_unit_at(i) - 48) }
+        nums.push(n)
+      }
+      dst.push(nums[0] * 256 + nums[1])
+      dst.push(nums[2] * 256 + nums[3])
+      return true
+    }
+    match pl_parse_hex_u16(part) { Some(v) => { dst.push(v); true }; None => false }
+  }
+  if dbl >= 0 {
+    let ls = s.slice(0, dbl)
+    let rs = s.slice(dbl + 2, s.length())
+    if ls != "" {
+      let lp = ls.split(":")
+      for i in 0..<lp.length() { if !push_part(lp[i], left_vals, false) { return None } }
+    }
+    if rs != "" {
+      let rp = rs.split(":")
+      for i in 0..<rp.length() { if !push_part(rp[i], right_vals, i == rp.length() - 1) { return None } }
+    }
+    let zeros = 8 - left_vals.length() - right_vals.length()
+    if zeros < 1 { return None }
+    let out : Array[Int] = []
+    for v in left_vals { out.push(v) }
+    for _ in 0..<zeros { out.push(0) }
+    for v in right_vals { out.push(v) }
+    return Some(out)
+  }
+  let parts = s.split(":")
+  for i in 0..<parts.length() { if !push_part(parts[i], left_vals, i == parts.length() - 1) { return None } }
+  if left_vals.length() != 8 { return None }
+  Some(left_vals)
+}
+
+fn pl_is_private_or_loopback_ip(ip : String) -> Bool {
+  if !ip.contains(":") {
+    if !pl_is_ipv4(ip) { return false }
+    let parts = ip.split(".")
+    let mut a = 0
+    for i in 0..<parts[0].length() { a = a * 10 + (parts[0].code_unit_at(i) - 48) }
+    let mut b = 0
+    for i in 0..<parts[1].length() { b = b * 10 + (parts[1].code_unit_at(i) - 48) }
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127)
+  }
+  match pl_parse_ipv6_groups(ip) {
+    Some(g) => {
+      let is_loopback = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1
+      let is_ula = (g[0] & 0xfe00) == 0xfc00 // fc00::/7 (0xfc00..0xfdff)
+      let is_link_local = (g[0] & 0xffc0) == 0xfe80 // fe80::/10 (0xfe80..0xfebf)
+      is_loopback || is_ula || is_link_local
+    }
+    None => false
+  }
+}
+
+/// Validates an explicit upstream HTTP CONNECT proxy URL (pool-login.ts `isPoolProxyUrl`):
+/// only `http://`, loopback or private IPv4/IPv6 literal host (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12,
+/// 192.168.0.0/16, 100.64.0.0/10, ::1, fc00::/7, fe80::/10), explicit valid port 1..65535, no path/query/hash.
+pub fn pool_is_proxy_url(s : String) -> Bool {
+  let n = s.length()
+  if n < 10 || n > POOL_PROXY_URL_MOST || !s.starts_with("http://") { return false }
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    if c <= 32 || c == 127 { return false }
+  }
+  let rest = s.slice(7, n)
+  if rest.contains("?") || rest.contains("#") || rest.contains("\\") { return false }
+  let slash = rest.index_of("/")
+  let authority = if slash >= 0 {
+    if slash != rest.length() - 1 { return false }
+    rest.slice(0, slash)
+  } else {
+    rest
+  }
+  if authority == "" { return false }
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  let mut host = ""
+  let mut port_str = ""
+  if host_port.starts_with("[") {
+    let close = host_port.index_of("]")
+    if close < 2 || close + 1 >= host_port.length() || host_port.code_unit_at(close + 1) != 58 { return false }
+    host = host_port.slice(1, close)
+    port_str = host_port.slice(close + 2, host_port.length())
+  } else {
+    let colon = host_port.index_of(":")
+    if colon <= 0 { return false }
+    let tail = host_port.slice(colon + 1, host_port.length())
+    if tail.contains(":") { return false }
+    host = host_port.slice(0, colon)
+    port_str = tail
+  }
+  let plen = port_str.length()
+  if plen < 1 || plen > 5 || port_str.code_unit_at(0) == 48 { return false }
+  let mut port = 0
+  for i in 0..<plen {
+    let c = port_str.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+    port = port * 10 + (c - 48)
+  }
+  if port < 1 || port > 65535 { return false }
+  pl_is_private_or_loopback_ip(host)
+}
+
+/// Redacts credentials from a proxy URL for safe logging (prints only `host:port` or `[redacted]`).
+pub fn pool_redact_proxy_url(s : String) -> String {
+  let scheme_end = s.index_of("://")
+  if scheme_end < 1 { return "[redacted]" }
+  let rest = s.slice(scheme_end + 3, s.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 { end = i; break }
+  }
+  let authority = rest.slice(0, end)
+  if authority == "" { return "[redacted]" }
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  if host_port == "" { "[redacted]" } else { host_port }
+}
+
 // A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
 // account of `runtime`, or `profile_id` signed in again ("" for none; its `runtime` checked against the profile's where
-// both are given), with a code to apply at once, and optional transparent egress IP/DNS for `pool-netns`.
+// both are given), with a code to apply at once, and optional egress proxy URL or transparent egress IP/DNS.
 pub struct PoolLoginAsk {
   pub id : String
   pub action : String
@@ -180,6 +333,7 @@ pub struct PoolLoginAsk {
   pub code_seq : Option[Int64]
   pub egress_source_ip : Option[String]
   pub egress_dns : Option[String]
+  pub egress_proxy_url : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -263,13 +417,18 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
     }
     _ => return Err(what + ": egress_dns must be a valid IPv4 or IPv6 literal")
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns })
+  let egress_proxy_url = match pl_get(o, "egress_proxy_url") {
+    Null => None
+    Str(u) if pool_is_proxy_url(u) => Some(u)
+    _ => return Err(what + ": egress_proxy_url must be a valid private/loopback http:// proxy URL with port")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -287,10 +446,10 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "login")?
   match pl_get(v, "action") {
     Str("cancel") => match pl_get(v, "id") {
-      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None })
+      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None })
       _ => Err("login: id must be an id of at most 128 characters")
     }
     Str("run") => pl_start_of(v, "login", true)
@@ -308,6 +467,7 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   match a.code { Some(c) => f.push(("code", base_codec::json_str(c))); None => () }
   match a.egress_source_ip { Some(ip) => f.push(("egress_source_ip", base_codec::json_str(ip))); None => () }
   match a.egress_dns { Some(dns) => f.push(("egress_dns", base_codec::json_str(dns))); None => () }
+  match a.egress_proxy_url { Some(u) => f.push(("egress_proxy_url", base_codec::json_str(u))); None => () }
   base_codec::json_obj(f)
 }
 

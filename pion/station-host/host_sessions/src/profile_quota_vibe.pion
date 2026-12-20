@@ -161,6 +161,7 @@ pub fn vibe_quota_answered(st : Int, body : String, subscription : Bool, lent : 
 /// refresh token and never renews (its host does, and lends again); its allowance comes with its host's check, and
 /// asked here it reads with the lent id_token while that is good, answering nothing for what it cannot read.
 fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let pid = field(profile, "id")
   let access = prop(profile, "access")
   let subscription = field(access, "kind") == "subscription"
   let lent = is_borrowed(profile)
@@ -172,7 +173,7 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
     if lent {
       if until <= now { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
     } else if until - now < VIBE_QUOTA_RENEW_LEAD_MS {
-      let why = vibe_oauth_renew(w, stop, data, home)
+      let why = vibe_oauth_renew(w, stop, data, home, profile_id=pid)
       if why == "" {
         match vibe_read_oidc_tokens(w, file) { Some(t) => tokens = t; None => () }
       } else {
@@ -186,9 +187,9 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
     if key == "" { return vibe_quota_none(false, words, now) }
     [("authorization", "Bearer " + key), ("accept", "application/json")]
   }
-  match profile_http_request(w, stop, data, "GET", base + "/v1/billing/budget", headers, "", 15000) {
+  match profile_http_request(w, stop, data, "GET", base + "/v1/billing/budget", headers, "", 15000, profile_id=pid) {
     Ok((st, body, _)) => vibe_quota_answered(st, body, subscription, lent, words, now, fn() -> String {
-      match profile_http_request(w, stop, data, "GET", base + "/v1/billing/subscription", headers, "", 15000) {
+      match profile_http_request(w, stop, data, "GET", base + "/v1/billing/subscription", headers, "", 15000, profile_id=pid) {
         Ok((s2, b2, _)) if s2 >= 200 && s2 < 300 => match base_codec::json_parse(b2) { Ok(j) => field(j, "plan_name"); Err(_) => "" }
         _ => ""
       }

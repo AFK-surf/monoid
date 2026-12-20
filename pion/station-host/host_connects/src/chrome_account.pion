@@ -212,9 +212,12 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
   if ask.pool && should_use_x11_pool_browser(w,home,binary) {
+    if let Some(refused) = pool_browser_egress_refusal(true, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+      return Err(refused)
+    }
     return self.account_pool_x11(w,s,home,profile,binary,ask)
   }
-  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip) {
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
     return Err(refused)
   }
   let headless = chrome_headless(w,config)

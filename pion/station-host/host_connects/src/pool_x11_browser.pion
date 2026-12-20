@@ -137,8 +137,21 @@ fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Boo
   )
 }
 
-/// Fail-closed gate: when `egress_source_ip` is explicitly requested, refuse to fall back to an unbound CDP browser.
-fn pool_browser_egress_refusal(use_x11 : Bool, egress_source_ip : Option[String]) -> Option[String] {
+/// Fail-closed gate:
+/// - when `egress_strict` is true and neither `egress_proxy_url` nor `egress_source_ip` is set, refuse launch;
+/// - when `egress_proxy_url` or `egress_source_ip` is requested without X11 backend, refuse unbound CDP fallback.
+fn pool_browser_egress_refusal(
+  use_x11 : Bool,
+  egress_source_ip : Option[String],
+  egress_proxy_url~ : Option[String] = None,
+  egress_strict~ : Bool = false,
+) -> Option[String] {
+  if egress_strict && egress_proxy_url.is_none() && egress_source_ip.is_none() {
+    return Some("egress_strict requires egress_proxy_url or egress_source_ip for pool browser launch")
+  }
+  if !use_x11 && egress_proxy_url.is_some() {
+    return Some("egress_proxy_url requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)")
+  }
   if !use_x11 && egress_source_ip.is_some() {
     return Some("egress_source_ip requires the zero-CDP X11 pool-netns browser backend (cannot fall back to unbound browser)")
   }
@@ -1293,7 +1306,7 @@ fn run_pool_x11_in(
   }) { Ok(c) => Some(c); Err(_) => None }
 
   let life = ask.life
-  let proxy = match PoolEgressProxy::start(w, s, egress_sock, ask.pool_port, Some(life), None) {
+  let proxy = match PoolEgressProxy::start(w, s, egress_sock, ask.pool_port, Some(life), None, upstream_proxy_url=ask.egress_proxy_url) {
     Ok(p) => p
     Err(e) => {
       x11_pool_stop_child(w, openbox, 1000L)
@@ -1311,7 +1324,10 @@ fn run_pool_x11_in(
   let gid = hc_gid()
   let host_home = env_get(w, "HOME").unwrap_or("")
   let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
-  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=ask.egress_source_ip.unwrap_or(""), egress_dns=ask.egress_dns.unwrap_or(""), callback_port=ask.pool_port.unwrap_or(0))
+  let use_upstream_proxy = ask.egress_proxy_url.is_some()
+  let launch_src_ip = if use_upstream_proxy { "" } else { ask.egress_source_ip.unwrap_or("") }
+  let launch_dns = if use_upstream_proxy { "" } else { ask.egress_dns.unwrap_or("") }
+  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0))
   // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
   let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
     program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),

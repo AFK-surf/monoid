@@ -1,0 +1,43 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_sys"
+
+test "pool_begin fails closed under egress_strict when egress_proxy_url and egress_source_ip are missing" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pool-egress-strict-login-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}\n".to_bytes())
+  let _ = station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}\n".to_bytes())
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let rep = door.pool_login_route(words, q, "start", "", "{\"id\":\"plg_strict_1\",\"runtime\":\"claude\"}", false)
+  debug_assert(rep.status == 409, "strict login without egress must be refused 409, got " + rep.status.to_string() + ": " + rep.body)
+  debug_assert(rep.body.contains("egress"), "error mentions egress: " + rep.body)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "profile_http_request rejects invalid proxy_url without leaking password" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let res = profile_http_request(
+    w,
+    stop,
+    "",
+    "GET",
+    "https://api.anthropic.com/v1/models",
+    [],
+    "",
+    3000,
+    proxy_url=Some("https://slot1:secret-pass-999@198.51.100.1:12360"),
+  )
+  match res {
+    Ok(_) => panic("invalid proxy_url must fail closed")
+    Err(e) => {
+      debug_assert(!e.contains("secret-pass-999"), "password leaked in error: " + e)
+    }
+  }
+}
