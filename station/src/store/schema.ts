@@ -1235,7 +1235,7 @@ const SESSION_FIRST_DROP = `CREATE TRIGGER session_first_drop AFTER DELETE ON de
 END;`;
 const ENTRIES_SAID_INDEX = "CREATE INDEX IF NOT EXISTS entries_said ON entries (thread, n, author_kind, author, letter) WHERE kind = 'message' AND letter IS NULL";
 
-const THREAD_STATE_SCAN = `INSERT INTO thread_state
+const THREAD_STATE_SCAN = `INSERT INTO thread_state (thread, last_n, said_n, person_n, letters)
   SELECT thread, MAX(n), MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END),
     MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END), COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)
   FROM entries GROUP BY thread;`;
@@ -1279,7 +1279,7 @@ INSERT INTO thread_people
   SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;
 ${SESSION_FIRST_INITIAL};
 CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN
-  INSERT INTO thread_state VALUES (NEW.thread, NEW.n,
+  INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END,
       CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END)

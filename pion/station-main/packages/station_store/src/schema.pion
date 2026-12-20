@@ -709,7 +709,7 @@ pub let THREAD_STATE_SEEK_SQL : String = "WITH RECURSIVE state_threads(thread) A
 " (SELECT COUNT(*) FROM entries AS e INDEXED BY entries_letters WHERE e.thread = t.thread AND e.kind = 'message' AND e.letter IS NOT NULL)" +
 " FROM state_threads t WHERE t.thread IS NOT NULL"
 
-let THREAD_STATE_SCAN_SQL : String = "INSERT INTO thread_state SELECT thread, MAX(n)," +
+let THREAD_STATE_SCAN_SQL : String = "INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) SELECT thread, MAX(n)," +
 " MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END)," +
 " MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END)," +
 " COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)" +
@@ -767,7 +767,7 @@ pub fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let thread_state_sql = if has_said_now && has_people_idx && has_letters_idx { THREAD_STATE_SEEK_SQL } else { THREAD_STATE_SCAN_SQL }
     t.exec(
       "CREATE TABLE thread_state (" +
-      "  thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL" +
+      "  thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL, said_other_n INTEGER, said_other_known INTEGER NOT NULL DEFAULT 0" +
       ");" +
       "CREATE TABLE thread_people (" +
       "  thread INTEGER NOT NULL, author TEXT NOT NULL, first_n INTEGER NOT NULL, PRIMARY KEY (thread, author)" +
@@ -780,7 +780,7 @@ pub fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     t.exec(
       "INSERT INTO thread_people SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;" +
       SESSION_FIRST_INITIAL_SQL + ";" +
-      "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
+      "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
       "CREATE TRIGGER thread_state_drop AFTER DELETE ON entries BEGIN DELETE FROM thread_state WHERE thread = OLD.thread; DELETE FROM thread_people WHERE thread = OLD.thread; END;" +
       session_first_add +
       session_first_drop,
