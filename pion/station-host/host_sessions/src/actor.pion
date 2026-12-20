@@ -15,6 +15,100 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 import "parse_claude"
+fn prepare_adopt_stop_intents(
+  db : sql_db::Db,
+  handed_stop : Map[String, String],
+  auto_resume_cut_off : Bool,
+  crash_resume : Bool,
+  log_err : (String) -> Unit,
+  handed_turns~ : Map[String, String] = Map::new(),
+  now~ : Int64 = 0L,
+) -> (Map[String, String], Bool, Bool, Bool) {
+  let merged_stop_requested : Map[String, String] = Map::new()
+  for sk in handed_stop.keys() {
+    merged_stop_requested.set(sk, handed_stop[sk])
+  }
+  match db.has_schema("table", "hub_inbox_actions") {
+    Ok(false) => (merged_stop_requested, auto_resume_cut_off, crash_resume, true)
+    Ok(true) => match station_store::hub_inbox_load_pending_actions(db) {
+      Ok(acts) => {
+        // Pass 1: always collect every pending `stop_turn` intent so a later DB failure
+        // in cleanup/starting recovery can never drop a surviving runner stop request.
+        for act in acts {
+          if act.action == "stop_turn" && act.target_id != "" {
+            merged_stop_requested.set(act.session_key, act.target_id)
+          }
+        }
+        // Pass 2: settle cleanup/starting orphan rows without early return.
+        let mut all_ok = true
+        for act in acts {
+          if act.action == "retry" && act.status == "cleanup" && act.result_turn_id != "" {
+            if let Err(e) = settle_unstarted_resume_cleanup_tx(
+              db,
+              act.session_key,
+              act.about_thread,
+              act.key,
+              act.seq_idx,
+              act.result_turn_id,
+              act.fail_reason,
+              now,
+            ) {
+              log_err("settle cleanup retry intent before adopt: " + e)
+              all_ok = false
+            }
+          } else if act.action == "retry" && act.status == "starting" && act.result_turn_id != "" {
+            if handed_turns.get(act.session_key) != Some(act.result_turn_id) {
+              let running = match db.first(
+                "SELECT running FROM sessions WHERE key=?1",
+                [base_codec::json_str(act.session_key)],
+              ) {
+                Ok(Some(r)) => int_column(r, "running")
+                Ok(None) => 0L
+                Err(e) => {
+                  log_err("check session running for starting retry intent before adopt: " + e.message)
+                  all_ok = false
+                  -1L
+                }
+              }
+              if running == 0L {
+                if let Err(e) = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+                  let _ = t.run_outflow_session(
+                    "DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+                    [base_codec::json_str(act.result_turn_id), base_codec::json_str(act.session_key)],
+                    act.session_key,
+                  )?
+                  let _ = t.run(
+                    "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
+                    [base_codec::json_str(act.session_key)],
+                  )?
+                  station_store::hub_inbox_reset_action_pending_tx(t, act.key, now, seq_idx=act.seq_idx)?
+                  Ok(())
+                }) {
+                  log_err("reset starting retry intent before adopt: " + e.message)
+                  all_ok = false
+                }
+              }
+            }
+          }
+        }
+        if all_ok {
+          (merged_stop_requested, auto_resume_cut_off, crash_resume, true)
+        } else {
+          (merged_stop_requested, false, false, false)
+        }
+      }
+      Err(e) => {
+        log_err("load pending stop_turn intents before adopt: " + e.message)
+        (merged_stop_requested, false, false, false)
+      }
+    }
+    Err(e) => {
+      log_err("check hub_inbox_actions schema before adopt: " + e.message)
+      (merged_stop_requested, false, false, false)
+    }
+  }
+}
+
 fn actor_member_stream_note(
   note : host_mesh::MemberNote,
   batches : Map[Int64, MemberBatch],
@@ -121,7 +215,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
     reconcile_claimed_handover(db, handed)
     match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
-      Ok(_) => match status_procs { Some(sp) => { sp.sync_runners(owner); sp.mark_taken_up() }; None => () }
+      Ok(_) => {
+        match status_procs { Some(sp) => { sp.sync_runners(owner); sp.mark_taken_up() }; None => () }
+      }
       Err(e) => {
         io_eprintln(w, "take_up_left failed: " + e)
         startup_err = Some("take_up_left failed: " + e)
@@ -272,8 +368,24 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
       cmft_mcp_pool.start(w,s,None)
       cmft_mcp_call_pool.start(w,s,None)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
+      // Merge durable pending `stop_turn` intents into `stop_requested` BEFORE `adopt_left_turns`
+      // so handed-over/surviving runners are stopped through the canonical adopt path.
+      // If schema/pending lookup fails, disable auto-resume and crash-resume (fail closed).
+      let (merged_stop_requested, eff_auto_resume, eff_crash_resume, stop_intents_ok) = prepare_adopt_stop_intents(
+        db,
+        handed.stop_requested,
+        auto_resume_cut_off,
+        crash_resume,
+        fn(msg : String) -> Unit { io_eprintln(w, msg) },
+        handed_turns=handed.turns,
+        now=owner.wall_ms(w),
+      )
+      if !stop_intents_ok {
+        hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
+      }
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true)
@@ -472,6 +584,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           // (a person's afresh stopped it before it said a state: never said stopped, rotated, gone on with after)
           let afreshed = match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
           match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed) { Err(e) => io_eprintln(w,e); _ => () }
+          hub_actions_mark_dirty(owner.data, owner.wall_ms(w))
           // (gone on with only once its context was rotated: never in the old one)
           let rotated = clear_after_stopped(w,db,owner,key,turn)
           cmft_turn_ended(w,db,owner,key,turn,usage_gen)
@@ -770,6 +883,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if auth_recheck_wait > 0L && (wait_ms < 0L || auth_recheck_wait < wait_ms) { wait_ms = auth_recheck_wait }
+        let hub_act_wait = hub_actions_delay_ms(owner.data, clock_now_ms(w))
+        if hub_act_wait == 0L {
+          replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+        }
+        let hub_act_wait2 = hub_actions_delay_ms(owner.data, clock_now_ms(w))
+        if hub_act_wait2 >= 0L && (wait_ms < 0L || hub_act_wait2 < wait_ms) { wait_ms = hub_act_wait2 }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
@@ -1109,6 +1228,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended)
                   settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
                   replay_parked(w, s, engine, db, owner, profile)
+                  if hub_actions_next_retry_ms(owner.data).is_some() {
+                    replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+                  }
                 },
                 fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
                 fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },

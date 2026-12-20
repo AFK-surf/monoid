@@ -375,7 +375,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         } else if method == "move.unused" {
           // (the station a login is lent to says its last chat on it ended: taken back where nothing here is lent for)
           let share = match base_codec::json_parse(req.request) { Ok(j) => field(j,"share"); Err(_) => "" }
-          if share == "" { req.answer(Err("move.unused: which share")) } else {
+          if share == "" { req.reject("move.unused: which share") } else {
             h.note("unused:" + req.peer + "\n" + share,req.workspace)
             req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
           }
@@ -388,7 +388,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           let (_,home) = here_of(plane)
           deliver_peer_letter_in_move(w,data,home,req,box,fwd_pool)
         } else {
-          req.answer(Err("unknown move request " + method))
+          req.reject("unknown move request " + method)
         }
       }
       handle_peer()

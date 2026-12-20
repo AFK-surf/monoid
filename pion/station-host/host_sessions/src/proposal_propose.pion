@@ -304,32 +304,84 @@ fn strip_notice_mark(text : String) -> String {
 /// Reconciles an inbound `ownNotice` (this station's own bot echo on Slack/Feishu/Group/Comma)
 /// against `pending_proposals` with `sending = 1`, persisting the proposal entry without creating
 /// any agent deliveries (`station/src/sessions/hub.ts:1728-1770`).
-fn reconcile_notice_proposal_echo(db : sql_db::Db, surface : String, sender_connect_id : String, channel : String, thread_ts : String, msg_ts : String, msg_author : String, text : String, now : Int64) -> Result[Bool,sql_db::SqlError] {
-  if !text.trim().ends_with(NOTICE_MARK) || msg_ts == "" { return Ok(false) }
+fn reconcile_notice_proposal_echo(
+  db : sql_db::Db,
+  surface : String,
+  sender_connect_id : String,
+  channel : String,
+  thread_ts : String,
+  msg_ts : String,
+  msg_author : String,
+  text : String,
+  now : Int64,
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+) -> Result[Bool,sql_db::SqlError] {
+  if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+    station_store::hub_inbox_ensure(db)?
+  }
+  let noop_commit = fn() -> Result[Bool, sql_db::SqlError] {
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      let dup = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+        if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? { return Ok(true) }
+        hub_inbox_commit_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)?
+        Ok(false)
+      })?
+      hub_dup.push(dup)
+    }
+    Ok(false)
+  }
+  if !text.trim().ends_with(NOTICE_MARK) || msg_ts == "" { return noop_commit() }
   let thread_row = match db.first("SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",[base_codec::json_str(surface),base_codec::json_str(channel),base_codec::json_str(thread_ts)])? {
     Some(r) => r
-    None => return Ok(false)
+    None => return noop_commit()
   }
-  let thread_id = match sql_db::row_val(thread_row,"id") { Num(v,_) => v.to_int64(); _ => return Ok(false) }
+  let thread_id = match sql_db::row_val(thread_row,"id") { Num(v,_) => v.to_int64(); _ => return noop_commit() }
+  hub_dup.clear()
   db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    reconcile_outbox_in_tx(t,thread_id,sender_connect_id,msg_ts,msg_author,text,now)
+    if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? {
+      hub_dup.push(true)
+      return Ok(false)
+    }
+    let ok = reconcile_outbox_in_tx(t,thread_id,sender_connect_id,msg_ts,msg_author,text,now)?
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      hub_inbox_commit_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)?
+      hub_dup.push(false)
+    }
+    Ok(ok)
   })
 }
 
 /// Reconciles an `ownNotice` delivered from a remote connect peer (`remote_connects.pion`).
-/// Always returns `Ok(false)` (zero agent deliveries) on success; propagates SQLite errors so the
-/// caller logs them rather than silently swallowing failures. Concurrent receipt persistence and
-/// echo reconciliation converge via `UNIQUE(thread, ts)` + `INSERT OR IGNORE` in `reconcile_outbox_in_tx`.
-fn reconcile_own_notice_from_remote(db : sql_db::Db, local_connect : String, event : base_codec::Json, described : base_codec::Json, now : Int64) -> Result[Bool,String] {
-  if field(event,"type") != "ownNotice" { return Ok(false) }
+/// Always returns `Ok(false)` (zero agent deliveries) on success; commits Hub mailbox receipt
+/// in the exact same SQLite transaction as `reconcile_outbox_in_tx`.
+fn reconcile_own_notice_from_remote(
+  db : sql_db::Db,
+  local_connect : String,
+  event : base_codec::Json,
+  described : base_codec::Json,
+  now : Int64,
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+) -> Result[Bool,String] {
+  let noop = fn() -> Result[Bool, String] {
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+      let dup = hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?
+      hub_dup.push(dup)
+    }
+    Ok(false)
+  }
+  if field(event,"type") != "ownNotice" { return noop() }
   let m = prop(event,"message")
   let kind = field(described,"kind")
   let team = field(described,"team")
   let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
-  if surface == "" { return Ok(false) }
+  if surface == "" { return noop() }
   let ch = field(m,"channel")
   let tts = optional(field(m,"threadTs")).unwrap_or(field(m,"ts"))
-  match reconcile_notice_proposal_echo(db,surface,local_connect,ch,tts,field(m,"ts"),field(m,"user"),field(m,"text"),now) {
+  match reconcile_notice_proposal_echo(db,surface,local_connect,ch,tts,field(m,"ts"),field(m,"user"),field(m,"text"),now,hub_inbox_key~,hub_relay_key~,hub_dup~) {
     Ok(_) => Ok(false)
     Err(e) => Err("reconcile ownNotice failed: " + e.message)
   }

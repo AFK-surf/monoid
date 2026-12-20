@@ -450,26 +450,56 @@ fn in_own_room(data : String, ws : String, real : String) -> Bool {
   match room_of(data, ws) { Some(room) => within_or_at(real, room); None => false }
 }
 
+enum UploadDirErr {
+  Policy(String)
+  Io(String)
+}
+
+fn uploads_of_checked(data : String, ws : String) -> Result[String, UploadDirErr] {
+  let up = ws + "/uploads"
+  let staged = match station_sys::realpath_err(staged_dir(data)) {
+    Ok(r) => r
+    Err(-2) => real_dir(data) + "/uploads"
+    Err(code) => return Err(UploadDirErr::Io("cannot resolve staged uploads dir (errno " + code.to_string() + ")"))
+  }
+  let real = match station_sys::lstat_raw_err(up) {
+    // (not made yet: where it would be, its workspace as it really is)
+    Err(-2) => {
+      return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) {
+        Ok(up)
+      } else {
+        Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+      }
+    }
+    Err(code) => return Err(UploadDirErr::Io("cannot stat the chat's uploads (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") || st.starts_with("link|") => match station_sys::realpath_err(up) {
+      Ok(r) => r
+      Err(-2) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+      Err(code) => return Err(UploadDirErr::Io("cannot resolve the chat's uploads (errno " + code.to_string() + ")"))
+    }
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+  }
+  match station_sys::lstat_raw_err(real) {
+    Ok(t) if t.starts_with("dir|") => ()
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+    Err(-2) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+    Err(code) => return Err(UploadDirErr::Io("cannot stat resolved uploads dir (errno " + code.to_string() + ")"))
+  }
+  // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
+  // them would be let go of as it is taken)
+  if !same_dir(real, staged) && in_own_room(data, ws, real) {
+    Ok(real)
+  } else {
+    Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+  }
+}
+
 // A chat's uploads directory as it really is, where it may be (path_guard.pion `export_attachment_allowed`, the rule
 // the copies' export holds its files to): a directory, or a link to a directory on another disk, either in no other
 // chat's room (`in_own_room`, a workspace named through a link to another's included); None where it may not be.
 // What is under it is opened from it a part at a time, no link followed (`file_in`).
 fn uploads_of(data : String, ws : String) -> Option[String] {
-  let up = ws + "/uploads"
-  let staged = match station_sys::realpath(staged_dir(data)) {
-    Some(r) => r
-    None => real_dir(data) + "/uploads"
-  }
-  let real = match station_sys::lstat_raw(up) {
-    // (not made yet: where it would be, its workspace as it really is)
-    None => return if real_dir(ws) + "/uploads" != staged && in_own_room(data, ws, real_dir(ws)) { Some(up) } else { None }
-    Some(st) if st.starts_with("dir|") || st.starts_with("link|") => station_sys::realpath(up)?
-    Some(_) => return None
-  }
-  match station_sys::lstat_raw(real) { Some(t) if t.starts_with("dir|") => (); _ => return None }
-  // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
-  // them would be let go of as it is taken)
-  if !same_dir(real, staged) && in_own_room(data, ws, real) { Some(real) } else { None }
+  match uploads_of_checked(data, ws) { Ok(v) => Some(v); Err(_) => None }
 }
 
 /// Stable 24-hex tag for an external session's managed upload directory (`uploads-dir.ts`).
@@ -477,23 +507,28 @@ fn session_upload_tag(key : String) -> String {
   crypto::sha256_hex(key.to_bytes()).slice(0, 24)
 }
 
+fn is_external_workspace_checked(data : String, ws : String) -> Result[Bool, UploadDirErr] {
+  if data == "" || ws == "" { return Ok(false) }
+  let clean_data = nodepath::join("/", [data])
+  let clean_ws = nodepath::join("/", [ws])
+  if del_within(clean_ws, clean_data) { return Ok(false) }
+  let real_d = real_dir(data)
+  if real_d != "" && del_within(clean_ws, real_d) { return Ok(false) }
+  match station_sys::realpath_err(ws) {
+    Ok(real_ws) => {
+      if del_within(real_ws, clean_data) { return Ok(false) }
+      if real_d != "" && del_within(real_ws, real_d) { return Ok(false) }
+      Ok(true)
+    }
+    Err(-2) => Ok(true)
+    Err(code) => Err(UploadDirErr::Io("cannot resolve workspace path (errno " + code.to_string() + ")"))
+  }
+}
+
 /// True only when `data` and `ws` are non-empty and `ws` (including its realpath when it exists)
 /// lies strictly outside both `<data>` and `real_dir(<data>)`.
 fn is_external_workspace(data : String, ws : String) -> Bool {
-  if data == "" || ws == "" { return false }
-  let clean_data = nodepath::join("/", [data])
-  let clean_ws = nodepath::join("/", [ws])
-  if del_within(clean_ws, clean_data) { return false }
-  let real_d = real_dir(data)
-  if real_d != "" && del_within(clean_ws, real_d) { return false }
-  match station_sys::realpath(ws) {
-    Some(real_ws) => {
-      if del_within(real_ws, clean_data) { return false }
-      if real_d != "" && del_within(real_ws, real_d) { return false }
-      true
-    }
-    None => true
-  }
+  match is_external_workspace_checked(data, ws) { Ok(b) => b; Err(_) => false }
 }
 
 /// Canonical upload directory for new attachments of session `key`:
@@ -507,30 +542,41 @@ fn session_uploads_dir(data : String, key : String, ws : String) -> String {
   }
 }
 
-/// Verified upload directory for writing new attachments of session `key` (`uploads_of` for
-/// workspaces inside `<data>`, or `<real_data>/session-uploads/<tag>` verified symlink-free for
-/// strictly external workspaces).
-fn uploads_of_session(data : String, key : String, ws : String) -> Option[String] {
-  if !is_external_workspace(data, ws) {
-    return uploads_of(data, ws)
+/// Verified upload directory for writing new attachments of session `key`, separating proven
+/// path policy violations (`Policy`) from transient filesystem I/O failures (`Io`).
+fn uploads_of_session_checked(data : String, key : String, ws : String) -> Result[String, UploadDirErr] {
+  if !is_external_workspace_checked(data, ws)? {
+    return uploads_of_checked(data, ws)
   }
   let parent_dir = data + "/session-uploads"
-  match station_sys::lstat_raw(parent_dir) {
-    None => ()
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return None
+  match station_sys::lstat_raw_err(parent_dir) {
+    Err(-2) => ()
+    Err(code) => return Err(UploadDirErr::Io("cannot stat session-uploads dir (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") => ()
+    Ok(_) => return Err(UploadDirErr::Policy("cannot open the chat's uploads"))
   }
   let dir = parent_dir + "/" + session_upload_tag(key)
   let real_data = real_dir(data)
   let expected_root = real_data + "/session-uploads"
-  match station_sys::lstat_raw(dir) {
-    None => Some(dir)
-    Some(st) if st.starts_with("dir|") => {
-      let r = station_sys::realpath(dir)?
-      if del_within(r, expected_root) && r != expected_root { Some(r) } else { None }
+  match station_sys::lstat_raw_err(dir) {
+    Err(-2) => Ok(dir)
+    Err(code) => Err(UploadDirErr::Io("cannot stat session upload dir (errno " + code.to_string() + ")"))
+    Ok(st) if st.starts_with("dir|") => {
+      match station_sys::realpath_err(dir) {
+        Ok(r) => if del_within(r, expected_root) && r != expected_root { Ok(r) } else { Err(UploadDirErr::Policy("cannot open the chat's uploads")) }
+        Err(-2) => Err(UploadDirErr::Policy("cannot open the chat's uploads"))
+        Err(code) => Err(UploadDirErr::Io("cannot resolve session upload dir (errno " + code.to_string() + ")"))
+      }
     }
-    _ => None
+    Ok(_) => Err(UploadDirErr::Policy("cannot open the chat's uploads"))
   }
+}
+
+/// Verified upload directory for writing new attachments of session `key` (`uploads_of` for
+/// workspaces inside `<data>`, or `<real_data>/session-uploads/<tag>` verified symlink-free for
+/// strictly external workspaces).
+fn uploads_of_session(data : String, key : String, ws : String) -> Option[String] {
+  match uploads_of_session_checked(data, key, ws) { Ok(v) => Some(v); Err(_) => None }
 }
 
 /// Candidate `(named, actual)` upload directories for reading attachments of session `key`:

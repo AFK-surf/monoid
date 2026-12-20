@@ -16,6 +16,8 @@ pub enum HubInput {
 pub struct HubLinkMachine {
   pub inbox : HubInbox
   pub mut cursor : HubCursor
+  pub mut hub_id : String
+  pub mut conn_gen : Int64
   pub mut welcomed : Bool
   pub mut streams : Bool
   pub mut connectors : Bool
@@ -28,15 +30,17 @@ pub struct HubLinkMachine {
 }
 
 pub fn HubLinkMachine::new(cursor : HubCursor) -> HubLinkMachine {
-  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, records: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
+  HubLinkMachine::{ cursor, hub_id: "", conn_gen: 0L, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, records: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
 }
 
 pub fn HubLinkMachine::connected(self : HubLinkMachine, now : Int64) -> Unit {
+  self.conn_gen += 1L
   self.heard_at = now
   self.ping_at = now + HUB_PING_MS
 }
 
 pub fn HubLinkMachine::lost(self : HubLinkMachine) -> Unit {
+  self.conn_gen += 1L
   self.challenged = false
   self.welcomed = false
   self.streams = false
@@ -59,6 +63,7 @@ pub fn HubLinkMachine::text(self : HubLinkMachine, text : String, now : Int64) -
     }
     "welcome" if self.challenged && !self.welcomed => {
       self.welcomed = true
+      self.hub_id = station_common::json_str_field(frame, "hubId").unwrap_or("")
       match base_codec::json_get(frame, "caps") {
         Some(Arr(caps)) => {
           for cap in caps {
