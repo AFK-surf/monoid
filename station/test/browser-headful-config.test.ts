@@ -133,10 +133,18 @@ test("AccountBrowsers forwards dynamic browser() settings to chrome host on each
         const closed = new Promise<void>((r) => (end = r));
         return {
           closed,
-          async send(method: string) {
+          async send(method: string, params?: { url?: string; browserContextId?: string }) {
             if (method === "Target.getBrowserContexts") return { defaultBrowserContextId: "DEFAULT", browserContextIds: [] };
             if (method === "Target.getTargets") return { targetInfos: [] };
-            if (method === "Target.createTarget") return { targetId: `T${++seq}` };
+            if (method === "Target.createTarget") {
+              const targetId = `T${++seq}`;
+              // Chrome announces the new tab after answering. Without that event each open waits for Tabs.arrived's deadline.
+              const targetInfo = { ...params, targetId, type: "page", title: "", attached: false };
+              setImmediate(() => {
+                for (const listener of listeners) listener({ method: "Target.targetCreated", params: { targetInfo } });
+              });
+              return { targetId };
+            }
             if (method === "Target.attachToTarget") return { sessionId: `S${seq}` };
             if (method === "WebAuthn.addVirtualAuthenticator") return { authenticatorId: "A1" };
             if (method === "WebAuthn.getCredentials") return { credentials: [] };

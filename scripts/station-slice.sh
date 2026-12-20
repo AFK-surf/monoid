@@ -113,25 +113,29 @@ fi
 # Linux merge queue 50558884530 (2026-12-20). Update listed non-model files at 15 s or more, plus those off by
 # more than 2x. Count chat-list-home-interleaved at 23 s (31 s times 0.73 in four-core ABBA runs).
 # Add store (11 s, already isolated by its after hook). Keep pool eligibility and the five largest models apart.
+# Linux merge queue 50615560407, 50616156628 and 50617574068 (2026-12-20). Use the median for listed
+# non-model files whose old weight or median reached 25 s. Keep the five largest models on separate slices.
+# Scale usage-15m by its four-core test time ratio (27 x 0.41). After the tab event, browser-headful-config
+# takes less than a second. Keep it listed at 2 to preserve isolation. Both workload fixtures now fit at 2.
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/replica-heap-bounded.test.ts:47 test/rules-fork.test.ts:42 test/move-accounts.test.ts:53"
-long="$long test/chat-handover-steps.test.ts:35 test/hub.test.ts:50 test/chat-handover-moves.test.ts:35"
-long="$long test/cloud-archive.test.ts:21 test/cloud-archive-upkeep.test.ts:53 test/replica-retire.test.ts:45"
-long="$long test/chat-handover-back.test.ts:47 test/chat-handover.test.ts:46 test/agy.test.ts:11"
-long="$long test/memory-sync-random-2.test.ts:42 test/memory-sync-random.test.ts:30 test/replica-stations.test.ts:35"
+long="test/replica-heap-bounded.test.ts:56 test/rules-fork.test.ts:42 test/move-accounts.test.ts:37"
+long="$long test/chat-handover-steps.test.ts:21 test/hub.test.ts:39 test/chat-handover-moves.test.ts:36"
+long="$long test/cloud-archive.test.ts:26 test/cloud-archive-upkeep.test.ts:44 test/replica-retire.test.ts:34"
+long="$long test/chat-handover-back.test.ts:29 test/chat-handover.test.ts:27 test/agy.test.ts:11"
+long="$long test/memory-sync-random-2.test.ts:59 test/memory-sync-random.test.ts:39 test/replica-stations.test.ts:35"
 long="$long test/rules-fork-person-b.test.ts:25 test/hub-tools.test.ts:24 test/rules-fork-person-a.test.ts:24"
 long="$long test/repo-branch-cleanup.test.ts:13 test/rules-fork-person-c.test.ts:22 test/lock-roster4.test.ts:21"
-long="$long test/agy-lifecycle.test.ts:28 test/dirsync.test.ts:24 test/lock-world-3.test.ts:16"
-long="$long test/mb-reader-timeline.test.ts:35 test/mb-dirsync.test.ts:15 test/cold-hub.test.ts:12"
-long="$long test/replica-s3.test.ts:19 test/scale-propagate.test.ts:20 test/updates.test.ts:12"
-long="$long test/mb-replica-fold.test.ts:10 test/move-plan-bounded.test.ts:33 test/override-replace.test.ts:20"
-long="$long test/scale-reads.test.ts:13 test/mb-reader-search-chats.test.ts:22"
-long="$long test/browser-headful-config.test.ts:9 test/cas-image.test.ts:14"
+long="$long test/agy-lifecycle.test.ts:14 test/dirsync.test.ts:24 test/lock-world-3.test.ts:16"
+long="$long test/mb-reader-timeline.test.ts:16 test/mb-dirsync.test.ts:15 test/cold-hub.test.ts:12"
+long="$long test/replica-s3.test.ts:33 test/scale-propagate.test.ts:20 test/updates.test.ts:12"
+long="$long test/mb-replica-fold.test.ts:10 test/move-plan-bounded.test.ts:32 test/override-replace.test.ts:20"
+long="$long test/scale-reads.test.ts:13 test/mb-reader-search-chats.test.ts:25"
+long="$long test/browser-headful-config.test.ts:2 test/cas-image.test.ts:14"
 long="$long test/chat-handover-pause.test.ts:9 test/chat-handover-told.test.ts:16"
-long="$long test/lock-fork-choice.test.ts:9 test/mb-replica.test.ts:22 test/reader-line.test.ts:9"
-long="$long test/usage-15m.test.ts:20 test/builders-replica.test.ts:8"
+long="$long test/lock-fork-choice.test.ts:9 test/mb-replica.test.ts:31 test/reader-line.test.ts:9"
+long="$long test/usage-15m.test.ts:11 test/builders-replica.test.ts:8"
 long="$long test/chat-list-home-interleaved.test.ts:23 test/codex.test.ts:14"
-long="$long test/legacy-said-write-bounded.test.ts:8 test/lock-world-1.test.ts:27"
+long="$long test/legacy-said-write-bounded.test.ts:8 test/lock-world-1.test.ts:19"
 long="$long test/lock-world-2.test.ts:18 test/mb-legacy.test.ts:2 test/new-account-cap.test.ts:8"
 long="$long test/replica-transcript.test.ts:16 test/vault-mine-authors-bounded.test.ts:12"
 long="$long test/agent-start-errors.test.ts:7 test/hub-e2e.test.ts:7 test/json-startup.test.ts:7"
