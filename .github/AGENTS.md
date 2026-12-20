@@ -20,13 +20,12 @@
   Before enabling any `L4ES_*` var: provision a `>=4 vCPU` high-CPU/low-RAM `runner-ubuntu24` pool (`max_runners >= 30`),
   restrict its org Runner Group to `AFK-surf/monoid` and only those two workflows + require external fork PR approval
   (workflow expressions are not a fork boundary), and pass a `workflow_dispatch` canary (incl. `pion-main-unit` TSan).
-  The pipeline plans only
-  missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
+  The pipeline builds only missing parts. `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows) split
   heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
-  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
-  `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (a status for
-  other workflows and `gate`; main's jobs need its four builds); queue runs scope `win32-*` to `station`/`station_windows_test`
+  `shell-station` rebuilds so cold builds stay under 5m. Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
+  `natives-build-android` (`android-arm64`). `check-linux` needs Wasm and Linux x64 builds and readers.
+  Main jobs bypass the `natives` join used by other workflows and `gate`; queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
