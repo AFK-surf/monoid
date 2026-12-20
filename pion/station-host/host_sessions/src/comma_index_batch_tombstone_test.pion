@@ -2,7 +2,7 @@ import "base_codec"
 import "sql_db"
 import "station_sys"
 
-// A cached scope's tombstone walk (comma_index_write_cache.pion `each_of`) reads no row a Task build's stations alone
+// A cached scope's tombstone walk (comma_index_write_cache.pion `each_of`) reads no row a Task build's cached fields
 // settle, and every other body by rowid in batches, never one statement a row. Each build runs beside a twin written
 // by `RevIndex::oracle_write` reading every row, and both files are dumped and compared byte for byte (comma_index_write_cache_test.pion).
 
@@ -187,7 +187,7 @@ test "comma-index-batch-tombstone: a row written again keeps its station as its 
   wc_done(x)
 }
 
-test "comma-index-batch-tombstone: a station read whole and one by its refs, across a batch's edge, tombstone in rowid order" (w : World) {
+test "comma-index-batch-tombstone: a station read whole and one by its refs, without a body query, tombstone in rowid order" (w : World) {
   station_sys::set_world(w)
   let x = bt_new("bt-mixed")
   // st-W 100 rows and st-R 650 interleaved with them, then 3 stations not read.
@@ -201,13 +201,15 @@ test "comma-index-batch-tombstone: a station read whole and one by its refs, acr
   for round in 0..<3 {
     let refs : Array[base_codec::Json] = []
     // (st-R's chats said gone: some before the batch's edge, some after, one never there)
-    for j in [round, 100 + round, 499 - round, 500 + round, 640 + round] { refs.push(base_codec::json_str(bt_key("st-R", j))) }
-    refs.push(base_codec::json_str(bt_key("st-R", 9999)))
+    for j in [round, 100 + round, 499 - round, 500 + round, 640 + round] { refs.push(base_codec::json_int(j)) }
+    refs.push(base_codec::json_int(9999))
     let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-W", None), ("st-R", Some(refs))]
     let w_rows = bt_rows("st-W", 100, [round * 3, round * 3 + 1, 50 + round], Map::new())
     let c = bt_build(x, w_rows, Some(gone), [])
-    debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 2, "round " + round.to_string() + ": " + wc_said(c))
+    debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "round " + round.to_string() + ": " + wc_said(c))
   }
+  let empty = bt_build(x, [], Some([("st-W", None), ("st-R", Some([]))]), [])
+  debug_assert(wc_n(empty, "point") == 0 && wc_n(empty, "batch") == 0, "empty refs: " + wc_said(empty))
   // st-R not read this time: nothing of it is read.
   let c = bt_build(x, bt_rows("st-W", 100, [], Map::new()), Some([("st-W", None)]), [])
   debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "st-W alone: " + wc_said(c))
@@ -248,13 +250,16 @@ test "comma-index-batch-tombstone: a stored row that is no JSON fails the build 
 test "comma-index-batch-tombstone: a scope out of step with the file fails the build rather than skip a row" (w : World) {
   station_sys::set_world(w)
   let lost = Err("the index write cache lost an active row")
-  let refs : Array[base_codec::Json] = [base_codec::json_str(bt_key("st-R", 7))]
+  let refs : Array[base_codec::Json] = [base_codec::json_int(99)]
   let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-W", None), ("st-R", Some(refs))]
   let w_rows = bt_rows("st-W", 40, [], Map::new())
   // Each way of being out of step: a rowid no row has, two rows' rowids swapped, a key not its row's.
   for how in 0..<3 {
     let x = bt_new("bt-lost")
-    wc_seed(x, [], bt_interleaved(["st-W", "st-R"], 40))
+    let seed = bt_interleaved(["st-W", "st-R"], 40)
+    // The first st-R row after position 10 must fetch its body even with a warm scope.
+    seed[11] = (bt_key("st-R", 5), "task", bt_body("st-R", 98, 0))
+    wc_seed(x, [], seed)
     let _ = bt_build(x, w_rows, Some(gone), [])
     let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("kept") }
     let i = match s.row_stations { Some(rs) => { let mut at = -1; for k in 0..<rs.length() { if at < 0 && rs[k] == Some("st-R") && k > 10 { at = k } }; at }; None => -1 }
