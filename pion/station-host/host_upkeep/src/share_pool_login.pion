@@ -33,6 +33,7 @@ pub let POOL_WORD_INVALID_CODE : String = "invalid verification code"
 pub let POOL_WORD_SAVE_FAILED : String = "could not save profile"
 pub let POOL_WORD_ACCOUNT_ON_HOLD : String = "account is on hold"
 pub let POOL_WORD_ACCESS_DENIED : String = "access denied by provider"
+pub let POOL_WORD_CLI_MISSING : String = "runtime CLI is not installed on this station"
 pub let POOL_WORD_FAILED : String = "sign-in failed"
 pub let POOL_WORD_REPLACED : String = "sign-in was replaced on this station"
 pub let POOL_WORD_GONE : String = "sign-in is no longer on this station"
@@ -41,7 +42,7 @@ pub let POOL_WORD_NOT_STARTED : String = "sign-in could not start"
 // A snapshot's `error`, normalized to the fixed `POOL_WORD_*` / `POOL_NOT_POOL` set alone (pool-login.ts `poolLoginWord`).
 pub fn pool_login_word(v : Option[String], fallback~ : String = POOL_WORD_FAILED) -> Option[String] {
   let s = match v { Some(x) if x != "" => x; _ => return None }
-  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_ACCOUNT_ON_HOLD || s == POOL_WORD_ACCESS_DENIED || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
+  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_ACCOUNT_ON_HOLD || s == POOL_WORD_ACCESS_DENIED || s == POOL_WORD_CLI_MISSING || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
     Some(s)
   } else {
     Some(fallback)

@@ -43,6 +43,7 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
     id: id, runtime: "claude", service: "", home: home, fresh: fresh, workspace: "", state: state,
     url: Some("https://claude.ai/oauth/authorize?client_id=c&state=good_state"), user_code: None, error: None,
     callback_error: None,
+    cli_missing: false,
     started_at: now, expires_at: now + 900000L, created: None, create_error: None, child: Some(child), event_id: ev,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "", opened: "",
     page: host_connects::LoginPageLife::new(), browser: false, screen: None, kiro: None, agy: None,
