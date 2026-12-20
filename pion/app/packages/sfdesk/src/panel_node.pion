@@ -796,7 +796,7 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
       s.padding(.Is((8.0, 8.0, 8.0, 12.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       sfpages::subchats_list_node(s, fn() {
         match sfbase::chat_view_now(src, r) {
-          Some(cv) => cv.opened
+          Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
           Option::None => []
         }
       }, src=src, chat=r, show_head=true, fills=true, include_opened=true)

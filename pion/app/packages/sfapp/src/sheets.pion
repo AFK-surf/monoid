@@ -151,7 +151,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let agents = fn() { settings::items(chat(), "agents") }
   let opened_any = fn() {
     match view() {
-      Some(v) => v.opened.length() > 0
+      Some(v) => v.opened_count() > 0
       _ => false
     }
   }
@@ -292,8 +292,8 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // the chats its agent made (after who works in it): one row, 创建了 N 个对话, each of them in the menu it opens
     col.pick(fn() {
       match view() {
-        Some(v) if v.opened.length() > 0 =>
-        Some((collections::arr_map(v.opened, fn(o) { (o.chat.station, o.chat.session, o.archived) }), v.opened_text))
+        Some(v) if v.opened_count() > 0 =>
+        Some((collections::arr_map(sfbase::opened_list_now(src, r, v.opened), fn(o) { (o.chat.station, o.chat.session, o.archived) }), v.opened_text))
         _ => None
       }
     }, fn(p, made) {
@@ -301,7 +301,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       info_rule_node(p, fn() { agents().length() > 0 })
       let opened = fn() {
         match view() {
-          Some(cv) => cv.opened
+          Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
           Option::None => []
         }
       }
@@ -2165,7 +2165,7 @@ fn colab_gpu_row_node(k : view::View, item : () -> Option[sfbase::ChatGpu], clos
 fn open_subchats(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   let opened = fn() {
     match sfbase::chat_view_now(src, r) {
-      Some(cv) => cv.opened
+      Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
       Option::None => []
     }
   }

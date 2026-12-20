@@ -485,6 +485,7 @@ fn ClientCore::advance_opened_lists(
   let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pkey) { Some(p) => p; None => continue }
+    if page.draw.summary_touched(prefix, touched_keys, drop_station_all) { touched_pages.set(pkey, true) }
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
@@ -917,19 +918,7 @@ fn ClientCore::chat_opened_cached(
   let cur_chat_gen = self.station_searches.chat_table_gen.gen
   let cur_moved_gen = self.station_searches.moved_table_gen.gen
   let cur_ws_gen = self.station_searches.workspace_table_gen.gen
-  let brand_name = i18n::product_of(self.cloud_origin).name
-  let parent_id = match present::hw_str(row, "id") {
-    Some(id) if id.length() > 0 => id
-    _ => match present::hw_str(row, "session") {
-      Some(se) if se.length() > 0 => se
-      _ => match base_codec::json_get(row, "thread") {
-        Some(base_codec::Json::Num(n, _)) => "t:" + n.to_int().to_string()
-        _ => ""
-      }
-    }
-  }
-  let prefix = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}"
-  let parent_key = if parent_id.length() > 0 { prefix + "p:" + parent_id } else { "" }
+  let (brand_name, parent_id, prefix, parent_key) = self.opened_parent_keys(station, row, lang)
   let kept = self.opened_kept
   let prior = if parent_key.length() > 0 { kept.entries.get(parent_key) } else { None }
   let split_raw = if inline.is_none() && store::row_cache_trusted(self.db) { opened_raw_cache_key(station, row) } else { "" }
@@ -1481,6 +1470,7 @@ pub fn ClientCore::with_opened(
   draw : Option[DrawReads] = None,
   listed : Option[views::ListedChatRead] = None,
   held : Option[views::ThreadChatRead] = None,
+  summary : Bool = false,
 ) -> base_codec::Json {
   let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
     Some((_, doc)) => (doc, true)
@@ -1493,6 +1483,7 @@ pub fn ClientCore::with_opened(
   }
   let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
   let related = self.with_chat_lineage(value, station, lineage, lang, draw)
+  if summary { return self.with_opened_summary(related, station, row, lang, draw) }
   let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
   if opened.length() == 0 { return related }
   let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])

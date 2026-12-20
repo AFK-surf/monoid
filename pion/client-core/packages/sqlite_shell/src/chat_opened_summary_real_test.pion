@@ -1,0 +1,36 @@
+import "effect"
+import "store"
+
+test "opened summary: active names on a cold and warm WAL connection, aliases and dense fallback" {
+  let template = "/tmp/opened-summary-XXXXXX\u{0}".to_bytes()
+  if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) { panic("mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let path = dir + "/account"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file("summary", path)
+  let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let targets : Array[(String, String)] = []
+  for i in 0..<500 {
+    let id = "child-" + i.to_string()
+    let session = "s-" + i.to_string()
+    cor_chat(db, "ws/a", id, session, if i < 5 { 0 } else { 1 }, i.to_double(), id, i + 1)
+    targets.push(("ws/a", session))
+  }
+  db.close()
+  let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  for _ in 0..<2 {
+    let found = cor_ok(store::chat_listed_active_matches(reader, targets))
+    cor_must(found.length() == 5 && found.contains(targets[0]) && found.contains(targets[1]) && found.contains(targets[2]), "five active sessions")
+    let direct = ("ws/a", "child-0")
+    let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
+    cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
+  }
+  let few : Array[(String, String)] = []
+  for i in 0..<8 { few.push(targets[i]) }
+  for i in 0..<260 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "bounded scan fallback")
+  reader.close()
+  sh.dispose()
+  let _ = po_unlink(path.as_cstr())
+  cor_must(po_rmdir(dir.as_cstr()) == 0, "removed WAL directory")
+}

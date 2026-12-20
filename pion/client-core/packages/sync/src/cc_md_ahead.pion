@@ -136,7 +136,7 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
 /// transaction of their own: before the trees' flush, whose statements may move every table's generation.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
   let _ = self.opened_meta.flush(self.db)
-  self.opened_pack.flush(self.db)
+  self.opened_pack.flush(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }))
   let _ = self.workspace_marks.flush_marks_rows(self.db)
   self.md_stores.flush_all(allow_evict=allow_evict)
 }
@@ -154,7 +154,7 @@ pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = 
     let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH)
     return true
   }
-  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db) || yield_now()) {
+  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) })) || yield_now()) {
     return true
   }
   self.md_stores.flush_all(allow_evict=allow_evict)
