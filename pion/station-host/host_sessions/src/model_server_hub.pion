@@ -414,7 +414,7 @@ fn ModelServerTakeUpGate::abort_all(self : ModelServerTakeUpGate) -> Unit {
   for q in self.pending {
     match q {
       ModelServerCmd::EnsureAsync(id, _, _, sbox) => {
-        if sbox.send(Request::ModelServerEvent(ModelServerEvent::Ready(id, Err("model server manager stopped")))) { wake() }
+        if sbox.try_send(Request::ModelServerEvent(ModelServerEvent::Ready(id, Err("model server manager stopped")))) { wake() }
       }
       ModelServerCmd::UseBegin(_, _, _, ch) => {
         let _ = ch.send(Err("model server manager stopped"))
@@ -774,5 +774,6 @@ fn ModelServersHandle::use_blocking[A](self : ModelServersHandle, id : String, l
 
 fn ModelServersHandle::close(self : ModelServersHandle) -> Unit {
   host_runtime::cancel(self.stop)
-  let _ = self.box.send(ModelServerCmd::Close)
+  // Cancellation wakes the reactor even when the command queue is full.
+  let _ = self.box.try_send(ModelServerCmd::Close)
 }

@@ -1758,10 +1758,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       watch.at_sub(SUB_STOP_LENGTHS_FLUSH)
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
+      let lengths_done = host_upkeep::stop_step(w, "sessions lengths", settled)
       // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
-      watch.at_sub(SUB_STOP_HANDOVER)
+      watch.at_sub(SUB_STOP_HANDOVER_ONCE)
       owner.once.stopping()
-      let handed_leases = hand_over(w,data,db,owner,left_turns,told,handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      let handed_leases = hand_over(w,data,db,owner,left_turns,told,watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      let _ = host_upkeep::stop_step(w, "sessions handover", lengths_done)
       watch.at_sub(SUB_STOP_POOLS)
       profile_logins.close()
       match cards_roster { Some(l) => l.close(); None => () }
