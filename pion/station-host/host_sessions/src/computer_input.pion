@@ -7,7 +7,7 @@ struct ScreenPoint { x : Double; y : Double }
 struct ComputerPipe {
   picture : () -> Result[host_connects::DesktopPicture,String]
   input : (base_codec::Json,base_codec::Json,base_codec::Json,String,String,Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String]
-  release_holds : () -> Unit
+  release_holds : () -> Result[Unit,String]
 }
 
 fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views : Option[host_connects::ScreenViews], screen : String, start_gen : Int = -1, start_view_id : String = "") -> ComputerPipe {
@@ -33,8 +33,8 @@ fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views :
         None => pipe.input(mac, linux, portal)
       }
     },
-    release_holds: fn() -> Unit {
-      if let Some(v) = views { let _ = v.agent_release_holds(w, screen, emit_release) }
+    release_holds: fn() -> Result[Unit,String] {
+      match views { Some(v) => v.agent_release_holds(w, screen, emit_release); None => Ok(()) }
     },
   }
 }
@@ -47,7 +47,7 @@ fn computer_pipe_browser(w : World, connects : host_connects::ConnectsHandle, br
       let rp : Option[base_codec::Json] = match release { Some((_, _, p)) => Some(p); None => None }
       browser.input(w, connects, portal, hold_tag=hold_tag, release_tag=release_tag, release_portal=rp, expected_gen=gen, expected_view_id=start_view_id)
     },
-    release_holds: fn() -> Unit { browser.release_holds(w, connects) },
+    release_holds: fn() -> Result[Unit,String] { browser.release_holds(w, connects) },
   }
 }
 

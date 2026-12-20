@@ -39,6 +39,7 @@ pub struct BrowserAgentSession {
   abort_token : host_runtime::CancelToken
   stop : host_runtime::CancelToken
   mut closed : Bool
+  mut broken : Bool
   farview : Option[FarviewAgentLink]
   chrome : Option[ChromeAgentLink]
 }
@@ -174,6 +175,25 @@ fn chrome_agent_refresh(link : ChromeAgentLink, wake : Int) -> Result[(Double, D
   Ok((page_x, page_y, title, url))
 }
 
+fn chrome_agent_page_info(link : ChromeAgentLink, wake : Int) -> Result[(String, String), String] {
+  link.call += 1
+  let eval_doc = chrome_cdp_exchange(
+    link.conn,
+    wake,
+    "Runtime.evaluate",
+    base_codec::json_obj([
+      input_word("expression", "({title:document.title||'',url:location.href||''})"),
+      ("returnByValue", base_codec::json_bool(true)),
+    ]),
+    call_id=link.call,
+    session=link.sid,
+  )?
+  let ev_val = base_codec::json_get(base_codec::json_get(eval_doc, "result").unwrap_or(base_codec::json_null()), "value").unwrap_or(base_codec::json_null())
+  let title = match ev_val { Obj(_) => tab_string(ev_val, "title").trim(); _ => "" }
+  let url = match ev_val { Obj(_) => tab_string(ev_val, "url").trim(); _ => "" }
+  Ok((title, url))
+}
+
 fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::CancelToken) -> Result[(ChromeAgentLink, String, String), String] {
   let conn = hc_ws_connect(source.ws.as_cstr(), 5000)
   let _ = source.ws.length()
@@ -238,6 +258,7 @@ pub fn BrowserAgentSession::open(
       abort_token,
       stop,
       closed: false,
+      broken: false,
       farview: Some(link),
       chrome: None,
     })
@@ -254,6 +275,7 @@ pub fn BrowserAgentSession::open(
       abort_token,
       stop,
       closed: false,
+      broken: false,
       farview: None,
       chrome: Some(link),
     })
@@ -262,6 +284,10 @@ pub fn BrowserAgentSession::open(
 
 pub fn BrowserAgentSession::alive(self : BrowserAgentSession) -> Bool {
   !self.closed && !host_runtime::cancelled(self.stop)
+}
+
+pub fn BrowserAgentSession::reusable(self : BrowserAgentSession) -> Bool {
+  self.alive() && !self.broken
 }
 
 /// Signals any in-flight I/O to wake and abort immediately without freeing native handles.
@@ -282,6 +308,7 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
   if !self.alive() { return Err("the browser screen has ended") }
   let wake = host_runtime::subscribe(self.stop)
   if wake < 0 { return Err("the browser screen has ended") }
+  let mut abort_on_err = true
   let result = if let Some(link) = self.farview {
     let width = (link.viewport.width.to_double() * link.viewport.scale + 0.5).to_int()
     let height = (link.viewport.height.to_double() * link.viewport.scale + 0.5).to_int()
@@ -320,6 +347,7 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
       Ok((x, y, live_title, live_url)) => {
         if live_title != "" { self.title = live_title }
         if live_url != "" { self.url = live_url }
+        let before_key = page_key_of_browser_url(self.url)
         let clip = base_codec::json_obj([
           input_num("x", x),
           input_num("y", y),
@@ -345,8 +373,21 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
           Ok(reply) => match base_codec::base64_decode(tab_string(reply, "data")) {
             None => Err("Chrome did not return a JPEG picture")
             Some(raw) => match base_codec::media_facts_bytes(raw) {
-              Some(dims) => Ok(DesktopPicture::{ width: dims.width, height: dims.height, jpeg: raw })
               None => Err("Chrome did not return a picture size")
+              Some(dims) => match chrome_agent_page_info(link, wake) {
+                Err(e) => Err(e)
+                Ok((after_title, after_url)) => {
+                  if after_title != "" { self.title = after_title }
+                  if after_url != "" { self.url = after_url }
+                  let after_key = page_key_of_browser_url(self.url)
+                  if before_key != "" && after_key != "" && before_key != after_key {
+                    abort_on_err = false
+                    Err("the page on browser:" + self.target + " navigated from " + before_key + " to " + after_key + " during screenshot capture: take a screenshot again")
+                  } else {
+                    Ok(DesktopPicture::{ width: dims.width, height: dims.height, jpeg: raw })
+                  }
+                }
+              }
             }
           }
         }
@@ -356,7 +397,7 @@ pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Re
     Err("the browser screen has ended")
   }
   host_runtime::unsubscribe(w, self.stop, wake)
-  if result.is_err() { host_runtime::cancel(self.abort_token) }
+  if result.is_err() && abort_on_err { host_runtime::cancel(self.abort_token) }
   result
 }
 
@@ -364,6 +405,7 @@ fn BrowserAgentSession::send_portal(self : BrowserAgentSession, w : World, porta
   if !self.alive() { return Err("the browser screen has ended") }
   let wake = host_runtime::subscribe(self.stop)
   if wake < 0 { return Err("the browser screen has ended") }
+  let mut abort_on_err = true
   let result = if let Some(link) = self.farview {
     match farview_input_message(portal, link.viewport) {
       Some((key, value)) => farview_view_write(link, wake, key, value)
@@ -382,7 +424,7 @@ fn BrowserAgentSession::send_portal(self : BrowserAgentSession, w : World, porta
     Err("the browser screen has ended")
   }
   host_runtime::unsubscribe(w, self.stop, wake)
-  if result.is_err() { host_runtime::cancel(self.abort_token) }
+  if result.is_err() { self.broken = true }
   result
 }
 
@@ -422,8 +464,8 @@ pub fn BrowserAgentSession::input(
   Ok(())
 }
 
-pub fn BrowserAgentSession::release_holds(self : BrowserAgentSession, w : World, connects : ConnectsHandle) -> Unit {
-  let _ = connects.screen_views.agent_release_holds(w, "browser:" + self.target, fn(_rm : String, _rl : String, rp : String) -> Result[Unit, String] {
+pub fn BrowserAgentSession::release_holds(self : BrowserAgentSession, w : World, connects : ConnectsHandle) -> Result[Unit, String] {
+  connects.screen_views.agent_release_holds(w, "browser:" + self.target, fn(_rm : String, _rl : String, rp : String) -> Result[Unit, String] {
     match base_codec::json_parse(rp) { Ok(doc) => self.send_portal(w, doc); Err(_) => Ok(()) }
   })
 }

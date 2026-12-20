@@ -22,8 +22,9 @@ fn test_preflight_pipe(
       let _ = inputs.fetch_add(1)
       Ok(())
     },
-    release_holds: fn() -> Unit {
+    release_holds: fn() -> Result[Unit, String] {
       let _ = releases.fetch_add(1)
+      Ok(())
     },
   }
 }
@@ -48,21 +49,30 @@ test "ComputerViews observation lifecycle: set, mark_uncertain, sweep_idle, clos
     None => debug_assert(false, "expected uncertain observation")
   }
 
-  // sweep_idle clears observations for expired slots.
+  // sweep_idle preserves uncertain observations (s1) while evicting normal observations (s2).
   let _ = cv.sweep_idle(1000L + COMPUTER_VIEW_IDLE_MS + 1L)
-  debug_assert(cv.get_observation("s1", "browser:T1").is_none(), "sweep_idle clears s1 obs")
-  debug_assert(cv.get_observation("s2", "browser:T1").is_none(), "sweep_idle clears s2 obs")
+  match cv.get_observation("s1", "browser:T1") {
+    Some(o) => debug_assert(o.uncertain, "sweep_idle preserves s1 uncertain obs")
+    None => debug_assert(false, "sweep_idle must not drop s1 uncertain obs")
+  }
+  debug_assert(cv.get_observation("s2", "browser:T1").is_none(), "sweep_idle clears s2 normal obs")
 
-  // mark_uncertain with no prior obs creates an uncertain entry; close_session clears only that session.
-  cv.mark_uncertain("s1", "browser:T1")
+  // close_session clears only that session, and stale expected_epoch writes are ignored.
+  let s1_epoch = cv.session_epoch("s1")
   cv.mark_uncertain("s2", "browser:T1")
   let _ = cv.close_session("s1")
   debug_assert(cv.get_observation("s1", "browser:T1").is_none(), "close_session clears s1")
   debug_assert(cv.get_observation("s2", "browser:T1").is_some(), "close_session leaves s2")
+  cv.set_observation("s1", "browser:T1", PixelObservation::{ width: 640, height: 360, page_key: "https://example.com/", human_gen: 1, uncertain: false }, expected_epoch=s1_epoch)
+  cv.mark_uncertain("s1", "browser:T1", expected_epoch=s1_epoch)
+  debug_assert(cv.get_observation("s1", "browser:T1").is_none(), "stale expected_epoch ignored after close_session")
 
-  // close_all clears all remaining observations.
+  // close_all clears all remaining observations and bumps epoch.
+  let s2_epoch = cv.session_epoch("s2")
   let _ = cv.close_all()
   debug_assert(cv.get_observation("s2", "browser:T1").is_none(), "close_all clears all")
+  cv.mark_uncertain("s2", "browser:T1", expected_epoch=s2_epoch)
+  debug_assert(cv.get_observation("s2", "browser:T1").is_none(), "stale expected_epoch ignored after close_all")
 }
 
 test "computer_pixels_run_pipe preflight: fail-open, resize, navigation, human control, screenshot=false, and partial-send" (w : World) {
@@ -182,4 +192,179 @@ test "computer_pixels_run_pipe preflight: fail-open, resize, navigation, human c
   }
   debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", shot_args, pipe, fn() -> String { "Docs" }, get_url).is_ok(), "fresh screenshot clears uncertain")
   debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_no_shot, pipe, fn() -> String { "Docs" }, get_url).is_ok(), "click succeeds after clearing uncertain")
+}
+
+test "completed input with follow-up screenshot failure marks uncertain and blind retry skips picture" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "browser:T3"
+  let pic_calls = AtomicInt::new(0)
+  let fail_pic_after = AtomicInt::new(1)
+  let inputs = AtomicInt::new(0)
+  let pipe = ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture, String] {
+      let n = pic_calls.fetch_add(1)
+      if fail_pic_after.load() >= 0 && n >= fail_pic_after.load() {
+        return Err("capture timed out")
+      }
+      Ok(host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(4) })
+    },
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json, _ht : String, _rt : String, _rel : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]) -> Result[Unit, String] {
+      let _ = inputs.fetch_add(1)
+      Ok(())
+    },
+    release_holds: fn() -> Result[Unit, String] { Ok(()) },
+  }
+  let click_with_shot = base_codec::json_obj([
+    ("x", base_codec::json_num(20.0)),
+    ("y", base_codec::json_num(20.0)),
+    ("screenshot", base_codec::json_bool(true)),
+  ])
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_with_shot, pipe, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => {
+      debug_assert(e.contains("Clicked"), "reports completed action: " + e)
+      debug_assert(e.contains("follow-up screenshot on browser:T3 failed (capture timed out)"), "reports follow-up failure: " + e)
+    }
+    Ok(_) => debug_assert(false, "expected follow-up screenshot failure")
+  }
+  debug_assert(inputs.load() == 3, "click actually completed before screenshot failed")
+  // Blind retry must be refused WITHOUT calling picture() or input().
+  let pics_before = pic_calls.load()
+  let inputs_before = inputs.load()
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_with_shot, pipe, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => debug_assert(e.contains("interrupted mid-action"), "blind retry refused: " + e)
+    Ok(_) => debug_assert(false, "blind retry should fail")
+  }
+  debug_assert(pic_calls.load() == pics_before, "blind retry must not call picture()")
+  debug_assert(inputs.load() == inputs_before, "blind retry must not send input()")
+}
+
+test "held inputs release before teardown on transient error and drain on recovery after dead transport" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "browser:T4"
+  let agent = host_connects::ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  debug_assert(gen > 0, "admit_agent_input returns gen")
+
+  let sent_portals : Mutex[Array[String]] = Mutex::new(Array::new())
+  let fail_next = AtomicInt::new(-1)
+  let transport_dead = AtomicInt::new(0)
+
+  let make_pipe = fn(cur_gen : Int, cur_vid : String) -> ComputerPipe {
+    ComputerPipe::{
+      picture: fn() -> Result[host_connects::DesktopPicture, String] {
+        Ok(host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(4) })
+      },
+      input: fn(_m : base_codec::Json, _l : base_codec::Json, p : base_codec::Json, ht : String, rt : String, rel : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]) -> Result[Unit, String] {
+        let hold_rel : Option[(String, String, String)] = match rel {
+          Some((_, _, rp)) => Some(("null", "null", base_codec::json_stringify(rp)))
+          None => None
+        }
+        views.agent_input(
+          w,
+          screen,
+          ht,
+          rt,
+          fn() -> Result[Unit, String] {
+            if transport_dead.load() != 0 { return Err("socket dead") }
+            let n = sent_portals.with_lock(fn(a) { a.length() })
+            if fail_next.load() == n {
+              fail_next.store(-1)
+              return Err("transient portal error")
+            }
+            sent_portals.with_lock(fn(a) { a.push(base_codec::json_stringify(p)) })
+            Ok(())
+          },
+          hold_rel,
+          fn(_rm : String, _rl : String, rp : String) -> Result[Unit, String] {
+            if transport_dead.load() != 0 { return Err("socket dead") }
+            sent_portals.with_lock(fn(a) { a.push(rp) })
+            Ok(())
+          },
+          expected_gen=cur_gen,
+          expected_view_id=cur_vid,
+        )
+      },
+      release_holds: fn() -> Result[Unit, String] {
+        views.agent_release_holds(w, screen, fn(_rm : String, _rl : String, rp : String) -> Result[Unit, String] {
+          if transport_dead.load() != 0 { return Err("socket dead") }
+          sent_portals.with_lock(fn(a) { a.push(rp) })
+          Ok(())
+        })
+      },
+    }
+  }
+
+  // Case A: transient one-shot failure mid-drag (after move + down = 2 events, fail at event 2)
+  // must emit the pointer up release event BEFORE teardown.
+  let pipe1 = make_pipe(gen, av.id)
+  fail_next.store(2)
+  let drag_args = base_codec::json_obj([
+    ("from", base_codec::json_arr([base_codec::json_num(10.0), base_codec::json_num(10.0)])),
+    ("to", base_codec::json_arr([base_codec::json_num(50.0), base_codec::json_num(50.0)])),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "drag", drag_args, pipe1, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => debug_assert(e.contains("interrupted after sending 2 event(s)"), "transient mid-drag error: " + e)
+    Ok(_) => debug_assert(false, "expected transient mid-drag failure")
+  }
+  sent_portals.with_lock(fn(a) {
+    debug_assert(a.length() == 3, "expected move, down, and pointer-up release, got " + a.length().to_string())
+    debug_assert(a[2].contains("\"kind\":\"up\"") && a[2].contains("\"buttons\":0"), "actual pointer-up release sent: " + a[2])
+  })
+  debug_assert(!views.has_held_inputs(screen), "no held inputs left after transient release")
+
+  // Clear uncertain with fresh screenshot.
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe1, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "re-screenshot")
+
+  // Case B: dead transport during combo key (fail after Control down -> release fails too).
+  // Unconfirmed hold must survive views.leave(av.id) and drain on next live connection before new input.
+  sent_portals.with_lock(fn(a) { a.clear() })
+  let combo_args = base_codec::json_obj([
+    ("key", base_codec::json_str("Control+a")),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  // Custom pipe that kills transport right after 1st event (Control down).
+  let dead_pipe = ComputerPipe::{
+    picture: pipe1.picture,
+    input: fn(m, l, p, ht, rt, rel) {
+      let r = (pipe1.input)(m, l, p, ht, rt, rel)
+      if r.is_ok() && sent_portals.with_lock(fn(a) { a.length() }) == 1 {
+        transport_dead.store(1)
+      }
+      r
+    },
+    release_holds: pipe1.release_holds,
+  }
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "key", combo_args, dead_pipe, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => debug_assert(e.contains("interrupted after sending 1 event(s)"), "dead transport mid-combo: " + e)
+    Ok(_) => debug_assert(false, "expected dead transport failure")
+  }
+  views.leave(av.id)
+  debug_assert(views.has_held_inputs(screen), "unconfirmed Control hold preserved after leave")
+
+  // Reconnect live view, take screenshot to clear uncertain, then send a click -> must drain Control key-up first!
+  transport_dead.store(0)
+  sent_portals.with_lock(fn(a) { a.clear() })
+  let av2 = views.join(screen, agent, true, false, 200L, agent=true)
+  let gen2 = views.admit_agent_input(screen, view_id=av2.id).unwrap_or(-1)
+  debug_assert(gen2 > 0, "admit_agent_input 2 returns gen")
+  let pipe2 = make_pipe(gen2, av2.id)
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "fresh screenshot on live view")
+  let click_args = base_codec::json_obj([
+    ("x", base_codec::json_num(10.0)),
+    ("y", base_codec::json_num(10.0)),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_args, pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "click drains hold then succeeds")
+  sent_portals.with_lock(fn(a) {
+    debug_assert(a.length() == 4, "expected 1 drained key-up + 3 click events, got " + a.length().to_string())
+    debug_assert(a[0].contains("\"t\":\"key\"") && a[0].contains("\"kind\":\"up\""), "first event on live connection is drained key-up: " + a[0])
+  })
+  debug_assert(!views.has_held_inputs(screen), "no held inputs left after drain")
+  views.leave(av2.id)
 }

@@ -218,7 +218,13 @@ export function dragging(from: Point, to: Point, button: keyof typeof BUTTON_BIT
 class Refused extends Error {}
 
 /// A refusal thrown when input failed after at least one event was already sent, leaving the screen state uncertain.
-class PartialInputError extends Refused {}
+class PartialInputError extends Refused {
+  readonly unconfirmedReleases: ScreenInput[];
+  constructor(message: string, unconfirmedReleases: ScreenInput[] = []) {
+    super(message);
+    this.unconfirmedReleases = unconfirmedReleases;
+  }
+}
 
 /// A session's view of one screen while it uses it: the frames drained as they come, the newest kept (a source sends a
 /// new one only when the screen changed, so the newest is what it shows now).
@@ -229,9 +235,10 @@ class AgentView {
   readonly name: string;
   readonly #view: ScreenView;
   #latest: Frame | null = null;
+  #latestPageKey = "";
   #size: Size | null = null;
   #codec: string | null = null;
-  #waiters: ((ok: boolean) => void)[] = [];
+  #waiters: { expectPageKey?: string; resolve: (ok: boolean) => void }[] = [];
   #ended = false;
   #idle: () => void = () => {};
   readonly #timers: Timers;
@@ -278,37 +285,104 @@ class AgentView {
         this.#codec = frame.config.codec;
       }
       this.#latest = frame;
-      for (const w of this.#waiters.splice(0)) w(true);
+      this.#latestPageKey = pageKeyOfBrowserUrl(this.source.address?.() ?? "");
+      const remaining: { expectPageKey?: string; resolve: (ok: boolean) => void }[] = [];
+      for (const w of this.#waiters.splice(0)) {
+        if (w.expectPageKey && this.#latestPageKey !== w.expectPageKey) remaining.push(w);
+        else w.resolve(true);
+      }
+      this.#waiters.push(...remaining);
     }
   }
 
-  /// The newest frame, waiting up to FIRST_MS for the first.
-  async frame(): Promise<{ frame: Frame; size: Size; codec: string }> {
-    if (this.#latest === null && !this.#ended) {
+  /// The newest frame, waiting up to FIRST_MS for the first (or for a frame matching `expectPageKey`).
+  async frame(opts?: { expectPageKey?: string }): Promise<{ frame: Frame; size: Size; codec: string; pageKey: string }> {
+    const expectPageKey = opts?.expectPageKey || "";
+    const ready = () => this.#latest !== null && (expectPageKey === "" || this.#latestPageKey === expectPageKey);
+    if (!ready() && !this.#ended) {
       await new Promise<boolean>((resolve) => {
-        const stop = this.#timers.later(FIRST_MS, () => resolve(false));
-        this.#waiters.push((ok) => (stop(), resolve(ok)));
+        let done = false;
+        const finish = (ok: boolean) => {
+          if (done) return;
+          done = true;
+          stop();
+          resolve(ok);
+        };
+        const waiter = { expectPageKey: expectPageKey || undefined, resolve: finish };
+        const stop = this.#timers.later(FIRST_MS, () => {
+          const idx = this.#waiters.indexOf(waiter);
+          if (idx >= 0) this.#waiters.splice(idx, 1);
+          finish(false);
+        });
+        this.#waiters.push(waiter);
       });
     }
     if (this.#ended) throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
     if (this.#latest === null || this.#size === null) throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
-    return { frame: this.#latest, size: this.#size, codec: this.#codec ?? "" };
+    if (expectPageKey !== "" && this.#latestPageKey !== expectPageKey) {
+      throw new Refused(`The screen ${this.id} has not shown a frame for ${expectPageKey} within ${FIRST_MS / 1000} s; try again.`);
+    }
+    return { frame: this.#latest, size: this.#size, codec: this.#codec ?? "", pageKey: this.#latestPageKey };
   }
 
-  async input(events: ScreenInput[]) {
+  async sendRaw(event: ScreenInput) {
+    await this.#view.input(event);
+  }
+
+  async input(events: ScreenInput[], beforeEvent?: () => void) {
     let sent = 0;
+    let heldPointer: { x: number; y: number } | null = null;
+    const heldKeys: { key: string; code: string }[] = [];
     for (const e of events) {
       try {
+        beforeEvent?.();
         await this.#view.input(e);
       } catch (error) {
         if (sent === 0) throw error;
         const reason = error instanceof Error ? error.message : String(error);
+        const releases: ScreenInput[] = [];
+        for (let i = heldKeys.length - 1; i >= 0; i--) {
+          releases.push({ t: "key", kind: "up", key: heldKeys[i]!.key, code: heldKeys[i]!.code, mods: 0 });
+        }
+        if (heldPointer !== null) {
+          releases.push({ t: "pointer", kind: "up", x: heldPointer.x, y: heldPointer.y, buttons: 0 });
+        }
+        const unconfirmed: ScreenInput[] = [];
+        for (let i = 0; i < releases.length; i++) {
+          try {
+            await this.#view.input(releases[i]!);
+          } catch {
+            unconfirmed.push(...releases.slice(i));
+            break;
+          }
+        }
         this.close();
         throw new PartialInputError(
           `Input on ${this.id} was interrupted after sending ${sent} of ${events.length} events (${reason}): take a screenshot to check the screen before retrying.`,
+          unconfirmed,
         );
       }
       sent++;
+      if (e.t === "pointer") {
+        if (e.kind === "down" && e.buttons !== 0) {
+          heldPointer = { x: e.x, y: e.y };
+        } else if (e.kind === "move" && e.buttons !== 0 && heldPointer !== null) {
+          heldPointer = { x: e.x, y: e.y };
+        } else if (e.kind === "up" && e.buttons === 0) {
+          heldPointer = null;
+        }
+      } else if (e.t === "key") {
+        if (e.kind === "down") {
+          heldKeys.push({ key: e.key, code: e.code });
+        } else if (e.kind === "up") {
+          for (let i = heldKeys.length - 1; i >= 0; i--) {
+            if (heldKeys[i]!.key === e.key && heldKeys[i]!.code === e.code) {
+              heldKeys.splice(i, 1);
+              break;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -317,7 +391,7 @@ class AgentView {
     this.#ended = true;
     this.#idle();
     this.#view.close();
-    for (const w of this.#waiters.splice(0)) w(false);
+    for (const w of this.#waiters.splice(0)) w.resolve(false);
     this.#gone(this);
   }
 }
@@ -356,6 +430,11 @@ export class Computer {
   readonly #trees = new Map<string, Tree>();
   /// Each session's latest screenshot observation on a screen, by `session\nscreen`.
   readonly #pixelObs = new Map<string, PixelObservation>();
+  /// Unconfirmed held key/pointer release events retained when a transport died mid-action, by screen id.
+  readonly #pendingReleases = new Map<string, { source: ScreenSource; events: ScreenInput[] }>();
+  /// Per-session and global lifetime epochs guarding late observation writes against `closeSession`/`closeAll` races.
+  readonly #sessionEpoch = new Map<string, number>();
+  #globalEpoch = 0;
   /// Lightweight agent activity registrations while `#byTree` write actions are in flight, by session.
   readonly #treeOps = new Map<string, Set<() => void>>();
 
@@ -365,6 +444,10 @@ export class Computer {
     parts.hub.whenStopping(() => this.closeAll());
   }
 
+  #epochOf(session: string): string {
+    return `${this.#globalEpoch}:${this.#sessionEpoch.get(session) ?? 0}`;
+  }
+
   /// The views open now, as `session screen` (for tests and the log).
   open(): string[] {
     return [...this.#views.values()].map((v) => `${v.session} ${v.id}`);
@@ -372,6 +455,7 @@ export class Computer {
 
   /// A session ended: its views close.
   closeSession(session: string) {
+    this.#sessionEpoch.set(session, (this.#sessionEpoch.get(session) ?? 0) + 1);
     for (const v of [...this.#views.values()]) if (v.session === session) v.close();
     for (const key of [...this.#trees.keys()]) if (key.startsWith(`${session}\n`)) this.#trees.delete(key);
     for (const key of [...this.#pixelObs.keys()]) if (key.startsWith(`${session}\n`)) this.#pixelObs.delete(key);
@@ -383,8 +467,11 @@ export class Computer {
   }
 
   closeAll() {
+    this.#globalEpoch++;
+    this.#sessionEpoch.clear();
     for (const v of [...this.#views.values()]) v.close();
     this.#pixelObs.clear();
+    this.#pendingReleases.clear();
     for (const ops of [...this.#treeOps.values()]) for (const leave of [...ops]) leave();
     this.#treeOps.clear();
   }
@@ -443,7 +530,7 @@ export class Computer {
       gone: (gone) => {
         if (this.#views.get(key) === gone) {
           this.#views.delete(key);
-          this.#pixelObs.delete(key);
+          if (!this.#pixelObs.get(key)?.uncertain) this.#pixelObs.delete(key);
         }
       },
     });
@@ -454,6 +541,7 @@ export class Computer {
 
   /// One call of the tool: what it did, and the screenshot after it.
   async act(session: string, args: Record<string, unknown>): Promise<ToolReply> {
+    const callEpoch = this.#epochOf(session);
     const action = typeof args.action === "string" && args.action !== "" ? args.action : "screenshot";
     if (!(COMPUTER.inputSchema.properties.action.enum as string[]).includes(action)) throw new Refused(`unknown action ${action}: ${COMPUTER.inputSchema.properties.action.enum.join(", ")}`);
     const id = typeof args.screen === "string" ? args.screen.trim() : "";
@@ -482,48 +570,102 @@ export class Computer {
     }
 
     const key = `${session}\n${source.id}`;
+    const checkPreflight = (obs: PixelObservation | undefined, size?: Size) => {
+      if (obs === undefined) return;
+      if (obs.uncertain) {
+        throw new Refused(
+          `Your previous input on ${id} was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.`,
+        );
+      }
+      const hc = hub.humanControlState(id);
+      if (hc.gen !== obs.humanGen) {
+        throw new Refused(
+          `${hc.by || "A person"} controlled ${id} after your last screenshot, so your input was not sent: take a screenshot to check the current screen first.`,
+        );
+      }
+      const curPage = pageKeyOfBrowserUrl(source.address?.() ?? "");
+      if (obs.pageKey !== "" && curPage !== "" && curPage !== obs.pageKey) {
+        throw new Refused(
+          `The page on ${id} navigated from ${obs.pageKey} to ${curPage} after your last screenshot, so your input was not sent: take a screenshot first.`,
+        );
+      }
+      if (size !== undefined && (action === "click" || action === "move" || action === "drag" || action === "scroll") && (size.width !== obs.width || size.height !== obs.height)) {
+        throw new Refused(
+          `The screen ${id} changed size from ${obs.width}×${obs.height} to ${size.width}×${size.height} after your last screenshot, so your input was not sent: take a screenshot and give coordinates in the new screenshot's pixels.`,
+        );
+      }
+    };
+    if (plan !== null) {
+      checkPreflight(this.#pixelObs.get(key));
+    }
+
     const view = await this.#view(session, source);
     view.touch();
     let did = "";
     if (plan !== null) {
       const { size } = await view.frame();
       const obs = this.#pixelObs.get(key);
-      if (obs !== undefined) {
-        if (obs.uncertain) {
+      checkPreflight(obs, size);
+      const livePersonsBefore = this.#persons(id);
+      if (livePersonsBefore.length > 0) {
+        throw new Refused(
+          `${livePersonsBefore.join(", ")} ${livePersonsBefore.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
+        );
+      }
+      const startHumanGen = hub.humanControlState(id).gen;
+      const beforeEvent = () => {
+        if (view.ended || this.#views.get(key) !== view) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
+        const livePersons = this.#persons(id);
+        if (livePersons.length > 0) {
           throw new Refused(
-            `Your previous input on ${id} was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.`,
+            `${livePersons.join(", ")} ${livePersons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`,
           );
         }
-        const hc = hub.humanControlState(id);
-        if (hc.gen !== obs.humanGen) {
+        const curHc = hub.humanControlState(id);
+        if (curHc.gen !== startHumanGen) {
           throw new Refused(
-            `${hc.by || "A person"} controlled ${id} after your last screenshot, so your input was not sent: take a screenshot to check the current screen first.`,
+            `${curHc.by || "A person"} controlled ${id} during this action, so your remaining input was not sent: take a screenshot to check the current screen first.`,
           );
         }
-        const curPage = pageKeyOfBrowserUrl(source.address?.() ?? "");
-        if (obs.pageKey !== "" && curPage !== "" && curPage !== obs.pageKey) {
-          throw new Refused(
-            `The page on ${id} navigated from ${obs.pageKey} to ${curPage} after your last screenshot, so your input was not sent: take a screenshot first.`,
-          );
-        }
-        if ((action === "click" || action === "move" || action === "drag" || action === "scroll") && (size.width !== obs.width || size.height !== obs.height)) {
-          throw new Refused(
-            `The screen ${id} changed size from ${obs.width}×${obs.height} to ${size.width}×${size.height} after your last screenshot, so your input was not sent: take a screenshot and give coordinates in the new screenshot's pixels.`,
-          );
+      };
+      const pending = this.#pendingReleases.get(id);
+      if (pending !== undefined) {
+        if (pending.source !== source) {
+          this.#pendingReleases.delete(id);
+        } else {
+          for (let i = 0; i < pending.events.length; i++) {
+            try {
+              beforeEvent();
+              await view.sendRaw(pending.events[i]!);
+            } catch (error) {
+              this.#pendingReleases.set(id, { source, events: pending.events.slice(i) });
+              throw error;
+            }
+          }
+          this.#pendingReleases.delete(id);
         }
       }
       const events = plan.events(size);
       try {
-        await view.input(events);
+        await view.input(events, beforeEvent);
       } catch (error) {
         if (error instanceof PartialInputError) {
-          this.#pixelObs.set(key, {
-            width: obs?.width ?? 0,
-            height: obs?.height ?? 0,
-            pageKey: obs?.pageKey ?? "",
-            humanGen: obs?.humanGen ?? 0,
-            uncertain: true,
-          });
+          if (error.unconfirmedReleases.length > 0) {
+            const existing = this.#pendingReleases.get(id);
+            const merged = existing && existing.source === source ? [...existing.events, ...error.unconfirmedReleases] : [...error.unconfirmedReleases];
+            this.#pendingReleases.set(id, { source, events: merged });
+          }
+          if (this.#epochOf(session) === callEpoch) {
+            this.#pixelObs.set(key, {
+              width: obs?.width ?? 0,
+              height: obs?.height ?? 0,
+              pageKey: obs?.pageKey ?? "",
+              humanGen: obs?.humanGen ?? 0,
+              uncertain: true,
+            });
+          }
         }
         throw error;
       }
@@ -536,16 +678,47 @@ export class Computer {
     view.touch();
     const shoot = action === "screenshot" || action === "wait" || args.screenshot !== false;
     if (!shoot) return { content: [{ type: "text", text: did || "Done." }] };
-    if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
-    const obsHumanGen = hub.humanControlState(id).gen;
-    const { frame, size, codec } = await view.frame();
-    view.touch();
-    if (codec !== "jpeg") throw new Refused(`The screen ${id} sent ${codec || "no"} pictures, not JPEG: an agent cannot take them on this station yet (update the station).`);
-    if (!view.ended && this.#views.get(key) === view) {
+    let frame: Frame;
+    let size: Size;
+    let codec: string;
+    let framePageKey: string;
+    let wantPage: string;
+    let obsHumanGen: number;
+    try {
+      if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+      obsHumanGen = hub.humanControlState(id).gen;
+      wantPage = pageKeyOfBrowserUrl(source.address?.() ?? "");
+      const got = await view.frame(wantPage !== "" ? { expectPageKey: wantPage } : undefined);
+      frame = got.frame;
+      size = got.size;
+      codec = got.codec;
+      framePageKey = got.pageKey;
+      view.touch();
+      if (codec !== "jpeg") throw new Refused(`The screen ${id} sent ${codec || "no"} pictures, not JPEG: an agent cannot take them on this station yet (update the station).`);
+    } catch (error) {
+      if (acting) {
+        if (this.#epochOf(session) === callEpoch) {
+          const prev = this.#pixelObs.get(key);
+          this.#pixelObs.set(key, {
+            width: prev?.width ?? 0,
+            height: prev?.height ?? 0,
+            pageKey: prev?.pageKey ?? "",
+            humanGen: prev?.humanGen ?? 0,
+            uncertain: true,
+          });
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Refused(
+          `${did} However, taking the follow-up screenshot on ${id} failed (${reason}): do not blindly retry this action; take a screenshot to check the screen first.`,
+        );
+      }
+      throw error;
+    }
+    if (!view.ended && this.#views.get(key) === view && this.#epochOf(session) === callEpoch) {
       this.#pixelObs.set(key, {
         width: size.width,
         height: size.height,
-        pageKey: pageKeyOfBrowserUrl(source.address?.() ?? ""),
+        pageKey: wantPage === "" ? "" : framePageKey,
         humanGen: obsHumanGen,
         uncertain: false,
       });

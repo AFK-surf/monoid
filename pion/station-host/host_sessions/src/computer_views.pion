@@ -106,7 +106,10 @@ fn computer_views_sweep_locked(
   for key in drop {
     if let Some(slot) = slots.get(key) {
       let _ = slots.remove(key)
-      let _ = st.observations.remove(key)
+      match st.observations.get(key) {
+        Some(obs) if obs.uncertain => ()
+        _ => { let _ = st.observations.remove(key) }
+      }
       computer_slot_retire(views, slot)
       closed += 1
     }
@@ -119,14 +122,18 @@ fn ComputerViews::get_observation(self : ComputerViews, session : String, screen
   self.state.with_lock(fn(st) { st.observations.get(key) })
 }
 
-fn ComputerViews::set_observation(self : ComputerViews, session : String, screen : String, obs : PixelObservation) -> Unit {
-  let key = computer_view_key(session, screen)
-  self.state.with_lock(fn(st) { st.observations.set(key, obs) })
-}
-
-fn ComputerViews::mark_uncertain(self : ComputerViews, session : String, screen : String) -> Unit {
+fn ComputerViews::set_observation(self : ComputerViews, session : String, screen : String, obs : PixelObservation, expected_epoch : Int = -1) -> Unit {
   let key = computer_view_key(session, screen)
   self.state.with_lock(fn(st) {
+    if expected_epoch >= 0 && computer_current_epoch_locked(st, session) != expected_epoch { return }
+    st.observations.set(key, obs)
+  })
+}
+
+fn ComputerViews::mark_uncertain(self : ComputerViews, session : String, screen : String, expected_epoch : Int = -1) -> Unit {
+  let key = computer_view_key(session, screen)
+  self.state.with_lock(fn(st) {
+    if expected_epoch >= 0 && computer_current_epoch_locked(st, session) != expected_epoch { return }
     let next = match st.observations.get(key) {
       Some(prev) => PixelObservation::{ ..prev, uncertain: true }
       None => PixelObservation::{ width: 0, height: 0, page_key: "", human_gen: 0, uncertain: true }

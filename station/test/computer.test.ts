@@ -46,7 +46,9 @@ class FakeView implements ScreenView {
   inputs: ScreenInput[] = [];
   closed = false;
   failAt: number | null = null;
+  failOnceAt: number | null = null;
   failError: Error = new Error("input transport failed");
+  onInput: ((event: ScreenInput, count: number) => void | Promise<void>) | null = null;
   #queue: Frame[] = [];
   #waiter: ((f: Frame | null) => void) | null = null;
   #ts = 0;
@@ -70,10 +72,15 @@ class FakeView implements ScreenView {
   }
   keyframe() {}
   async input(event: ScreenInput) {
+    if (this.failOnceAt !== null && this.inputs.length === this.failOnceAt) {
+      this.failOnceAt = null;
+      throw this.failError;
+    }
     if (this.failAt !== null && this.inputs.length >= this.failAt) {
       throw this.failError;
     }
     this.inputs.push(event);
+    await this.onInput?.(event, this.inputs.length);
   }
   close() {
     this.closed = true;
@@ -647,7 +654,9 @@ test("pixel preflight: browser navigation refuses path/origin change without lea
   );
   assert.deepEqual(source.views[0]!.inputs, []);
 
-  // Fresh screenshot unblocks.
+  // Fresh screenshot after a frame arrives for /settings unblocks.
+  source.views[0]!.show(2);
+  await flush();
   await computer.act("s1", { screen: "browser:T1" });
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
   assert.equal(source.views[0]!.inputs.length, 3);
@@ -727,10 +736,12 @@ test("partial-send disposition: sent==0 preserves error and allows retry; sent>0
     computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
     /Your previous input on browser:T1 was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying\./,
   );
-  // Fresh screenshot opens a new view and clears uncertain.
+  // Fresh screenshot opens a new view and clears uncertain; the unconfirmed pointer-up from dead-transport failure is drained first.
   await computer.act("s1", { screen: "browser:T1" });
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
-  assert.equal(source.views.at(-1)!.inputs.length, 3);
+  assert.equal(source.views.at(-1)!.inputs.length, 4);
+  assert.equal(source.views.at(-1)!.inputs[0]!.t, "pointer");
+  assert.equal((source.views.at(-1)!.inputs[0] as { kind: string }).kind, "up");
 });
 
 test("pixel preflight: fail-open with no prior screenshot and cleanup on closeSession, closeAll, and idle close", async () => {
@@ -758,5 +769,222 @@ test("pixel preflight: fail-open with no prior screenshot and cleanup on closeSe
   source.views.at(-1)!.failAt = 1;
   await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }), /interrupted after sending 1 of 3/);
   computer.closeAll();
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+});
+
+test("mid-action human takeover between events aborts remaining events, releases holds, and marks uncertain (with prior shot & fail-open)", async () => {
+  // Case 1: with prior screenshot, Pat takes over after event 0 (move) before event 1 (down).
+  const { computer, source, hub } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+  let leavePat: (() => void) | null = null;
+  source.views[0]!.onInput = (_ev, count) => {
+    if (count === 1) leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /Input on browser:T1 was interrupted after sending 1 of 3 events \(Pat .* is controlling browser:T1/,
+  );
+  assert.equal(source.views[0]!.inputs.length, 1);
+  assert.equal(source.views[0]!.closed, true);
+  leavePat!();
+  // Blind retry refused until fresh screenshot.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted mid-action/,
+  );
+
+  // Case 2: fail-open first call without prior screenshot; Pat takes over & immediately leaves after pointer down -> releases held pointer and marks uncertain.
+  const s2 = setup();
+  let patJoined = false;
+  s2.source.views.length = 0;
+  const origOpen = s2.source.open.bind(s2.source);
+  s2.source.open = async (opts) => {
+    const v = (await origOpen(opts)) as FakeView;
+    v.onInput = (_ev, count) => {
+      if (count === 2 && !patJoined) {
+        patJoined = true;
+        const leave = s2.hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+        leave();
+      }
+    };
+    return v;
+  };
+  await assert.rejects(
+    s2.computer.act("s1", { screen: "browser:T1", action: "drag", from: [10, 10], to: [100, 100], screenshot: false }),
+    /Input on browser:T1 was interrupted after sending 2 of \d+ events \(Pat controlled browser:T1/,
+  );
+  const sent = s2.source.views[0]!.inputs;
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2]!.t, "pointer");
+  assert.equal((sent[2] as { kind: string }).kind, "up");
+  assert.equal(s2.source.views[0]!.closed, true);
+  await assert.rejects(
+    s2.computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted mid-action/,
+  );
+});
+
+test("stale cached JPEG navigation: screenshot waits for frame received on target page in both event orders", async () => {
+  const source = new FakeSource("browser:T1", "browser");
+  source.url = "https://example.com/a";
+  const { computer, timers } = setup(source);
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Order A: URL changes /a -> /b before any new frame arrives.
+  source.url = "https://example.com/b";
+  const pendingA = computer.act("s1", { screen: "browser:T1" });
+  await flush();
+  timers.advance(FIRST_MS);
+  await assert.rejects(pendingA, /has not shown a frame for https:\/\/example\.com\/b/);
+  // Observation was NOT updated to /b, so click is still refused.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /navigated from https:\/\/example\.com\/a to https:\/\/example\.com\/b/,
+  );
+  // Once a frame arrives on /b, screenshot succeeds and unblocks.
+  source.views[0]!.show(2);
+  await flush();
+  await computer.act("s1", { screen: "browser:T1" });
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // Order B: frame arrives while URL is still /b, then URL changes /b -> /c -> screenshot must NOT accept /b frame.
+  source.views[0]!.show(3);
+  await flush();
+  source.url = "https://example.com/c";
+  const pendingB = computer.act("s1", { screen: "browser:T1" });
+  await flush();
+  timers.advance(FIRST_MS);
+  await assert.rejects(pendingB, /has not shown a frame for https:\/\/example\.com\/c/);
+  // Delivering a frame while on /c unblocks.
+  const pendingB2 = computer.act("s1", { screen: "browser:T1" });
+  await flush();
+  source.views[0]!.show(4);
+  await pendingB2;
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+});
+
+test("held-input release: transient mid-drag and mid-combo failure releases before close; dead transport drains on next live view", async () => {
+  // Transient one-shot failure mid-drag (after move + down = 2 events).
+  const { computer, source } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+  let closedAtRelease = true;
+  source.views[0]!.failOnceAt = 2;
+  source.views[0]!.onInput = (ev) => {
+    if (ev.t === "pointer" && ev.kind === "up") closedAtRelease = source.views[0]!.closed;
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "drag", from: [10, 10], to: [100, 100], screenshot: false }),
+    /interrupted after sending 2 of \d+ events/,
+  );
+  assert.equal(closedAtRelease, false, "pointer up must be sent BEFORE view close");
+  assert.equal(source.views[0]!.closed, true);
+  assert.equal(source.views[0]!.inputs.length, 3);
+  assert.deepEqual(source.views[0]!.inputs[2], { t: "pointer", kind: "up", x: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.x : 0, y: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.y : 0, buttons: 0 });
+
+  // Fresh screenshot, then transient one-shot failure mid-combo key (Control+a: fail after Control down).
+  await computer.act("s1", { screen: "browser:T1" });
+  const v2 = source.views.at(-1)!;
+  let closedAtKeyUp = true;
+  v2.failOnceAt = 1;
+  v2.onInput = (ev) => {
+    if (ev.t === "key" && ev.kind === "up") closedAtKeyUp = v2.closed;
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "key", key: "Control+a", screenshot: false }),
+    /interrupted after sending 1 of 4 events/,
+  );
+  assert.equal(closedAtKeyUp, false, "key up must be sent BEFORE view close");
+  assert.equal(v2.closed, true);
+  assert.equal(v2.inputs.length, 2);
+  assert.equal(v2.inputs[1]!.t, "key");
+  assert.equal((v2.inputs[1] as { kind: string }).kind, "up");
+
+  // Dead transport: permanent failure after Control down -> release fails too, retained and drained on next live view.
+  await computer.act("s1", { screen: "browser:T1" });
+  const v3 = source.views.at(-1)!;
+  v3.failAt = 1;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "key", key: "Control+a", screenshot: false }),
+    /interrupted after sending 1 of 4 events/,
+  );
+  assert.equal(v3.inputs.length, 1);
+  // Fresh screenshot opens v4, then click drains Control key-up before click events!
+  await computer.act("s1", { screen: "browser:T1" });
+  const v4 = source.views.at(-1)!;
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(v4.inputs.length, 4);
+  assert.equal(v4.inputs[0]!.t, "key");
+  assert.equal((v4.inputs[0] as { kind: string; key: string }).kind, "up");
+  assert.equal((v4.inputs[0] as { kind: string; key: string }).key, "Control");
+});
+
+test("uncertain survives idle eviction without opening dangling view; follow-up screenshot failure reports completed input", async () => {
+  const { computer, source, timers } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Trigger uncertain via partial-send, then advance past IDLE_MS.
+  source.views[0]!.failAt = 1;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 1 of 3/,
+  );
+  timers.advance(IDLE_MS * 2);
+  const openedBefore = source.opened.length;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted mid-action/,
+  );
+  assert.equal(source.opened.length, openedBefore, "blind retry must not open a dangling view");
+
+  // Fresh screenshot unblocks.
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Completed click whose follow-up screenshot fails (view closes during settle): reports completed input + marks uncertain.
+  const v2 = source.views.at(-1)!;
+  v2.onInput = (_ev, count) => {
+    if (count === 3) v2.end();
+  };
+  const clickShot = computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: true });
+  await flush();
+  timers.advance(SETTLE_MS);
+  await assert.rejects(
+    clickShot,
+    /Clicked at \(10, 10\)\. However, taking the follow-up screenshot on browser:T1 failed \(.*\): do not blindly retry this action; take a screenshot to check the screen first\./,
+  );
+  // Blind retry refused without opening a view.
+  const openedBefore2 = source.opened.length;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted mid-action/,
+  );
+  assert.equal(source.opened.length, openedBefore2, "blind retry after follow-up failure must not open a view");
+});
+
+test("concurrent closeSession and closeAll during in-flight failing input do not leave stale uncertain marker", async () => {
+  // Case 1: closeSession during in-flight partial-send failure.
+  const { computer, source } = setup();
+  await computer.act("s1", { screen: "browser:T1" });
+  source.views[0]!.failAt = 1;
+  source.views[0]!.onInput = () => {
+    computer.closeSession("s1");
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 1 of 3/,
+  );
+  // Reopened session s1 must NOT be blocked by a stale uncertain marker.
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // Case 2: closeAll during in-flight partial-send failure.
+  const v2 = source.views.at(-1)!;
+  v2.inputs = [];
+  v2.failAt = 1;
+  v2.onInput = () => {
+    computer.closeAll();
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 1 of 3/,
+  );
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
 });

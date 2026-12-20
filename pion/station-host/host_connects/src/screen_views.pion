@@ -190,11 +190,11 @@ pub fn ScreenViews::has_input_gate(self : ScreenViews, screen : String) -> Bool 
 /// Leaf lock: never acquire another lock while holding `self.human_control`.
 fn ScreenViews::bump_human_control_locked(self : ScreenViews, screen : String, by : String) -> Unit {
   self.human_control.with_lock(fn(hc) {
-    let next_gen = match hc.get(screen) {
-      Some((gen, _)) => gen + 1
-      None => 1
+    let (next_gen, next_by) = match hc.get(screen) {
+      Some((gen, prev_by)) => (gen + 1, if by != "" { by } else { prev_by })
+      None => (1, by)
     }
-    hc.set(screen, (next_gen, by))
+    hc.set(screen, (next_gen, next_by))
   })
 }
 
@@ -204,6 +204,16 @@ pub fn ScreenViews::human_control_state(self : ScreenViews, screen : String) -> 
     match hc.get(screen) {
       Some(v) => v
       None => (0, "")
+    }
+  })
+}
+
+/// Reports whether any unconfirmed agent-held inputs remain on `screen` (strictly read-only; never creates a gate).
+pub fn ScreenViews::has_held_inputs(self : ScreenViews, screen : String) -> Bool {
+  self.views.with_lock(fn(_) {
+    match self.input_gate_locked(screen, false) {
+      Some(g) => g.held.with_lock(fn(h) { h.length() > 0 })
+      None => false
     }
   })
 }
@@ -389,7 +399,6 @@ fn ScreenViews::handoff_agent_input(self : ScreenViews, w : World, pipe : Screen
           if by != "" {
             gate.handoff_by.set(by)
           }
-          self.bump_human_control_locked(pipe.screen, by)
         })
       }
       gate.lock.unlock()
@@ -401,12 +410,23 @@ fn ScreenViews::handoff_agent_input(self : ScreenViews, w : World, pipe : Screen
 
 /// Must be called while holding `self.views` so gate removal is atomic with view join/leave.
 /// Advances `input_epoch` on eviction so any recreated gate gets a strictly greater generation (no ABA).
+/// Retains the gate while unconfirmed held inputs remain so the next live connection can release them.
 fn ScreenViews::drop_input_gate_locked(self : ScreenViews, screen : String, still_open : Bool) -> Unit {
   if screen == "" || still_open { return }
-  let _ = self.next_epoch_locked()
+  let mut kept = false
   self.input_gates.with_lock(fn(gates) {
-    let _ = gates.remove(screen)
+    match gates.get(screen) {
+      Some(g) => {
+        if g.held.with_lock(fn(h) { h.length() > 0 }) {
+          kept = true
+        } else {
+          let _ = gates.remove(screen)
+        }
+      }
+      None => ()
+    }
   })
+  if !kept { let _ = self.next_epoch_locked() }
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }

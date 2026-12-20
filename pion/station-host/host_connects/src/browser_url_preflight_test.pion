@@ -40,19 +40,68 @@ test "ScreenViews::human_control_state tracks human takeovers without creating i
   debug_assert(views.human_control_state(screen) == (1, "Pat"), "leave does not bump")
   debug_assert(!views.has_input_gate(screen), "read-only checks never create input_gate")
 
-  // Handoff during active gate also bumps human_control_state.
-  let _ = views.admit_agent_input(screen, view_id=av.id)
-  debug_assert(views.has_input_gate(screen), "admit creates input_gate")
-  let pat2 = views.join(screen, pat, true, true, 400L)
-  debug_assert(views.human_control_state(screen) == (2, "Pat"), "second controlling join bumps to 2")
+  // Handoff does NOT bump human_control_state (both without and with an existing input_gate).
   let pipe = ScreenCapture::from_backend(
     screen,
     "Tab",
     fn(_f : Bool, _k : Bool) -> Result[Option[ScreenVideo], String] { Ok(None) },
     fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json) -> Result[Unit, String] { Ok(()) },
   )
-  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff succeeds")
-  debug_assert(views.human_control_state(screen) == (3, "Pat"), "handoff_agent_input bumps to 3")
+  debug_assert(!views.has_input_gate(screen), "no gate before handoff")
+  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff without gate succeeds")
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "handoff without gate does not bump human_control_state")
+  debug_assert(!views.has_input_gate(screen), "handoff without gate does not create input_gate")
+
+  let _ = views.admit_agent_input(screen, view_id=av.id)
+  debug_assert(views.has_input_gate(screen), "admit creates input_gate")
+  let pat2 = views.join(screen, pat, true, true, 400L)
+  debug_assert(views.human_control_state(screen) == (2, "Pat"), "second controlling join bumps to 2")
+  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff with gate succeeds")
+  debug_assert(views.human_control_state(screen) == (2, "Pat"), "handoff with gate does not bump human_control_state")
   views.leave(pat2.id)
   views.leave(av.id)
+}
+
+test "ScreenViews preserves unconfirmed held inputs across drop_input_gate and drains on recovery" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T2"
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s2", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  debug_assert(gen > 0, "admit_agent_input returns gen")
+  debug_assert(!views.has_held_inputs(screen), "starts with no held inputs")
+
+  // Hold mouse button 1.
+  let held = views.agent_input(
+    w,
+    screen,
+    "mouse:left",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=gen,
+    expected_view_id=av.id,
+  )
+  debug_assert(held.is_ok(), "mouse down recorded hold")
+  debug_assert(views.has_held_inputs(screen), "has_held_inputs true while held")
+
+  // Dead transport: release fails, then agent leaves -> gate MUST remain with unconfirmed hold.
+  let dead_rel = views.agent_release_holds(w, screen, fn(_m : String, _l : String, _p : String) -> Result[Unit, String] {
+    Err("socket closed")
+  })
+  debug_assert(dead_rel.is_err(), "release fails on dead transport")
+  views.leave(av.id)
+  debug_assert(views.has_input_gate(screen), "input_gate preserved while unconfirmed holds remain")
+  debug_assert(views.has_held_inputs(screen), "unconfirmed held inputs preserved after leave")
+
+  // Next live connection drains the unconfirmed hold.
+  let released : Mutex[Array[String]] = Mutex::new(Array::new())
+  let ok_rel = views.agent_release_holds(w, screen, fn(_m : String, _l : String, rp : String) -> Result[Unit, String] {
+    released.with_lock(fn(a) { a.push(rp) })
+    Ok(())
+  })
+  debug_assert(ok_rel.is_ok(), "recovery release succeeds")
+  debug_assert(released.with_lock(fn(a) { a.length() }) == 1, "exactly one unconfirmed hold drained")
+  debug_assert(!views.has_held_inputs(screen), "has_held_inputs false after recovery drain")
 }
