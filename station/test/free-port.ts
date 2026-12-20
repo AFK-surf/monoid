@@ -1,18 +1,16 @@
-// A loopback port nothing listens on, for a test to hand to another process (a job's server, a forward, a bridge).
-//
-// Never `listen(0)` then `close()`: that port comes from the kernel's ephemeral pool, which every concurrent
-// `listen(0)` and outbound connection of the parallel suites draws from, so between the close and the other process's
-// bind it is often given to someone else (a job's `python3 -m http.server` then fails to bind while a readiness probe
-// connects to the stranger). Ports here come from below every kernel's ephemeral range (Linux 32768–60999,
-// macOS/BSD/Windows 49152–65535), which nothing allocates on its own; a random start spreads the processes of one run
-// apart, and the ports this process gave out are not given again.
+// Pick a TCP or UDP port for a test to hand to another process. If we close a listener on port 0,
+// the kernel can give its port to another suite before the child binds. Use ports below the default
+// ephemeral ranges (Linux 32768–60999, macOS/BSD/Windows 49152–65535). Start at a random offset
+// to spread parallel processes out. Remember each port separately for TCP and UDP in this process.
 
 import { randomInt } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { connect, createServer } from "node:net";
 
 const LOW = 18_000;
 const HIGH = 30_000;
 const given = new Set<number>();
+const givenUdp = new Set<number>();
 
 /// Whether something already answers on `host:port`.
 function answered(port: number, host: string): Promise<boolean> {
@@ -50,5 +48,42 @@ export async function freePort(host = "127.0.0.1"): Promise<number> {
   const port = (server.address() as { port: number }).port;
   await new Promise((resolve) => server.close(resolve));
   given.add(port);
+  return port;
+}
+
+function probeUdp(port: number, host: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const socket = createSocket("udp4");
+    socket.once("error", (error) => socket.close(() => reject(error)));
+    socket.bind({ port, address: host, exclusive: true }, () => {
+      const bound = socket.address().port;
+      socket.close(() => resolve(bound));
+    });
+  });
+}
+
+async function bindableUdp(port: number, host: string): Promise<boolean> {
+  try {
+    await probeUdp(port, host);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function freeUdpPort(host = "127.0.0.1"): Promise<number> {
+  const span = HIGH - LOW;
+  const start = randomInt(span);
+  for (let i = 0; i < span; i++) {
+    const port = LOW + ((start + i) % span);
+    if (givenUdp.has(port)) continue;
+    // A wildcard listener can receive loopback traffic even if a loopback bind succeeds.
+    if (host === "127.0.0.1" && !(await bindableUdp(port, "0.0.0.0"))) continue;
+    if (!(await bindableUdp(port, host)) || givenUdp.has(port)) continue;
+    givenUdp.add(port);
+    return port;
+  }
+  const port = await probeUdp(0, host);
+  givenUdp.add(port);
   return port;
 }

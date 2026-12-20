@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { freeUdpPort } from "../../../../station/test/free-port.ts";
 import { createZstdDecompress } from "node:zlib";
 import {
   GOLDEN_PATH,
@@ -170,10 +171,7 @@ test("subprocess(builders-front): live iroh connect/accept/route/openBi handoff,
   await holder.ask("close");
 
   // 4. `fixed_port` rebind (`dscp: 10 -> 20` on same fixed UDP port)
-  const udpRes = createSocket("udp4");
-  await new Promise<void>((r) => udpRes.bind(0, "127.0.0.1", r));
-  const fixedAddr = `127.0.0.1:${udpRes.address().port}`;
-  await new Promise<void>((r) => udpRes.close(r));
+  const fixedAddr = `127.0.0.1:${await freeUdpPort()}`;
 
   const fixed1 = await openClient(sockA);
   const fixed2 = await openClient(sockA);
