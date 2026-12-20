@@ -6,14 +6,47 @@ import "station_cli"
 import "upkeep_routes_wire"
 import "station_common"
 import "station_ops"
+import "station_sys"
 
 extern "C" fn upkeep_private_dir(parent : Ptr, size : Ptr) -> Ptr
+extern "C" fn upkeep_remove_dir(path : Ptr) -> Int
 extern "C" fn upkeep_download(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_download_status(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int, status_out : Ptr) -> Int
 extern "C" fn rmdir(path : Ptr) -> Int
 
-fn staging_dir(w : World) -> Result[String,String] {
-  let tmp = env_get(w,"TMPDIR").unwrap_or("/tmp")
+fn resolve_staging_tmp_dir(
+  os : String,
+  tmpdir : Option[String],
+  temp : Option[String],
+  tmp : Option[String],
+  fallback : String,
+) -> String {
+  for cand in [tmpdir, temp, tmp] {
+    match cand {
+      Some(v) => {
+        let trimmed = v.trim()
+        if trimmed != "" { return trimmed }
+      }
+      None => ()
+    }
+  }
+  let fb = fallback.trim()
+  if fb != "" && !(os == "win32" && fb == "/tmp") { return fb }
+  if os == "win32" { "." } else { "/tmp" }
+}
+
+pub fn staging_tmp_dir(w : World) -> String {
+  resolve_staging_tmp_dir(
+    station_sys::os_name(),
+    env_get(w, "TMPDIR"),
+    env_get(w, "TEMP"),
+    env_get(w, "TMP"),
+    station_sys::tmpdir(),
+  )
+}
+
+pub fn staging_dir(w : World) -> Result[String,String] {
+  let tmp = staging_tmp_dir(w)
   let size = ptr_alloc(4L)
   let ptr = upkeep_private_dir(tmp.as_cstr(),size)
   let n = if ptr_is_null(ptr) { 0 } else { ptr_read_i32(size,0L) }
@@ -22,6 +55,10 @@ fn staging_dir(w : World) -> Result[String,String] {
   let dir = bytes_from_ptr(ptr,n).to_string()
   ptr_free(ptr)
   Ok(dir)
+}
+
+pub fn remove_staging_dir(dir : String) -> Unit {
+  let _ = upkeep_remove_dir(dir.as_cstr())
 }
 
 // A request to the canonical cloud dials `entry` beside it (host_mesh cloud_entry.pion).
@@ -68,13 +105,13 @@ fn ReleaseSource::feed_coded(self : ReleaseSource, w : World, token : host_runti
   let connect_to = match host_mesh::connect_to_for(self.entry,url) {
     Ok(c) => c
     Err(e) => {
-      let _ = rmdir(dir.as_cstr())
+      remove_staging_dir(dir)
       return Err((e,None))
     }
   }
   let wake = host_runtime::subscribe(token)
   if wake < 0 {
-    let _ = rmdir(dir.as_cstr())
+    remove_staging_dir(dir)
     return Err(("cannot subscribe to release cancellation",None))
   }
   let status_ptr = ptr_alloc(4L)
@@ -95,7 +132,7 @@ fn ReleaseSource::feed_coded(self : ReleaseSource, w : World, token : host_runti
     Err(("release download failed or did not match its signed size and SHA-256",None))
   }
   let _ = fs_remove(w,path)
-  let _ = rmdir(dir.as_cstr())
+  remove_staging_dir(dir)
   match base_codec::json_parse(match text { Ok(t) => t; Err(e) => return Err(e) }) {
     Ok(j) => Ok(j)
     Err(_) => Err(("invalid station release feed",Some(station_ops::notice_code("station.refused.update.feedInvalid"))))
@@ -157,7 +194,7 @@ pub fn take_archive(w : World, plan : BackPlan, token : host_runtime::CancelToke
     Ok(_) => Ok(file)
     Err(e) => {
       let _ = fs_remove(w,file)
-      let _ = rmdir(dir.as_cstr())
+      remove_staging_dir(dir)
       Err(e)
     }
   }
@@ -172,7 +209,7 @@ pub fn install_back(w : World, data : String, plan : BackPlan, token : host_runt
   if result.is_err() {
     let _ = fs_remove(w,archive)
     let dir = archive.slice(0,archive.length() - "/stillfail.tar.gz".length())
-    let _ = rmdir(dir.as_cstr())
+    remove_staging_dir(dir)
   }
   result
 }

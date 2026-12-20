@@ -467,3 +467,43 @@ test "parity(reclaim-storage): transcript_referenced uses SQLite indexes and mat
   debug_assert(transcript_referenced(db, "claude", "u1") == Ok(true), "referenced in sessions returns true")
   db.close()
 }
+
+test "resolve_staging_tmp_dir prefers TMPDIR/TEMP/TMP and never falls back to /tmp on Windows" {
+  debug_assert(
+    resolve_staging_tmp_dir("win32", None, Some("C:\\Users\\alice\\AppData\\Local\\Temp"), None, "/tmp") == "C:\\Users\\alice\\AppData\\Local\\Temp",
+    "win32 uses TEMP when TMPDIR is unset",
+  )
+  debug_assert(
+    resolve_staging_tmp_dir("win32", Some("  "), None, Some("C:\\Temp"), "/tmp") == "C:\\Temp",
+    "win32 skips blank TMPDIR and uses TMP",
+  )
+  debug_assert(
+    resolve_staging_tmp_dir("win32", None, None, None, "C:\\Windows\\Temp") == "C:\\Windows\\Temp",
+    "win32 uses OS tmpdir fallback",
+  )
+  debug_assert(
+    resolve_staging_tmp_dir("win32", None, None, None, "/tmp") == ".",
+    "win32 never falls back to /tmp",
+  )
+  debug_assert(
+    resolve_staging_tmp_dir("linux", Some("/custom/tmp"), Some("/other"), None, "/tmp") == "/custom/tmp",
+    "posix prefers TMPDIR",
+  )
+  debug_assert(
+    resolve_staging_tmp_dir("linux", None, None, None, "") == "/tmp",
+    "posix falls back to /tmp",
+  )
+}
+
+test "staging_dir creates a private staging directory and remove_staging_dir cleans it up" (w : World) {
+  let dir = match staging_dir(w) {
+    Ok(d) => d
+    Err(e) => panic("staging_dir failed: " + e)
+  }
+  debug_assert(fs_exists(w, dir), "staging dir exists")
+  let probe = dir + "/feed.json"
+  debug_assert(fs_write(w, probe, "{}").is_ok(), "write inside staging dir")
+  debug_assert(fs_remove(w, probe), "remove probe file")
+  remove_staging_dir(dir)
+  debug_assert(!fs_exists(w, dir), "remove_staging_dir removes directory")
+}

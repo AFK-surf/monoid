@@ -218,6 +218,15 @@ char *upkeep_private_dir(const char *parent, int *length) {
   free(dir);
   return NULL;
 }
+
+int upkeep_remove_dir(const char *path) {
+  if (!path || !path[0]) return -1;
+  wchar_t *wpath = dl_utf8_to_wide(path);
+  if (!wpath) return -1;
+  BOOL ok = RemoveDirectoryW(wpath);
+  free(wpath);
+  return ok ? 0 : -1;
+}
 #else
 struct sink { FILE *out; sha256 digest; int64_t bytes, limit; };
 
@@ -298,5 +307,10 @@ char *upkeep_private_dir(const char *parent, int *length) {
   if (!mkdtemp(dir)) { free(dir); return NULL; }
   *length = (int)strlen(dir);
   return dir;
+}
+
+int upkeep_remove_dir(const char *path) {
+  if (!path || !path[0]) return -1;
+  return rmdir(path);
 }
 #endif

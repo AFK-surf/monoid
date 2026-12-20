@@ -80,13 +80,12 @@ fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> 
 
 fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
   let out = read_included_with(inc, fn() -> Result[String, String] {
-    let dir = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stillfail-included-" + random_hex8()
-    if !fs_mkdir_p(w, dir) { return Err("mkdir failed") }
+    let dir = host_upkeep::staging_dir(w)?
     let path = dir + "/included.json"
     let got = host_upkeep::fetch_file(w, stop, src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
     let text = if got.is_ok() { fs_read(w, path).unwrap_or("") } else { "" }
     let _ = fs_remove(w, path)
-    let _ = fs_remove(w, dir)
+    host_upkeep::remove_staging_dir(dir)
     match got { Ok(_) => Ok(text); Err(e) => Err(e) }
   })
   if out is None { host_upkeep::station_log_warn(w, "updates", "the station's included manifest not read", [("file", base_codec::json_str(inc.file))]) }
@@ -558,12 +557,4 @@ fn rstrip_cr(s : String) -> String {
   let mut n = s.length()
   while n > 0 && s.code_unit_at(n - 1) == 13 { n -= 1 }
   s.slice(0, n)
-}
-
-fn random_hex8() -> String {
-  let b = station_sys::random_bytes(8).unwrap_or(Bytes::new(8))
-  let digits = "0123456789abcdef"
-  let sb = StringBuilder()
-  for i in 0..<b.length() { let x = b[i].to_int() & 0xFF; sb.write_string(digits.slice(x / 16, x / 16 + 1) + digits.slice(x % 16, x % 16 + 1)) }
-  sb.to_string()
 }
