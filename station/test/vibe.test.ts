@@ -14,7 +14,6 @@ import {
   vibeExpiryIn,
   vibeHome,
   vibeInstructionsFile,
-  vibeLauncherPython,
   vibeLeaseUntil,
   vibeLentFile,
   vibeLentTokens,
@@ -35,6 +34,7 @@ import { allLeft } from "../src/agents/runner.ts";
 import { accessKinds } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
 import { tr } from "../src/ops/i18n.ts";
+import { launcherPython } from "../src/platform/python-launcher.ts";
 import { profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
 import { POOL_LOGIN_RUNTIMES, saidUrl } from "../src/share/pool-login.ts";
 import { Sharing } from "../src/share/index.ts";
@@ -98,18 +98,20 @@ const sent = (dump: string, method: string) => rpc(dump).filter((m) => m.method 
 const prompts = (dump: string) => sent(dump, "session/prompt").map((p) => p.prompt.map((b: { text: string }) => b.text).join(""));
 
 test("vibe launcher selects its own Python, including a copied Windows uv launcher", () => {
-  const entry = "\nfrom vibe.acp.entrypoint import main\n";
+  const entrypoint = "from vibe.acp.entrypoint import main";
+  const entry = `\n${entrypoint}\n`;
+  const parse = (launcher: string, file: string, windows: boolean) => launcherPython(launcher, file, entrypoint, windows);
   const posix = "/tools/vibe/bin/python";
-  assert.equal(vibeLauncherPython(`#!${posix}${entry}`, "/tools/vibe-acp", false), posix);
+  assert.equal(parse(`#!${posix}${entry}`, "/tools/vibe-acp", false), posix);
   const longPath = "/my tools/vibe/bin/python";
-  assert.equal(vibeLauncherPython(`#!/bin/sh\n'''exec' '${longPath}' "$0" "$@"\n' '''\n${entry}`, "/tools/vibe-acp", false), longPath);
-  assert.equal(vibeLauncherPython(`#!/usr/bin/env python${entry}`, "/tools/vibe-acp", false), null);
+  assert.equal(parse(`#!/bin/sh\n'''exec' '${longPath}' "$0" "$@"\n' '''\n${entry}`, "/tools/vibe-acp", false), longPath);
+  assert.equal(parse(`#!/usr/bin/env python${entry}`, "/tools/vibe-acp", false), null);
   const windows = "D:\\custom tools\\mistral-vibe\\Scripts\\python.exe";
-  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!${windows}${entry}`, "C:\\bin\\vibe-acp.exe", true), windows);
-  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!python.exe${entry}`, "D:\\vibe\\Scripts\\vibe-acp.exe", true), "D:\\vibe\\Scripts\\python.exe");
-  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!D:python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
-  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!\\Scripts\\python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
-  assert.equal(vibeLauncherPython(`#!${posix}\nprint('custom launcher')\n`, "/tools/vibe-acp", false), null);
+  assert.equal(parse(`MZ\0__main__.py#!${windows}${entry}`, "C:\\bin\\vibe-acp.exe", true), windows);
+  assert.equal(parse(`MZ\0__main__.py#!python.exe${entry}`, "D:\\vibe\\Scripts\\vibe-acp.exe", true), "D:\\vibe\\Scripts\\python.exe");
+  assert.equal(parse(`MZ\0__main__.py#!D:python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
+  assert.equal(parse(`MZ\0__main__.py#!\\Scripts\\python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
+  assert.equal(parse(`#!${posix}\nprint('custom launcher')\n`, "/tools/vibe-acp", false), null);
 });
 
 function steerSetup() {

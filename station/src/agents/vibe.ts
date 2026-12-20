@@ -18,8 +18,8 @@
 //   set with `session/set_config_option` (kiro.ts `kiroOption`);
 // - a turn's usage is in its prompt's answer (`result.usage`, `cachedReadTokens` / `cacheReadTokens`), and the context
 //   it reached is in `usage_update`s.
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, delimiter, dirname, join, posix, resolve, win32 } from "node:path";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProfileLoginOver } from "../accounts/console.ts";
 import { loadMesh } from "../mesh/native.ts";
@@ -28,7 +28,7 @@ import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { log } from "../ops/log.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
-import { platform } from "../platform/index.ts";
+import { findLauncherPython } from "../platform/python-launcher.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { AcpDriver, AcpSession, KeptTranscript, rpc, type AcpStart } from "./acp.ts";
@@ -343,62 +343,6 @@ const STEER = "vibe:";
 const BRIDGE_FILE = "vibe-bridge.py";
 const BRIDGE = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? `../../assets/agents/${BRIDGE_FILE}` : `./${BRIDGE_FILE}`, import.meta.url));
 
-const absoluteLauncherPath = (path: string, windows: boolean) => windows
-  ? /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(path)
-  : posix.isAbsolute(path);
-
-/// uv stores its Windows console script uncompressed as __main__.py in the launcher, even when copied to PATH.
-/// On Unix, uv uses a Python shebang or quotes the interpreter in an exec line if the path needs it.
-export function vibeLauncherPython(launcher: string, file: string, windows: boolean): string | null {
-  if (!launcher.includes("from vibe.acp.entrypoint import main")) return null;
-  const path = windows ? win32 : posix;
-  const header = windows ? /^MZ[\s\S]*?__main__\.py#!([^\r\n\0]+)\r?\n/.exec(launcher) : /^#!([^\r\n]+)\r?\n/.exec(launcher);
-  let python = header?.[1];
-  if (python === "/bin/sh" && !windows) {
-    const quoted = /^#!\/bin\/sh\n'''exec' '([^'\r\n]+)' "\$0" "\$@"\n' '''\n/.exec(launcher);
-    python = quoted?.[1];
-  }
-  if (python === undefined || !(windows ? /^python\.exe$/i : /^python(?:3(?:\.\d+)?)?$/).test(path.basename(python))) return null;
-  if (absoluteLauncherPath(python, windows)) return python;
-  return windows && !/^[\\/]|^[a-z]:/i.test(python) ? path.join(path.dirname(file), python) : null;
-}
-
-async function vibePython(command: string, env: Record<string, string>): Promise<string | null> {
-  const windows = platform.os === "windows";
-  let launcher: string;
-  if (/[\\/]/.test(command)) {
-    if (!absoluteLauncherPath(command, windows)) return null;
-    const resolved = await realpath(command).catch(() => null);
-    if (resolved === null) return null;
-    const entry = await stat(resolved).catch(() => null);
-    if (!entry?.isFile() || (!windows && (entry.mode & 0o111) === 0)) return null;
-    launcher = resolved;
-  } else {
-    // A relative PATH entry could resolve differently in the runner's workspace.
-    const pathKey = Object.keys(env).find((key) => windows ? key.toUpperCase() === "PATH" : key === "PATH");
-    if (pathKey === undefined) return null;
-    const dirs = env[pathKey]!.split(delimiter);
-    const relative = dirs.findIndex((dir) => !absoluteLauncherPath(dir, windows));
-    const search = relative < 0 ? env : { ...env, [pathKey]: dirs.slice(0, relative).join(delimiter) };
-    if (relative === 0) return null;
-    const found = await platform.findCommandSoon(command, search);
-    if (found === null) return null;
-    launcher = found.real;
-  }
-  // uv's Windows launchers are about 50 KiB. Bound the read even for a custom executable on PATH.
-  const script = await readBoundedRegularFile(launcher, windows ? 1 << 20 : 4096);
-  if (script === null) return null;
-  const python = vibeLauncherPython(script, launcher, windows);
-  if (python === null || basename(dirname(python)).toLowerCase() !== (windows ? "scripts" : "bin")) return null;
-  const [interpreter, configuration] = await Promise.all([
-    stat(python).catch(() => null),
-    stat(join(dirname(python), "..", "pyvenv.cfg")).catch(() => null),
-  ]);
-  if (!interpreter?.isFile() || (!windows && (interpreter.mode & 0o111) === 0) || !configuration?.isFile()) return null;
-  // Python finds pyvenv.cfg from this path. Resolving Python's own symlink would use the system environment.
-  return python;
-}
-
 /// Whether Vibe `version` (its `agentInfo.version`) is one the station runs.
 export function vibeVersionOk(version: unknown): boolean {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(typeof version === "string" ? version : "");
@@ -593,7 +537,9 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     const env = vibeEnv(options);
     const start: VibeStart = { command: this.command, args: [], env, resumeMethod: "session/resume", instructions: { hash: "", due: false }, signInUntil };
     if (probe) return start;
-    const python = (await stat(BRIDGE).catch(() => null))?.isFile() ? await vibePython(this.command, env) : null;
+    const python = (await stat(BRIDGE).catch(() => null))?.isFile()
+      ? await findLauncherPython(this.command, env, "from vibe.acp.entrypoint import main", readBoundedRegularFile)
+      : null;
     if (python === null) {
       log.warn("agents::vibe", "Vibe steering bridge is unavailable. New messages will wait for the next turn.");
     } else {
