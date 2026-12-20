@@ -2300,7 +2300,7 @@ fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Un
         row.box(fn(key) {
           sf::style_node(key, fn() { ui::css("align=AStart") }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
           key.width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          sf::words_node(key, fn() { triple_diag_words(settings::text(item(), "label"), 7) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+          sf::words_node(key, fn() { triple_diag_words(settings::text(item(), "label"), 14) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
           .max_width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         sf::words_node(row, fn() { triple_diag_words(settings::text(item(), "value"), 14) }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")

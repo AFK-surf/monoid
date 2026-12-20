@@ -2957,7 +2957,10 @@ export class Accounts {
     );
     if (served !== undefined && servedAddress === undefined && check.models === null) check.models = this.checks.get(id)?.models ?? null;
     // Keep errors for runtimes not probed this time. A successful probe can return no effort map.
-    const errors = { ...this.checks.get(id)?.modelEffortErrors, ...check.modelEffortErrors };
+    const errors = { ...check.modelEffortErrors };
+    for (const [rt, error] of Object.entries(this.checks.get(id)?.modelEffortErrors ?? {})) {
+      if (rt === profile.runtime || profile.runtimes.some(runtime => runtime === rt)) errors[rt] ??= error;
+    }
     for (const runtime of Object.keys(check.modelEfforts ?? {})) {
       if (check.modelEffortErrors?.[runtime] === undefined) delete errors[runtime];
     }

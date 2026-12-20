@@ -29,11 +29,12 @@ fn effort_evidence(r : EffortReport, lang : String, tool : String, conflict : Bo
     }
   }
   let state = cj_text(r.check, "state").unwrap_or("")
-  if r.error != "" { return if state == "" || state == "ok" { r.error } else { state + " · " + r.error } }
-  if state != "" && state != "ok" {
+  if state != "" && state != "ok" && state != "unknown" {
     let detail = cj_text(r.check, "detail").unwrap_or("")
-    return if detail == "" { state } else { state + " · " + detail }
+    if detail != "" { return state + " · " + detail }
+    return if r.error != "" { state + " · " + r.error } else { state }
   }
+  if r.error != "" { return r.error }
   if r.levels.is_some() { return i18n::tr(lang, "core-logic.choose.effort_why.zero") }
   if r.count > 0 { return i18n::tr(lang, "core-logic.choose.effort_why.missing", args=[("n", r.count.to_string())]) }
   if conflict { return i18n::tr(lang, "core-logic.choose.effort_why.unknown") }
@@ -103,12 +104,12 @@ pub fn pick_effort_diag(
     i18n::tr(lang, "core-logic.choose.effort_why.no_common", args=[("n", n.to_string())])
   } else if explicit_empty {
     i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=args)
+  } else if check_failed && !not_listed {
+    i18n::tr(lang, "core-logic.choose.effort_why.check_failed")
   } else if probe_failed {
     i18n::tr(lang, "core-logic.choose.effort_why.probe_failed", args=args)
   } else if !reasoning_fallback(runtime).is_empty() {
     i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=args)
-  } else if check_failed && !not_listed {
-    i18n::tr(lang, "core-logic.choose.effort_why.check_failed")
   } else if not_listed {
     i18n::tr(lang, "core-logic.choose.effort_why.not_listed", args=args)
   } else if unchecked {
@@ -137,7 +138,12 @@ pub fn pick_effort_diag(
     let evidence = effort_evidence(r, lang, tool, conflict)
     if n == 1 {
       rows.push(effort_line(i18n::tr(lang, "core-logic.choose.account"), name))
-      let label = if r.error == "" { i18n::tr(lang, "core-logic.choose.effort_why.catalog") } else { i18n::tr(lang, "core-logic.choose.effort_why.probe") }
+      let state = cj_text(r.check, "state").unwrap_or("")
+      let label = if r.error != "" && (state == "" || state == "ok" || state == "unknown") {
+        i18n::tr(lang, "core-logic.choose.effort_why.probe")
+      } else {
+        i18n::tr(lang, "core-logic.choose.effort_why.catalog")
+      }
       rows.push(effort_line(label, evidence))
     } else {
       rows.push(effort_line(name, evidence))

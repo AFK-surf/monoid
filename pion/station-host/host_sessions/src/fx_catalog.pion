@@ -243,9 +243,9 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
     }
     Ok(())
   })
+  if !walk.models.is_empty() { return Ok((walk.models, walk.model_efforts())) }
   match walk.error { Some(err) => return Err(err); None => () }
   match run_res { Err(err) => return Err(err); Ok(_) => () }
   if !walk.done { return Err("probe_timed_out") }
-  if walk.models.is_empty() { return Err("empty_catalog") }
-  Ok((walk.models, walk.model_efforts()))
+  Err("empty_catalog")
 }
