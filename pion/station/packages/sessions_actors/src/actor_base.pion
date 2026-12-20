@@ -73,9 +73,10 @@ pub fn ActorsGen::store_k(
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   // (a turn's end says what of its job runs was owed or handed back, read as it is asked: turn_runs_said)
-  let args = if f == "endTurn" && args.length() == 5 {
+  let args = if f == "endTurn" && args.length() >= 5 && (args.length() == 5 || args[5] is Null) {
     let with_runs = args.copy()
-    with_runs.push(self.turn_runs_said(a, match args[0] { base_codec::Json::Str(t) => t; _ => "" }))
+    let said = self.turn_runs_said(a, match args[0] { base_codec::Json::Str(t) => t; _ => "" })
+    if with_runs.length() == 5 { with_runs.push(said) } else { with_runs[5] = said }
     with_runs
   } else {
     args

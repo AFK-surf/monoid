@@ -782,7 +782,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Some((k_kind, _)) => k_kind
       None => if retrying { "resume" } else { "nudge" }
     }
-    match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by) {
+    match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
       Err(err) => { io_eprintln(w, err); continue }
       _ => ()
     }

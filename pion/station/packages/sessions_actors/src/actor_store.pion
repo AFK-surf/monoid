@@ -600,7 +600,9 @@ pub fn ActorsGen::local_store_with_db(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    self.changed_store([session_changed(str_val(arg_at(args, 1)))])
+    if !(arg_at(args, 4) is Bool(true)) {
+      self.changed_store([session_changed(str_val(arg_at(args, 1)))])
+    }
     return Ok(Some(base_codec::json_null()))
   }
 
@@ -700,6 +702,8 @@ pub fn ActorsGen::local_store_with_db(
     let a2 = arg_at(args, 2)
     let a3 = arg_at(args, 3)
     let a4 = arg_at(args, 4)
+    let stop_key = opt_str(arg_at(args, 6))
+    let quiet = arg_at(args, 7) is Bool(true)
     let settled : Array[String] = []
     let session_json = match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
       // (its runs the actor says of it first: a binding owed bound, those of notices it never read bound to none;
@@ -737,14 +741,24 @@ pub fn ActorsGen::local_store_with_db(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
+      match stop_key {
+        Some(key) if key != "" => {
+          let _ = (tx.run)("UPDATE sessions SET running = 0, last_active_at = ?1 WHERE key = ?2", [now, base_codec::json_str(key)])?
+        }
+        _ => ()
+      }
       Ok(of_turn)
     }) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    match session_json {
-      base_codec::Json::Str(s) => self.changed_store(with_jobs_changed([session_changed(s)], settled))
-      _ => ()
+    let changes = match (session_json, stop_key) {
+      (Str(s), _) if !quiet => [session_changed(s)]
+      (_, Some(s)) if !quiet && s != "" => [session_changed(s)]
+      _ => []
+    }
+    if changes.length() > 0 || settled.length() > 0 {
+      self.changed_store(with_jobs_changed(changes, settled))
     }
     return Ok(Some(base_codec::json_null()))
   }

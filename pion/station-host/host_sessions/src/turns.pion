@@ -248,9 +248,25 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 // Opens turn `id` of session `key` (its JSON string) of `kind` at `now_ms` (store.ts `startTurnFor`): the one way a turn
 // begins here, so its `started_at` is that moment, never the last one another step set the clock to; the latest turn is
 // the one started last (`ORDER BY started_at DESC`).
-fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json) -> Result[Unit,String] {
+fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json, quiet~ : Bool = false) -> Result[Unit,String] {
   self.app.gen().counters.now = now_ms.to_double()
-  self.store("startTurnFor",[base_codec::json_str(id),key,base_codec::json_str(kind),by])
+  let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
+  if quiet { args.push(base_codec::json_bool(true)) }
+  self.store("startTurnFor", args)
+}
+
+fn SessionEngine::end_turn(
+  self : SessionEngine, id : String, status : String, detail : base_codec::Json,
+  declared : base_codec::Json, wait_seconds : base_codec::Json,
+  stop_key~ : Option[String] = None, quiet~ : Bool = false,
+) -> Result[Unit,String] {
+  let args = [base_codec::json_str(id), base_codec::json_str(status), detail, declared, wait_seconds]
+  if stop_key.is_some() || quiet {
+    args.push(base_codec::json_null())
+    args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
+    args.push(base_codec::json_bool(quiet))
+  }
+  self.store("endTurn", args)
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
@@ -984,7 +1000,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
-  match e.start_turn_for(owner.wall_ms(w), turn_id, target, "resume", by) {
+  match e.start_turn_for(owner.wall_ms(w), turn_id, target, "resume", by, quiet=true) {
     Ok(_) => ()
     Err(err) => {
       if let Some((ak, seq_idx)) = settle_action {
