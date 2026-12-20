@@ -3044,8 +3044,8 @@ test("every macOS job disables Spotlight only on GitHub-hosted runners and marks
       const spot = j.steps[spotIdx]!;
       assert.match(
         spot,
-        /if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = "github-hosted" \]; then\s+sudo mdutil -a -i off >\/dev\/null 2>&1 \|\| true\s+fi/,
-        `${f}::${j.name} must guard sudo mdutil with RUNNER_ENVIRONMENT == github-hosted`,
+        /if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = "github-hosted" \]; then\s+sudo mdutil -a -i off >\/dev\/null 2>&1 \|\| true\s+fi <\/dev\/null >\/dev\/null 2>&1 &/,
+        `${f}::${j.name} must run mdutil in the background only on GitHub-hosted runners`,
       );
       assert.match(
         spot,

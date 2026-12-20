@@ -171,6 +171,26 @@ function runBash(body: string, input: string, env: NodeJS.ProcessEnv): Promise<s
 
 // Each file on its own: what plan.sh decides when it is the only one changed.
 const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
+# Bash compiles each =~ on every call. Index each ERE once per chunk with
+# the same grep -E that plan.sh uses for multi-path changes.
+if (( BASH_VERSINFO[0] >= 4 )); then
+  batch=$(cat)
+  exec <<< "$batch"
+  declare -A indexed=() hits=()
+  separator=$'\\n'
+  has() {
+    if [[ -z $changed ]]; then [[ $changed =~ $1 ]]; return; fi
+    if [[ ! \${indexed[$1]-} ]]; then
+      indexed[$1]=1
+      matches=$(grep -E -- "$1" <<< "$batch") || [[ $? == 1 ]] || exit 1
+      while IFS= read -r path; do
+        if [[ -n $path ]]; then hits["$1$separator$path"]=1; fi
+      done <<< "$matches"
+    fi
+    [[ \${hits["$1$separator$changed"]-} ]]
+  }
+  has_but() { has "$1" && ! has "$2"; }
+fi
 while IFS= read -r changed; do decide; parts="\${static[*]-}"; echo "$changed api=$api station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta bundle=$bundle static=\${parts// /,}"; done`;
 // (as main's push plans it, whatever runs this: a pull request's plan holds back what only main deploys, the bundle)
 const deploying = { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
