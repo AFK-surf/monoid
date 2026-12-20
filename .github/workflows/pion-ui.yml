@@ -138,16 +138,17 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-plan-paths |
-            scripts/git-history.sh
-            scripts/with-timeout.sh
-            pion/app/scripts/ci_plan_pion_ui.py
-            pion/app/scripts/check-toolchain.sh
-            pion/app/TOOLCHAIN
-            pion/ui/pion.lock
-            pion/app/pion.lock
-            .github/workflows/pion-ui.yml
+        with: &pion-ui-plan-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/git-history.sh
+            /scripts/with-timeout.sh
+            /pion/app/scripts/ci_plan_pion_ui.py
+            /pion/app/scripts/check-toolchain.sh
+            /pion/app/TOOLCHAIN
+            /pion/ui/pion.lock
+            /pion/app/pion.lock
+            /.github/workflows/pion-ui.yml
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -155,8 +156,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-plan-paths
+        with: *pion-ui-plan-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -342,27 +342,45 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
+        with: &pion-ui-pion-ui-check-checkout
           # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
           # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
-          sparse-checkout: &pion-ui-pion-ui-check-paths |
-            .github
-            pion/org-console
-            client/i18n/catalog
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            client/shell/src
-            shared/ops.ts
-            shared/shapes
-            bin/stillfail.ps1
-            scripts/native.ts
-            scripts/pion-fetch-retry.sh
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /.github/**
+            /pion/org-console/**
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /shared/ops.ts
+            /bin/stillfail.ps1
+            /scripts/native.ts
+            /scripts/pion-fetch-retry.sh
+            /scripts/*
+            !/scripts/*/*
+            /client/*
+            !/client/*/*
+            /client/i18n/catalog/**
+            /client/shell/src/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /bin/*
+            !/bin/*/*
+            /shared/*
+            !/shared/*/*
+            /shared/shapes/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -370,10 +388,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
-          # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
-          sparse-checkout: *pion-ui-pion-ui-check-paths
+        with: *pion-ui-pion-ui-check-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -1030,18 +1045,32 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-ui-cold-cas-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-ui-cold-cas-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
+            !/pion/app/e2e/**
+            !/pion/app/screens/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1049,8 +1078,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-ui-cold-cas-paths
+        with: *pion-ui-pion-ui-cold-cas-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -1208,18 +1236,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-sfpages-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-sfpages-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1227,8 +1267,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-sfpages-paths
+        with: *pion-ui-pion-app-sfpages-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -1432,21 +1471,42 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-web-build-paths |
-            .github
-            pion/org-console
-            website/assets/fonts
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
-            web/vendor
+        with: &pion-ui-pion-app-web-build-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/org-console/**
+            /website/*
+            !/website/*/*
+            /website/assets/*
+            !/website/assets/*/*
+            /website/assets/fonts/**
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
+            /.github/actions/node/**
+            !/pion/app/e2e/**
+            !/pion/app/screens/**
+            /web/*
+            !/web/*/*
+            /web/vendor/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1454,8 +1514,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-web-build-paths
+        with: *pion-ui-pion-app-web-build-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -1799,18 +1858,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-pages-test-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-pages-test-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -1818,8 +1889,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-pages-test-paths
+        with: *pion-ui-pion-app-pages-test-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2007,18 +2077,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-sfapp-smoke-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-sfapp-smoke-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2026,8 +2108,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-sfapp-smoke-paths
+        with: *pion-ui-pion-app-sfapp-smoke-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2261,21 +2342,32 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
+        with: &pion-ui-pion-rules-sched-checkout
           # The scheduler tests load both SDK examples' manifests alongside their Wasm fixtures.
-          sparse-checkout: &pion-ui-pion-rules-sched-paths |
-            .github
-            pion/app/TOOLCHAIN
-            pion/app/TOOLCHAIN_SEED
-            pion/app/scripts/check-toolchain.sh
-            pion/app/scripts/ci_build_pion_toolchain.sh
-            pion/base
-            pion/rules
-            pion/sched
-            pion/plugin_sdk/packages/plugin_proto
-            pion/plugin_sdk/examples/sched_vn_affinity
-            pion/plugin_sdk/examples/sched_model_router
-            scripts/pion-fetch-retry.sh
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/app/scripts/check-toolchain.sh
+            /pion/app/scripts/ci_build_pion_toolchain.sh
+            /pion/base/**
+            /pion/rules/**
+            /pion/sched/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/plugin_sdk/examples/sched_vn_affinity/**
+            /pion/plugin_sdk/examples/sched_model_router/**
+            /scripts/pion-fetch-retry.sh
+            /scripts/*
+            !/scripts/*/*
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/app/pion.toml
+            /pion/app/pion.lock
+            /pion/app/TOOLCHAIN
+            /pion/app/TOOLCHAIN_SEED
+            /pion/app/variants.json
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2283,9 +2375,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          # The scheduler tests load both SDK examples' manifests alongside their Wasm fixtures.
-          sparse-checkout: *pion-ui-pion-rules-sched-paths
+        with: *pion-ui-pion-rules-sched-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2556,18 +2646,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-ui-motion-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-ui-motion-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2575,8 +2677,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-ui-motion-paths
+        with: *pion-ui-pion-app-ui-motion-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2793,18 +2894,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-pages-motion-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-pages-motion-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2812,8 +2925,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-pages-motion-paths
+        with: *pion-ui-pion-app-pages-motion-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3038,18 +3150,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-realsize-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-realsize-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3057,8 +3181,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-realsize-paths
+        with: *pion-ui-pion-app-realsize-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3265,24 +3388,39 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-fullstack-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            pion/fullstack
-            pion/station/packages
-            pion/station-main/packages/station_store
-            pion/station-main/packages/station_ops
-            pion/station-main/packages/station_common
-            pion/station-main/packages/station_sys
-            scripts
+        with: &pion-ui-pion-app-fullstack-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /pion/fullstack/**
+            /pion/station/packages/**
+            /pion/station-main/packages/station_store/**
+            /pion/station-main/packages/station_ops/**
+            /pion/station-main/packages/station_common/**
+            /pion/station-main/packages/station_sys/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/station-main/pion.toml
+            /pion/station-main/pion.lock
+            /.github/*
+            !/.github/*/*
+            /.github/actions/ensure-sqlite-dev/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3290,8 +3428,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-fullstack-paths
+        with: *pion-ui-pion-app-fullstack-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3471,18 +3608,30 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-replay-flows-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-replay-flows-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3490,8 +3639,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-replay-flows-paths
+        with: *pion-ui-pion-app-replay-flows-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3681,18 +3829,32 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-app-host-build-paths |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-            scripts
+        with: &pion-ui-pion-app-host-build-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /pion/ui/**
+            /pion/app/**
+            /pion/client-core/**
+            !/pion/client-core/test/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/base/**
+            /pion/rules/**
+            /scripts/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /.github/*
+            !/.github/*/*
+            /.github/actions/apt/**
+            /.github/actions/node/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -3700,8 +3862,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-app-host-build-paths
+        with: *pion-ui-pion-app-host-build-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -4940,23 +5101,46 @@ jobs:
       # - pion/app/packages (check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
       # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pion-ui-pion-client-core-test-paths |
-            .github
-            .node-version
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/base
-            pion/rules
-            pion/plugin_sdk/packages/plugin_proto
-            pion/app/packages
-            pion/app/scripts
-            client/i18n
-            client/math
-            shared
-            pion/ui/packages/sf_assets_data
-            scripts/with-timeout.sh
+        with: &pion-ui-pion-client-core-test-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/*
+            /.node-version
+            /pion/client-core/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/base/**
+            /pion/rules/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/app/packages/**
+            /pion/app/scripts/**
+            /shared/**
+            /pion/ui/packages/sf_assets_data/**
+            /scripts/with-timeout.sh
+            /scripts/*
+            !/scripts/*/*
+            /client/*
+            !/client/*/*
+            /client/i18n/**
+            /client/math/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/ui/pion.toml
+            /pion/ui/pion.lock
+            /pion/app/pion.toml
+            /pion/app/pion.lock
+            /pion/app/TOOLCHAIN
+            /pion/app/TOOLCHAIN_SEED
+            /pion/app/variants.json
+            /.github/*
+            !/.github/*/*
+            /.github/actions/node/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -4964,8 +5148,7 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pion-ui-pion-client-core-test-paths
+        with: *pion-ui-pion-client-core-test-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
