@@ -12,6 +12,7 @@ import { GAP, relayLoadView } from "../src/relay-load-view";
 import type { Load } from "../src/relay-metrics";
 import type { HubLoad } from "../src/hub-load";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
+import { testMovedPolicy } from "../src/directory/locks";
 import { sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
@@ -290,6 +291,7 @@ declare const TEST_NOW_MS: number | null;
 /** How far the clock has been put forward (`/__test/later`), in ms. */
 let later = 0;
 if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS + later;
+testMovedPolicy.isAllowed = (env) => (env as { ALLOW_MOVED_FOR_TESTS?: string } | null)?.ALLOW_MOVED_FOR_TESTS === "1";
 
 /**
  * With TEST_MAIL (harness.ts `mail`), signing in with an email is offered, its codes (and the API's mails to people

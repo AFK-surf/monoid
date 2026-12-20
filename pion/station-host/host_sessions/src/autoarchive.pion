@@ -407,9 +407,10 @@ fn autoarchive_hide_own_threads(
         if t.first("SELECT 1 FROM archive_keep_rows WHERE thread = ?1 LIMIT 1", [sql_db::int64_to_json(tid)])?.is_some() {
           return Ok(false)
         }
-        let n = t.run(
+        let n = t.run_projects_live_thread(
           "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE id = ?3 AND surface = ?4 AND home IS NULL AND hidden_at IS NULL",
           [sql_db::int64_to_json(now), base_codec::json_str(station_store::AUTO), sql_db::int64_to_json(tid), surf_param],
+          tid,
         )?
         Ok(n > 0)
       })

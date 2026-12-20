@@ -655,6 +655,7 @@ typedef struct stq_budget {
 #define STQ_DBSTATUS_SCHEMA_USED 2
 #define STQ_DBSTATUS_STMT_USED   3
 #define STQ_DBSTATUS_CACHE_MISS  8
+#define STQ_DBSTATUS_CACHE_WRITE 9
 
 static stq_lock_t g_table_lock = STQ_LOCK_INIT;
 static stq_budget_t g_budgets[STQ_MAX_DBS];
@@ -1625,6 +1626,15 @@ int64_t stq_thread_cpu_ns(void) {
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
 #endif
+}
+
+int64_t stq_cache_writes(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+    int cur = 0, hi = 0;
+    return sqlite3_db_status(db, STQ_DBSTATUS_CACHE_WRITE, &cur, &hi, 0) == 0 ? (int64_t)cur : -1;
 }
 
 int64_t stq_cache_misses(int64_t db_h) {

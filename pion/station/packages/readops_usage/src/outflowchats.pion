@@ -3002,7 +3002,17 @@ fn outflow_chats_render(
       }
       _ => true
     }
-    out.push(OutflowChatOut::{ id: thread.id, id_k: thread.id_k, at: last_active_at, json: sb.to_string(), members, own_only })
+    // A session made later can make a dangling membership visible.
+    // The primary key makes sessions unique per thread. Reuse the visible list when complete.
+    let rows = members_by_thread.get(thread.id_k).unwrap_or([])
+    let dependencies = if rows.length() == members.length() {
+      members
+    } else {
+      let all : Array[String] = []
+      for m in rows { all.push(m.0) }
+      all
+    }
+    out.push(OutflowChatOut::{ id: thread.id, id_k: thread.id_k, at: last_active_at, json: sb.to_string(), members: dependencies, own_only })
   }
   Ok(out)
 }

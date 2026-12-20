@@ -724,8 +724,8 @@ export function counted(found: Diff[]): Map<string, number> {
   return out;
 }
 
-/// Why the differences found are not the kept list's (pion/station-host/scripts/parity_audit_lib/gaps.py `check_gaps`,
-/// both ways): one not listed, or found more times than listed, is new; one listed and gone, or found fewer times, is
+/// Why the differences found are not the kept list's (both ways):
+/// one not listed, or found more times than listed, is new; one listed and gone, or found fewer times, is
 /// closed and comes out of the list (or its count down). `found`: how many times each key is found.
 export function checkKept(found: Map<string, number>, kept: Record<string, Held>, file: string): string[] {
   const errors: string[] = [];

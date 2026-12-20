@@ -101,7 +101,7 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     peers: host_mesh::PeerQueue::new(),
     answers: answers,
     roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0),
+    roster_pending: AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),
     seen: seen,
     agy: agy,
     copilot_exchanger: c_ex,

@@ -664,21 +664,30 @@ fn pool_lend_most(runtime : String) -> Int64 { if runtime == "codex" { 950400000
 // Whether a sign-in may go to a pool's target as it is (index.ts `poolLent`): one that ends, within its provider's own.
 fn pool_lent_ok(runtime : String, expires : Int64, now : Int64) -> Bool { expires > 0L && expires - now <= pool_lend_most(runtime) }
 
+fn slot_lease(s : Sharing, index : Option[SlotConfigIndex], id : String) -> Option[base_codec::Json] {
+  match index { Some(idx) => idx.leases.get(id); None => s.pool_lease(id) }
+}
+
+fn slot_profile(s : Sharing, index : Option[SlotConfigIndex], id : String) -> Option[base_codec::Json] {
+  match index { Some(idx) => idx.profiles.get(id); None => profile_by_id_disk(s.data, id) }
+}
+
 // Whether `station` of workspace `ws` may borrow pool share `id` now (index.ts `externalAllowed`): a target of its
 // lease, named or heard of a whole workspace it names (share_pool_zone.pion `pool_concrete`).
-fn Sharing::pool_allows(self : Sharing, id : String, ws : String, station : String) -> Bool {
-  match self.pool_lease(id) {
+fn Sharing::pool_allows(self : Sharing, id : String, ws : String, station : String, index~ : Option[SlotConfigIndex] = None) -> Bool {
+  match slot_lease(self, index, id) {
     None => false
-    Some(l) => self.pool_lends(l, ws, station) && pool_refusal(self.data, profile_by_id_disk(self.data, jstr(l, "profile_id"))).is_none()
+    Some(l) => self.pool_lends(l, ws, station) && pool_refusal(self.data, slot_profile(self, index, jstr(l, "profile_id"))).is_none()
   }
 }
 
 // Profiles the pool lends that no station of this one's workspaces shares (`allow: []`, index.ts `shares`).
-fn Sharing::pool_shares(self : Sharing, own : Map[String, base_codec::Json]) -> Unit {
+fn Sharing::pool_shares(self : Sharing, own : Map[String, base_codec::Json], index~ : Option[SlotConfigIndex] = None) -> Unit {
   for l in self.pool_leases() {
     let id = jstr(l, "share_id")
+    if let Some(idx) = index { if !idx.leases.contains(id) { idx.leases.set(id, l) } }
     if id == "" || own.contains(id) { continue }
-    match profile_by_id_disk(self.data, jstr(l, "profile_id")) {
+    match slot_profile(self, index, jstr(l, "profile_id")) {
       Some(p) if jstr(jget(p, "share"), "id") == "" => {
         let fields = obj_fields(p).copy()
         base_codec::json_obj_set(fields, "share", base_codec::json_obj([("id", base_codec::json_str(id)), ("allow", base_codec::json_arr([]))]))
@@ -1068,12 +1077,12 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
 
 // The targets of pool share `id` its slot counts go to (index.ts `broadcastSlotsForAccount`), by station, each with
 // its workspace: those told of it and those answered a count, while the lease still lends to them.
-fn Sharing::pool_slot_peers(self : Sharing, id : String) -> Map[String, String] {
+fn Sharing::pool_slot_peers(self : Sharing, id : String, index~ : Option[SlotConfigIndex] = None) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
-  let lease = match self.pool_lease(id) { Some(l) => l; None => return out }
+  let lease = match slot_lease(self, index, id) { Some(l) => l; None => return out }
   let told = obj_fields(jget(jget(self.pool, "told"), id))
   let counted = match self.slots.counted.get(id) { Some(m) => m; None => Map::new() }
-  let lendable = pool_refusal(self.data, profile_by_id_disk(self.data, jstr(lease, "profile_id"))).is_none()
+  let lendable = pool_refusal(self.data, slot_profile(self, index, jstr(lease, "profile_id"))).is_none()
   for t in pool_concrete(self.pool, lease) {
     let (ws, st) = t
     let heard = base_codec::json_obj_get(told, pool_target_key(ws, st)).is_some() || counted.contains(st)
@@ -1127,7 +1136,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
       let active = pool_targets_said(named, zone)
       let counts = pool_workspace_counts(named, zone)
       let named_told = pool_named_told(named)
-      let email = match email_of(w, self.data, p) { Some(e) => base_codec::json_str(pool_clip(e, 320)); None => base_codec::json_null() }
+      let email = match email_of(w, self.data, p, cache=Some(self.slots.email_cache)) { Some(e) => base_codec::json_str(pool_clip(e, 320)); None => base_codec::json_null() }
       let label = pool_clip(if jstr(p, "name") != "" { jstr(p, "name") } else { pid }, 200)
       // (its check and allowance as the station last found them, never asked anew)
       let status = self.status_answer(p)
@@ -1264,11 +1273,13 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   let p = match self.shares(w).get(id) { Some(p) => p; None => { req.answer(Err(NOT_FOR_IT)); return true } }
   let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
   // (counted as having it only once it says it put it in place, answering `share.changed`: `pool_told`)
-  let email = if subscription(p) { email_of(w, self.data, p) } else { None }
+  let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)) } else { None }
   let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h, "quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
-  let ak = resolve_account_key(self.data, p)
-  let cap = resolve_account_cap(self.data, p, self.slots)
-  let other_active = self.host_other_active_for(ak, req.peer, sh_now(w))
+  let idx = self.build_slot_index(include_pool=false)
+  let ak = self.slots.account_key(self.data, p)
+  let cap = profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None))
+  idx.count_remote(self.slots, sh_now(w))
+  let other_active = idx.other_active(ak, req.peer)
   self.slots.answered(id, req.peer, slot_sig(other_active, cap))
   // (to a pool's target: no environment of this station's, the workspace it borrows for alone)
   let lent = obj_fields(borrow_profile_for(p, policy_capable(request))).copy()

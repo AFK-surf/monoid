@@ -5367,6 +5367,26 @@ export class Store {
     this.#run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station = ?4", connect, channel, threadTs, station);
   }
 
+  /// Atomically update a connect thread's routed station only when its current owner equals `expectedStation`
+  /// (absent row means owned by `here`). Passing `nextStation === null || nextStation === here` clears the row.
+  casConnectThreadStation(
+    connect: string,
+    channel: string,
+    threadTs: string,
+    expectedStation: string,
+    here: string,
+    nextStation: string | null,
+  ): { ok: true } | { ok: false; current: string } {
+    return this.#tx(() => {
+      const raw = this.connectThreadStation(connect, channel, threadTs);
+      const current = raw === null || raw === "" ? here : raw;
+      if (current !== expectedStation) return { ok: false as const, current };
+      if (nextStation === null || nextStation === "" || nextStation === here) this.dropConnectThreadStation(connect, channel, threadTs);
+      else this.setConnectThreadStation(connect, channel, threadTs, nextStation);
+      return { ok: true as const };
+    });
+  }
+
   /// A connect's threads whose chats run on other stations, as a move hands them on; and taken off this station.
   connectThreads(connect: string, limit = -1): { channel: string; threadTs: string; station: string }[] {
     return this.#all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string, station: r.station as string }));
@@ -5378,6 +5398,84 @@ export class Store {
   /// The threads a connect's sessions here take part in, as a move of the connect hands them on (theirs run here still).
   connectLocalThreads(connect: string, limit = -1): { channel: string; threadTs: string }[] {
     return this.#all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread WHERE s.connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
+  }
+
+  /// Distinct peer stations recorded in `connect_threads` for a connect (used by paged Hub migration peer notification).
+  connectRoutePeers(connect: string): string[] {
+    return this.#all("SELECT DISTINCT station FROM connect_threads WHERE connect = ?", connect)
+      .map((r) => r.station as string)
+      .filter((s) => typeof s === "string" && s !== "");
+  }
+
+  /// Unified local and peer routes for single-session paged Hub migration, preserving empty channel/thread_ts
+  /// and ordered by SQLite BINARY `(channel ASC, thread_ts ASC)` so invalid `connect_threads` never shadows local.
+  connectSingleSessionRoutes(
+    connect: string,
+  ): { channel: string; threadTs: string; peerStation: string; hasLocal: boolean }[] {
+    return this.#all(
+      `SELECT channel, thread_ts,
+         MAX(peer_station) AS peer_station,
+         MAX(has_local) AS has_local
+       FROM (
+         SELECT COALESCE(t.channel, '') AS channel, COALESCE(t.thread_ts, '') AS thread_ts, '' AS peer_station, 1 AS has_local
+         FROM thread_sessions s JOIN threads t ON t.id = s.thread
+         WHERE s.connect = ?1
+         UNION ALL
+         SELECT COALESCE(c.channel, '') AS channel, COALESCE(c.thread_ts, '') AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local
+         FROM connect_threads c
+         WHERE c.connect = ?1
+       )
+       GROUP BY channel, thread_ts
+       ORDER BY channel ASC, thread_ts ASC`,
+      connect,
+    ).map((r) => ({
+      channel: r.channel as string,
+      threadTs: r.thread_ts as string,
+      peerStation: r.peer_station as string,
+      hasLocal: Number(r.has_local) !== 0,
+    }));
+  }
+
+  /// Keyset-paginated union of local and peer thread routes for paged Hub migration (`LIMIT limit`).
+  /// Returns `(channel, threadTs, peerStation, hasLocal)` so an invalid `connect_threads` station never shadows a valid local route.
+  connectRoutesPage(
+    connect: string,
+    afterChannel: string,
+    afterThreadTs: string,
+    limit: number,
+  ): { channel: string; threadTs: string; peerStation: string; hasLocal: boolean }[] {
+    return this.#all(
+      `SELECT channel, thread_ts,
+         MAX(peer_station) AS peer_station,
+         MAX(has_local) AS has_local
+       FROM (
+         SELECT t.channel AS channel, t.thread_ts AS thread_ts, '' AS peer_station, 1 AS has_local
+         FROM thread_sessions s JOIN threads t ON t.id = s.thread
+         WHERE s.connect = ?1
+           AND t.channel IS NOT NULL AND t.channel != ''
+           AND t.thread_ts IS NOT NULL AND t.thread_ts != ''
+           AND (?2 = '' OR t.channel > ?2 OR (t.channel = ?2 AND t.thread_ts > ?3))
+         UNION ALL
+         SELECT c.channel AS channel, c.thread_ts AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local
+         FROM connect_threads c
+         WHERE c.connect = ?1
+           AND c.channel IS NOT NULL AND c.channel != ''
+           AND c.thread_ts IS NOT NULL AND c.thread_ts != ''
+           AND (?2 = '' OR c.channel > ?2 OR (c.channel = ?2 AND c.thread_ts > ?3))
+       )
+       GROUP BY channel, thread_ts
+       ORDER BY channel ASC, thread_ts ASC
+       LIMIT ?4`,
+      connect,
+      afterChannel,
+      afterThreadTs,
+      limit,
+    ).map((r) => ({
+      channel: r.channel as string,
+      threadTs: r.thread_ts as string,
+      peerStation: r.peer_station as string,
+      hasLocal: Number(r.has_local) !== 0,
+    }));
   }
 
   /// A page of the threads a connect's sessions of workspace `ws` take part in here (`home`: whether `ws` is this

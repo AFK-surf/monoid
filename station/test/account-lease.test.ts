@@ -169,7 +169,7 @@ test("resolveLeaseWorkspace matches explicit workspace, garden binding, rejects 
   });
 });
 
-test("leaseEnvFor contains ZERO proxy environment variables", () => {
+test("leaseEnvFor omits proxy environment variables", () => {
   for (const rt of ["claude", "agy"] as const) {
     const env = leaseEnvFor(rt);
     for (const k of Object.keys(env)) {
@@ -180,7 +180,7 @@ test("leaseEnvFor contains ZERO proxy environment variables", () => {
   assert.equal(leaseEnvFor("agy").AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
 });
 
-test("CVP Defense Access hard-blocks red_team leases", async () => {
+test("cooperative red_team purpose tripwire returns 403 cvp_red_team_disallowed", async () => {
   const dir = await mkdtemp(join(tmpdir(), "al-cvp-"));
   try {
     const { mgr } = makeHarness({

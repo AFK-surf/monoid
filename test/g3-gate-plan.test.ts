@@ -106,12 +106,11 @@ const cases: [string, boolean, boolean][] = [
   ["pion/tools/codecgen/packages/codecgen_rt/AGENTS.md", false, false],
   ["pion/tools/codecgen/packages/codecgen/src/emit.pion", false, false],
   ["pion/station-host/tests/e2e/comma-worker.test.ts", false, false],
-  ["pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json", false, false],
   ["pion/station-main/scripts/ci_plan_pion_station_main.py", false, false],
   ["pion/station/scripts/ci_plan_pion_station.py", false, false],
   ["pion/station/scripts/test_ci_plan_pion_station.py", false, false],
   ["station/side/pion-station-e2e.test.ts", false, false],
-  ["client/core-ts/src/core.ts", false, false],
+  ["pion/client-core/packages/sync/src/sync.pion", false, false],
 ];
 
 test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", async () => {
@@ -1250,7 +1249,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/scripts/memory-idb.mjs",
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/scripts/test_ci_plan_pion_station.py",
-    "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
     "pion/station/packages/sql_db/src/sql_db_test.pion",
     "pion/rules/packages/lock/src/lock_test.pion",
     "pion/sched/packages/sched_core/src/decide_test.pion",
@@ -1285,7 +1283,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/client-core/test/core-alloc-budget.txt",
     "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/packages/sql_native/native/sql_native_os.c",
-    "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/packages/sql_db/src/sql_db_test.pion",
     "pion/rules/packages/lock/src/lock.pion",
@@ -1521,7 +1518,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(stationTc.win_beta, "true");
   }
 
-  // 5. i18n precision for station/station_tests/api and parity_audit_lib exclusion from station.
+  // 5. i18n precision for station/station_tests/api.
   for (const p of [
     "client/i18n/catalog/en/web-pages.json",
     "client/i18n/catalog/zh/web-main.json",
@@ -1566,10 +1563,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(pr.station_tests, "false", `station_tests false for ${p}`);
     assert.equal(pr.station, "false", `station false for ${p}`);
-  }
-  {
-    const audit = runPlan(["pion/station-host/scripts/parity_audit_lib/test_coverage_comma_usage.json"], { GITHUB_EVENT_NAME: "pull_request" });
-    assert.equal(audit.station, "false", "parity_audit_lib JSON does not trigger station");
   }
 
   // 6. win_installer_test exact transitive closure, pion_scale test/doc exclusions, and cold_start non-web i18n exclusions.

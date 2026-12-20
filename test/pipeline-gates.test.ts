@@ -60,6 +60,7 @@ function evaluate(src: string, ctx: Ctx): { value: unknown; status: boolean } {
       case "failure": status = true; return ctx.needs.some((r) => r === "failure");
       case "success": status = true; return !ctx.cancelled && ctx.needs.every((r) => r === "success");
       case "fromJSON": return JSON.parse(String(args[0]));
+      case "startsWith": return String(norm(args[0])).startsWith(String(norm(args[1])));
       case "contains": {
         const [hay, needle] = args;
         if (Array.isArray(hay)) return hay.some((x) => norm(x) === norm(needle));
@@ -1289,7 +1290,7 @@ type Step = {
   "timeout-minutes"?: number;
   "continue-on-error"?: boolean;
 };
-const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
@@ -1373,11 +1374,35 @@ test("tui-linux isolates Zig global and local cache directories per parallel tar
   assert.notEqual(x64.local, arm64.local);
 });
 
-test("sparse checkouts include local actions and the modules their jobs run", () => {
+test("sparse checkouts include local actions and the modules their jobs run", t => {
   const root = join(import.meta.dirname, "..");
+  // A directory match alone misses later exclusions and re-inclusions. Ask Git for the effective set.
+  const tmp = mkdtempSync(join(tmpdir(), "station-sparse-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 8 << 20 });
+  const allFiles = tracked.toString().split("\0");
+  const sets = new Map<string, Set<string>>();
+  function selected(patterns: string) {
+    const cached = sets.get(patterns);
+    if (cached) return cached;
+    const path = join(tmp, "rules");
+    writeFileSync(path, patterns);
+    const files = execFileSync("git", ["sparse-checkout", "check-rules", "--no-cone", "--rules-file", path, "-z"],
+      { cwd: root, input: tracked, encoding: "utf8", maxBuffer: 8 << 20 });
+    const result = new Set(files.split("\0"));
+    sets.set(patterns, result);
+    return result;
+  }
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
+  const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(part => inputsByGit(inputsOf(part)))];
+  const manifest = "pion/station-host/e2e/blackbox-suites.json";
+  const { suites } = JSON.parse(readFileSync(join(root, manifest), "utf8")) as {
+    suites: { node_internal?: { pion_refs: (string | { file: string })[] }[] }[];
+  };
+  const pionTests = new Set(suites.flatMap(s => s.node_internal ?? []).flatMap(item => item.pion_refs)
+    .map(ref => typeof ref === "string" ? ref.split("::")[0]!.trim() : ref.file));
   const inputs = new Map<string, string[]>();
   function dependencies(file: string) {
     if (inputs.has(file)) return inputs.get(file)!;
@@ -1424,16 +1449,24 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
 
   for (const [workflow, doc] of Object.entries(docs)) {
     for (const [job, { steps = [] }] of Object.entries(doc.jobs ?? {})) {
+      let shard = "";
       let dirs: string[] = [];
       let cone = true;
+      let selectedFiles: Set<string> | undefined;
       let prefix = "";
       const seen = new Set<string>();
       function visit(file: string) {
         if (seen.has(file)) return;
         seen.add(file);
+        if (selectedFiles && file.endsWith("/")) {
+          const children = allFiles.filter(path => path.startsWith(file));
+          assert.ok(children.length, file);
+          for (const path of children) if (!selectedFiles.has(path)) missing.add(workflow + " / " + job + " needs " + path);
+          return;
+        }
         // Cone mode includes root files and files immediately inside each ancestor directory.
         const parent = posix.dirname(file);
-        const included = dirs.some(d => file.startsWith(d + "/") || (cone
+        const included = selectedFiles?.has(file) ?? dirs.some(d => file.startsWith(d + "/") || (cone
           ? parent === "." || d.startsWith(parent + "/")
           : posix.matchesGlob(file, d)));
         if (!included) {
@@ -1453,11 +1486,111 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
         if (step.uses?.startsWith("actions/checkout@")) {
           // stable.yml checks out its CI actions beside a full checkout of the release revision.
           prefix = step.with?.path ? step.with.path + "/" : "";
-          const paths = step.with?.["sparse-checkout"];
+          let paths = step.with?.["sparse-checkout"];
+          selectedFiles = undefined;
+          const mode = step.with?.["sparse-checkout-cone-mode"] ?? true;
+          const coneFor = (target: string) => typeof mode === "boolean" ? mode : String(evaluate(String(mode), {
+            lookup: key => key === "matrix.shard" ? shard : key === "matrix.target" ? target : undefined,
+            cancelled: false, needs: [],
+          }).value) !== "false";
+          if (shard && typeof paths === "string") {
+            const env = doc.jobs![job]!.env!;
+            paths = String(evaluate(paths, {
+              lookup: key => key === "matrix.shard" ? shard : key.startsWith("env.") ? env[key.slice(4)] : undefined,
+              cancelled: false, needs: [],
+            }).value);
+          }
+          if (job === "station-host-portable" && typeof paths === "string") {
+            const expression = paths;
+            const env = doc.jobs![job]!.env!;
+            const pathsFor = (target: string) => evaluate(expression, {
+              lookup: (key) => key === "matrix.target" ? target : key.startsWith("env.") ? env[key.slice(4)] : undefined,
+              cancelled: false, needs: [],
+            }).value;
+            // ARM builds and packs the host. The x64 checkout also runs every E2E command below.
+            cone = coneFor("linux-arm64");
+            assert.ok(cone);
+            dirs = String(pathsFor("linux-arm64")).trim().split(/\s+/);
+            seen.clear();
+            for (const file of ["pion/client-core/test/ci-node-tmp.sh", "pion/station-host/scripts/build.sh",
+              "scripts/acquire-shell-station.sh", "scripts/with-timeout.sh", "scripts/ci_mq_native_artifact.py",
+              ".github/actions/node/action.yml", ".github/actions/pion-cas/action.yml"]) visit(file);
+            for (const part of ["station-pion", "shell-station"]) {
+              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+            paths = String(pathsFor("linux-x64"));
+          }
           dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
-          cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
+          cone = coneFor("linux-x64");
           seen.clear();
+          if (job === "station-host-portable" || job === "station-host-token" || shard.startsWith("blackbox-")) {
+            assert.equal(cone, false, job);
+            selectedFiles = selected(String(paths));
+            for (const file of ["package.json", "pnpm-lock.yaml", "station/pnpm-lock.yaml", "cloud/pnpm-lock.yaml"]) visit(file);
+            if (!shard) {
+              visit("pion/app/TOOLCHAIN");
+              visit("pion/client-core/pion.toml");
+              visit("pion/client-core/pion.lock");
+              const parts = ["mesh", "shell", "iroh-relay"];
+              if (job === "station-host-portable") parts.push("station-pion", "shell-station");
+              for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+          }
+          if (job === "station-host-token") {
+            const manifest = "pion/station-host/tests/ci-tap-suites.json";
+            visit(manifest);
+            visit("pion/station-host/tests/ci-tap-suites.mjs");
+            const suites = JSON.parse(readFileSync(join(root, manifest), "utf8")) as Record<string, { files: string[] }>;
+            for (const [name, suite] of Object.entries(suites)) {
+              if (name.startsWith("token:")) for (const file of suite.files) visit(file);
+            }
+            visit("pion/app/TOOLCHAIN");
+            visit("e2e/pion-core-driver.ts");
+            visit("station/test/fake/claude");
+            visit("cloud/pnpm-lock.yaml");
+          }
+          if (job === "station-host-sessions") {
+            for (const part of ["cli", "archive-rs", "shell-station"]) {
+              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            }
+            visit("station/assets/agents/colab-sandbox.mjs");
+            visit("station/assets/screens/scrcpy-server");
+            visit("station/test/fixtures/vault-vectors.json");
+            visit("station/test/front-wire-golden.json");
+            visit("station/test/replica-patch-golden.json");
+          }
+          if (job === "launcher-guards-and-harness") {
+            // Toolchain restore key, W10-0's two host fixtures and the Rust launcher's include_str!.
+            visit("pion/station-host/pion.lock");
+            visit("pion/station-host/host_main/src/main.pion");
+            visit("pion/station-host/host_upkeep/tests/integration.mjs");
+            visit("station/src/ops/launcher.ts");
+          }
+          if (shard || job === "station-host-engines" || job === "station-host-rows-parity") {
+            for (const [file] of hostInputs) visit(file);
+            visit("pion/station-host/tests/ci-tap-suites.mjs");
+            visit("pion/station-host/tests/ci-tap-suites.json");
+            visit("pion/rules/js/rules.wasm");
+            visit("cloud/pnpm-lock.yaml");
+            if (job === "station-host-rows-parity") visit("pion/station/packages/builders_legacy/src/activity.pion");
+            if (shard.startsWith("blackbox-")) {
+              // Match run-node-http-blackbox.mjs discovery, including suites absent from the manifest.
+              const dir = "pion/station-host/tests/e2e";
+              for (const name of readdirSync(join(root, dir))) {
+                if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
+              }
+              visit(manifest);
+              for (const file of pionTests) {
+                assert.ok(existsSync(join(root, file)), file);
+                visit(file);
+              }
+            } else if (shard) {
+              for (const file of ["pion/station-host/host_plugins/testdata/kv_counter.wasm",
+                "pion/plugin_sdk/examples/kv_counter/manifest.json", "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+                "pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm", "pion/sched/vectors/plugin_conformance.json"]) visit(file);
+            }
+          }
         }
         if (!dirs.length) return;
         if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
@@ -1487,7 +1620,9 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           }
         }
       }
-      for (const step of steps) check(step);
+      for (shard of job === "station-host-e2e" ? ["faults-0", "moves-0", "blackbox-0"] : [""]) {
+        for (const step of steps) check(step);
+      }
     }
   }
   assert.deepEqual([...missing], []);
@@ -1514,7 +1649,7 @@ const macMatrix = (runner: string, ...parts: string[]) => {
   const out = execFileSync("bash", ["scripts/mac-natives-matrix.sh", runner, ...parts], { cwd: new URL("..", import.meta.url), encoding: "utf8" });
   const kv = Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   assert.deepEqual(Object.keys(kv).sort(), ["mac_matrix", "natives_mac_manifests"]);
-  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; parts: string };
+  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; target: string; parts: string };
   return { include: (JSON.parse(kv.mac_matrix!) as { include: Entry[] }).include, manifests: kv.natives_mac_manifests! };
 };
 
@@ -1524,7 +1659,7 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   assert.deepEqual(macMatrix(mini, ""), { include: [], manifests: "" });
 
   const light = macMatrix(hosted, "launcher:darwin-arm64");
-  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", parts: "launcher:darwin-arm64" }]);
+  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", target: "", parts: "launcher:darwin-arm64" }]);
   assert.equal(light.manifests, "natives-mac");
 
   // (the failing main: both iOS shells missing)
@@ -1543,6 +1678,9 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   assert.equal(bySlot["default"]!.parts, "launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 helper:darwin-arm64");
   assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64"]);
   assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64"]);
+  for (const target of ["darwin-arm64", "ios-arm64", "ios-sim-arm64"]) {
+    assert.equal(bySlot[`shell-${target}`]!.target, target);
+  }
   // every part once, none dropped
   assert.deepEqual(full.include.flatMap((e) => e.parts.split(" ")).sort(), [...all].sort());
   // each manifest is the natives action's `natives-mac-<sha>` or `natives-mac-*-<sha>`
@@ -1551,11 +1689,11 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
 
   // Mini1 (warm target) keeps one entry with every part, as before
   const one = macMatrix(mini, ...all);
-  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", parts: all.join(" ") }]);
+  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", target: "", parts: all.join(" ") }]);
   assert.equal(one.manifests, "natives-mac");
 });
 
-test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save a target only when main's build was cut", () => {
+test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save shell dependencies and partial targets separately on main", () => {
   const jobs: [string, string, string][] = [["pipeline.yml", jobBlock(pipeline, "natives-mac"), "natives_mac_runner"], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac"), "mac_runner"]];
   for (const [file, block, runner] of jobs) {
     assert.match(block, /^    timeout-minutes: 5$/m, file);
@@ -1570,8 +1708,9 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     // the target: restored for heavy parts, saved under a run key only after main's build failed with time left
     assert.match(block, /actions\/cache\/restore@v6\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native\/\$\{\{ matrix\.cache_part \}\}\n          key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
     const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 1, `${file}: one target save`);
-    assert.match(saves[0]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
+    assert.equal(saves.length, 2, `${file}: separate successful and partial target saves`);
+    assert.match(saves[0]![1]!, /steps\.trim-apple-shell\.outputs\.save == 'true'/);
+    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
     const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
     assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
     assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);

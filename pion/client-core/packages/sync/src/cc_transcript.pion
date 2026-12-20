@@ -90,6 +90,7 @@ pub struct TranscriptState {
   views : Map[String, present::LiveView]
   // how far each goes as streams and reads said, past its summary (`#transcriptHeads`' `last`)
   heads : Map[String, Int]
+  volatile_usage : Map[String, base_codec::Json]
   // how many times each was written anew while spared (`#transcriptHeads`' `skipped`)
   skipped : Map[String, Int]
   // each `live` topic's first item shown (`#firsts`)
@@ -163,6 +164,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     unbroken_probe_reads: 0,
     views: Map::new(),
     heads: Map::new(),
+    volatile_usage: Map::new(),
     skipped: Map::new(),
     firsts: Map::new(),
     olders: Map::new(),
@@ -223,6 +225,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.unbroken.clear()
   self.views.clear()
   self.heads.clear()
+  self.volatile_usage.clear()
   self.skipped.clear()
   self.firsts.clear()
   self.olders.clear()
@@ -266,6 +269,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.unbroken.keys() { if of(k) { self.unbroken.remove(k) } }
   for k in self.views.keys() { if of(k) { self.views.remove(k) } }
   for k in self.heads.keys() { if of(k) { self.heads.remove(k) } }
+  for k in self.volatile_usage.keys() { if of(k) { self.volatile_usage.remove(k) } }
   for k in self.skipped.keys() { if of(k) { self.skipped.remove(k) } }
   for k in self.firsts.keys() { if of(k) { self.firsts.remove(k) } }
   for k in self.olders.keys() { if of(k) { self.olders.remove(k) } }
@@ -347,6 +351,7 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.unbroken.remove(k)
   self.transcripts.views.remove(k)
   self.transcripts.heads.remove(k)
+  self.transcripts.volatile_usage.remove(k)
   self.transcripts.skipped.remove(k)
   self.transcripts.firsts.remove(k)
   self.transcripts.olders.remove(k)
@@ -438,7 +443,7 @@ fn ClientCore::transcript_raise(self : ClientCore, st : String, key : String, n 
   let k = tk(st, key)
   match self.transcripts.heads.get(k) {
     Some(h) => if n > h { self.transcripts.heads.set(k, n) }
-    None => if n > 0 { self.transcripts.heads.set(k, n) }
+    None => if n >= 0 { self.transcripts.heads.set(k, n) }
   }
 }
 
@@ -1353,4 +1358,33 @@ pub fn ClientCore::transcript_detail_k(self : ClientCore, st : String, key : Str
       Err(e) => k(Err(e))
     }
   })
+}
+
+fn ClientCore::apply_volatile_usage(self : ClientCore, st : String, key : String, session : base_codec::Json) -> base_codec::Json {
+  match self.transcripts.volatile_usage.get(tk(st, key)) {
+    Some(u) if session is base_codec::Json::Obj(_) => present::cj_with(session, "usage", u)
+    _ => session
+  }
+}
+
+fn ClientCore::session_volatile_changed(self : ClientCore, st : String, key : String, len : Int, usage : Option[base_codec::Json]) -> Unit {
+  let k = tk(st, key)
+  if len > 0 {
+    let target = len - 1
+    match self.transcripts.heads.get(k) {
+      Some(h) => if target > h { self.transcript_goes_to(st, key, target) }
+      None => {
+        let head = self.transcript_head(st, key)
+        if target > head { self.transcript_goes_to(st, key, target) } else { self.transcript_raise(st, key, head) }
+      }
+    }
+  }
+  let held = self.transcripts.volatile_usage
+  match (usage, held.get(k)) {
+    (None, None) => return
+    (None, Some(_)) => held.remove(k)
+    (Some(u), Some(old)) if protocol::json_equal(old, u) => return
+    (Some(u), _) => held.set(k, u)
+  }
+  if self.transcript_watched(st, key) { self.transcript_touch(st, key, chat=false) }
 }

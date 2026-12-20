@@ -154,9 +154,9 @@ fn write_restricted_quota_status(db : sql_db::Db, id : String, reason : String, 
     ("checkedAt", sql_db::int64_to_json(now_ms)),
     ("restricted", base_codec::json_bool(true)),
   ]))
-  let _ = db.run(
+  let _ = db.run_profile_status_profile(
     "INSERT INTO profile_status(profile, quota_json, quota_at) VALUES(?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json, quota_at=excluded.quota_at",
-    [base_codec::json_str(id), base_codec::json_str(qj), sql_db::int64_to_json(now_ms)],
+    [base_codec::json_str(id), base_codec::json_str(qj), sql_db::int64_to_json(now_ms)], id
   )
 }
 
@@ -179,9 +179,9 @@ fn write_revoked_check_status(db : sql_db::Db, id : String, reason : String, now
     None => ()
   }
   let cj = base_codec::json_stringify(base_codec::json_obj(fields))
-  let _ = db.run(
+  let _ = db.run_profile_status_profile(
     "INSERT INTO profile_status(profile, check_json, checked_at) VALUES(?1, ?2, ?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, checked_at=excluded.checked_at",
-    [base_codec::json_str(id), base_codec::json_str(cj), sql_db::int64_to_json(now_ms)],
+    [base_codec::json_str(id), base_codec::json_str(cj), sql_db::int64_to_json(now_ms)], id
   )
 }
 

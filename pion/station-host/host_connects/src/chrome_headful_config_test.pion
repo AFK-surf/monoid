@@ -75,4 +75,10 @@ test "chrome_arguments headful includes --no-startup-window and --window-size=12
   debug_assert(headless.contains("--force-device-scale-factor=2"), "headless DPR 2")
   debug_assert(headless.contains("--screen-info={2880x1800}"), "headless screen-info")
   debug_assert(!headless.contains("--no-startup-window"), "headless no --no-startup-window")
+
+  // Anti-bot hard invariants preserved on both headful and headless launches.
+  debug_assert(headful.contains("--disable-blink-features=AutomationControlled"), "headful keeps AutomationControlled disabled")
+  debug_assert(headless.contains("--disable-blink-features=AutomationControlled"), "headless keeps AutomationControlled disabled")
+  debug_assert(!headful.contains("--enable-automation") && !headless.contains("--enable-automation"), "no --enable-automation")
+  debug_assert(!headful.contains("--remote-debugging-pipe") && !headless.contains("--remote-debugging-pipe"), "no --remote-debugging-pipe")
 }

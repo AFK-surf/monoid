@@ -1,6 +1,7 @@
 import "host_native"
 import "base_codec"
 import "sql_db"
+import "station_common"
 import "station_replica"
 import "station_sys"
 
@@ -19,22 +20,58 @@ fn stopped_before(data : String) -> String { data + "/move/stopped.json" }
 
 // The login chat `key` runs on where station `to` has none of it (`move.accounts`, asked by `ask`): its item and name
 // (scheduler.ts `waits`), None where it needs none there (none, this machine's own, one that does not serve `ws`, or
-// one `to` has already).
-pub fn chat_need_there(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String]) -> Result[Option[(String,String)],String] {
-  let pid = match db.first("SELECT profile FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
-    Ok(Some(r)) => match sql_db::row_val(r,"profile") { Str(p) if p != "" => p; _ => return Ok(None) }
+// one `to` has already). Under a `console_only` target lacking a pool account for the chat's runtime, refuses outright
+// even when `arriveStopped: true`.
+pub fn chat_need_there(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lang~ : Option[Words] = None) -> Result[Option[(String,String)],String] {
+  let (pid, session_rt) = match db.first("SELECT profile, runtime FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => (
+      match sql_db::row_val(r,"profile") { Str(p) => p; _ => "" },
+      match sql_db::row_val(r,"runtime") { Str(rt) => rt; _ => "" },
+    )
     Ok(None) => return Ok(None)
     Err(e) => return Err(e.message)
   }
+  if pid == "" {
+    if session_rt != "" { probe_console_only_runtime(w,data,lang,here,"",[session_rt],ask)? }
+    return Ok(None)
+  }
   let cfg = read_json(w,data + "/config.json")?
-  let p = match profile_in(match jget(cfg,"profiles") { Arr(a) => a; _ => [] },pid) { Some(p) => p; None => return Ok(None) }
-  let a = match account_of(p,here) { Some(a) => a; None => return Ok(None) }
+  let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
+  let p = match profile_in(profiles,pid) {
+    Some(p) => p
+    None => {
+      if session_rt != "" { probe_console_only_runtime(w,data,lang,here,pid,[session_rt],ask)? }
+      return Ok(None)
+    }
+  }
+  let a = match account_of(p,here) {
+    Some(a) => a
+    None => {
+      let rts = if session_rt != "" { [session_rt] } else { profile_runtimes_of(p) }
+      if rts.length() > 0 { probe_console_only_runtime(w,data,lang,here,pid,rts,ask)? }
+      return Ok(None)
+    }
+  }
   if !share_allowed_in(p,ws,home) { return Ok(None) }
   let item = account_item_of(p,pid,here)
-  let answer = ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj([(item,a)])),("machines",base_codec::json_obj([]))]))?
+  let rts = if session_rt != "" { [session_rt] } else { profile_runtimes_of(p) }
+  let ask_fields : Array[(String,base_codec::Json)] = [
+    ("method",base_codec::json_str("move.accounts")),
+    ("accounts",base_codec::json_obj([(item,a)])),
+    ("machines",base_codec::json_obj([])),
+  ]
+  if rts.length() > 0 { ask_fields.push(("runtimes",base_codec::json_obj([(item,station_common::json_str_arr(rts))]))) }
+  let answer = ask(base_codec::json_obj(ask_fields))?
   match jget(jget(answer,"here"),item) {
     Str(_) => Ok(None)
-    _ => Ok(Some((item,account_wait_label(if jstr(a,"name") != "" { jstr(a,"name") } else { pid },jstr(p,"runtime")))))
+    _ => {
+      if jget(answer,"consoleOnly") is Bool(true) {
+        let words = match lang { Some(l) => l; None => config_lang(w,data) }
+        let rt_text = if rts.length() > 0 { format_runtimes_list(rts) } else if jstr(a,"name") != "" { jstr(a,"name") } else { pid }
+        return Err(words.tr("station.move.why.consolePoolMissing",[("runtimes",rt_text)]))
+      }
+      Ok(Some((item,account_wait_label(if jstr(a,"name") != "" { jstr(a,"name") } else { pid },jstr(p,"runtime")))))
+    }
   }
 }
 

@@ -72,7 +72,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "presets" => self.evaluate_presets_topic(id, topic)
     "otherPresets" => self.evaluate_other_presets_topic(id, topic)
     "preset" => self.evaluate_preset_topic(id, topic)
-    "shareIn" => self.evaluate_share_in_topic(id, topic)
+    "shareIn" => self.chat_find_answering(id, topic, fn() -> Option[protocol::CoreEvent] { self.evaluate_share_in_topic(id, topic) })
     "fonts" => self.evaluate_fonts_topic(id, topic)
     "filesTabs" => self.evaluate_files_tabs_topic(id, topic)
     "driveBrowse" => self.evaluate_drive_browse_topic(id, topic)

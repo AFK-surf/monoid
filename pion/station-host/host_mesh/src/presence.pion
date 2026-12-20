@@ -759,13 +759,17 @@ fn should_poll_mesh_disk(last_poll_ms : Int64, now_ms : Int64, last_gen : Int, c
   last_poll_ms < 0L || now_ms - last_poll_ms >= PRESENCE_DISK_POLL_MS || cur_gen != last_gen
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation) -> Unit {
+fn default_monotonic_ms() -> Int64 {
+  clock_monotonic_us() / 1000L
+}
+
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   // (the clock a moved return waiting is tried again at, as a log is saved or a body taken)
   store.wall_secs=Some(fn() -> Double { (clock_now_ms(w)/1000L).to_double() })
@@ -778,17 +782,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_workspace=env_get(w,"SBX_WORKSPACE_ID").unwrap_or(""),
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
-    clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
+    clock_ms=Some(clock_ms))
   let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
-  p.members.allow_moved=env_get(w,"STILLFAIL_ALLOW_MOVED_FOR_TESTS")==Some("1")
   p.ways_sync.relay.load(data,clock_now_ms(w))
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
-  p.hub_on_change(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+  p.hub_on_change(clock_ms(),clock_now_ms(w)/1000L)
   p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
   p.rescue_trust_changed(0L)
   p.front_start()
@@ -802,20 +805,20 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
     p.dispatch_probe_ask(w, inbox)
-    let now=clock_monotonic_us()/1000L
+    let now=clock_ms()
     let secs=clock_now_ms(w)/1000L
     let cur_mesh_gen = mesh_gen()
     if should_poll_mesh_disk(last_disk_poll_ms, now, last_mesh_gen, cur_mesh_gen) {
       let _ = p.reload_cloud_state(now, secs, true)
       let relocked=store.reload_lock_if_changed(secs.to_double())
-      if relocked { p.lock_reloaded(clock_monotonic_us()/1000L,secs) }
+      if relocked { p.lock_reloaded(clock_ms(),secs) }
       last_disk_poll_ms = now
       last_mesh_gen = cur_mesh_gen
     }
     // (a moved chain gone back to a linear one, by the cloud's frame or a log or body come since: its members told)
     if store.lock_returned {
       store.lock_returned=false
-      p.lock_reloaded(clock_monotonic_us()/1000L,secs)
+      p.lock_reloaded(clock_ms(),secs)
     }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
@@ -829,7 +832,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
     p.tick(now,secs)
-    p.hub_tick(clock_monotonic_us()/1000L,secs)
+    p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     p.front_drain(w)
@@ -837,9 +840,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     pion_rt_trim_thread()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
-    let (ended, looked)=take_burst(first, fn() { inbox.input.try_recv() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L) })
+    let (ended, looked)=take_burst(first, fn() { inbox.input.try_recv() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })
     if looked {
-      last_disk_poll_ms = clock_monotonic_us()/1000L
+      last_disk_poll_ms = clock_ms()
       last_mesh_gen = mesh_gen()
     }
     match ended {
@@ -851,7 +854,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   live.forget()
-  p.hub_disconnect(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,"station stopping")
+  p.hub_disconnect(clock_ms(),clock_now_ms(w)/1000L,"station stopping")
   p.members.builds.flush_on_stop(store,clock_now_ms(w)/1000L)
   for id in p.net.active.keys() {
     match p.net.active.get(id) {

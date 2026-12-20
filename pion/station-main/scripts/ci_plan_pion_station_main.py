@@ -30,7 +30,11 @@ Modes:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -1012,6 +1016,67 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
     return True
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
     for attempt in range(2):
         left = deadline - time.monotonic()
@@ -1023,8 +1088,7 @@ def _gh(api: str, path: str, token: str, deadline: float) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
-                return json.load(r)
+            return _read_json(req, timeout=min(10.0, max(1.0, left)))
         except urllib.error.HTTPError as e:
             if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
                 raise
@@ -1204,8 +1268,6 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
-    "scripts/legacy-names.allow",
-    "scripts/legacy-names.ts",
     "scripts/lex.ts",
     "scripts/mac-feeds.sh",
     "scripts/mac-natives-matrix.sh",
@@ -1230,10 +1292,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan.sh",
-    "scripts/pq-identity-guard.ts",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
-    "scripts/pq-vault-guard.ts",
     "scripts/promote-web.py",
     "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",
@@ -1252,7 +1312,6 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-host-macos-cleanup.sh",
-    "scripts/station-pion-sync.ts",
     "scripts/station-slice.sh",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
@@ -1708,6 +1767,7 @@ def _fresh_main_cache_groups(
     return fresh
 
 
+@_github_session()
 def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch

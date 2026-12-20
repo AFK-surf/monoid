@@ -297,6 +297,15 @@ function normalizeQuotaComparableFields(quota: Record<string, unknown>, stampsOu
     copy ??= { ...quota };
     copy.resets = normalizeQuotaResets(quota.resets, stampsOut);
   }
+  // Keep the distinction between a probe and a turn, but compare turn times by hour.
+  if (Object.hasOwn(quota, "seenAt")) {
+    copy ??= { ...quota };
+    if (typeof quota.seenAt === "number" && Number.isFinite(quota.seenAt)) {
+      copy.seenAt = Math.floor(quota.seenAt / 3_600_000);
+    } else {
+      delete copy.seenAt;
+    }
+  }
   return copy ?? quota;
 }
 

@@ -1,9 +1,10 @@
 // Pure Pion implementation of `station/assets/agents/subagent-hook.mjs`.
 //
-// PreToolUse hook for Claude Code: refuses a subagent's call to a tool by which a session
-// speaks or acts in chats as itself (and slack_api calls whose method starts with one of the
-// comma-separated write prefixes in `argv[2]`). The session's own agent (no `agent_id`) and
-// any malformed input are silently let through (empty stdout, exit code 0).
+// Best-effort UX guardrail (PreToolUse hook for Claude Code): refuses a subagent's call to a
+// tool by which a session speaks or acts in chats as itself (and `slack_api` calls whose method
+// starts with one of the comma-separated write prefixes in `argv[2]`). Not a security boundary
+// (subagents share `STILLFAIL_MCP_TOKEN` and fail open on malformed input/errors so the main
+// agent is never silenced).
 
 import "base_codec"
 import "js_json"

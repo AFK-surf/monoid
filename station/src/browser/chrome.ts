@@ -294,6 +294,12 @@ async function stillThere(r: Running): Promise<boolean> {
 /// How long which Chrome is here is taken to stay as it was last looked for.
 const BROWSERS_MS = 10_000;
 
+/// Command and arguments used to launch Chrome: interactive per-account/login Chrome runs at normal priority
+/// (`lowerPriority = false`), while the shared background station Chrome yields CPU via `nice` (`lowerPriority = true`).
+export function chromeLaunchCommand(binary: string, args: string[], lowerPriority: boolean): [string, string[]] {
+  return lowerPriority ? niced(binary, args) : [binary, args];
+}
+
 export type ChromeOptions = {
   /// <data>/browser: the profile in it, and state.json.
   dir: string;
@@ -307,6 +313,8 @@ export type ChromeOptions = {
   profile?: string;
   /// Given to Chrome beside `chromeArgs`.
   extraArgs?: readonly string[];
+  /// Whether to lower Chrome's CPU priority via `nice` (defaults to true for shared station Chrome, false for interactive account/login Chrome).
+  nice?: boolean;
   /// How long a start is given to open its DevTools port (tests' shorter; else START_MS).
   startMs?: number;
 };
@@ -483,9 +491,10 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     } catch {}
     const known = had.headlessAgent;
     const agent = headless && known && known.binary === binary && known.mtimeMs === mtimeMs ? known.agent : undefined;
-    // As low as what the agents run (ops/nice.ts): a page drawn in software (a headless Chrome's GPU process, SwiftShader)
-    // took six of a machine's 16 cores for 25 minutes and held the station's thread from its CPU for seconds at a time.
-    const [program, given] = niced(binary, chromeArgs({ profile, port, headless, userAgent: agent, extra: o.extraArgs }));
+    // Shared background station Chrome runs niced so software rendering does not starve the station; interactive
+    // per-account/login Chrome (`o.profile` set) runs at normal priority to avoid login/anti-bot timing stalls.
+    const launchArgs = chromeArgs({ profile, port, headless, userAgent: agent, extra: o.extraArgs });
+    const [program, given] = chromeLaunchCommand(binary, launchArgs, o.nice ?? o.profile === undefined);
     // (in the agents' cgroup scope where there is one: jobs/agent-scope.ts)
     const scoped = agentScopes.start(o.dir, "chrome", program, given, process.env);
     // (one started again as before is spawned only within its first start's time: asked here, nothing awaited between)

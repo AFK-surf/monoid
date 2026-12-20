@@ -6,6 +6,24 @@ import "sql"
 
 let SHARED_DELTA_SLICE_ROWS : Int = 16
 
+// Use wire offsets as the budget, without encoding another copy of the response.
+let SHARED_DELTA_SLICE_BYTES : Int = 131072
+let SHARED_DELTA_YIELD_BYTES : Int = 262144
+
+fn shared_delta_needs_slice(raw_rows : Option[(String, Array[RawSharedRow])], changed_len : Int, gone_len : Int) -> Bool {
+  let count = match raw_rows { Some((_, rs)) => rs.length(); None => changed_len }
+  if count + gone_len > SHARED_DELTA_SLICE_ROWS { return true }
+  if raw_rows is Some((raw, rs)) {
+    if raw.length() >= SHARED_DELTA_YIELD_BYTES && count + gone_len > 0 { return true }
+    if count > 1 {
+      let mut bytes = 0
+      for span in rs { bytes += span.end - span.start }
+      return bytes > SHARED_DELTA_SLICE_BYTES
+    }
+  }
+  false
+}
+
 struct SharedDeltaSlice {
   rows : Array[base_codec::Json]
   raw_rows : Option[(String, Array[RawSharedRow])]
@@ -32,6 +50,7 @@ struct SharedDeltaSlice {
   listing : Option[SharedListing]
   // (what a whole marks answer released: `apply_marks_to_db`, `"marks"` ordered for it)
   marks_handoff : Bool
+  yield_before_first : Bool
   done : (effect::Exit[Int]) -> Unit
 }
 
@@ -135,8 +154,8 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
     slices.set(ev.station, s.touched)
   }
   let gen = ev.woke.shared_slice_gen
-  if !s.marks_handoff { return self.shared_slice_k(s, gen, 0) }
-  // (the marks answer's wake ends here: what the app asked runs before the first slice)
+  if !s.yield_before_first { return self.shared_slice_k(s, gen, 0) }
+  // Let app messages run after a marks handoff or a large response scan.
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, 0)
@@ -157,7 +176,7 @@ fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice,
 
 fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
   let ev = self.events
-  if start > 0 || s.marks_handoff {
+  if start > 0 || s.yield_before_first {
     let error = if gen != ev.woke.shared_slice_gen { Some("shared_read_epoch_changed") } else { self.shared_slice_error(s) }
     if let Some(msg) = error {
       ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
@@ -188,16 +207,19 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
   }
   let row_total = match s.raw_rows { Some((_, rs)) => rs.length(); None => s.rows.length() }
   let total = s.gone.length() + row_total
+  let mut slice_bytes = 0
   let mut end = start
   while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
     if end < s.gone.length() {
       let id = s.gone[end]
       if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { gone.push(id) }
     } else if s.raw_rows is Some((raw, rs)) {
+      // Always admit one row, even when it alone exceeds the budget.
+      if rows.length() > 0 && slice_bytes >= SHARED_DELTA_SLICE_BYTES { break }
       let span = rs[end - s.gone.length()]
       if s.touched.get(span.id).is_none() && ev.shared_events.get(span.id).is_none() {
         match parse_raw_shared_row(ev.rd.hot_chats.texts, raw, span) {
-          Some(row) => rows.push(row)
+          Some(row) => { rows.push(row); slice_bytes += span.end - span.start }
           None => {
             ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom("malformed_chats_snapshot")))
             return

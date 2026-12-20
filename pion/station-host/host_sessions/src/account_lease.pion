@@ -157,6 +157,8 @@ fn normalize_lease_runtime(raw : String) -> Option[String] {
   None
 }
 
+/// Cooperative misrouting tripwire for honest local callers (such as `monoid-garden`) to prevent accidental red-team
+/// use of borrowed `claude`/`agy` subscriptions. Not an adversarial security boundary: `purpose` is caller-declared.
 fn is_red_team_purpose(raw : String) -> Bool {
   http::ascii_lower(raw).contains("red_team")
 }
@@ -194,7 +196,8 @@ fn valid_lease_id_segment(id : String) -> Bool {
   true
 }
 
-/// Non-proxy environment variables for borrowed execution tokens. Explicitly contains ZERO proxy variables.
+/// Default runtime environment variables for borrowed execution tokens (omits proxy variables because the station does
+/// not proxy `claude`/`agy` traffic; not a network/proxy containment boundary).
 fn lease_env_json(runtime : String) -> base_codec::Json {
   if runtime == "claude" {
     base_codec::json_obj([
@@ -368,13 +371,44 @@ fn is_eligible_lease_profile(entry : base_codec::Json, prof : station_drivers::P
   profile_allowed_in(entry, prof, ws, home, console_only=console_only) && copy_serves(entry, ws, home)
 }
 
+fn lease_health_for(
+  snap : ProfileStatusSnapshot,
+  owner : TurnOwner,
+  entry : base_codec::Json,
+  prof : station_drivers::Profile,
+  req_model : Option[String],
+  now_ms : Int64,
+) -> station_drivers::ProfileHealth {
+  let acc_key = snap.resolve_account_key(prof)
+  let eff_model = match req_model {
+    Some(m) if m != "" => Some(m)
+    _ => prof.model
+  }
+  let h = snap.health_at(
+    prof.id,
+    Some(owner),
+    now_ms,
+    host_unreachable=false,
+    account_key=acc_key,
+    agy=entry_runs_agy(entry),
+    model=eff_model,
+  )
+  let eff_quota = station_drivers::quota_for_model(h.quota, eff_model)
+  let unsup = owner.failover.is_model_unsupported(acc_key, eff_model.unwrap_or(""), h.check, now_ms)
+  station_drivers::ProfileHealth::{ ..h, quota: eff_quota, spent: h.spent || unsup }
+}
+
 fn lease_retry_after_from(snap : ProfileStatusSnapshot, owner : TurnOwner, entries : Array[(base_codec::Json, station_drivers::Profile)], model : Option[String], now_ms : Int64) -> Int {
   let mut soonest : Int64 = -1L
   for pair in entries {
     let (_, prof) = pair
     let acc_key = snap.resolve_account_key(prof)
+    let eff_model = match model {
+      Some(m) if m != "" => Some(m)
+      _ => prof.model
+    }
     let h = snap.health_at(prof.id, Some(owner), now_ms, account_key=acc_key)
-    let eff_q = station_drivers::quota_for_model(h.quota, model)
+    let eff_q = station_drivers::quota_for_model(h.quota, eff_model)
     match eff_q {
       Some(q) => {
         for win in q.windows {
@@ -497,12 +531,8 @@ fn handle_account_lease_availability(
       let (entry, p) = pair
       let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
       if host_down { continue }
-      let acc_key = snap.resolve_account_key(p)
-      let eff_model = match req_model { Some(m) => Some(m); None => p.model }
-      let h = snap.health_at(p.id, Some(owner), now_ms, host_unreachable=false, account_key=acc_key)
-      let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
-      let h_scoped = if group == "" { h } else { snap.health_at(p.id, Some(owner), now_ms, host_unreachable=false, account_key=acc_key, group=group, model=eff_model) }
-      if station_drivers::profile_usable(h_scoped, now_ms) { usable_list.push(pair) }
+      let h = lease_health_for(snap, owner, entry, p, req_model, now_ms)
+      if station_drivers::profile_usable(h, now_ms) { usable_list.push(pair) }
     }
     if usable_list.length() == 0 {
       let retry = lease_retry_after_from(snap, owner, serving, req_model, now_ms)
@@ -805,12 +835,8 @@ fn start_account_lease_acquire_step(
     if station_common::str_array_contains(tried, p.id) { continue }
     let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
     if host_down { continue }
-    let acc_key = snap.resolve_account_key(p)
-    let eff_model = match model { Some(m) => Some(m); None => p.model }
-    let h = snap.health_at(p.id, Some(owner), now_ms, host_unreachable=false, account_key=acc_key)
-    let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
-    let h_scoped = if group == "" { h } else { snap.health_at(p.id, Some(owner), now_ms, host_unreachable=false, account_key=acc_key, group=group, model=eff_model) }
-    if !station_drivers::profile_usable(h_scoped, now_ms) { continue }
+    let h = lease_health_for(snap, owner, entry, p, model, now_ms)
+    if !station_drivers::profile_usable(h, now_ms) { continue }
     any_usable = true
     if !lease_profile_under_cap(owner, slots, entry, p, active) {
       saw_capped = true

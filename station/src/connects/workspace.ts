@@ -26,12 +26,51 @@ import { isSlackWrite } from "../tools/mcp.ts";
 import { lessBusy } from "../../../shared/station-busy.ts";
 import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import type { NameBook } from "./names.ts";
-import { HubConnectSurface, bareStationId, describeFromEntry, hasRequiredCredentials, hubConfigFromStation, hubConnectIdFor, isHubConnectId, stationConfigFromHub } from "./hub.ts";
+import { HubConnectSurface, bareStationId, describeFromEntry, hasRequiredCredentials, hubConfigFromStation, hubConnectIdFor, isHubConnectId, pageFeishuThreadsSnapshot, stationConfigFromHub } from "./hub.ts";
 import { manages } from "../api/routes/connects.ts";
 import { BOTS, CALL, CLAIM, DIRECTORY, EVENT, HOLDS, LIST, MOVED, ROUTE, ROUTED, RemoteConnects, RemoteSurface, TAKE, THREADS_OWNED, type Described, type Known, answerCall, describe, knownIn, knownOf, localOf, threadOfEvent } from "./remote.ts";
 import { type ConnectClaim, ConnectDirectory, claimIn, claimOfEntry, compareClaims, nextClaimEpoch, sameClaim, sealed, shownClaim } from "./directory.ts";
 
 type Json = any;
+
+/// Single source of truth for all account bindings carried by a connect entry (1:1 with Pion `connects_move.pion`):
+/// `bind.profile`, `bind.profiles`, `bind.auto.tiers.*.profile`, `bind.auto.tiers.*.profiles`,
+/// `workerBind.profile`, and `workerBind.profiles`.
+export function connectBoundProfiles(entry: unknown): string[] {
+  if (entry === null || typeof entry !== "object") return [];
+  const e = entry as Record<string, any>;
+  const out: string[] = [];
+  const pushStr = (v: unknown) => {
+    if (typeof v === "string" && v !== "" && !out.includes(v)) out.push(v);
+  };
+  const pushArr = (v: unknown) => {
+    if (Array.isArray(v)) for (const x of v) pushStr(x);
+  };
+  const bind = e.bind;
+  if (bind !== null && typeof bind === "object") {
+    pushStr(bind.profile);
+    pushArr(bind.profiles);
+    const tiers = bind.auto?.tiers;
+    if (tiers !== null && typeof tiers === "object" && !Array.isArray(tiers)) {
+      for (const tier of Object.values(tiers)) {
+        if (tier !== null && typeof tier === "object") {
+          pushStr((tier as Record<string, unknown>).profile);
+          pushArr((tier as Record<string, unknown>).profiles);
+        }
+      }
+    }
+  }
+  const wb = e.workerBind;
+  if (wb !== null && typeof wb === "object") {
+    pushStr(wb.profile);
+    pushArr(wb.profiles);
+  }
+  return out;
+}
+
+export function hasConnectBinding(entry: unknown): boolean {
+  return connectBoundProfiles(entry).length > 0;
+}
 
 /// What a connect's secret is known by across the workspace without being said: its platform's token (Slack's bot
 /// token, a Comma line's token, a group connect's key) or its app (Feishu's), hashed. Null: one that has none yet.
@@ -80,6 +119,8 @@ export type WorkspaceConnectsDeps = {
   probeMs?: number;
   /// How many claims a `connect.directory` page and threads a `connect.threadsOwned` page carry (default 500).
   pageSize?: number;
+  /// Whether this station is in `console_only` profile mode (share/index.ts `isConsoleOnly`).
+  isConsoleOnly?: () => boolean;
   /// Where a Feishu connect's chats' words go here (feishu/threads.ts): handed on with it as it moves (`move`), taken in
   /// before it runs here (`take`), let go once another station took it (`handedOff`). None: nothing handed on.
   /// `pause`: the connect stopped, what it was taking or reading kept (feishu/surface.ts `stop`), before its part is
@@ -399,6 +440,17 @@ export class WorkspaceConnects {
       const entry = this.entryOf(id);
       if (known === null || entry === undefined || typeof workspace !== "string" || this.workspaceOf(entry) !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
       if (typeof request?.channel !== "string" || typeof request?.threadTs !== "string") throw new Error("no such thread");
+      if (request?.read === true) {
+        const raw = this.d.store.connectThreadStation(id, request.channel, request.threadTs);
+        const cur = raw === null || raw === "" ? this.d.here() : raw;
+        return { ok: true, found: true, station: cur };
+      }
+      if (typeof request?.expectedStation === "string" && request.expectedStation !== "") {
+        const next = typeof request.station === "string" ? request.station : null;
+        const cas = this.d.store.casConnectThreadStation(id, request.channel, request.threadTs, request.expectedStation, this.d.here(), next);
+        if (!cas.ok) throw new Error(`thread route conflict: expected ${request.expectedStation}, owned by ${cas.current}`);
+        return { ok: true };
+      }
       this.routeHere(id, request.channel, request.threadTs, typeof request.station === "string" ? request.station : null);
       return { ok: true };
     });
@@ -758,7 +810,7 @@ export class WorkspaceConnects {
     }
   }
 
-  async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import", body: Json): Promise<Json> {
+  async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import" | "routes" | "feishu-threads", body: Json): Promise<Json> {
     const candidate = this.entryOf(id);
     const connectId = stage === "import"
       ? id
@@ -770,9 +822,10 @@ export class WorkspaceConnects {
     if ((hub == null && stage !== "import") || this.d.reconcileConnect === undefined) throw new Refused(503, "Connect this workspace's Station to its Hub and retry");
     let answer: Json;
     await this.inTurn(`hub\0${workspace}\0${id}`, async () => {
-      const rows = hub == null ? [] : connectorRows((await hub.connector({ type: "connect.list", workspace })).connects);
+      const pagedExportStage = stage === "routes" || stage === "feishu-threads";
+      const rows = hub == null || pagedExportStage ? [] : connectorRows((await hub.connector({ type: "connect.list", workspace })).connects);
       const record = rows.find((row) => row?.connectId === connectId);
-      const standardList = rows.every((row) => typeof row?.leaseHeld === "boolean" && typeof row.fingerprint === "string" && typeof row.enabled === "boolean");
+      const standardList = pagedExportStage || rows.every((row) => typeof row?.leaseHeld === "boolean" && typeof row.fingerprint === "string" && typeof row.enabled === "boolean");
       if (!standardList) throw new Refused(409, "Update the Hub before moving connectors");
       if (stage === "import") {
         if (hub != null && (record?.enabled !== false || record.leaseHeld !== false)) throw new Refused(409, "Stop the Hub connector and wait until its runner has disconnected");
@@ -818,6 +871,7 @@ export class WorkspaceConnects {
         if (print === null || !hasRequiredCredentials(kind, entry[kind])) throw new Refused(400, "This connector is missing its credentials");
         const described = pending?.described ?? this.described(id) ?? describeFromEntry(entry, workspace);
         const mode = entry.mode === "single-session" ? "single-session" : "multi-session";
+        const paged = body.paged === true;
         const here = bareStationId(this.d.here());
         const readRoutes = () => {
           const collected = new Map<string, { channel: string; threadTs: string; station: string }>();
@@ -837,7 +891,12 @@ export class WorkspaceConnects {
           }
           return [...collected.values()];
         };
-        if (readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        if (!paged) {
+          if (readRoutes().length > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        } else {
+          if (typeof this.d.store.connectRoutePeers === "function") this.d.store.connectRoutePeers(id);
+          if (kind === "feishu") this.d.feishuThreads?.snapshot(id);
+        }
         const transfer = pending ?? { token: randomBytes(16).toString("hex"), enabled: entry.enabled !== false, described };
         await this.d.config.updateSoon((raw) => {
           const c = raw.connects.find((c: Json) => c.id === id);
@@ -845,12 +904,118 @@ export class WorkspaceConnects {
           c.enabled = false;
           c.hubTransfer = transfer;
         });
-        await this.d.reconcileConnect!(kind, id);
-        await this.remote.learnHub(id, workspace, described, connectId);
-        const routes = readRoutes();
-        this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
-        const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
-        answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
+        try {
+          await this.d.reconcileConnect!(kind, id);
+          await this.remote.learnHub(id, workspace, described, connectId);
+          if (paged) {
+            const routePeers = typeof this.d.store.connectRoutePeers === "function" ? this.d.store.connectRoutePeers(id) : [];
+            const hasFeishuThreads = kind === "feishu" && this.d.feishuThreads?.snapshot(id) != null;
+            this.#tellHubMove(workspace, id, HUB_PEER, connectId, routePeers);
+            answer = {
+              id: connectId,
+              localId: id,
+              token: transfer.token,
+              config: hubConfigFromStation(entry, this.d.here(), described),
+              threads: [],
+              paged: true,
+              hasFeishuThreads,
+            };
+            return;
+          }
+          const routes = readRoutes();
+          const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
+          this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
+          answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here(), described), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
+          return;
+        } catch (err) {
+          if (pending === undefined) {
+            try { await this.remote.forgetHub(id); } catch {}
+            try {
+              await this.d.config.updateSoon((raw) => {
+                const c = raw.connects.find((c: Json) => c.id === id);
+                if (c?.hubTransfer?.token === transfer.token) {
+                  c.enabled = transfer.enabled;
+                  delete c.hubTransfer;
+                }
+              });
+            } catch {}
+            try { await this.d.reconcileConnect!(kind, id); } catch {}
+          }
+          throw err;
+        }
+      }
+      if (stage === "routes") {
+        if (pending == null || typeof body.token !== "string" || body.token === "" || body.token !== pending.token) {
+          throw new Refused(409, "Prepare this connector move again");
+        }
+        const mode = entry.mode === "single-session" ? "single-session" : "multi-session";
+        const afterChannel = typeof body.afterChannel === "string" ? body.afterChannel : "";
+        const afterThreadTs = typeof body.afterThreadTs === "string" ? body.afterThreadTs : "";
+        const rawLimit = typeof body.limit === "number" && Number.isFinite(body.limit) ? Math.trunc(body.limit) : 500;
+        const limit = Math.min(1_000, Math.max(1, rawLimit));
+        const here = this.d.here();
+        const bareHere = bareStationId(here);
+        if (mode === "single-session") {
+          if (afterChannel !== "" || afterThreadTs !== "") {
+            answer = { id: connectId, localId: id, threads: [], next: null };
+            return;
+          }
+          const hereValid = isHubConnectId(bareHere);
+          let pick: { channel: string; threadTs: string; station: string } | null = null;
+          for (const row of this.d.store.connectSingleSessionRoutes(id)) {
+            const peerSt = bareStationId(row.peerStation);
+            const st = peerSt !== "" && isHubConnectId(peerSt)
+              ? peerSt
+              : (row.hasLocal && hereValid ? bareHere : "");
+            if (st === "") continue;
+            const item = { channel: row.channel, threadTs: row.threadTs, station: st };
+            if (st === bareHere) {
+              pick = item;
+              break;
+            }
+            if (pick === null) pick = item;
+          }
+          answer = { id: connectId, localId: id, threads: pick === null ? [] : [pick], next: null };
+          return;
+        }
+        const rowsPage = this.d.store.connectRoutesPage(id, afterChannel, afterThreadTs, limit + 1);
+        const hasMore = rowsPage.length > limit;
+        const pageLen = hasMore ? limit : rowsPage.length;
+        const threads: { channel: string; threadTs: string; station: string }[] = [];
+        const hereValid = isHubConnectId(bareHere);
+        for (let i = 0; i < pageLen; i += 1) {
+          const row = rowsPage[i]!;
+          const peerSt = bareStationId(row.peerStation);
+          const st = peerSt !== "" && isHubConnectId(peerSt)
+            ? peerSt
+            : (row.hasLocal && hereValid ? bareHere : "");
+          if (st === "") continue;
+          threads.push({ channel: row.channel, threadTs: row.threadTs, station: st });
+        }
+        const next = hasMore
+          ? { channel: rowsPage[pageLen - 1]!.channel, threadTs: rowsPage[pageLen - 1]!.threadTs }
+          : null;
+        answer = { id: connectId, localId: id, threads, next };
+        return;
+      }
+      if (stage === "feishu-threads") {
+        if (pending == null || typeof body.token !== "string" || body.token === "" || body.token !== pending.token) {
+          throw new Refused(409, "Prepare this connector move again");
+        }
+        if (kind !== "feishu") {
+          answer = { id: connectId, localId: id, feishuThreads: null, next: null };
+          return;
+        }
+        const lane = typeof body.lane === "string" ? body.lane : "";
+        const after = typeof body.after === "string" ? body.after : "";
+        const maxBytes = typeof body.maxBytes === "number" ? body.maxBytes : undefined;
+        const maxEntries = typeof body.maxEntries === "number" ? body.maxEntries : undefined;
+        if (lane !== "" && lane !== "chats" && lane !== "topics" && lane !== "seen") {
+          throw new Refused(400, "Invalid feishuThreads cursor lane");
+        }
+        const snap = this.d.feishuThreads?.snapshot(id) ?? null;
+        const pagedSnap = pageFeishuThreadsSnapshot(snap, { lane, after, maxBytes, maxEntries });
+        answer = { id: connectId, localId: id, feishuThreads: pagedSnap.feishuThreads, next: pagedSnap.next };
         return;
       }
       if (stage === "abort" && pending === undefined && typeof body.token === "string" && entry.hubAbortToken === body.token) {
@@ -1385,9 +1550,17 @@ export class WorkspaceConnects {
   ownIn(ws: string): string[] {
     return this.entries().filter((c) => this.workspaceOf(c) === ws && typeof c?.id === "string").map((c) => c.id as string);
   }
-  /// `ownIn`'s with their kind and mode (move/connects.ts).
-  ownKinds(ws: string): { id: string; name: string; kind: string; mode: string }[] {
-    return this.namedIn(ws).map((c) => ({ ...c, mode: this.entryOf(c.id)?.mode === "single-session" ? "single-session" : "multi-session" }));
+  /// Account profile IDs bound to connect `id` here (all 6 bind/workerBind fields).
+  boundProfiles(id: string): string[] {
+    return connectBoundProfiles(this.entryOf(id));
+  }
+  /// `ownIn`'s with their kind, mode, and any bound account profile IDs (move/connects.ts).
+  ownKinds(ws: string): { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[] {
+    return this.namedIn(ws).map((c) => {
+      const entry = this.entryOf(c.id);
+      const bp = connectBoundProfiles(entry);
+      return { ...c, mode: entry?.mode === "single-session" ? "single-session" : "multi-session", ...(bp.length > 0 ? { boundProfiles: bp } : {}) };
+    });
   }
   /// The connects of `ws` added on this station that run on another one now (moved there).
   movedAway(ws: string): { id: string; name: string; kind: string; mode: string }[] {
@@ -1526,6 +1699,10 @@ export class WorkspaceConnects {
     const dir = this.directory.get(workspace, known);
     const given = isEpoch(entry.epoch) ? entry.epoch : null;
     if (dir !== undefined && !dir.removed && dir.holder !== peer && dir.holder !== this.d.here() && dir.epoch >= (given ?? 0)) throw new Error("that connect is held by another station in a newer term");
+    const targetConsoleOnly = this.d.isConsoleOnly?.() === true || this.d.config.raw()?.profileMode === "console_only";
+    if (targetConsoleOnly && hasConnectBinding(entry)) {
+      throw new Refused(403, tr(stationLang(), "station.refused.profile.consoleManaged"));
+    }
     // (one handed from here before, back: this station's again)
     this.handing.delete(id);
     // (one of its home workspace says none, as one added here would; the hand-over it came by kept with it, never one
@@ -1593,11 +1770,36 @@ export class WorkspaceConnects {
       if (this.moving.has(id)) throw new Refused(409, `connect ${id}'s move to that station is not settled yet: it goes once that station answers`);
       if (this.entryOf(id) === undefined) return;
     }
+    if (this.asking.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    const cur = this.entryOf(id);
+    if (cur === undefined || cur.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+    if (cur.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
     const known = knownOf(id, this.d.here());
-    const feishu = kindOf(entry) === "feishu";
+    const feishu = kindOf(cur) === "feishu";
+    const checkBoundTarget = async (): Promise<void> => {
+      let ans: Json;
+      try {
+        ans = await this.d.bus.ask(to, { method: "move.accounts", workspace: ws, accounts: {}, machines: {} });
+      } catch {
+        throw new Refused(502, tr(lang, "station.move.sched.unanswered"));
+      }
+      if (ans?.consoleOnly === true) {
+        throw new Refused(403, tr(lang, "station.refused.profile.consoleManaged"));
+      }
+    };
+    const wasBound = hasConnectBinding(cur);
     // (kept before it is asked: a stop from here on is settled by asking it, as this station starts; settled by its
     // answer meanwhile, not by a settling that asks it first)
     this.asking.add(id);
+    try {
+      if (wasBound) await checkBoundTarget();
+      const afterProbe = this.entryOf(id);
+      if (afterProbe === undefined || afterProbe.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+      if (afterProbe.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    } catch (e) {
+      this.asking.delete(id);
+      throw e;
+    }
     const taken = Promise.withResolvers<string | null>();
     // (this hand-over's own token, kept there as `movedIn`: what `connect.holds` proves it took; the entry one term on)
     const transferId = randomBytes(16).toString("hex");
@@ -1607,11 +1809,14 @@ export class WorkspaceConnects {
     let answer: Json = null;
     let asked = false;
     let drained = false;
+    let paused = false;
+    let kept = false;
     try {
       // (a Feishu connect stopped first, what it was taking kept: its threads' stations and its part of
       // feishu-threads.json are read still, and nothing it hears goes on here meanwhile; Feishu gives what it says to the
       // station that connects it next. Others go on here and hand what their socket gives to the holder, `handing`)
       if (feishu && this.d.feishuThreads?.pause !== undefined) {
+        paused = true;
         await this.d.feishuThreads.pause(id);
         drained = true;
       }
@@ -1619,15 +1824,25 @@ export class WorkspaceConnects {
       // as it was before; one deleted or turned off meanwhile does not go)
       const latest = this.entryOf(id);
       if (latest === undefined || latest.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
-      const { movedIn: _before, movedInFeishuThreads: _receipt, ...now } = latest;
+      if (latest.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+      let latestEntry = latest;
+      if (!wasBound && hasConnectBinding(latest)) {
+        await checkBoundTarget();
+        const rechecked = this.entryOf(id);
+        if (rechecked === undefined || rechecked.enabled === false) throw new Refused(409, `connect ${id} was changed as it was to move: move it again`);
+        if (rechecked.hubTransfer !== undefined || this.moving.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+        latestEntry = rechecked;
+      }
+      const { movedIn: _before, movedInFeishuThreads: _receipt, ...now } = latestEntry;
       given = now;
-      term = nextClaimEpoch(this.directory.get(ws, known)?.epoch, latest.epoch);
+      term = nextClaimEpoch(this.directory.get(ws, known)?.epoch, latestEntry.epoch);
       // (a thread routed elsewhere already, a chat of it handed from here to another station, goes on there)
       const routed = this.d.store.connectThreads(id);
       const seen = new Set(routed.map((t) => `${t.channel}\0${t.threadTs}`));
       const threads = [...routed, ...this.d.store.connectLocalThreads(id).filter((t) => !seen.has(`${t.channel}\0${t.threadTs}`)).map((t) => ({ ...t, station: localsTo }))].filter((t) => t.station !== to);
       feishuThreads = feishu ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
       this.handing.set(id, { to: taken.promise, ws });
+      kept = true;
       await this.keepMoving({ id, to, ws, localsTo, transferId, epoch: term });
       asked = true;
       answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: term }, threads, transferId, ...(drained ? { drained: true } : {}), ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
@@ -1638,8 +1853,8 @@ export class WorkspaceConnects {
       // (not asked, or refused there: it did not take it, and runs here again; no answer: it may have, asked as it is
       // heard from, the record kept and the connect stopped until then)
       if (!asked || e instanceof Declined) {
-        await this.doneMoving(id);
-        await this.d.feishuThreads?.resume?.(id);
+        if (kept) await this.doneMoving(id);
+        if (paused) await this.d.feishuThreads?.resume?.(id);
       } else void this.settleMoving(to);
       throw e;
     }
@@ -2186,6 +2401,7 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       selfLoad: (ws) => agents.remote.selfDescribe(ws),
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),
       connectsReady: () => agents.connectsReady,
+      isConsoleOnly: () => agents.sharing?.isConsoleOnly?.() === true,
       clock,
       // (read as a move asks: the Feishu part is made beside this one, in either order)
       feishuThreads: {
@@ -2207,11 +2423,11 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
     const routes: Route[] = [
       {
         method: "POST",
-        pattern: /^\/*connects\/+([^/]+)\/hub\/(prepare|finish|abort|import)\/*$/,
+        pattern: /^\/*connects\/+([^/]+)\/hub\/(prepare|finish|abort|import|routes|feishu-threads)\/*$/,
         handle: async (request, [at, stage]) => {
           if (!manages(request.viewer)) return codedError(403, "Only a workspace owner or admin can move connectors", "station.refused.workspace.managersOnly");
           try {
-            const answer = ok(await connects.hubMigration(request.viewer.workspace, segment(at!), stage as "prepare" | "finish" | "abort" | "import", input(request)));
+            const answer = ok(await connects.hubMigration(request.viewer.workspace, segment(at!), stage as "prepare" | "finish" | "abort" | "import" | "routes" | "feishu-threads", input(request)));
             return { ...answer, headers: { ...answer.headers, "cache-control": "no-store" } };
           } catch (e) {
             if (e instanceof Refused) return error(e.status, e.message);

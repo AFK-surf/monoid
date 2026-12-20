@@ -191,7 +191,7 @@ fn waiting_login_cards(db : sql_db::Db, station : String) -> Array[(base_codec::
 
 // Closes a login card whose login no longer runs, its agent told (system-cards.ts `close`, `strandedNotice`).
 fn Remoting::login_card_close(self : Remoting, thread : base_codec::Json, n : base_codec::Json, author : String, login : String) -> Unit {
-  let closed = match self.db.run("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[thread,n,base_codec::json_str(author),sql_db::int64_to_json(login_now())]) {
+  let closed = match self.db.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[thread,n,base_codec::json_str(author),sql_db::int64_to_json(login_now())], thread) {
     Ok(c) => c > 0
     Err(_) => false
   }

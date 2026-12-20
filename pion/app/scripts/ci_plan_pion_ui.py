@@ -51,9 +51,13 @@ Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shad
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import fnmatch
 from functools import cache
 from datetime import datetime, timezone
+import gzip
+import http.client
 import json
 import os
 import re
@@ -1016,8 +1020,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
-    "scripts/legacy-names.allow",
-    "scripts/legacy-names.ts",
     "scripts/mac-feeds.sh",
     "scripts/mac-natives-matrix.sh",
     "scripts/mesh-base.ts",
@@ -1043,10 +1045,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan.sh",
-    "scripts/pq-identity-guard.ts",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
-    "scripts/pq-vault-guard.ts",
     "scripts/promote-web.py",
     "scripts/release-deltas.ts",
     "scripts/release-drop.ts",
@@ -1067,7 +1067,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/stable-published.ts",
     "scripts/station-bundle.sh",
     "scripts/station-host-macos-cleanup.sh",
-    "scripts/station-pion-sync.ts",
     "scripts/station-slice.sh",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
@@ -1206,6 +1205,67 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
     return out, why
 
 
+# Keep the sparse-checkout planners self-contained. Only main uses a persistent connection.
+_connection = ContextVar("pion_plan_connection", default=None)
+
+
+@contextmanager
+def _github_session():
+    if urllib.request.getproxies().get("https"):
+        yield
+        return
+    conn = http.client.HTTPSConnection("api.github.com")
+    reset = _connection.set(conn)
+    try:
+        yield
+    finally:
+        _connection.reset(reset)
+        conn.close()
+
+
+def _read_json(req: urllib.request.Request, timeout: float):
+    conn = _connection.get()
+    if conn is None or req.type != "https" or req.host != "api.github.com":
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    headers = dict(req.header_items())
+    headers.update({"User-Agent": "pion-ci-plan", "Accept-Encoding": "gzip"})
+    reused = conn.sock is not None
+    try:
+        conn.timeout = timeout
+        if reused:
+            conn.sock.settimeout(timeout)
+        start = time.monotonic()
+        while True:
+            try:
+                conn.request("GET", req.selector, headers=headers)
+                response = conn.getresponse()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                # A peer can close an idle socket. Reconnect once within this GET's budget.
+                if not reused:
+                    raise
+                conn.close()
+                reused = False
+                conn.timeout = timeout - (time.monotonic() - start)
+                if conn.timeout <= 0:
+                    raise TimeoutError("GitHub request deadline")
+        with response:
+            if response.status != 200:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason, response.headers, None)
+            data = response.read()
+            if (response.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                data = gzip.decompress(data)
+            return json.loads(data)
+    except http.client.HTTPException as exc:
+        conn.close()
+        raise urllib.error.URLError(exc) from exc
+    except Exception:
+        conn.close()
+        raise
+
+
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
     for attempt in range(2):
         left = deadline - time.monotonic()
@@ -1217,8 +1277,7 @@ def _gh(api: str, path: str, token: str, deadline: float) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
-            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
-                return json.load(r)
+            return _read_json(req, timeout=min(10.0, max(1.0, left)))
         except urllib.error.HTTPError as e:
             if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
                 raise
@@ -1591,6 +1650,15 @@ def _list_merge_group_runs(api: str, repo: str, token: str, deadline: float, log
     return cands[:MG_RUNS_LOOKED_AT]
 
 
+def _commit_tree(api: str, repo: str, token: str, deadline: float, sha: str) -> str | None:
+    # Queue commits often already exist in main's history. Never fetch missing objects here.
+    try:
+        return _git("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify", f"{sha}^{{tree}}").decode().strip()
+    except (OSError, subprocess.SubprocessError):
+        obj = _gh(api, f"/repos/{repo}/git/commits/{sha}", token, deadline)
+        return (obj.get("tree") or {}).get("sha")
+
+
 def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs_of, deadline: float, log):
     tree_cache: dict[str, str | None] = {}
     jobs_cache: dict[int, tuple[list[dict], dict[str, str | None]] | None] = {}
@@ -1601,9 +1669,15 @@ def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs
                 break
             mg_sha = r["head_sha"]
             if mg_sha not in tree_cache:
+                # A listing can rule out this target, never prove a match. Keep
+                # the candidate available for subsequent ancestor lookups.
+                commit = r.get("head_commit")
+                if isinstance(commit, dict) and commit.get("id") == mg_sha:
+                    listed = commit.get("tree_id")
+                    if isinstance(listed, str) and re.fullmatch(r"[0-9a-f]{40}", listed) and listed != target_tree:
+                        continue
                 try:
-                    commit_obj = _gh(api, f"/repos/{repo}/git/commits/{mg_sha}", token, deadline)
-                    tree_cache[mg_sha] = (commit_obj.get("tree") or {}).get("sha")
+                    tree_cache[mg_sha] = _commit_tree(api, repo, token, deadline, mg_sha)
                 except Exception as e:
                     log(f"merge_group commit {mg_sha[:12]} lookup skipped ({type(e).__name__}: {e})")
                     tree_cache[mg_sha] = None
@@ -1791,6 +1865,7 @@ def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
+@_github_session()
 def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S

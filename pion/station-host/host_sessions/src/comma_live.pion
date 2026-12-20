@@ -724,10 +724,9 @@ fn comma_leave_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, h
     None => Ok("{}")
     Some(r) => {
       let tid = match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => return Err("invalid thread id") }
-      match db.run(
+      match db.run_projects_live_thread(
         "UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3 AND left_at IS NULL",
-        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), key],
-      ) {
+        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), key], tid) {
         Ok(n) => { if n > 0 { comma_inbound_rows(on_rows, tid, []) }; Ok("{}") }
         Err(e) => Err(e.message)
       }

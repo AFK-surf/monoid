@@ -91,6 +91,8 @@ extern "C" fn stq_set_strict(steps : Int64) -> Unit
 extern "C" fn stq_strict() -> Int64
 extern "C" fn stq_set_meter_off(off : Int) -> Unit
 extern "C" fn stq_meter_off() -> Int
+extern "C" fn stq_cache_writes(db : Int64) -> Int64
+
 extern "C" fn stq_cache_misses(db : Int64) -> Int64
 extern "C" fn stq_memory_used() -> Int64
 extern "C" fn stq_memory_highwater(reset : Int) -> Int64
@@ -343,6 +345,11 @@ pub fn word_store(word : Ptr, v : Int64) -> Unit {
 /// `word`, read atomically (any thread).
 pub fn word_load(word : Ptr) -> Int64 {
   stq_word_load(word)
+}
+
+/// Pages written by this connection, negative on error or counter overflow.
+pub fn Db::cache_writes(self : Db) -> Int64 {
+  stq_cache_writes(self.handle)
 }
 
 /// The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).

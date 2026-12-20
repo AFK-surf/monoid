@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // Single-item `move` and `back` execution for `repos`, `jobs`, and `settings` modules in `station_move` / `move.tool`,
@@ -120,6 +121,10 @@ fn MoveHandle::move_single_job_with(
   hand_end_one : (String) -> host_upkeep::HandEnd,
   on_partial_went : (String) -> Unit,
   told_unused_one : (String) -> Unit,
+  peer_accounts~ : Option[base_codec::Json] = None,
+  peer_accounts_err~ : String = "",
+  here~ : String = "",
+  w_opt~ : Option[World] = None,
 ) -> base_codec::Json {
   let hash_i = item.index_of("#")
   if hash_i <= 0 || hash_i + 1 >= item.length() {
@@ -177,6 +182,7 @@ fn MoveHandle::move_single_job_with(
           if !(f is Null) { failures.push(f) }
         }
       },
+      peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here, w_opt=w_opt,
     ) {
       Ok(_) => ()
       Err(e) => return failed_item("chats", session, e)
@@ -241,8 +247,10 @@ fn MoveHandle::move_single_job_with(
   base_codec::json_null()
 }
 
-fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json]) -> base_codec::Json {
-  let (_, home) = here_of(plane)
+fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json], peer_accounts~ : Option[base_codec::Json] = None, peer_accounts_err~ : String = "", here~ : String = "", w_opt~ : Option[World] = None) -> base_codec::Json {
+  let (here_id, home) = here_of(plane)
+  let eff_here = if here != "" { here } else { here_id }
+  let eff_w = match w_opt { Some(_) => w_opt; None => Some(w) }
   let lang = host_upkeep::config_lang(w, data)
   let hash_i = item.index_of("#")
   let session = if hash_i > 0 { item.slice(0, hash_i) } else { item }
@@ -275,6 +283,7 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
     fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, to) },
     fn(e : String) -> Unit { io_eprintln(w, "move: " + session + " went, not all of it answered yet: " + e) },
     fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
+    peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=eff_here, w_opt=eff_w,
   )
 }
 
@@ -581,11 +590,13 @@ fn MoveHandle::follow_jobs_back(self : MoveHandle, w : World, data : String, pla
 }
 
 // Pure wiring core of `fetch_peer_accounts`: builds `move.accounts` via `move_accounts_request_for`,
-// invokes `ask` when non-empty, and maps peer failure to `(None, err)` so `account_items` fails closed.
-fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> (Option[base_codec::Json], String) {
+// invokes `ask` when non-empty (or when `probe_empty` is true for live chats with zero local profiles),
+// and maps peer failure to `(None, err)` so `account_items` fails closed.
+fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String], probe_empty~ : Bool = false) -> (Option[base_codec::Json], String) {
   if to == "" { return (None, "") }
   let req = match host_upkeep::move_accounts_request_for(data, cfg, here) {
     Some(r) => r
+    None if probe_empty => base_codec::json_obj([("method", base_codec::json_str("move.accounts")), ("accounts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])
     None => return (Some(base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])), "")
   }
   match ask(req) {
@@ -602,9 +613,12 @@ fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, 
   if to == "" { return (None, "") }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let lang = host_upkeep::config_lang(w, data)
-  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-    ask_station(lang, plane, ws, to, req, None)
-  })
+  let (_, home) = here_of(plane)
+  let has_live = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => { let ok = match station_store::live_sessions_page_of_ws(db, home, ws, "", 1) { Ok(rows) => rows.length() > 0; Err(_) => false }; db.close(); ok }
+    Err(_) => false
+  }
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_live || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws))
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).

@@ -214,8 +214,7 @@ test "a list's stations' chat parts are read in one statement and shown as each 
   // (one whose part is not kept)
   mt_run(db, "DELETE FROM station_part WHERE address = ?", params=[base_codec::json_str(r.addrs[4])])
   let memo = r.core.overview_cache.station_rows
-  memo.chat_parts.clear()
-  memo.chat_parts_gen = (-1, -1L, -1L)
+  memo.clear_chat_parts()
   db.row_caches.remove("station_part_hot_val")
   let readable : Array[String] = []
   for a in r.addrs {

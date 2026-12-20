@@ -1205,7 +1205,7 @@ fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.
 // (`on_rows` is where the closed card is told: members' streams and the index; none, the index alone)
 fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
-  let changed = db.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)])
+  let changed = db.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)], sql_db::row_val(thread, "id"))
   match changed {
     Ok(n) if n > 0 => {
       rows_or_index(on_rows, bridge, [comma_thread_row(sql_db::row_val(thread, "id"))])

@@ -130,6 +130,8 @@ struct TurnOwner {
   failed_input : Map[String,String]
   notices : InboxNotices
   quota_generation : Map[String,String]
+  // The main loop stops before handover. Wake any remaining workers only after it has finished.
+  runners_stop : host_runtime::CancelToken
   warm : Map[String,WarmRunner]
   // The runners left running (by the process before, or let go here), by id: when each is ended unless its session went
   // on first, and whose it is.
@@ -884,7 +886,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
     Err(err) => {
       // Spawn failed before any runner started: remove the unstarted turn row and post the station notice.
       let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let _ = t.run("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target])?
+        let _ = t.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target], key)?
         Ok(())
       })
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])

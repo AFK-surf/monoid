@@ -2474,10 +2474,11 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_picker_recent() {
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_picker_recent() || stmt == store::sql_search_share_recent() {
+    let share = stmt == store::sql_search_share_recent()
     let picker = stmt == store::sql_search_picker_recent()
-    let recent = stmt == store::sql_search_listed_recent() || picker
-    for r in self.sim_search_listed_chats(p, recent, picker_eligible=picker) {
+    let recent = stmt == store::sql_search_listed_recent() || picker || share
+    for r in self.sim_search_listed_chats(p, recent, picker_eligible=picker, share_eligible=share) {
       rows.push(r)
     }
   } else if stmt == store::sql_search_listed_messages() || stmt == store::sql_search_picker_messages() {

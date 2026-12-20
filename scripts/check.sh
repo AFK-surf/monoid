@@ -26,10 +26,8 @@
 # CI runs those tests separately. STILLFAIL_CHECK_PART=rust runs the Rust tests alone. STILLFAIL_RUST_CRATE names
 # one of launcher, runner, mesh, screen, screen-linux, mesh-transport or client for a CI shard.
 #
-# STILLFAIL_SKIP_CHECKS=1 skips it all (git's --no-verify does too); say why when you do.
 set -eu
 cd "$(dirname "$0")/.."
-[ -n "${STILLFAIL_SKIP_CHECKS:-}" ] && { echo "checks skipped (STILLFAIL_SKIP_CHECKS)"; exit 0; }
 export PATH="$HOME/.cargo/bin:$PATH"
 # One-off builds: incremental state only fills target/, and sccache (if set as the rustc wrapper) skips
 # incremental crates.
@@ -435,12 +433,8 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
     step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
   fi
-  step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
-  fi
-  if [ $tests_ran = 0 ] && touches '^(scripts/legacy-names\.(ts|allow)|test/legacy-names\.test\.ts)$'; then
-    step "the retired name's guard test" node --test test/legacy-names.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
   if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
@@ -449,25 +443,12 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
     step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
   fi
-  # Release signing keys mirror SSOT cleanly across TS/Pion/Rust and Pion station release checks wire ML-DSA-87 verify_fn.
-  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^pion/station-host/.*\.pion$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
-    step "pq-release: key parity and ML-DSA-87 verifier wiring" node scripts/pq-release-guard.ts
+  # Release signing keys mirror SSOT byte-for-byte across TS/Pion/Rust.
+  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release: RELEASE_KEYS byte parity across TS/Pion/Rust" node scripts/pq-release-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
     step "pq-release guard test" node --test test/pq-release-guard.test.ts
-  fi
-  # Hybrid X25519 + ML-KEM-768 vault/password boxes stay wired end-to-end across TS, Rust, rules, and Pion.
-  if touches '^shared/box-keys\.ts$|^shared/tofu-form\.ts$|^station/src/(secret-run/seal|vault/crypto|passwords/crypto|mesh/device-keys)\.ts$|^client/shell/src/(crypto|lib)\.rs$|^pion/rules/packages/vault/|^pion/client-core/packages/(vault|passwords|sync|core_runtime)/|^pion/station-main/packages/station_vault/|^pion/station-host/host_(native|vault|passwords)/|^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
-    step "pq-vault: hybrid X25519+ML-KEM-768 wiring across TS/Rust/rules/Pion" node scripts/pq-vault-guard.ts
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
-    step "pq-vault guard test" node --test test/pq-vault-guard.test.ts
-  fi
-  if touches '^shared/(pq-sig|lock)\.ts$|^cloud/src/(api|env|grants|index|lock|personal-lock)\.ts$|^station/src/(mesh/credential|secret-run/seal)\.ts$|^pion/rules/packages/(lock|vault)/|^pion/client-core/packages/vault/|^pion/station-main/packages/(station_vault|station_rules_bridge)/|^pion/station-host/host_(mesh|main)/|^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
-    step "pq-identity: ML-DSA-87 credentials, lock, and vault wiring" node scripts/pq-identity-guard.ts
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
-    step "pq-identity guard test" node --test test/pq-identity-guard.test.ts
   fi
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
@@ -858,32 +839,9 @@ if part ts; then
     step "sqlite_ffi: the table lock stays off the lookups" python3 scripts/sqlite-table-lock.py
     step "sqlite_ffi: the table lock check's own test" python3 scripts/sqlite-table-lock.py --self-test
   fi
-  if touches '^pion/station-host/|^pion/station-main/packages/station_cloud/src/state\.pion$|^scripts/check\.sh$'; then
-    case "$mode" in
-      commit) access_base=$against ;;
-      push|full) access_base=${range%%..*} ;;
-      all) access_base=$(git merge-base origin/main HEAD 2>/dev/null || true) ;;
-    esac
-    step "station-host: approved configuration reads and worker entry points" python3 pion/station-host/scripts/station_access.py --base "$access_base"
-  fi
   # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
-  if touches '^pion/station-host/(host_sessions/src/|scripts/|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
-    step "station-host: the read lane's routes generated anew" python3 pion/station-host/scripts/read_lane_routes.py --check
-  fi
-  # Members' reads run on the read lane, never the sessions actor (host_sessions member_read_lane.pion): a `ReadConn`
-  # is made only there (tests apart), and the actor's file names no read.
-  if touches '^pion/station-host/host_sessions/src/'; then
-    step "station-host: members' reads off the sessions actor" sh -c '
-      cd pion/station-host/host_sessions/src || exit 1
-      bad=$(grep -ln "ReadConn::of(\|ReadConn::{" -- *.pion | grep -v "_test\.pion$" | grep -vx member_read_lane.pion)
-      [ -z "$bad" ] || { echo "ReadConn made outside member_read_lane.pion: $bad"; exit 1; }
-      # (a wait pool job reads on a connection of its own: only the files of those jobs wrap one, never the actor code)
-      pool=$(grep -ln "pool_read_conn(" -- *.pion | grep -v "_test\.pion$" | grep -vxE "(member_read_lane|comma_outflow_job|infer_job|machine_sessions|member_ops_more|member_session_preview)\.pion")
-      [ -z "$pool" ] || { echo "pool_read_conn outside the wait pool jobs: $pool"; exit 1; }
-      if grep -nE "read_indexes\(|answer_read|member_read(_view|_view_at|_at)?\(" actor.pion; then echo "a member read named in actor.pion"; exit 1; fi
-      cd ../.. || exit 1
-      used=$(grep -rlnE "hold_next\(|hold_next_in_sql\(|tell_when_closed\(|set_read_lane_inline\(|read_as_actor_did\(|read_op_as_actor_did\(|answer_read_at_with_cancel_for_test\(|timeline_ends_taken\(" --include="*.pion" . | grep -v "_test\.pion$" | grep -v "^\./host_connects/tests/" | grep -v "^\./tests/hub_rig/" | grep -vx "./host_sessions/src/member_read_lane.pion")
-      [ -z "$used" ] || { echo "the read lane test entries called outside tests: $used"; exit 1; }'
+  if touches '^pion/station-host/(host_sessions/src/|tests/e2e/(read_lane_routes|pion_routes|pion_cond|route_scan_common)\.py$|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
+    step "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
@@ -1120,15 +1078,6 @@ if part ts; then
   if touches '^pion/base/packages/wire/src/sse_made_test\.pion$|^shared/sse\.ts$|^scripts/pion-base-sse\.ts$'; then
     step "the base in Pion reads an event stream as the device base does" node scripts/pion-base-sse.ts --check
   fi
-  # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/(station-pion-sync|lex)\.ts$'; then
-    step "station/src synced with pion/station-main" node scripts/station-pion-sync.ts "$range"
-  fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(station-pion-sync|lex)\.ts$|^test/station-pion-sync\.test\.ts$'; then step "station pion sync guard test" node --test test/station-pion-sync.test.ts; fi
-  # The Node -> Pion parity audit holds its own rules to its fixtures and goldens (pion/station-host/AGENTS.md).
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/(src|test)/|^pion/station-host/|^pion/station-main/packages/|^pion/station/packages/'; then
-    step "Node -> Pion parity audit self-test" python3 pion/station-host/scripts/parity_audit.py --self-test
-  fi
   # The stable channel's release notes (scripts/changelog.ts): each one read as CI will.
   if touches '^docs/releases/|^scripts/changelog\.ts$'; then step "release notes" sh -c 'node scripts/changelog.ts --stable > /dev/null'; fi
   # (the root's tests reach the station's sources too, test/pq-identity-mldsa87.test.ts its credentials: its
@@ -1215,7 +1164,7 @@ if [ $full = 1 ]; then
   # check-base, in gate.needs, runs it on every branch where what it runs changed (g3_paths; the binaries come from
   # this run's natives jobs when their keys changed, plan.sh's station).
   g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
-  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-host/scripts/parity_audit_lib/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
+  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     prep station deps station

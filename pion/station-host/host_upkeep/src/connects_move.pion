@@ -66,6 +66,54 @@ fn entry_of(w : World, data : String, id : String) -> Result[Option[base_codec::
   Ok(None)
 }
 
+// Single source of truth for all account bindings carried by a connect entry:
+// `bind.profile` (single), plus deduplicated `bind.profiles`, `bind.auto.tiers.*.profile`,
+// `bind.auto.tiers.*.profiles`, `workerBind.profile`, and `workerBind.profiles` (multi).
+pub fn connect_bound_profiles(entry : base_codec::Json) -> (String, Array[String]) {
+  let bind = jget(entry, "bind")
+  let single = jstr(bind, "profile")
+  let multi : Array[String] = []
+  let push_str = fn(s : String) -> Unit { if s != "" && !multi.contains(s) { multi.push(s) } }
+  let push_arr = fn(v : base_codec::Json) -> Unit {
+    match v {
+      Arr(xs) => { for x in xs { match x { Str(s) => push_str(s); _ => () } } }
+      _ => ()
+    }
+  }
+  push_arr(jget(bind, "profiles"))
+  match jget(jget(bind, "auto"), "tiers") {
+    Obj(ts) => {
+      for kv in ts {
+        let (_, tier) = kv
+        push_str(jstr(tier, "profile"))
+        push_arr(jget(tier, "profiles"))
+      }
+    }
+    _ => ()
+  }
+  let wb = jget(entry, "workerBind")
+  push_str(jstr(wb, "profile"))
+  push_arr(jget(wb, "profiles"))
+  (single, multi)
+}
+
+pub fn connect_has_binding(entry : base_codec::Json) -> Bool {
+  let (single, multi) = connect_bound_profiles(entry)
+  single != "" || multi.length() > 0
+}
+
+pub fn config_has_bound_connect_in_ws(cfg : base_codec::Json, home : String, ws : String) -> Bool {
+  match jget(cfg, "connects") {
+    Arr(cs) => {
+      for c in cs {
+        if jstr(c, "id") != "" && connect_ws(c, home) == ws && connect_has_binding(c) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // This station's connects of `ws` (workspace.ts `namedIn`, `ownIn`): their id, name, kind, and whether they are routed
 // (Slack, Feishu, not single-session: they go once their chats are there).
 pub fn connects_in(w : World, data : String, home : String, ws : String) -> Result[Array[base_codec::Json],String] {
@@ -478,7 +526,7 @@ pub fn threads_elsewhere(w : World, data : String, here : String, id : String, t
 
 // `connect.take` (workspace.ts `take`), asked by station `peer` of workspace `ws` (the mesh's word): its entry, kept
 // here as one added here (of the home workspace: no workspace said), and its threads' stations.
-pub fn connect_take(w : World, data : String, here : String, home : String, peer : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+pub fn connect_take(w : World, data : String, here : String, home : String, peer : String, ws : String, request : base_codec::Json, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   let id = local_of(jget(request,"connect"),here)
   let entry = jget(request,"entry")
   let fields = match entry { Obj(f) => f; _ => return Err("no such connect") }
@@ -525,9 +573,13 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
   // (the hand-over it came by, kept with it in the one write that makes it this station's)
   if jstr(request,"transferId") != "" { placed.push(("movedIn",base_codec::json_str(jstr(request,"transferId")))) }
+  let cfg_now = read_json(w,data + "/config.json")?
+  if (console_only || jstr(cfg_now,"profileMode") == "console_only") && connect_has_binding(entry) {
+    return Err(config_lang(w,data).tr("station.refused.profile.consoleManaged",[]))
+  }
   let bound = jstr(jget(entry,"bind"),"profile")
   // (refused for its login before anything of it is written here: checked again as its entry is)
-  if bound != "" && !has_profile(read_json(w,data + "/config.json")?,bound) { return Err("this station has no login " + bound + " the connect is bound to: not taken") }
+  if bound != "" && !has_profile(cfg_now,bound) { return Err("this station has no login " + bound + " the connect is bound to: not taken") }
   // (where its Feishu chats' words go, in place before its entry makes it run here; a file here that cannot be read
   // refuses it, never written over)
   let threads_taken = kind == "feishu" && (jget(request,"feishuThreads") is Obj(_))

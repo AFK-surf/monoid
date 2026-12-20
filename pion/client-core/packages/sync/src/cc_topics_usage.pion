@@ -1112,7 +1112,7 @@ fn ClientCore::answer_collected_chat_jobs(
   match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~, agents_out=agents) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
-      if !authoritative && !agents.is_empty() {
+      if !authoritative && !agents.is_empty() && self.has_remote_jobs_for_chat(station, agents) {
         let ws = choose_scope_of(station)
         let briefs = self.confirmed_station_briefs(ws, key_prefix="jobs:", is_online=self.choose.online)
         self.append_remote_jobs(station, agents, jobs, briefs)

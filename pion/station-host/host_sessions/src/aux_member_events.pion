@@ -76,8 +76,9 @@ fn tell_device_notices(w : World, s : Scope, engine : SessionEngine, db : sql_db
 fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent]) -> Bool {
   for ev in items {
     let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-    let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
-    events.tell(ev.name, data_j, to_j, Some(ev.key))
+    let to_fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ev.workspace))]
+    if ev.email != "" { to_fields.push(("email", base_codec::json_str(ev.email))) }
+    events.tell(ev.name, data_j, base_codec::json_obj(to_fields), Some(ev.key))
   }
   items.length() > 0
 }

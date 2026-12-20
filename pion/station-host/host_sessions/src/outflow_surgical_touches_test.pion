@@ -1,0 +1,240 @@
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "readops_chats"
+import "readops_usage"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn surgical_store(w : World, tag : String, count : Int) -> (station_store::Store, String) {
+  station_sys::set_world(w)
+  let dir = ot_dir(tag)
+  let st = pli_ok(station_store::Store::open(dir + "/stillfail.db"), "store")
+  let db = st.db
+  pli_ok(db.set_journal_wal(), "WAL")
+  pli_ok(db.set_synchronous_normal(), "normal")
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+  ot_check(builders_index::outflow_install(db).is_ok(), "order")
+  ot_check(builders_core::closed_cards_step(db, 1L).is_ok() && builders_core::people_since_step(db, 1L).is_ok(), "lookups")
+  pli_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<(count + 1) {
+      let key = "member-" + i.to_string()
+      let ns = station_store::new_session(key, "chat", key, "claude", "p", ".", "token-" + key, 1000L, 0L)
+      station_store::insert_session_in(t, station_store::NewSession::{ ..ns, ws: Some("w1") })?
+      let tid = station_store::open_thread_of(t, "CHAT", i.to_string(), Some("Topic " + i.to_string()), None, 1000L, key)?
+      let _ = station_store::join_thread(t, tid, key, "chat", 1000L)?
+      let id = sql_db::int64_to_json(tid)
+      let sk = base_codec::json_str(key)
+      let at = sql_db::int64_to_json(AW_NOW - 10000L + tid)
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(?1,1,'message','1','person','lin@example.com','hello',?3-5,NULL),(?1,2,'message','2','agent',?2,'choose',?3,?4)", [id, sk, at, base_codec::json_str(CC_CARD_JSON)])?
+      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,about_thread,about_n) VALUES('prev-'||?2,?2,'input',?3-5,?3-4,'completed','final',NULL,NULL),('last-'||?2,?2,'input',?3,?3+1,'completed','need_human',?1,2)", [id, sk, at])?
+      let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,1,?2,?3)", [id, sk, at])?
+    }
+    Ok(())
+  }), "seed")
+  ot_order(db)
+  readops_usage::clear_outflow_threads_cache()
+  readops_chats::clear_search_chats_cache()
+  (st, dir)
+}
+
+fn surgical_read(db : sql_db::Db, dir : String, hits : Int, misses : Int, label : String) -> String {
+  ot_order(db)
+  let (h, m, _, got) = ot_agrees(db, dir, ot_whole(), label)
+  ot_check(h == hits && m == misses, label + " hits/misses " + h.to_string() + "/" + m.to_string())
+  got
+}
+
+fn surgical_search(db : sql_db::Db, label : String) -> Unit {
+  let fills = readops_chats::search_chats_cache_counts().1
+  for q in ["topic", "extra-member", "member-1"] {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q))]), OT_NOW, label + " " + q)
+  }
+  ot_check(readops_chats::search_chats_cache_counts().1 == fills, label + " rebuilt search")
+}
+
+test "outflow surgical T1 lifecycle keeps unrelated threads" (w : World) {
+  let (st, dir) = surgical_store(w, "life", 20)
+  let db = st.db
+  let _ = surgical_read(db, dir, 0, 20, "warm")
+  let id = pli_thread(st, "later")
+  let _ = surgical_read(db, dir, 20, 0, "new")
+  let g = sql_db::outflow_chats_write_gen()
+  let a = sql_db::answers_told_seq()
+  ot_check(pli_thread(st, "later") == id && g == sql_db::outflow_chats_write_gen() && a == sql_db::answers_told_seq(), "idempotent open")
+  pli_session(st, "extra-member", "w1")
+  let _ = surgical_read(db, dir, 20, 0, "session")
+  pli_join(st, 1L, "extra-member")
+  let _ = surgical_read(db, dir, 19, 1, "join")
+  pli_ok(station_store::set_auto_title(db, 1L, "auto", true), "auto title")
+  let _ = surgical_read(db, dir, 19, 1, "auto")
+  let _ = pli_ok(st.update_thread_metadata(1L, Some("edited"), None, None, None, manual_title=true), "metadata")
+  let _ = surgical_read(db, dir, 19, 1, "metadata")
+  let _ = pli_ok(close_card_in_tx_db(db, 1L, 2L, "yes", "person", AW_NOW), "close")
+  let _ = surgical_read(db, dir, 19, 1, "card")
+  let _ = pli_ok(station_store::archive_session(db, "member-1", AW_NOW), "archive")
+  let _ = surgical_read(db, dir, 19, 1, "archive")
+  let _ = pli_ok(station_store::unarchive_session(db, "member-1"), "unarchive")
+  let _ = surgical_read(db, dir, 19, 1, "unarchive")
+  ot_ok(db.run_outflow_session("DELETE FROM turns WHERE session_key='member-1'", [], "member-1"), "turn")
+  let _ = surgical_read(db, dir, 19, 1, "turn")
+  ot_ok(db.run_outflow_thread("UPDATE threads SET title='renamed' WHERE id=1", [], 1L), "rename")
+  let _ = surgical_read(db, dir, 19, 1, "rename")
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T2 dangling membership is a dependency" (w : World) {
+  let (st, dir) = surgical_store(w, "dangling", 2)
+  pli_join(st, 1L, "extra-member")
+  let before = surgical_read(st.db, dir, 0, 2, "before")
+  let ns = station_store::new_session("extra-member", "chat", "dm", "claude", "p", ".", "extra-token", 1000L, 0L)
+  pli_ok(station_store::insert_session_in(st.db, station_store::NewSession::{ ..ns, ws: Some("w1"), model: Some("extra-model") }), "insert dangling")
+  // An external order builder clears the dirty flag without publishing a local thread touch.
+  // Neither the timestamp nor the workspace changed, so the order row is otherwise identical.
+  let raw = match sqlite_ffi::Db::open(st.path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("external builder")
+  }
+  ot_check(raw.exec("UPDATE outflow_chat_order SET dirty=0 WHERE thread=1").is_ok(), "order clean")
+  raw.close()
+  let after = surgical_read(st.db, dir, 1, 1, "dangling session inserted")
+  ot_check(before != after && after.contains("extra-model"), "new member visible")
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T3 search patches membership, sessions and threads" (w : World) {
+  let (st, dir) = surgical_store(w, "corpus", 3)
+  let db = st.db
+  let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str("topic"))]), OT_NOW, "warm")
+  let pg = sql_db::thread_project_write_gen()
+  let tid = pli_thread(st, "later")
+  pli_session(st, "extra-member", "w1")
+  surgical_search(db, "opened")
+  pli_join(st, tid, "extra-member")
+  pli_join(st, 1L, "extra-member")
+  surgical_search(db, "joined")
+  let _ = pli_ok(leave_chat_at(db, "extra-member", base_codec::json_obj([("to", base_codec::json_str("C1/later"))]), AW_NOW), "leave")
+  surgical_search(db, "left")
+  pli_ok(station_store::set_auto_title(db, 1L, "search topic", true), "auto title")
+  surgical_search(db, "title")
+  let _ = pli_ok(station_store::archive_session(db, "member-1", AW_NOW), "archive")
+  surgical_search(db, "archive")
+  let _ = pli_ok(station_store::unarchive_session(db, "member-1"), "unarchive")
+  surgical_search(db, "unarchive")
+  let _ = pli_ok(st.delete_session("extra-member", now=AW_NOW), "delete")
+  surgical_search(db, "deleted")
+  ot_check(sql_db::thread_project_write_gen() == pg, "named creation and deletion")
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T4 closing a card keeps other answers" (w : World) {
+  let (st, dir) = surgical_store(w, "answers", 2)
+  let db = st.db
+  let ids = aw_ids(2)
+  let before = aw_golden(db, ids, AW_NOW)
+  let _ = aw_agrees(db, ids, AW_NOW, "warm")
+  let _ = pli_ok(close_card_in_tx_db(db, 1L, 2L, "yes", "person", AW_NOW), "close")
+  ot_check(aw_agrees(db, [base_codec::json_int(2)], AW_NOW, "other") == 0, "unrelated answer retained")
+  ot_check(aw_agrees(db, ids, AW_NOW, "closed") > 0 && before != aw_golden(db, ids, AW_NOW), "closed answer changed")
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T5 deleting a session keeps unrelated threads" (w : World) {
+  let (st, dir) = surgical_store(w, "delete", 4)
+  let db = st.db
+  pli_join(st, 2L, "member-1")
+  let _ = surgical_read(db, dir, 0, 4, "warm")
+  let _ = aw_agrees(db, aw_ids(4), AW_NOW, "warm")
+  let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str("topic"))]), OT_NOW, "warm")
+  let _ = pli_ok(st.delete_session("member-1", now=AW_NOW), "delete")
+  let after = surgical_read(db, dir, 2, 1, "deleted")
+  ot_check(ot_chat(after, 1) == "" && ot_chat(after, 2) != "", "only orphan removed")
+  surgical_search(db, "deleted")
+  ot_check(aw_agrees(db, [base_codec::json_int(3)], AW_NOW, "unrelated") == 0, "other answers kept")
+  let _ = aw_agrees(db, aw_ids(4), AW_NOW, "all answers")
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T6 incremental search seeks members before and after analyze" (w : World) {
+  let (st, dir) = surgical_store(w, "plan", 40)
+  let db = st.db
+  let args = scc_args([("query", base_codec::json_str("topic"))])
+  let _ = scc_oracle_check(db, args, OT_NOW, "warm")
+  pli_join(st, 1L, "member-2")
+  let mut query = ""
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("CROSS JOIN thread_sessions m ON m.thread = CAST(j.value AS INTEGER)") { query = sql }
+  }))
+  ot_check(readops_chats::search_chat_list_at(db, args, OT_NOW).is_ok(), "refresh")
+  db.set_query_observer(None)
+  ot_check(query != "", "production membership refresh")
+  for analyze in [false, true] {
+    if analyze { ot_run(db, "ANALYZE") }
+    let plan = cc_explain(db, query, [base_codec::json_str("[1,2]")]).join(" ")
+    ot_check(plan.contains("SEARCH m USING") && plan.contains("thread=?") && !plan.contains("SCAN m") && !plan.contains("TEMP B-TREE"), plan)
+  }
+  st.close()
+  ot_rm(dir)
+}
+
+test "outflow surgical T7 unclassified writes, external commits and returning barriers" (w : World) {
+  let (st, dir) = surgical_store(w, "barrier", 65)
+  let db = st.db
+  let args = scc_args([("model", base_codec::json_str("special-model"))])
+  let _ = scc_oracle_check(db, args, OT_NOW, "warm")
+  ot_run(db, "UPDATE sessions SET model='special-model' WHERE key='member-1'")
+  let _ = scc_oracle_check(db, args, OT_NOW, "model")
+  for sql in ["UPDATE threads SET project='changed' WHERE id=1", "INSERT INTO threads(surface,channel,thread_ts,created_at) VALUES('chat','CHAT','extra',1)", "DELETE FROM threads WHERE thread_ts='extra'"] {
+    let pg = sql_db::thread_project_write_gen()
+    ot_run(db, sql)
+    ot_check(sql_db::thread_project_write_gen() != pg, "raw project barrier " + sql)
+    let _ = scc_oracle_check(db, args, OT_NOW, sql)
+  }
+  let seq = db.outflow_chats_cache_gen().unwrap_or((-1, -1)).1
+  ot_ok(db.run_projects_live_thread("UPDATE threads SET surface='slack' WHERE id=1", [], 1L), "surface")
+  ot_check(sql_db::outflow_chats_touched_since(seq).is_none(), "surface invalidates all")
+  let before = db.outflow_chats_cache_gen().unwrap_or((-1, -1)).1
+  let _ = pli_ok(db.all_outflow_threads("UPDATE threads SET title='bulk' RETURNING id", []), "bulk")
+  ot_check(sql_db::outflow_chats_touched_since(before).is_none(), "overflow")
+  let _ = scc_oracle_check(db, args, OT_NOW, "bulk")
+  let raw = match sqlite_ffi::Db::open(st.path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("external writer")
+  }
+  ot_check(raw.exec("UPDATE sessions SET model='other' WHERE key='member-1'").is_ok(), "external model")
+  raw.close()
+  let _ = scc_oracle_check(db, args, OT_NOW + 15001L, "external")
+  let file = st.path
+  let reader = pli_ok(sql_db::Db::attach(file, wait_ms=5000), "reader")
+  ot_order(db)
+  let _ = ot_agrees(reader, dir, ot_whole(), "before commit")
+  scope(w, fn(s : Scope) -> Unit {
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("UPDATE sessions SET last_active_at=5000 WHERE key='member-1'", [])?
+      spawn(s, fn() -> Unit {
+        let wr = pli_ok(sql_db::Db::attach(file, wait_ms=5000), "writer")
+        let _ = pli_ok(wr.all_outflow_threads("UPDATE threads SET title='committed' WHERE id=2 RETURNING id", []), "write")
+        wr.close()
+      })
+      let end = clock_monotonic_us() + 5000000L
+      while !sql_db::outflow_chats_committing() && clock_monotonic_us() < end { () }
+      ot_check(sql_db::outflow_chats_committing() && reader.outflow_chats_cache_gen().is_none(), "returning commit held")
+      let (_, _, _, old) = ot_agrees(reader, dir, ot_whole(), "during commit")
+      ot_check(!old.contains("committed"), "uncommitted title")
+      Err(sql_db::sql_error(1, "release blocker"))
+    })
+    ot_check(r.is_err(), "rolled back")
+  })
+  let (_, _, _, fresh) = ot_agrees(reader, dir, ot_whole(), "after commit")
+  ot_check(fresh.contains("committed"), "committed title")
+  reader.close()
+  st.close()
+  ot_rm(dir)
+}

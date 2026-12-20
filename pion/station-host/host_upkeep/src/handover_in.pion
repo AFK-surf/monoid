@@ -281,8 +281,8 @@ fn rows_of(j : base_codec::Json) -> Option[Array[Map[String,base_codec::Json]]] 
   }
 }
 
-pub fn HandIns::answer(self : HandIns, w : World, req : host_mesh::PeerRequest, keep_sends : Option[(Array[base_codec::Json], String) -> Result[Unit, String]] = None, move_on : Bool = true) -> Result[base_codec::Json,String] {
-  self.answer_from(w,req.peer,req.workspace,req.request,req.raw,spool=req.spool,keep_sends=keep_sends,move_on=move_on)
+pub fn HandIns::answer(self : HandIns, w : World, req : host_mesh::PeerRequest, keep_sends : Option[(Array[base_codec::Json], String) -> Result[Unit, String]] = None, move_on : Bool = true, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
+  self.answer_from(w,req.peer,req.workspace,req.request,req.raw,spool=req.spool,keep_sends=keep_sends,move_on=move_on,console_only=console_only)
 }
 
 // Where the mesh writes a hand-over's files as they come, under the data directory beside where they are put
@@ -291,7 +291,7 @@ pub let HANDOVER_SPOOL : String = "replica/handover/spool"
 
 // A request of station `peer` admitted in workspace `ws` by the mesh (its JSON text and its bytes, or the file the
 // mesh wrote them into as they came: `spool`).
-pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String], spool : Option[host_mesh::Spooled]=None, keep_sends : Option[(Array[base_codec::Json], String) -> Result[Unit, String]] = None, move_on : Bool = true, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
+pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String], spool : Option[host_mesh::Spooled]=None, keep_sends : Option[(Array[base_codec::Json], String) -> Result[Unit, String]] = None, move_on : Bool = true, flushing : Option[(String) -> Result[Unit,String]] = None, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   let req = HandoverAsk::{peer:peer,workspace:ws,raw:raw,spool:spool}
   let request = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err(why_in(self.lang,"badRequest",[("detail","not JSON")])) }
   let method = jstr(request,"method")
@@ -301,7 +301,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   if !valid_handover_id(id) { return Err(why_in(self.lang,"badRequest",[("detail","not a hand-over")])) }
   if method == "handover.begin" {
     if !move_on { return Err(self.lang.tr("station.move.offThere", [("station", self.here)])) }
-    return self.begin(w,req,request,id)
+    return self.begin(w,req,request,id,console_only=console_only)
   }
   // (its record read whole, or an error: a record of the wrong shape never reads as none)
   let meta = match meta_of(w,self.data,id)? { Some(raw) => Some(parse_in_meta(raw)?); None => None }
@@ -378,7 +378,7 @@ struct HandoverAsk {
   spool : Option[host_mesh::Spooled]
 }
 
-fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String) -> Result[base_codec::Json,String] {
+fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   match read_meta(w,self.data,id) {
     Some(m) if jstr(m,"step") != "coming" => return Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
     // (begun again only by the same station, in the same workspace, for the same chats: a repeat of the same)
@@ -414,25 +414,11 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   // Its accounts as they are here; one not here refused, named (a login of no station's, nowhere here either, is
   // no need of the chat's).
   let profiles = config_profiles(w,self.data)
-  let nowhere = strs(jget(request,"nowhere"))
-  let machines = jget(request,"machines")
-  // (this machine's own logins as known now, taken once for all of them, only where the chat runs on one)
-  let known : Map[String,Bool] = match machines { Obj(f) if f.length() > 0 => (self.machines)(); _ => Map::new() }
-  let mapped : Array[(String,base_codec::Json)] = []
-  let missing : Array[String] = []
-  match jget(request,"accounts") {
-    Obj(fields) => { for f in fields {
-      let (pid,a) = f
-      // (that machine's own login (none said of it): this station's own of the same tool is the one it goes on here)
-      let here = match a { Obj(_) => account_here(profiles,a); _ => None }
-      let here = match (here,a,jget(machines,pid)) { (None,Null,Str(runtime)) => machine_here(profiles,runtime,known); _ => here }
-      match here {
-        Some(h) => mapped.push((pid,base_codec::json_str(h)))
-        None => if !nowhere.contains(pid) { missing.push(if jstr(a,"name") != "" { jstr(a,"name") } else { pid }) }
-      }
-    } }
-    _ => ()
-  }
+  let resolved = resolve_handover_begin_accounts(self.lang,self.here,self.home,req.workspace,profiles,request,console_only,self.machines)?
+  let mapped = resolved.mapped
+  let missing = resolved.missing
+  let console_rebound = resolved.console_rebound
+  let console_rt_fields = resolved.console_rt_fields
   // (one arriving stopped, waiting for what it needs, comes without it: handover.ts `stoppedFor`)
   let stopped_for = match jget(request,"stoppedFor") {
     Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => {
@@ -453,8 +439,9 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
-    ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),("runtimeSessions",base_codec::json_arr(runtime_sessions)),
-    ("stoppedFor",stopped_for),
+    ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),
+    ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
+    ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),
   ])
   // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
   self.recycle_for_keys(w,keys)
@@ -561,6 +548,8 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
         let s = station_store::HandoverImportState::new(jstr(meta,"origin"),jstr(meta,"fromData"),self.data,"coming:" + ws,here_station=Some(self.here))
         match jget(meta,"connects") { Obj(f) => { for kv in f { let (k,v) = kv; match v { Str(x) => s.connects.set(k,x); _ => () } } }; _ => () }
         match jget(meta,"profiles") { Obj(f) => { for kv in f { let (k,v) = kv; match v { Str(x) => s.profiles.set(k,x); _ => () } } }; _ => () }
+        for pid in strs(jget(meta,"consoleRebound")) { if pid != "" { s.console_rebound.push(pid) } }
+        match jget(meta,"consoleRuntimeProfiles") { Obj(f) => { for kv in f { let (k,v) = kv; match v { Str(x) => s.console_runtime_profiles.set(k,x); _ => () } } }; _ => () }
         s
       }
     }

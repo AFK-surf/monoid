@@ -316,10 +316,11 @@ function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, 
   try {
     const browser = logins.browserForStream(ask.id, gen);
     const clipboard = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "clipboard");
+    const h264 = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "h264");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${POOL_BROWSER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`);
     void servePoolBrowser(socket, head, browser, () => {
       try { return logins.browserForStream(ask.id, gen) === browser; } catch { return false; }
-    }, { clipboard }).catch(() => socket.destroy());
+    }, { clipboard, h264 }).catch(() => socket.destroy());
   } catch (e) {
     if (e instanceof PoolLoginRefused) return rejectUpgrade(socket, e.status, "Conflict", e.body());
     rejectUpgrade(socket, 500, "Internal Server Error", { error: "the pool login request failed" });

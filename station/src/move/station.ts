@@ -2,7 +2,6 @@
 // this station's chats, accounts, jobs and connects, the scheduler over them, and what another station asks of them
 // (`move.*`: which accounts it has, an item moved back to the station asking, a job started or stopped here). Made by
 // the composition root (move/live.ts) and by the tests, given what it needs.
-import { createHash } from "node:crypto";
 import { Refused, bytesOf } from "../mesh/bus.ts";
 import { markMayHaveRun, mayHaveRun, PeerGone, PeerStopped } from "../mesh/peer.ts";
 import type { Fibers } from "../ops/fibers.ts";
@@ -33,6 +32,34 @@ import { log } from "../ops/log.ts";
 import { hold as holdUpdates } from "../updates/holds.ts";
 import { profileRuntimes } from "../agents/profiles.ts";
 import { allowedIn } from "../sessions/config.ts";
+import {
+  accountOf,
+  consolePoolExactMatch,
+  consolePoolProfileForRuntime,
+  consolePoolProfiles,
+  consolePoolRuntimes,
+  formatRuntimeLabel,
+  formatRuntimesList,
+  isPoolBorrowedProfile,
+  parseRuntimesJson,
+  poolProfileRuntimes,
+  poolProfileServesWs,
+  profileRuntimesOf,
+} from "./console-pool.ts";
+export {
+  accountOf,
+  consolePoolExactMatch,
+  consolePoolProfileForRuntime,
+  consolePoolProfiles,
+  consolePoolRuntimes,
+  formatRuntimeLabel,
+  formatRuntimesList,
+  isPoolBorrowedProfile,
+  parseRuntimesJson,
+  poolProfileRuntimes,
+  poolProfileServesWs,
+  profileRuntimesOf,
+};
 
 /// A JSON file written whole (beside, then renamed).
 async function writeJsonFile(path: string, v: unknown): Promise<void> {
@@ -54,7 +81,7 @@ export type MovesDeps = {
   hub: HandoverDeps["hub"];
   /// The workspace's connects (connects/workspace.ts), and this station's own of a workspace with their kind and mode.
   connects: (HandoverDeps["connects"] & {
-    ownIn(ws: string): { id: string; name: string; kind: string; mode: string }[];
+    ownIn(ws: string): { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[];
     /// This station's connects of `ws` (added here) that run on another station now.
     movedAway?(ws: string): { id: string; name: string; kind: string; mode: string }[];
     move(id: string, to: string, awaiting?: string[]): Promise<void>;
@@ -67,6 +94,8 @@ export type MovesDeps = {
   stopNamed(session: string, name: string, id?: string, op?: string): Promise<{ job?: CarriedJob; gone?: boolean; state?: string }> };
   /// config.json's profiles as written; one's login moved to another station (share/index.ts `moveProfile`).
   profiles: () => Json[];
+  /// Whether this station is in `console_only` profile mode (share/index.ts `isConsoleOnly`).
+  consoleOnly?: () => boolean;
   /// Whether this machine's own login of `runtime` is signed in (accounts/machine.ts); none: as its profile says (a
   /// test's).
   machineSignedIn?: (runtime: string) => boolean;
@@ -117,19 +146,6 @@ export type MovesDeps = {
   /// another station's request or a chat coming here is taken. None given: the station's own.
   hold?: () => () => void;
 };
-
-/// What a profile of config.json is known by across the workspace (handover.ts `AccountOf`): the share it is or is a
-/// copy of; the key it runs with; one moved here keeps its id (`own`); this machine's login: none.
-export function accountOf(p: Json, station: string): AccountOf | null {
-  if (p === undefined || p === null || p.machine === true) return null;
-  const name = typeof p.name === "string" && p.name !== "" ? p.name : String(p.id);
-  if (p.share !== null && typeof p.share === "object" && typeof p.share.id === "string") return { share: p.share.id, name };
-  if (p.access?.kind !== "subscription" && p.env !== null && typeof p.env === "object" && Object.keys(p.env).length > 0) {
-    const env = Object.fromEntries(Object.entries(p.env).sort(([a], [b]) => a.localeCompare(b)));
-    return { key: createHash("sha256").update(JSON.stringify([p.runtime ?? "", env])).digest("hex").slice(0, 32), name };
-  }
-  return { own: `${p.id}@${station}`, name };
-}
 
 export class Moves {
   readonly handover: Handover;
@@ -303,6 +319,8 @@ export class Moves {
         },
         machineHere: (runtime) => this.machineHere(runtime),
       },
+      consoleOnly: d.consoleOnly,
+      profiles: d.profiles,
       reposDir: d.reposDir, room: d.room, hasGit: d.hasGit, flush: d.flush, boot: d.boot, git: d.git, lackMost: d.lackMost, hashMost: d.hashMost, packMost: d.packMost, work: d.work, told: this.told, fail: d.fail, previous: d.previous, previousPid: d.previousPid,
       changed: () => d.changed?.(),
       arrivedStopped: (keys, need, ws) => this.scheduler.noteStopped({ module: "chats", id: keys[0]! }, need, ws),
@@ -325,10 +343,10 @@ export class Moves {
     });
     this.#accounts = accountsModule({
       // (the accounts module plans without waiting: the pages the plan under way read before its modules, `#planning`)
-      used: (ws) => {
+      used: (ws, reads) => {
         const out = new Map<string, AccountOf | null>();
-        const reads = this.#planning.get(ws);
-        const pages = reads !== undefined && reads.loaded().length > 0 ? reads.loaded() : this.#pagesNow(ws);
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
         for (const page of pages) for (const k of page.keys) for (const [id, a] of this.handover.accountsOf([k], page)) out.set(id, a);
         const home = d.home();
         for (const p of d.profiles()) {
@@ -340,6 +358,43 @@ export class Moves {
         }
         return out;
       },
+      usedRuntimes: (ws, reads) => {
+        const out = new Map<string, string[]>();
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
+        const addRt = (pid: string, rt: string) => {
+          if (pid === "" || rt === "") return;
+          const list = out.get(pid) ?? [];
+          if (!list.includes(rt)) {
+            list.push(rt);
+            out.set(pid, list);
+          }
+        };
+        for (const page of pages) {
+          for (const row of page.rows()) {
+            if (row.ws?.startsWith("handed:") || row.ws?.startsWith("coming:")) continue;
+            const rt = typeof row.runtime === "string" ? row.runtime : "";
+            if (rt === "") continue;
+            if (typeof row.profile === "string" && row.profile !== "") addRt(row.profile, rt);
+            if (Array.isArray(row.profiles)) {
+              for (const p of row.profiles) if (typeof p === "string" && p !== "") addRt(p, rt);
+            }
+          }
+        }
+        return out;
+      },
+      hasActiveRuntimes: (ws, reads) => {
+        const active = reads ?? this.#planning.get(ws);
+        const pages = active !== undefined && active.loaded().length > 0 ? active.loaded() : this.#pagesNow(ws);
+        for (const page of pages) {
+          for (const row of page.rows()) {
+            if (row.ws?.startsWith("handed:") || row.ws?.startsWith("coming:")) continue;
+            if (typeof row.runtime === "string" && row.runtime !== "") return true;
+          }
+        }
+        return false;
+      },
+      hasBoundConnects: (ws) => (d.connects?.ownIn(ws) ?? []).some((c) => (c.boundProfiles?.length ?? 0) > 0),
       shared: (id) => {
         const p = d.profiles().find((x) => x?.id === id);
         return p?.share !== null && typeof p?.share === "object";
@@ -374,10 +429,15 @@ export class Moves {
           const p = d.profiles().find((x) => x?.id === pid);
           return p !== undefined && p.enabled !== false && (ws === undefined || allowedIn(p, ws === home ? null : ws, home));
         },
+        consolePoolTarget: (ws, to, reads) => this.#accounts.consolePoolTarget(ws, to, reads),
+        accountsProbeError: (ws, to, reads) => this.#accounts.accountsProbeError(ws, to, reads),
       }),
       this.jobs,
       connectsModule({
         own: (ws) => [...(d.connects?.ownIn(ws) ?? []), ...(d.connects?.movedAway?.(ws) ?? [])],
+        accountsProbed: (ws, to, reads) => this.#accounts.accountsProbed(ws, to, reads),
+        consoleOnly: (ws, to, reads) => this.#accounts.consolePoolTarget(ws, to, reads) !== null,
+        accountsProbeError: (ws, to, reads) => this.#accounts.accountsProbeError(ws, to, reads),
         chatsOf: (id) => this.#chatsOfConnect(id),
         runsOn: (id) => d.connects?.runsOn(id) ?? null,
         kindOf: (id) => d.connects?.kindOf(id) ?? null,
@@ -611,8 +671,8 @@ export class Moves {
   }
 
   /// The profile here of an account known so (handover.ts `AccountOf`; null: none).
-  accountHere(a: AccountOf): string | null {
-    for (const p of this.#d.profiles()) {
+  accountHere(a: AccountOf, profiles: readonly Json[] = this.#d.profiles()): string | null {
+    for (const p of profiles) {
       if (typeof p?.id !== "string" || p.machine === true) continue;
       const it = accountOf(p, this.#d.here() ?? "");
       if (it === null) continue;
@@ -950,12 +1010,43 @@ export class Moves {
           // (`hosts`: whether the login is this station's, its own or a share it hosts; else it borrows it)
           const out: Record<string, string | null> = {};
           const hosts: Record<string, boolean> = {};
+          const machines: Record<string, string> = {};
+          if (this.#d.consoleOnly?.() === true) {
+            const ws = typeof workspace === "string" ? workspace : "";
+            const home = this.#d.home() ?? "";
+            const hereId = this.#d.here() ?? "";
+            const effProfiles = consolePoolProfiles(this.#d.profiles(), ws, home);
+            const runtimesMap = (request.runtimes !== null && typeof request.runtimes === "object" ? request.runtimes : {}) as Record<string, unknown>;
+            for (const [id, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf>)) {
+              const rts = parseRuntimesJson(runtimesMap[id]);
+              let pid = consolePoolExactMatch(effProfiles, hereId, a, rts);
+              if (pid === null && rts.length > 0) {
+                let first: string | null = null;
+                let allOk = true;
+                for (const rt of rts) {
+                  const matched = consolePoolProfileForRuntime(effProfiles, ws, home, rt);
+                  if (matched === null) {
+                    allOk = false;
+                    break;
+                  }
+                  if (first === null) first = matched;
+                }
+                if (allOk && first !== null) pid = first;
+              }
+              out[id] = pid;
+              if (pid !== null) hosts[id] = false;
+            }
+            for (const [id, runtime] of Object.entries((request.machines ?? {}) as Record<string, unknown>)) {
+              const pid = typeof runtime === "string" ? consolePoolProfileForRuntime(effProfiles, ws, home, runtime) : null;
+              if (pid !== null) machines[id] = pid;
+            }
+            return { here: out, hosts, machines, consoleOnly: true, consolePoolRuntimes: consolePoolRuntimes(effProfiles, ws, home) };
+          }
           for (const [id, a] of Object.entries((request.accounts ?? {}) as Record<string, AccountOf>)) {
             const pid = (out[id] = this.accountHere(a));
             if (pid !== null) hosts[id] = this.#d.profiles().find((p) => p?.id === pid)?.share?.borrowed !== true;
           }
           // (the asker's own machine logins, by their tool: this station's own login of it, which a chat on one goes on)
-          const machines: Record<string, string> = {};
           for (const [id, runtime] of Object.entries((request.machines ?? {}) as Record<string, unknown>)) {
             const pid = typeof runtime === "string" ? this.machineHere(runtime) : null;
             if (pid !== null) machines[id] = pid;

@@ -129,9 +129,9 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
   Err("agent stopped")
 }
 
-fn request_self_turn(input : RunnerInput) -> Option[WarmTurn] {
+fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
   let reply : Channel[Option[WarmTurn]] = Channel::new(1)
-  if !input.report(Request::SelfStarted(input.key,input.turn,reply)) { return None }
+  if !input.report(Request::SelfStarted(input.key,stamp,reply)) { return None }
   while !host_runtime::cancelled(input.stop) {
     match reply.recv_timeout(100L) {
       Ok(Some(turn)) => return turn
@@ -165,7 +165,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
     return None
   }
   if e.store("setRunning",[target,base_codec::json_bool(true)]).is_err() {
-    let _ = db.run("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),target])
+    let _ = db.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),target], key)
     steer.release(w)
     return None
   }

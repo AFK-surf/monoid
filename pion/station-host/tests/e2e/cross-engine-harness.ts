@@ -1,6 +1,6 @@
 // The harness of cross-engine-handover.test.ts and cross-engine-move.test.ts: stations as the real launcher runs them
 // (native/launcher, `stillfail-station run`), each a release laid out as station-bundle.sh lays one, with
-// `station/main.js` (Node running src/main.ts) or `station/stillfail-station-pion` (this host, pion/station-host)
+// `station/main.js` (Node running the bundle or src/main.ts) or `station/stillfail-station-pion` (this host, pion/station-host)
 // which a station set to `"engine": "pion"` runs where the release has it; a control plane of the test's, a member on
 // the mesh, a fake Claude Code. Restored from station/test/mb-cross-engine-handover.test.ts (`git show
 // 4d9743bc7^:<path>`), the MoonBit station's side now the Pion host's. Each file is its own process; its cleanup is
@@ -48,7 +48,7 @@ export const skip = binary === null ? "the station's reader (stillfail-pion) is 
   : !existsSync("/usr/bin/curl") ? "no /usr/bin/curl for the fake runtime"
   : false;
 
-export const mainTs = fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
+const nodeMain = process.env.STILLFAIL_ENGINE_MAIN ?? fileURLToPath(new URL("../../../../station/src/main.ts", import.meta.url));
 let nodeCache: string | undefined;
 let localStageDir: string | undefined;
 
@@ -419,7 +419,7 @@ export class Twins {
     this.plane?.close();
   }
 
-  /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js (src/main.ts); for the Pion
+  /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js; for the Pion
   /// station ("pion"), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
   static layOut(app: string, kind: "node" | "pion") {
     mkdirSync(join(app, "station"), { recursive: true });
@@ -442,7 +442,7 @@ export class Twins {
       writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
 process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};
 enableCompileCache(${JSON.stringify(nodeCache)});
-await import(${JSON.stringify(pathToFileURL(mainTs).href)});
+await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
 `);
     } else rmSync(join(app, "station", "main.js"), { force: true });
   }

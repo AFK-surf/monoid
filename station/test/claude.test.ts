@@ -289,8 +289,8 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.deepEqual(silent.hooks, [{ type: "command", command: hookCommand(SUBAGENT_HOOK, SLACK_SPOKEN.join(",")), timeout: 10 }]);
     assert.equal(silent.hooks[0].command, `'${process.execPath}' '${SUBAGENT_HOOK}' '${SLACK_SPOKEN.join(",")}' 2>/dev/null || true`);
     assert.match(silent.hooks[0].command, /' 'chat\.postMessage,chat\.postEphemeral,[A-Za-z.,]+,assistant\.threads\.,chat\.startStream,chat\.appendStream,chat\.stopStream' 2>/);
-    // No settings file of the machine, the project or the working directory turns the hook off (a subagent wrote one).
-    assert.equal(settings.disableAllHooks, false);
+    // Never silently override an operator's `disableAllHooks` setting.
+    assert.equal("disableAllHooks" in settings, false);
     const [compacted] = settings.hooks.SessionStart;
     assert.equal(compacted.matcher, "compact");
     assert.ok(compacted.hooks[0].command.includes(REPO_RULES_HOOK), compacted.hooks[0].command);
@@ -338,8 +338,8 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     assert.ok(!started.argv.includes("--append-system-prompt-file") && !started.argv.includes("--append-system-prompt") && !started.argv.includes("--disallowedTools"));
     const settings = JSON.parse(started.argv[started.argv.indexOf("--settings") + 1]);
-    assert.deepEqual(Object.keys(settings), ["disableAllHooks", "hooks"]);
-    assert.equal(settings.disableAllHooks, false);
+    assert.deepEqual(Object.keys(settings), ["hooks"]);
+    assert.equal("disableAllHooks" in settings, false);
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
     assert.equal(settings.enableArtifact, undefined);
     assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);

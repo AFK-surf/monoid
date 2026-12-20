@@ -262,3 +262,84 @@ test "remote jobs follow their owning agent through SSE, including a sandbox on 
   ts_must(read().length() == 1 && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "closed remote job removed")
   core.stop()
 }
+
+test "chat_jobs skips brief SQL without a candidate and preserves each remote job source" (w : World) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-fastpath")
+  let here = core.station
+  let there = CF_WS + "/cedar"
+  let stations = [ad_json("{\"id\":\"maple\",\"name\":\"Maple\"}"), ad_json("{\"id\":\"cedar\",\"name\":\"Cedar\"}")]
+  for i in 0..<16 { stations.push(base_codec::json_obj([("id", base_codec::json_str("peer" + i.to_string()))])) }
+  let roster = base_codec::json_obj([("id", base_codec::json_str(CF_WS)), ("stations", base_codec::json_arr(stations))])
+  let _ = store::upsert_workspace(core.db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  let foreign = "ws-other/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  core.register_station_transport(foreign, SimStation::new(rt).transport(), workspace="ws-other")
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing cedar") }
+  let other = match core.station_events(foreign) { Some(e) => e; None => panic("missing foreign station") }
+  let session = "remote:ws-find:maple:chat:a"
+  let status = fn(id : String, sess : String) -> JobStatus { JobStatus::{ id, session: Some(sess), open: true, chat: None } }
+  let job = fn(id : String, sess : String) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str("build")), ("session", base_codec::json_str(sess)), ("state", base_codec::json_str("running")), ("startedAt", base_codec::json_int(1))])
+  }
+  let answer = fn(summary : Bool) -> base_codec::Json {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
+    match core.evaluate_chat_jobs_topic(1L, t) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing chatJobs") }
+  }
+  for unrelated in [false, true] {
+    if unrelated {
+      other.track_job(status("foreign", session))
+      remote.track_job(status("elsewhere", "remote:ws-find:maple:chat:b"))
+    }
+    for summary in [false, true] {
+      core.db.invalidate_caches()
+      let from = sh.ran.length()
+      let value = answer(summary)
+      ts_must(co_ran(sh, from, "FROM station ") == 0 && co_ran(sh, from, "FROM workspace ") == 0, "brief SQL on negative preflight")
+      let start = sh.ran.length()
+      let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+      let jobs : Array[base_codec::Json] = []
+      core.append_remote_jobs(here, ["chat:a"], jobs, briefs)
+      ts_must(briefs.length() == 18 && sh.ran.length() > start && jobs.is_empty(), "reference scan traverses the workspace")
+      io_println(w, "chatJobs SQL across 18 stations, summary=" + summary.to_string() + ", unrelated=" + unrelated.to_string() + ": " + (sh.ran.length() - from).to_string() + " -> " + (start - from).to_string())
+      let clock = core.station_clock()
+      let expected = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(jobs, clock, summary=summary).0, clock))
+      ts_must(base_codec::json_stringify(value) == base_codec::json_stringify(expected), "empty response parity")
+    }
+  }
+  for primary in [false, true] {
+    let ev = if primary { core.events } else { remote }
+    let name = if primary { "Maple" } else { "Cedar" }
+    core.note_station_link(if primary { here } else { there }, ConnectionState::Connected)
+    ev.invalidate_authoritative_jobs()
+    ev.track_job(status("build", session))
+    let shown = fn() -> Unit {
+      ts_must(core.has_remote_jobs_for_chat(here, ["chat:a"]), "candidate missing")
+      let jobs = present::cj_arr(answer(false), "jobs")
+      ts_must(jobs.length() == 1 && j_str(jobs[0], "stationName") == name, "remote station name " + name + ": " + base_codec::json_stringify(base_codec::json_arr(jobs)))
+      ts_must(present::cj_num(answer(true), "backgroundCount") == Some(1.0), "remote summary")
+    }
+    // A status alone has no job name. The legacy append still attributes it to the station,
+    // but the full Job shape requires a name. Preserve the exact existing projection.
+    let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+    let raw : Array[base_codec::Json] = []
+    core.append_remote_jobs(here, ["chat:a"], raw, briefs)
+    ts_must(raw.length() == 1 && j_str(raw[0], "stationName") == name, "status-only attribution")
+    let clock = core.station_clock()
+    let reference = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(raw, clock).0, clock))
+    ts_must(base_codec::json_stringify(answer(false)) == base_codec::json_stringify(reference) && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "status-only parity")
+    ev.jobs.set("build", status("build", "different"))
+    ev.authoritative_jobs_by_id.set("build", job("build", session))
+    shown()
+    ev.authoritative_jobs_order.push("build")
+    ev.authoritative_jobs_loaded = true
+    shown()
+    ev.authoritative_jobs_loaded = false
+    ev.authoritative_jobs_by_id.remove("build")
+    ev.forget_job("build")
+  }
+  core.stop()
+  sh.dispose()
+}

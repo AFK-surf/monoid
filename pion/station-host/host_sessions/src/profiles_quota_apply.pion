@@ -29,9 +29,9 @@ fn ProfileDoor::apply_quota_reset_done(
       Ok(q) => match w_opt {
         Some(w) => keep_quota(w, db, id, q)
         None => {
-          let _ = db.run(
+          let _ = db.run_profile_status_profile(
             "INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,0) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-            [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q))],
+            [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q))], id
           )
         }
       }
@@ -152,9 +152,9 @@ fn ProfileDoor::apply_quota_checked(
     base_codec::json_obj_set(rf, "checkedAt", sql_db::int64_to_json(now))
     match profile { Some(p) if field(p, "runtime") == "codex" => base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)); _ => () }
     let revoked = base_codec::json_obj(rf)
-    let _ = db.run(
+    let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))], id
     )
     match self.on_checked_transition(id, prev_state, stored.is_some(), "login", profile, cloud, words, now) {
       Ok(_) => ()
@@ -168,16 +168,16 @@ fn ProfileDoor::apply_quota_checked(
         for kv in f { if kv.0 != "codexRevoked" { kept.push(kv) } }
         base_codec::json_obj_set(kept, "state", base_codec::json_str("ok"))
         base_codec::json_obj_set(kept, "detail", base_codec::json_str(words.tr("station.profile.signedIn", [])))
-        let _ = db.run("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))])
+        let _ = db.run_profile_status_profile("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))], id)
       }
       _ => ()
     }
   }
   if !keep_standing {
     let was_blocked = match stored { Some(q) => field(q, "state") == "blocked"; None => false }
-    let _ = db.run(
+    let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))],
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
     )
     if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
     if quota_moved(stored, clean_quota) { self.status_moved(id) }

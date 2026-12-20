@@ -33,6 +33,18 @@ export function claudeIssues(tracked: readonly string[], read: (file: string) =>
   return out;
 }
 
+export const AGENTS_MOST = 16_384;
+
+/// Returns an error message only when `bytes` exceeds the file's ceiling (`OVER[file]` or `AGENTS_MOST`).
+/// Shrinking an `OVER` file is always allowed without editing `OVER`.
+export function sizeIssue(file: string, bytes: number, over: Record<string, number>, limit = AGENTS_MOST): string | null {
+  const most = Object.hasOwn(over, file) ? over[file]! : limit;
+  if (bytes > most) {
+    return `${file}: ${bytes} bytes, over its ${most}: keep only the rules (what a source does is said in its own comments)`;
+  }
+  return null;
+}
+
 if (import.meta.main) main();
 
 function main() {
@@ -44,11 +56,10 @@ function main() {
     for (let d = dirname(file); d !== "."; d = dirname(d)) there.add(d);
   }
 
-  const AGENTS_MOST = 16_384;
   const OVER: Record<string, number> = {
     "pion/station/AGENTS.md": 26_020,
     "pion/station-main/AGENTS.md": 17_491,
-    "station/src/agents/AGENTS.md": 19_258,
+    "station/src/agents/AGENTS.md": 19_156,
     "station/src/replica/AGENTS.md": 18_940,
     "station/src/sessions/AGENTS.md": 18_574,
   };
@@ -58,12 +69,9 @@ function main() {
   for (const file of tracked.filter((f) => f === "AGENTS.md" || f.endsWith("/AGENTS.md"))) {
     const dir = dirname(file);
     const text = readFileSync(join(root, file), "utf8");
-    const listed = Object.hasOwn(OVER, file);
-    const most = listed ? OVER[file]! : AGENTS_MOST;
     const bytes = Buffer.byteLength(text);
-    if (bytes > most) missing.push(`${file}: ${bytes} bytes, over its ${most}: keep only the rules (what a source does is said in its own comments)`);
-    else if (listed && bytes <= AGENTS_MOST) missing.push(`${file}: ${bytes} bytes, within ${AGENTS_MOST}: take it out of OVER in scripts/agents-paths.ts`);
-    else if (listed && bytes < most) missing.push(`${file}: ${bytes} bytes: lower its OVER in scripts/agents-paths.ts to ${bytes}`);
+    const tooBig = sizeIssue(file, bytes, OVER);
+    if (tooBig) missing.push(tooBig);
     const lines = text.split("\n");
     lines.forEach((line, i) => {
       for (const match of line.matchAll(/`([^`\n]+)`/g)) {

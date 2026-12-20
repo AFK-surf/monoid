@@ -141,10 +141,8 @@ fn StationEvents::apply_sse_session_pending(
               let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
               match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(Some((skey, running))) => {
-                  pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
-                }
-                sql::SqlResult::Ok(None) => ()
+                sql::SqlResult::Ok(SummaryPut::Written(skey, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
+                sql::SqlResult::Ok(_) => ()
               }
             }
           }
@@ -272,6 +270,14 @@ fn StationEvents::apply_sse_session_removed(
       match self.tell_rows_gone(b, "id = ?", [base_codec::json_str(g.1)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
+      }
+    } else if g.0 == 1 {
+      // Removal by id may also retire a different session alias.
+      match store::row_typed(b.db, "SELECT session FROM chat WHERE station = ? AND archived = 1 AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(g.1)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(Some(sess))) => self.note_archived_key(sess)
+        sql::SqlResult::Ok(Some(None)) => ()
+        sql::SqlResult::Ok(None) => self.rows_told_archived.all = true
       }
     }
   }
@@ -632,11 +638,7 @@ fn StationEvents::apply_one_sse_event_untimed(
   if ev_name == "session" {
     match self.put_summary_in_burst(b, payload, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some((skey, running))) => {
-        pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
-        return sql::SqlResult::Ok(1)
-      }
-      sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(0)
+      sql::SqlResult::Ok(outcome) => return sql::SqlResult::Ok(outcome.tell(self.station, pending_events))
     }
   }
   if ev_name == "session-pending" {
@@ -1469,5 +1471,19 @@ fn StationEvents::apply_shared_row(
       }
       return sql::SqlResult::Ok(1)
     }
+  }
+}
+
+fn SummaryPut::tell(self : SummaryPut, station : String, events : Array[CoreEvent]) -> Int {
+  match self {
+    SummaryPut::Written(key, running) => {
+      events.push(CoreEvent::SessionChanged(station, key, running))
+      1
+    }
+    SummaryPut::VolatileOnly(key, len, usage) => {
+      events.push(CoreEvent::SessionVolatile(station, key, len, usage))
+      0
+    }
+    SummaryPut::Skipped => 0
   }
 }

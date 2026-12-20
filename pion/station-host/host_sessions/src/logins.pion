@@ -639,7 +639,7 @@ fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, 
     }
     for r in rows {
       moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
-      let _ = t.run("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)])?
+      let _ = t.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)], sql_db::row_val(r, "thread"))?
       let a = text_column(r,"author")
       if a != "" && !authors.contains(a) { authors.push(a) }
     }

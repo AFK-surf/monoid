@@ -1,0 +1,81 @@
+import "base_codec"
+
+enum SummaryPut {
+  Skipped
+  Written(String, Bool)
+  VolatileOnly(String, Int, Option[base_codec::Json])
+}
+
+enum VolatileDiff {
+  Durable
+  VolatileOnly(Option[base_codec::Json])
+}
+
+fn running_summary_diff(old : HotSessionRow, written : HotSessionRow, moved : Array[String], snapshot : Bool, summary : base_codec::Json) -> VolatileDiff {
+  if snapshot || old.listed != written.listed || moved.length() != 1 || moved[0] != "summary" ||
+  old.process != Some("running") || written.process != Some("running") {
+    return VolatileDiff::Durable
+  }
+  summary_volatile_diff(old.summary, summary)
+}
+
+fn summary_volatile_diff(old_json : String, incoming : base_codec::Json) -> VolatileDiff {
+  let old = match base_codec::json_parse(old_json) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return VolatileDiff::Durable
+  }
+  if base_codec::json_stringify(old) != old_json { return VolatileDiff::Durable }
+  match (old, incoming) {
+    (base_codec::Json::Obj(before), base_codec::Json::Obj(after)) => {
+      let remaining : Map[String, base_codec::Json] = Map::new()
+      for item in before {
+        let (k, v) = item
+        if remaining.contains(k) { return VolatileDiff::Durable }
+        remaining.set(k, v)
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let mut changed = false
+      let mut usage : Option[base_codec::Json] = None
+      for item in after {
+        let (k, v) = item
+        if seen.contains(k) { return VolatileDiff::Durable }
+        seen.set(k, true)
+        let same = match remaining.get(k) {
+          Some(previous) => base_codec::json_stringify(previous) == base_codec::json_stringify(v)
+          None => false
+        }
+        if !same {
+          if k != "transcriptLength" && k != "usage" { return VolatileDiff::Durable }
+          if k == "usage" { usage = Some(v) }
+          changed = true
+        }
+        remaining.remove(k)
+      }
+      for k in remaining.keys() {
+        if k != "transcriptLength" && k != "usage" { return VolatileDiff::Durable }
+        if k == "usage" { usage = Some(base_codec::Json::Null) }
+        changed = true
+      }
+      if changed { VolatileDiff::VolatileOnly(usage) } else { VolatileDiff::Durable }
+    }
+    _ => VolatileDiff::Durable
+  }
+}
+
+fn summary_transcript_length(summary : base_codec::Json) -> Int {
+  tr_u64(base_codec::json_get(summary, "transcriptLength")).unwrap_or(0)
+}
+
+fn summary_owners_unchanged(existing : Option[HotSessionRow], listed : Int, ord : Double, summary : base_codec::Json) -> Bool {
+  match existing {
+    Some(r) if r.listed == 0 && listed == 0 => true
+    Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
+    match base_codec::json_parse(r.summary) {
+      // SQLite may resolve duplicate or escaped keys differently.
+      base_codec::JsonParseResult::Ok(old) =>
+      j_opt_str(old, "key") == j_opt_str(summary, "key") && j_opt_str(old, "workspace") == j_opt_str(summary, "workspace") && base_codec::json_stringify(old) == r.summary
+      _ => false
+    }
+    _ => false
+  }
+}

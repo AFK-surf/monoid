@@ -525,7 +525,7 @@ fn close_decided_card(db : sql_db::Db, box : host_runtime::Mailbox[Request], dec
     _ => return
   }
   let closed = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [base_codec::json_int64(thread), base_codec::json_int64(n), base_codec::json_str(decided.session), base_codec::json_int64(now_ms)])
+    t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [base_codec::json_int64(thread), base_codec::json_int64(n), base_codec::json_str(decided.session), base_codec::json_int64(now_ms)], thread)
   })
   let shut = match closed {
     Ok(k) if k > 0 => true

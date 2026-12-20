@@ -394,3 +394,72 @@ test "w140: an entry of no split list (a pack's not yet matched, an inline list)
   om_must(reader.chat_opened_cached(CO_ST, inline, "en").0.length() == 1, "the same inline list")
   s.dispose()
 }
+
+test "chat_opened patches one child without reading the split list, including after pack restore" {
+  let rt = effect::Runtime::new()
+  for restored in [false, true] {
+    for matched in [false, true] {
+      let sh = sqlite_shell::SqliteShell::new(rt)
+      let name = "split-patch"
+      let seed = co_open(rt, sh, name, 0, fresh_schema=true)
+      let row = nr_json("{\"id\":\"p\",\"~opened\":[64,0,0]}")
+      let key = opened_raw_cache_key(CO_ST, row)
+      om_run(seed.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',0,99,'{}')")
+      let _ = dns_ok(seed.db.run("INSERT INTO chat_opened VALUES ('ws/a','p',0,?)", params=[base_codec::json_str(pack_array(pack_children(64)))]))
+      om_run(seed.db, "INSERT INTO chat_opened_delta VALUES ('ws/a','p',0,63,'{\"session\":\"tail\"}')")
+      if restored {
+        let _ = seed.chat_opened_cached(CO_ST, row, "en")
+        seed.flush_all_md_stores()
+      }
+      let calls : Array[String] = []
+      let c = pack_traced(rt, sh, name, calls)
+      let first = c.chat_opened_cached(CO_ST, row, "en").0
+      let entry = w140_entry(c, key)
+      om_must(first.length() == 64 && entry.from_pack == restored && pack_array(first).contains("tail"), "split list with delta")
+      c.opened_kept.raw_rows.clear()
+      raw_write(c, "sub-2", "delete")
+      om_must(entry.dirty_targets.length() == 1 && entry.dirty_targets.contains(CO_ST + "\u{1}sub-2"), "one dirty child")
+      // Without the split key the same patch must first prove the list equal by reading it.
+      if !matched { entry.split_raw = "" }
+      calls.clear()
+      let start = sh.ran.length()
+      let got = base_codec::json_stringify(c.chat_opened_cached(CO_ST, row, "en").1)
+      let reads = if matched { 0 } else { 1 }
+      om_must(co_ran(sh, start, RAW_SELECT) == reads && co_ran(sh, start, "FROM chat_opened_delta") == reads, "one combined statement only without a key")
+      om_must(c.opened_kept.raw_rows.get(key).is_none() == matched && entry.dirty_targets.length() == 0, "patch consumed")
+      let ids = pack_array([base_codec::json_str("sub-2")])
+      let targets = base_codec::json_stringify(base_codec::json_obj([(CO_ST, nr_json(ids))]))
+      om_must(calls == [
+        pack_array([base_codec::json_str(CO_ST), base_codec::json_str(ids), base_codec::json_int(0)]),
+        pack_array([base_codec::json_str(targets)]),
+      ], "only the deleted child: " + calls.join(";"))
+      om_must(sh.ran.length() - start == 2 + reads, oi_ran(sh, start))
+      om_must(got != pack_array(first) && got == w140_cold(rt, sh, c, name, row), "updated list matches a cold reader")
+      raw_write(c, "sub-3", "delete")
+      om_run(c.db, "UPDATE chat_opened_delta SET item='{\"session\":\"replacement\"}' WHERE id='p'")
+      let changed = c.chat_opened_cached(CO_ST, row, "en").1
+      om_must(base_codec::json_stringify(changed).contains("replacement") && base_codec::json_stringify(changed) == w140_cold(rt, sh, c, name, row), "direct delta invalidates the list")
+      sh.dispose()
+    }
+  }
+}
+
+test "chat_opened rejects a failed child patch and reads the list again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "split-failure", 0, fresh_schema=true)
+  let row = w140_row(c, 7)
+  let draw = DrawReads::new()
+  let first = c.chat_opened_cached(CO_ST, row, "en", draw=Some(draw)).0
+  let entry = w140_entry(c, opened_raw_cache_key(CO_ST, row))
+  c.opened_kept.raw_rows.clear()
+  raw_write(c, "sub-2", "delete")
+  om_must(draw.opened_cache_id > 0L && entry.dirty_targets.length() == 1, "live drawing and one change")
+  sh.refuse.set("sql.all", "read failed")
+  let failed = c.chat_opened_cached(CO_ST, row, "en", draw=Some(draw)).0
+  sh.refuse.remove("sql.all")
+  om_must(entry.dirty && draw.opened_cache_id == 0L && failed.length() == 0, "no stale answer")
+  let next = c.chat_opened_cached(CO_ST, row, "en").0
+  om_must(pack_array(next) != pack_array(first) && pack_array(next) == w140_cold(rt, sh, c, "split-failure", row), "recovered")
+  sh.dispose()
+}

@@ -44,8 +44,11 @@ fn ugk_kept(rows : Int, today_rows : Int, seq : Int) -> UsageKept {
       cur_tokens: 0L, cur_valid: true, cur_groups: [ugk_group(99L, -1)],
     })
   }
+  let days = ugk_days(0L, 1L, fn(_d) { rows })
+  let sigs : Map[Int64, (Int64, Int64)] = Map::new()
+  sigs.set(0L, day_sig(days[0L]))
   UsageKept::{
-    gen: 0, sess_gen: 0, sig: HistSig::{ tail_q0: 0L, calls: 0L, tokens: 0L, since: None }, days: ugk_days(0L, 1L, fn(_d) { rows }),
+    gen: 0, sess_gen: 0, sig: HistSig::{ tail_q0: 0L, calls: 0L, tokens: 0L, since: None }, days: days, day_sigs: sigs,
     rows: rows, today: today, seq: seq,
   }
 }

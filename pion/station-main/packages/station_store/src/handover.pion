@@ -174,7 +174,7 @@ pub struct HandedRecord {
 
 pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_record_handed_over", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_session(
       "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" +
       " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
       [
@@ -185,6 +185,7 @@ pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, s
         opt_i64_to_json(rec.there),
         sql_db::int64_to_json(rec.at),
       ],
+      rec.session,
     ) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
@@ -578,6 +579,8 @@ pub struct HandoverImportState {
   pub ws : String
   pub connects : Map[String, String]
   pub profiles : Map[String, String]
+  pub console_rebound : Array[String]
+  pub console_runtime_profiles : Map[String, String]
   pub threads : Array[HandoverThreadMap]
   pub added_sessions : Array[String]
   pub session_befores : Array[(String, Option[Map[String, base_codec::Json]])]
@@ -604,6 +607,8 @@ pub fn HandoverImportState::new(
     ws: ws,
     connects: Map::new(),
     profiles: Map::new(),
+    console_rebound: [],
+    console_runtime_profiles: Map::new(),
     threads: [],
     added_sessions: [],
     session_befores: [],
@@ -653,6 +658,10 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
   for i in 0..<self.thread_written_class.length() {
     thread_written_class.push(self.thread_written_class[i])
   }
+  let console_rebound : Array[String] = []
+  for i in 0..<self.console_rebound.length() {
+    console_rebound.push(self.console_rebound[i])
+  }
   HandoverImportState::{
     from_station: self.from_station,
     here_station: self.here_station,
@@ -661,6 +670,8 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     ws: self.ws,
     connects: self.connects,
     profiles: self.profiles,
+    console_rebound: console_rebound,
+    console_runtime_profiles: self.console_runtime_profiles,
     threads: threads,
     added_sessions: added_sessions,
     session_befores: session_befores,
@@ -831,9 +842,10 @@ fn merge_existing_thread_classification(
   let next_locked_i64 = if next_locked { 1.to_int64() } else { 0.to_int64() }
   if !opt_str_eq(next_proj, cur_proj) || next_locked != cur_locked || !opt_str_eq(next_tags, cur_tags) {
     record_before_row(next, "threads", "id", local_id.to_string(), cur)
-    let _ = db.run(
+    let _ = db.run_projects_live_thread(
       "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
+      local_id,
     )?
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
@@ -979,13 +991,54 @@ fn import_session_row(
     copy.set("began_on", base_codec::json_str(began))
     copy.set("came_from", base_codec::json_str(next.from_station))
   }
-  match row_str_opt(r, "profile") {
-    Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
-    None => ()
+  let src_prof = row_str_opt(r, "profile")
+  let src_rt = row_str(r, "runtime", "")
+  let rebound_active = match src_prof {
+    Some(p) => next.console_rebound.contains(p)
+    None => false
   }
-  match row_str_opt(r, "profiles") {
-    Some(ps) => copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
-    None => ()
+  if rebound_active {
+    match src_prof {
+      Some(p) => match next.console_runtime_profiles.get(src_rt) {
+        Some(mp) => copy.set("profile", base_codec::json_str(mp))
+        None => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      }
+      None => ()
+    }
+    copy.set("profile_pinned", base_codec::json_int(0))
+    copy.set("profiles", base_codec::json_null())
+  } else {
+    match src_prof {
+      Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      None => ()
+    }
+    match row_str_opt(r, "profiles") {
+      Some(ps) => {
+        let mut has_rebound = false
+        let mut has_remaining = false
+        match base_codec::json_parse(ps) {
+          Ok(Arr(items)) => {
+            for item in items {
+              match item {
+                Str(pid) if next.console_rebound.contains(pid) => has_rebound = true
+                Str(pid) if next.profiles.contains(pid) => has_remaining = true
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if has_rebound {
+          copy.set("profiles", base_codec::json_null())
+          if row_i64(r, "profile_pinned", 0L) == 1L && !has_remaining {
+            copy.set("profile_pinned", base_codec::json_int(0))
+          }
+        } else {
+          copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
+        }
+      }
+      None => ()
+    }
   }
   // (marked put in here, whatever the packet said of where it began: schema.ts moved_in_sessions; never cleared)
   let _ = db.run("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?1)", [base_codec::json_str(key)])?
@@ -1522,19 +1575,51 @@ fn import_other_row(
       }
     }
     // (a call's account and the account a runtime session ran on, as this station names it: store/handover.ts)
+    let mut rebound_cleared = false
     if table == "usage" || table == "runtime_sessions" {
       match row_str_opt(r, "profile") {
-        Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+        Some(p) => {
+          if table == "runtime_sessions" && next.console_rebound.contains(p) {
+            let src_rt = row_str(r, "runtime", "")
+            if src_rt != "" {
+              match next.console_runtime_profiles.get(src_rt) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => {
+                  copy.set("profile", base_codec::json_null())
+                  rebound_cleared = true
+                }
+              }
+            } else {
+              match next.profiles.get(p) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => ()
+              }
+            }
+          } else {
+            match next.profiles.get(p) {
+              Some(mp) => copy.set("profile", base_codec::json_str(mp))
+              None => ()
+            }
+          }
+        }
         None => ()
       }
     }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
-    // (one already here takes the account it is handed with, one handed with none keeping its own)
+    // (one already here takes the account it is handed with, one handed with none keeping its own;
+    // an explicit console_rebound clear overwrites stale profile with NULL)
     if chg == 0 && table == "runtime_sessions" {
-      let _ = db.run(
-        "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3",
-        [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
-      )?
+      if rebound_cleared {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = NULL WHERE session_key = ?1 AND id = ?2",
+          [sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      } else {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3",
+          [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      }
     }
     if chg > 0 {
       if table == "runtime_sessions" {
@@ -1680,7 +1765,7 @@ fn restore_thread_if_untouched(
   if !untouched {
     return Ok(())
   }
-  match db.run(
+  match db.run_projects_live_thread(
     "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
     [
       opt_str_to_json(row_str_opt(old_row, "project")),
@@ -1688,6 +1773,7 @@ fn restore_thread_if_untouched(
       opt_str_to_json(row_str_opt(old_row, "tags")),
       sql_db::int64_to_json(tid),
     ],
+    tid,
   ) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
@@ -1716,7 +1802,7 @@ pub fn drop_import_in_tx(
   }
   for i in 0..<state.added_members.length() {
     let (tid, sess) = state.added_members[i]
-    let _ = db.run("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)])?
+    let _ = db.run_projects_live_thread("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)], tid)?
   }
   for i in 0..<state.before_rows.length() {
     let (tbl, old_row) = state.before_rows[i]
@@ -1755,7 +1841,7 @@ pub fn drop_import_in_tx(
       Err(e) => return Err(e)
     }
     if !has_mem {
-      let _ = db.run("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      let _ = db.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)], tm.local_id)?
     }
   }
   Ok(())

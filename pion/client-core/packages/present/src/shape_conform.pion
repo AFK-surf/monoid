@@ -768,7 +768,23 @@ pub fn as_shaped_struct_reuse(name : String, value : base_codec::Json, prev_raw 
   if ctx.status == 0 { x } else { as_shaped(name, value, tolerant=tolerant) }
 }
 
-fn sh_vec_reuse_index(item : base_codec::Json, i : Int, delta : Int, pxs : Array[base_codec::Json]) -> Int {
+// A capped page can lose rows at the other end. Probe once per vector, then verify each hit.
+fn sh_vec_window_shift(xs : Array[base_codec::Json], pxs : Array[base_codec::Json], delta : Int) -> Int {
+  let n = xs.length()
+  let pn = pxs.length()
+  if n < 2 || pn < 2 { return delta }
+  if physical_equal(xs[0], pxs[0]) { return 0 }
+  if physical_equal(xs[n - 1], pxs[pn - 1]) { return delta }
+  let p0 = pxs[0]
+  for j in 1..<n { if physical_equal(xs[j], p0) { return -j } }
+  let x0 = xs[0]
+  for j in 1..<pn { if physical_equal(x0, pxs[j]) { return j } }
+  let mid = pn / 2
+  for j in 0..<n { if physical_equal(xs[j], pxs[mid]) { return mid - j } }
+  delta
+}
+
+fn sh_vec_reuse_index(item : base_codec::Json, i : Int, delta : Int, win_shift : Int, pxs : Array[base_codec::Json]) -> Int {
   let pn = pxs.length()
   if i < pn && physical_equal(item, pxs[i]) {
     return i
@@ -776,6 +792,10 @@ fn sh_vec_reuse_index(item : base_codec::Json, i : Int, delta : Int, pxs : Array
   let d = i + delta
   if d >= 0 && d < pn && d != i && physical_equal(item, pxs[d]) {
     return d
+  }
+  if win_shift != 0 && win_shift != delta {
+    let w = i + win_shift
+    if w >= 0 && w < pn && physical_equal(item, pxs[w]) { return w }
   }
   if i > 0 && i - 1 < pn && physical_equal(item, pxs[i - 1]) {
     return i - 1
@@ -801,10 +821,11 @@ fn sh_walk_vec_reusing(
     return v
   }
   let delta = pxs.length() - n
+  let win_shift = sh_vec_window_shift(xs, pxs, delta)
   let mut out : Option[Array[base_codec::Json]] = None
   for i in 0..<n {
     let item = xs[i]
-    let hit = sh_vec_reuse_index(item, i, delta, pxs)
+    let hit = sh_vec_reuse_index(item, i, delta, win_shift, pxs)
     if hit >= 0 {
       let reused = wxs[hit]
       match out {

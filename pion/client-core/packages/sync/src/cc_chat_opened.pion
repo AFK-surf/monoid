@@ -823,6 +823,80 @@ fn ClientCore::opened_draw_hit(self : ClientCore, entry : OpenedKeptEntry, draw 
   }
 }
 
+fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : OpenedKeptEntry, parent_id : String, lang : String, brand_name : String, cur_chat_gen : Int64, draw : Option[DrawReads]) -> Option[(Array[base_codec::Json], base_codec::Json)] {
+  let kept = self.opened_kept
+  // Read and project only changed children. Reuse the other items and their ranks.
+  let dirty_pairs : Array[(String, String)] = []
+  let dirty_seen : Map[String, Bool] = Map::new()
+  let dirty_indices : Array[Int] = []
+  for idx in 0..<entry.asked.length() {
+    let (_, at, session) = entry.asked[idx]
+    let tk = at + "\u{1}" + session
+    if !entry.dirty_targets.contains(tk) { continue }
+    dirty_indices.push(idx)
+    if dirty_seen.contains(tk) { continue }
+    dirty_seen.set(tk, true)
+    if self.can_read_station(at) { dirty_pairs.push((at, session)) }
+  }
+  let patch_failed : Array[Bool] = [false]
+  let patched_map : Array[Option[Map[String, store::ChatNamed]]] = [None]
+  let patched = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
+    let fresh = if dirty_pairs.length() == 0 {
+      Map::new()
+    } else {
+      match store::chat_named_many(self.db, dirty_pairs, false, opened_meta=Some(self.opened_meta)) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(_) => {
+          patch_failed[0] = true
+          Map::new()
+        }
+      }
+    }
+    if patch_failed[0] { return (entry.items, entry.items_json) }
+    patched_map[0] = Some(fresh)
+    for pair in dirty_pairs {
+      let tk = pair.0 + "\u{1}" + pair.1
+      entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
+    }
+    let ctx = present::OpenedItemCtx::of(lang)
+    for idx in dirty_indices {
+      let (o, at, session) = entry.asked[idx]
+      let tk = at + "\u{1}" + session
+      let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
+      let f = kept.opened_found_of(tk, hit)
+      let place = entry.places.get(at).unwrap_or(None)
+      let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
+      entry.items_by_idx[idx] = shaped
+      entry.ranks_by_idx[idx] = rank
+    }
+    entry.dirty_targets.clear()
+    let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
+    let j = base_codec::json_arr(ordered)
+    if protocol::json_equal(entry.items_json, j) {
+      (entry.items, entry.items_json)
+    } else {
+      entry.items = ordered
+      entry.items_json = j
+      (ordered, j)
+    }
+  })
+  if patch_failed[0] {
+    entry.dirty = true
+    if draw is Some(d) { d.opened_cache_id = 0L }
+    return None
+  }
+  let old_id = entry.id
+  kept.next_id += 1L
+  entry.id = kept.next_id
+  kept.touch(key)
+  for tk in dirty_seen.keys() { entry.pack_dirty.set(tk, true) }
+  if !entry.pack_persisted || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY {
+    self.queue_opened_pack(entry, parent_id, lang, brand_name)
+  }
+  self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=dirty_pairs, patch=patched_map[0])
+  Some(patched)
+}
+
 fn ClientCore::chat_opened_cached(
   self : ClientCore,
   station : String,
@@ -855,10 +929,14 @@ fn ClientCore::chat_opened_cached(
   let previous = if parent_key.length() > 0 { kept.by_parent.get(parent_key) } else { None }
   let prior = match previous { Some(k) => kept.entries.get(k); None => None }
   let split_raw = if inline.is_none() && store::row_cache_trusted(self.db) { opened_raw_cache_key(station, row) } else { "" }
-  if split_raw != "" && prior is Some(e) && e.split_raw == split_raw && e.dirty_targets.length() == 0 && self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
-    kept.touch(previous.unwrap_or(""))
-    self.opened_draw_hit(e, draw, cur_chat_gen)
-    return (e.items, e.items_json)
+  if split_raw != "" && prior is Some(e) && e.split_raw == split_raw && self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
+    let prev_key = previous.unwrap_or("")
+    if e.dirty_targets.length() == 0 {
+      kept.touch(prev_key)
+      self.opened_draw_hit(e, draw, cur_chat_gen)
+      return (e.items, e.items_json)
+    }
+    if self.patch_opened_entry(prev_key, e, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
   }
   let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
   if raw.length() == 0 { return ([], base_codec::json_arr([])) }
@@ -882,89 +960,11 @@ fn ClientCore::chat_opened_cached(
       }
       if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
         if entry.dirty_targets.length() == 0 {
-          self.opened_kept.touch(key)
+          kept.touch(key)
           self.opened_draw_hit(entry, draw, cur_chat_gen)
           return (entry.items, entry.items_json)
         }
-        // Surgical incremental patch: only re-query and re-project the M dirty sub-chats (0 moved/workspace SQL,
-        // 0 projection on the N - M untouched items, O(N) precomputed-rank bucket assembly).
-        let dirty_pairs : Array[(String, String)] = []
-        let dirty_seen : Map[String, Bool] = Map::new()
-        let dirty_indices : Array[Int] = []
-        for idx in 0..<entry.asked.length() {
-          let (_, at, session) = entry.asked[idx]
-          let tk = at + "\u{1}" + session
-          if entry.dirty_targets.contains(tk) {
-            dirty_indices.push(idx)
-            if !dirty_seen.contains(tk) {
-              dirty_seen.set(tk, true)
-              if self.can_read_station(at) {
-                dirty_pairs.push((at, session))
-              }
-            }
-          }
-        }
-        let patch_failed : Array[Bool] = [false]
-        let patched_map : Array[Option[Map[String, store::ChatNamed]]] = [None]
-        let patched = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
-          let fresh = if dirty_pairs.length() == 0 {
-            Map::new()
-          } else {
-            match store::chat_named_many(self.db, dirty_pairs, false, opened_meta=Some(self.opened_meta)) {
-              sql::SqlResult::Ok(m) => m
-              sql::SqlResult::Err(_) => {
-                patch_failed[0] = true
-                Map::new()
-              }
-            }
-          }
-          if patch_failed[0] {
-            return (entry.items, entry.items_json)
-          }
-          patched_map[0] = Some(fresh)
-          for pair in dirty_pairs {
-            let tk = pair.0 + "\u{1}" + pair.1
-            entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
-          }
-          let ctx = present::OpenedItemCtx::of(lang)
-          for idx in dirty_indices {
-            let (o, at, session) = entry.asked[idx]
-            let tk = at + "\u{1}" + session
-            let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-            let f = kept.opened_found_of(tk, hit)
-            let place = entry.places.get(at).unwrap_or(None)
-            let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
-            entry.items_by_idx[idx] = shaped
-            entry.ranks_by_idx[idx] = rank
-          }
-          entry.dirty_targets.clear()
-          let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
-          let j = base_codec::json_arr(ordered)
-          if protocol::json_equal(entry.items_json, j) {
-            (entry.items, entry.items_json)
-          } else {
-            entry.items = ordered
-            entry.items_json = j
-            (ordered, j)
-          }
-        })
-        if !patch_failed[0] {
-          let old_id = entry.id
-          self.opened_kept.next_id += 1L
-          entry.id = self.opened_kept.next_id
-          self.opened_kept.touch(key)
-          for tk in dirty_seen.keys() { entry.pack_dirty.set(tk, true) }
-          if !entry.pack_persisted || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY {
-            self.queue_opened_pack(entry, parent_id, lang, brand_name)
-          }
-          self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=dirty_pairs, patch=patched_map[0])
-          return patched
-        }
-        entry.dirty = true
-        match draw {
-          Some(d) => d.opened_cache_id = 0L
-          None => ()
-        }
+        if self.patch_opened_entry(key, entry, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
       }
       prev_opt = Some((entry.items, entry.items_json))
       mend = !entry.dirty
@@ -1187,12 +1187,12 @@ fn ClientCore::chat_opened_cached(
               match previous { Some(prev_key) => self.opened_kept.drop_key(prev_key); None => () }
               for tk in query_seen.keys() { entry.pack_dirty.set(tk, true) }
               entry.pack_tail += tail_asked.length() + meta_changed.length()
+              self.opened_kept.next_id += 1L
+              entry.id = self.opened_kept.next_id
               if !entry.pack_persisted || (loaded.is_some() && (refresh || meta_changed.length() > 0)) ||
               new_stations.length() > 0 || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY || entry.pack_tail >= OPENED_PACK_REWRITE_TAIL {
                 self.queue_opened_pack(entry, parent_id, lang, brand_name)
               }
-              self.opened_kept.next_id += 1L
-              entry.id = self.opened_kept.next_id
               entry.split_raw = split_raw
               self.opened_kept.put(key, entry)
               self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=query_pairs, patch=patched_map[0])

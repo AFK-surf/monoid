@@ -33,13 +33,12 @@
   `natives-readers-linux`, `natives-linux-readers`, and `natives-win-reader` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
-- Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). Stable keeps R2 `--hand` on hosted Macs.
-  `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
-  to fit 5m; hosted ones give each heavy Rust part a VM (`scripts/mac-natives-matrix.sh`). Main's hosted Macs use `--publish`. Main's self-hosted
-  Macs and stable's `station-natives-*` use `--publish-store` when the production token is available. This avoids
-  slow Shanghai uploads and keeps stable's parts for reruns past native-artifacts' newest 10.
-  Android builds use `ubuntu-24.04`. Mac signing uses `macos-26`.
+- Run Apple jobs on Macs. Queue `check-mac`, `station-host-macos*` and `desktop-build` on
+  `macos-26` (main uses `macos-ci` unless `vars.MINI1 = 'off'`). Keep stable R2 `--hand` on hosted Macs.
+  Only `workflows/macos-pion-cache.yml` may save hosted CAS on `release/*` after a manual warm.
+  Keep `natives-mac*` separate for the 5m cap, one hosted VM per heavy Rust part. Match hosted `shell-apple`
+  cache keys, paths and cleanup to `warm-mac`. Use `--publish` on main's hosted Macs. With the production token,
+  use `--publish-store` on main's self-hosted Macs and stable's `station-natives-*` for faster uploads and reruns. Build Android on `ubuntu-24.04` and sign Mac builds on `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their

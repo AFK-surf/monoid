@@ -2,6 +2,7 @@
 // host-info, disabled-runtimes, and network-settings against the compiled `stillfail-station-pion` binary.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -10,6 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { freePort } from "../../../../station/test/free-port.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -184,14 +186,14 @@ async function bootStation(opts: {
 
 test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., query, body, multi Set-Cookie, Location rewrite, framing strip, 502, RBAC)", { skip, timeout: 60000 }, async () => {
   const s = await bootStation();
+  const svcPort = await freePort();
   const service = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       if (req.url === "/redirect") {
-        const p = (service.address() as AddressInfo).port;
         res.writeHead(302, {
-          location: `http://127.0.0.1:${p}/done?ok=1`,
+          location: `http://127.0.0.1:${svcPort}/done?ok=1`,
           "x-frame-options": "DENY",
           "content-security-policy": "frame-ancestors 'none'",
         }).end();
@@ -203,9 +205,8 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
         "x-frame-options": "SAMEORIGIN",
       }).end("hello");
     });
-  }).listen(0, "127.0.0.1");
-  await new Promise<void>((r) => service.once("listening", r));
-  const svcPort = (service.address() as AddressInfo).port;
+  }).listen(svcPort, "127.0.0.1");
+  await once(service, "listening");
   try {
     const r = await s.ask(s.member, "POST", `/preview/${svcPort}/api/x?q=1`, "hi", { "content-type": "text/plain" });
     assert.equal(r.status, 201, r.text);
@@ -232,12 +233,13 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
 
     // Live WebSocket upgrade/framing proxy over member door (`socket: true`, station/test/preview.test.ts:87-249).
     const upstreamCloses: number[] = [];
+    const wsPort = await freePort();
     const wss = new WebSocketServer({
       host: "127.0.0.1",
-      port: 0,
+      port: wsPort,
       handleProtocols: (protocols) => [...protocols][0] ?? false,
     });
-    await new Promise<void>((r) => wss.once("listening", r));
+    await once(wss, "listening");
     wss.on("connection", (ws, request) => {
       const h = (n: string) => (request.headers[n] as string | undefined) ?? "-";
       const seen = `${request.url} ${h("origin")} ${h("sec-websocket-protocol")} ${h("x-stillfail-mesh")}`;
@@ -249,7 +251,6 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
         ws.send(`${seen} | ${t}`);
       });
     });
-    const wsPort = (wss.address() as AddressInfo).port;
     const openPreviewWs = async (c: typeof s.member, path: string, headers: Record<string, string> = {}) => {
       const stream = await c.conn.openBi();
       await writeLine(stream, { method: "GET", path, socket: true, headers });

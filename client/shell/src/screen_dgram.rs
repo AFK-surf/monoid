@@ -36,7 +36,7 @@
 //! than its parity makes again) is never given: the frames after it waiting on it are dropped with it and the station
 //! asked for a key frame (`KEYFRAME`, on the stream) instead of a picture made of a frame's missing references.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
@@ -107,6 +107,10 @@ const PACE_MOST_KEY_LARGE: Duration = Duration::from_millis(30);
 const PACE_EVERY: usize = 32;
 #[cfg(test)]
 const PACE_BEFORE_MOST: Duration = Duration::from_millis(4);
+/// Loss rate below which a link is treated as a clean LAN (bypassing RS parity encoding when no recent burst loss).
+const CLEAN_LAN_LOSS: f64 = 0.001;
+/// Cooldown after observing loss >= `CLEAN_LAN_LOSS` before re-entering clean-LAN zero-parity bypass.
+const CLEAN_LAN_COOLDOWN: Duration = Duration::from_secs(5);
 /// How often the link's loss is read again for the parity a frame gets.
 const LOSS_EVERY: Duration = Duration::from_millis(200);
 /// Unreliable client -> station ACK datagram: `[MAGIC, KIND_ACK, token(4 BE), ts_us(8 BE), wait_us(4 BE)]`.
@@ -319,14 +323,15 @@ impl Head {
     }
 }
 
-/// The parity a block of `k` data shards gets on a link that loses `loss` of its packets lately. However clean the
-/// link, a tenth of `k` (one at least) and a key frame's 15% (two at least): Wi-Fi loses two to four packets in a row
-/// now and then, and a frame of 40 shards with one parity shard lost so is given up with every frame after it until a
-/// key frame, itself the likeliest to lose some. As the loss grows, up to 42% of `k`, steeper than the loss alone asks
-/// (Wi-Fi loses in bursts of two and more), and from 2% lost four at least (six from 4% in a block of 12 or more: a
-/// frame of 120 a second, small, lost three bursts of two). A block of one shard (a sound packet, a tiny frame) gets
-/// one only where it is a key frame or anything is lost.
+/// The parity a block of `k` data shards gets on a link that loses `loss` of its packets lately. On a clean LAN
+/// (`loss < CLEAN_LAN_LOSS`, with no recent burst loss), returns `0` to bypass RS parity encoding and avoid extra
+/// CPU/bandwidth overhead. Once any measurable loss is observed (`loss >= CLEAN_LAN_LOSS`), starts at a tenth of `k`
+/// (one at least) and a key frame's 15% (two at least), growing up to 42% of `k` as loss increases (with burst floors
+/// at 2% and 4%).
 pub(crate) fn parity_for(k: usize, key: bool, loss: f64) -> usize {
+    if loss < CLEAN_LAN_LOSS {
+        return 0;
+    }
     let least = if k <= 1 {
         usize::from(key || loss > 0.0)
     } else if key {
@@ -556,6 +561,17 @@ pub(crate) fn datagrams_of(token: u32, kind: u8, key: bool, epoch: u8, seq: u32,
         let m = if kind == FRAME_AUDIO { 1 } else { parity_for(k, key, loss) };
         let pieces: Vec<&[u8]> = (shard_at..shard_at + k).map(|s| &body[(s * cap).min(body.len())..((s + 1) * cap).min(body.len())]).collect();
         shard_at += k;
+        if m == 0 {
+            // Clean-LAN fast path: skip intermediate padded shard allocations and RS parity encoding.
+            for (i, p) in pieces.iter().enumerate() {
+                let mut d = Vec::with_capacity(HEADER_LEN + 2 + p.len());
+                head(b as u8, blocks as u8, k as u8, 0, i as u8, false).put(&mut d);
+                d.extend((p.len() as u16).to_be_bytes());
+                d.extend_from_slice(p);
+                out.push(d);
+            }
+            continue;
+        }
         let len = 2 + pieces.iter().map(|p| p.len()).max().unwrap_or(0);
         let data: Vec<Vec<u8>> = pieces
             .iter()
@@ -660,8 +676,21 @@ pub(crate) struct MediaOut {
     /// Its kind on the stream from now on (datagrams too small or refused): the client stops taking its datagrams.
     video_off: bool,
     audio_off: bool,
+    /// Shared atomic mirrors of `video_off`/`audio_off` so prepared same-batch and concurrent `DatagramBatch`es
+    /// immediately abort datagram send and fall back to the reliable stream once `mark_off` fires.
+    video_off_flag: Arc<AtomicBool>,
+    audio_off_flag: Arc<AtomicBool>,
+    /// Cancel-safe per-media-kind FIFO ticket lanes so concurrent datagram/fallback writes strictly preserve
+    /// `A -> B -> C` order even if an intermediate task is cancelled, while control frames never take a ticket.
+    video_lane: Arc<MediaLane>,
+    audio_lane: Arc<MediaLane>,
+    /// Set to true once at least one frame ACK (or zero-loss peer report) has been observed on this view;
+    /// clean-LAN zero-parity bypass is gated on `has_acked` so fresh/unverified links never drop recovery keyframes.
+    has_acked: Arc<AtomicBool>,
     prev_audio: Option<Vec<u8>>,
     loss: LossMeter,
+    /// Last time loss >= `CLEAN_LAN_LOSS` was observed, keeping parity armed during `CLEAN_LAN_COOLDOWN`.
+    last_loss_at: Option<Instant>,
     /// What the receiving end says of the loss its frames have (None: not heard; an end from before says nothing).
     heard: Option<Heard>,
     /// Datagram ACKs arriving for this view's token, handed to the stream reader via `take_ack_rx`.
@@ -694,42 +723,166 @@ impl MediaOut {
             return None;
         }
         let heard = hear(&conn, token);
-        let ack_rx = hear_acks(&conn, token);
-        Some(MediaOut { token, conn, line_done: false, buf: Vec::new(), raw: false, video_epoch: 0, audio_epoch: 0, video_seq: 0, audio_seq: 0, video_off: false, audio_off: false, prev_audio: None, loss: LossMeter::default(), heard, ack_rx, #[cfg(test)] lose: None, #[cfg(test)] assumed_loss: None, #[cfg(test)] no_parity: false, #[cfg(test)] before: false, #[cfg(test)] burst: 1, #[cfg(test)] took: Vec::new(), #[cfg(test)] shards: (0, 0) })
+        let has_acked = Arc::new(AtomicBool::new(false));
+        let ack_rx = hear_acks(&conn, token, Arc::clone(&has_acked));
+        Some(MediaOut {
+            token,
+            conn,
+            line_done: false,
+            buf: Vec::new(),
+            raw: false,
+            video_epoch: 0,
+            audio_epoch: 0,
+            video_seq: 0,
+            audio_seq: 0,
+            video_off: false,
+            audio_off: false,
+            video_off_flag: Arc::new(AtomicBool::new(false)),
+            audio_off_flag: Arc::new(AtomicBool::new(false)),
+            video_lane: Arc::new(MediaLane::default()),
+            audio_lane: Arc::new(MediaLane::default()),
+            has_acked,
+            prev_audio: None,
+            loss: LossMeter::default(),
+            last_loss_at: None,
+            heard,
+            ack_rx,
+            #[cfg(test)]
+            lose: None,
+            #[cfg(test)]
+            assumed_loss: None,
+            #[cfg(test)]
+            no_parity: false,
+            #[cfg(test)]
+            before: false,
+            #[cfg(test)]
+            burst: 1,
+            #[cfg(test)]
+            took: Vec::new(),
+            #[cfg(test)]
+            shards: (0, 0),
+        })
     }
 
-    /// Takes the datagram ACK receiver for this view so the stream's read half can inject `KIND.ack` frames at
+    /// Takes the datagram ACK receiver for this view so the stream's read half can inject `KIND_ACK` frames at
     /// stream frame boundaries.
     pub(crate) fn take_ack_rx(&mut self) -> Option<AckRx> {
         self.ack_rx.take()
     }
 
-    /// `bytes` written: on the stream, or as datagrams where they are a frame of a picture or of sound.
-    pub(crate) async fn write(&mut self, send: &mut SendStream, mut bytes: &[u8]) -> Result<(), String> {
+    /// Effective loss rate for parity selection, holding out of clean-LAN zero-parity bypass for
+    /// `CLEAN_LAN_COOLDOWN` after any burst loss (`>= CLEAN_LAN_LOSS`).
+    pub(crate) fn effective_loss(&mut self, now: Instant, raw_loss: f64) -> f64 {
+        if raw_loss >= CLEAN_LAN_LOSS {
+            self.last_loss_at = Some(now);
+            raw_loss
+        } else if self.last_loss_at.is_some_and(|at| now.saturating_duration_since(at) < CLEAN_LAN_COOLDOWN) {
+            CLEAN_LAN_LOSS
+        } else {
+            raw_loss
+        }
+    }
+
+    /// Frame-aware effective loss rate:
+    /// - Before at least one frame has been ACKed (`!has_acked`), never bypass RS parity.
+    /// - Recovery keyframes (`key && video_seq > 0`) always keep baseline minimum parity and arm the 5 s cooldown.
+    pub(crate) fn effective_loss_for_frame(&mut self, now: Instant, raw_loss: f64, key: bool) -> f64 {
+        if key && self.video_seq > 0 {
+            self.last_loss_at = Some(now);
+            return raw_loss.max(CLEAN_LAN_LOSS);
+        }
+        let eff = self.effective_loss(now, raw_loss);
+        if !self.has_acked.load(Ordering::Acquire) {
+            eff.max(CLEAN_LAN_LOSS)
+        } else {
+            eff
+        }
+    }
+
+    /// Marks video or audio datagrams off after a non-fatal datagram send error so subsequent frames (including
+    /// any already-prepared same-batch or concurrent batches) fall back to the reliable stream.
+    #[allow(dead_code)] // Used by station/native/mesh when sending prepared datagram batches without holding locks.
+    pub(crate) fn mark_off(&mut self, video: bool) {
+        if video {
+            self.video_off = true;
+            self.video_off_flag.store(true, Ordering::Release);
+        } else {
+            self.audio_off = true;
+            self.audio_off_flag.store(true, Ordering::Release);
+        }
+        crate::tally(if video { "dgram.video.off" } else { "dgram.audio.off" });
+    }
+
+    /// Issues a cancel-safe FIFO ticket on the video or audio lane.
+    fn issue_ticket(&self, video: bool) -> MediaTicket {
+        if video {
+            self.video_lane.issue()
+        } else {
+            self.audio_lane.issue()
+        }
+    }
+
+    /// Synchronously parses `bytes` into stream slices and datagram batches so callers (`station/native/mesh`) can
+    /// drop `media_out` and `send` locks before awaiting paced datagram transmission (`send_datagrams`).
+    /// Every emitted `OutStep::Stream` in framed mode is guaranteed to be a complete head line (`...\n`) and/or one
+    /// or more complete `[kind, len, body]` frames; partial head lines and partial frames stay buffered in `self.buf`
+    /// so concurrent `Stream::write` calls can never interleave mid-line or mid-frame bytes.
+    pub(crate) fn prepare(&mut self, bytes: &[u8]) -> PreparedWrite {
+        let mut owned: Option<Vec<u8>> = None;
+        let mut steps = Vec::new();
+        let mut data_base = 0usize;
         if !self.line_done {
-            match bytes.iter().position(|&b| b == b'\n') {
-                Some(at) => {
-                    send.write_all(&bytes[..=at]).await.map_err(|e| e.to_string())?;
-                    self.line_done = true;
-                    bytes = &bytes[at + 1..];
+            if self.buf.is_empty() {
+                match bytes.iter().position(|&b| b == b'\n') {
+                    Some(at) => {
+                        steps.push(OutStep::Stream(0..at + 1));
+                        self.line_done = true;
+                        data_base = at + 1;
+                    }
+                    None => {
+                        self.buf.extend_from_slice(bytes);
+                        return PreparedWrite { owned: None, steps };
+                    }
                 }
-                None => return send.write_all(bytes).await.map_err(|e| e.to_string()),
+            } else {
+                self.buf.extend_from_slice(bytes);
+                match self.buf.iter().position(|&b| b == b'\n') {
+                    Some(at) => {
+                        let combined = std::mem::take(&mut self.buf);
+                        steps.push(OutStep::Stream(0..at + 1));
+                        self.line_done = true;
+                        owned = Some(combined);
+                        data_base = at + 1;
+                    }
+                    None => return PreparedWrite { owned: None, steps },
+                }
             }
         }
         if self.raw {
-            return send.write_all(bytes).await.map_err(|e| e.to_string());
+            let total_len = owned.as_ref().map_or(bytes.len(), Vec::len);
+            if data_base < total_len {
+                steps.push(OutStep::Stream(data_base..total_len));
+            }
+            return PreparedWrite { owned, steps };
         }
-        let owned;
-        let data: &[u8] = if self.buf.is_empty() {
-            bytes
+        let data_len = if owned.is_some() {
+            owned.as_ref().unwrap().len() - data_base
+        } else if self.buf.is_empty() {
+            bytes.len() - data_base
         } else {
-            self.buf.extend_from_slice(bytes);
-            owned = std::mem::take(&mut self.buf);
-            &owned
+            let mut combined = std::mem::take(&mut self.buf);
+            combined.extend_from_slice(&bytes[data_base..]);
+            let len = combined.len();
+            owned = Some(combined);
+            data_base = 0;
+            len
         };
-        let mut at = 0;
-        // stream bytes not written yet, from `plain` to `at`
-        let mut plain = 0;
+        let data: &[u8] = match &owned {
+            Some(v) => &v[data_base..data_base + data_len],
+            None => &bytes[data_base..data_base + data_len],
+        };
+        let mut at = 0usize;
+        let mut plain = 0usize;
         while data.len() - at >= 5 {
             let len = u32::from_be_bytes([data[at + 1], data[at + 2], data[at + 3], data[at + 4]]) as usize;
             if len > FRAME_MAX {
@@ -741,9 +894,9 @@ impl MediaOut {
                 break;
             }
             let (kind, body) = (data[at], &data[at + 5..at + 5 + len]);
-            let media = match kind {
-                FRAME_VIDEO => !self.video_off && body.len() >= 9,
-                FRAME_AUDIO => !self.audio_off && body.len() > 8,
+            let is_media = match kind {
+                FRAME_VIDEO => body.len() >= 9,
+                FRAME_AUDIO => body.len() > 8,
                 FRAME_CONFIG => {
                     self.video_epoch = self.video_epoch.wrapping_add(1);
                     false
@@ -755,12 +908,22 @@ impl MediaOut {
                 }
                 _ => false,
             };
-            if media {
+            if is_media {
+                let video = kind == FRAME_VIDEO;
                 if plain < at {
-                    send.write_all(&data[plain..at]).await.map_err(|e| e.to_string())?;
+                    steps.push(OutStep::Stream(data_base + plain..data_base + at));
                 }
-                if !self.send_media(kind, body).await? {
-                    send.write_all(&data[at..at + 5 + len]).await.map_err(|e| e.to_string())?;
+                let fallback = data_base + at..data_base + at + 5 + len;
+                let ticket = self.issue_ticket(video);
+                let off = if video { self.video_off } else { self.audio_off };
+                if !off {
+                    if let Some(batch) = self.prepare_media(kind, body, fallback.clone()) {
+                        steps.push(OutStep::Datagrams { batch, ticket });
+                    } else {
+                        steps.push(OutStep::MediaStream { range: fallback, ticket });
+                    }
+                } else {
+                    steps.push(OutStep::MediaStream { range: fallback, ticket });
                 }
                 plain = at + 5 + len;
             }
@@ -770,29 +933,25 @@ impl MediaOut {
             at = data.len();
         }
         if plain < at {
-            send.write_all(&data[plain..at]).await.map_err(|e| e.to_string())?;
+            steps.push(OutStep::Stream(data_base + plain..data_base + at));
         }
         if at < data.len() {
             self.buf = data[at..].to_vec();
         }
-        Ok(())
+        PreparedWrite { owned, steps }
     }
 
-    /// Frame `body` of `kind` sent as datagrams: false where it goes on the stream (and its kind from now on).
-    async fn send_media(&mut self, kind: u8, body: &[u8]) -> Result<bool, String> {
+    fn prepare_media(&mut self, kind: u8, body: &[u8], fallback: std::ops::Range<usize>) -> Option<DatagramBatch> {
         let video = kind == FRAME_VIDEO;
-        let off = |me: &mut MediaOut| {
-            if video {
-                me.video_off = true;
-            } else {
-                me.audio_off = true;
-            }
-            crate::tally(if video { "dgram.video.off" } else { "dgram.audio.off" });
-            Ok(false)
+        let Some(max) = self.conn.max_datagram_size().filter(|&n| n >= DATAGRAM_LEAST) else {
+            self.mark_off(video);
+            return None;
         };
-        let Some(max) = self.conn.max_datagram_size().filter(|&n| n >= DATAGRAM_LEAST) else { return off(self) };
+        let now = Instant::now();
+        let key = video && body[0] & 1 == 1;
         // (the larger of the connection's counters, which miss a datagram lost, and what the receiving end says)
-        let loss = self.loss.of(&self.conn).max(self.heard.as_ref().map_or(0.0, |h| h.loss.at(Instant::now())));
+        let raw_loss = self.loss.of(&self.conn).max(self.heard.as_ref().map_or(0.0, |h| h.loss.at(now)));
+        let loss = self.effective_loss_for_frame(now, raw_loss, key);
         #[cfg(test)]
         let loss = if self.before { self.loss.of(&self.conn) } else { loss };
         #[cfg(test)]
@@ -804,9 +963,11 @@ impl MediaOut {
             self.audio_seq = self.audio_seq.wrapping_add(1).max(1);
             (self.audio_seq, self.audio_epoch)
         };
-        let key = video && body[0] & 1 == 1;
         let prev = if video { None } else { self.prev_audio.as_deref() };
-        let Some(datagrams) = datagrams_of(self.token, kind, key, epoch, seq, body, prev, max, loss) else { return off(self) };
+        let Some(datagrams) = datagrams_of(self.token, kind, key, epoch, seq, body, prev, max, loss) else {
+            self.mark_off(video);
+            return None;
+        };
         #[cfg(test)]
         let datagrams: Vec<Vec<u8>> = {
             let (before, mut left) = (self.before, 0usize);
@@ -846,41 +1007,194 @@ impl MediaOut {
         if !video {
             self.prev_audio = Some(body.to_vec());
         }
-        let (start, total) = (Instant::now(), datagrams.len());
-        for (i, d) in datagrams.into_iter().enumerate() {
+        Some(DatagramBatch {
+            conn: self.conn.clone(),
+            datagrams,
+            key,
+            video,
+            fallback,
+            off_flag: if video { Arc::clone(&self.video_off_flag) } else { Arc::clone(&self.audio_off_flag) },
             #[cfg(test)]
-            if self.before {
-                if i > 0 && i % 8 == 0 && total > 8 && start.elapsed() < PACE_BEFORE_MOST {
-                    tokio::time::sleep(Duration::from_micros(250)).await;
+            before: self.before,
+        })
+    }
+
+    /// `bytes` written: on the stream, or as datagrams where they are a frame of a picture or of sound.
+    #[allow(dead_code)] // Used by client/shell; station/native/mesh uses `prepare` + `send_datagrams` to avoid holding locks during pacing.
+    pub(crate) async fn write(&mut self, send: &mut SendStream, bytes: &[u8]) -> Result<(), String> {
+        let prepared = self.prepare(bytes);
+        let data: &[u8] = prepared.owned.as_deref().unwrap_or(bytes);
+        for step in prepared.steps {
+            match step {
+                OutStep::Stream(range) => {
+                    send.write_all(&data[range]).await.map_err(|e| e.to_string())?;
                 }
-            } else if let Some(deadline) = pace_deadline(start, i, total, key) {
-                if Instant::now() < deadline {
-                    tokio::time::sleep_until(deadline).await;
-                } else if i % PACE_EVERY == 0 {
-                    tokio::task::yield_now().await;
+                OutStep::MediaStream { range, ticket } => {
+                    ticket.wait().await;
+                    send.write_all(&data[range]).await.map_err(|e| e.to_string())?;
+                    drop(ticket);
+                }
+                OutStep::Datagrams { batch, ticket } => {
+                    ticket.wait().await;
+                    let video = batch.video;
+                    let fallback = batch.fallback.clone();
+                    #[cfg(test)]
+                    let started = Instant::now();
+                    if !send_datagrams(batch).await? {
+                        self.mark_off(video);
+                        send.write_all(&data[fallback]).await.map_err(|e| e.to_string())?;
+                    } else {
+                        #[cfg(test)]
+                        if video {
+                            self.took.push(started.elapsed());
+                        }
+                    }
+                    drop(ticket);
                 }
             }
-            #[cfg(not(test))]
-            if let Some(deadline) = pace_deadline(start, i, total, key) {
-                if Instant::now() < deadline {
-                    tokio::time::sleep_until(deadline).await;
-                } else if i % PACE_EVERY == 0 {
-                    tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+}
+
+/// Cancel-safe FIFO ticket queue for a single media kind (video or audio).
+/// Even if an intermediate task (`B`) is cancelled while `A` is in flight, `serving` remains at `A` until `A`'s
+/// ticket drops, then skips `B` via `done` and wakes `C` strictly after `A`.
+#[derive(Default)]
+pub(crate) struct MediaLane {
+    state: StdMutex<(u64, u64, BTreeSet<u64>)>,
+    notify: tokio::sync::Notify,
+}
+
+impl MediaLane {
+    pub(crate) fn issue(self: &Arc<Self>) -> MediaTicket {
+        let mut s = self.state.lock().unwrap();
+        let ticket = s.0;
+        s.0 = s.0.wrapping_add(1);
+        MediaTicket { lane: Arc::clone(self), ticket }
+    }
+}
+
+/// FIFO ordering ticket for a single media write; dropping advances the lane or records out-of-order cancellation.
+pub(crate) struct MediaTicket {
+    lane: Arc<MediaLane>,
+    ticket: u64,
+}
+
+impl MediaTicket {
+    pub(crate) async fn wait(&self) {
+        loop {
+            let notified = self.lane.notify.notified();
+            tokio::pin!(notified);
+            // Register waiter before inspecting `serving` under the mutex so no `notify_waiters()` can be missed.
+            notified.as_mut().enable();
+            {
+                let s = self.lane.state.lock().unwrap();
+                if s.1 == self.ticket {
+                    return;
                 }
             }
-            match self.conn.send_datagram_wait(Bytes::from(d)).await {
-                Ok(()) => {}
-                Err(SendDatagramError::ConnectionLost(e)) => return Err(e.to_string()),
-                Err(_) => return off(self),
+            notified.await;
+        }
+    }
+}
+
+impl Drop for MediaTicket {
+    fn drop(&mut self) {
+        let advanced = {
+            let mut s = self.lane.state.lock().unwrap();
+            if s.1 == self.ticket {
+                let mut next = s.1.wrapping_add(1);
+                while s.2.remove(&next) {
+                    next = next.wrapping_add(1);
+                }
+                s.1 = next;
+                true
+            } else {
+                s.2.insert(self.ticket);
+                false
             }
+        };
+        if advanced {
+            self.lane.notify.notify_waiters();
+        }
+    }
+}
+
+/// A prepared datagram frame ready for paced transmission without holding `MediaOut` or `SendStream` locks.
+pub(crate) struct DatagramBatch {
+    pub(crate) conn: Connection,
+    pub(crate) datagrams: Vec<Vec<u8>>,
+    pub(crate) key: bool,
+    pub(crate) video: bool,
+    pub(crate) fallback: std::ops::Range<usize>,
+    pub(crate) off_flag: Arc<AtomicBool>,
+    #[cfg(test)]
+    pub(crate) before: bool,
+}
+
+/// One step of a prepared `MediaOut` write.
+pub(crate) enum OutStep {
+    /// Non-media control/config/head-line bytes written directly to the reliable stream.
+    Stream(std::ops::Range<usize>),
+    /// Media frame routed directly to the reliable stream, ordered behind prior same-kind media via `MediaTicket`.
+    MediaStream {
+        range: std::ops::Range<usize>,
+        ticket: MediaTicket,
+    },
+    /// Media frame sent as paced datagrams, ordered via `MediaTicket` and falling back to the reliable stream if marked off.
+    Datagrams {
+        batch: DatagramBatch,
+        ticket: MediaTicket,
+    },
+}
+
+/// Output of `MediaOut::prepare`: byte ranges index into `owned` if `Some`, otherwise into the caller's input slice.
+pub(crate) struct PreparedWrite {
+    pub(crate) owned: Option<Vec<u8>>,
+    pub(crate) steps: Vec<OutStep>,
+}
+
+/// Sends a prepared datagram batch with micro-pacing; returns `Ok(false)` if this media kind was already marked off
+/// (same-batch or concurrent fallback) or the connection rejected a datagram (caller should mark the media kind off
+/// and write the fallback slice to the reliable stream).
+pub(crate) async fn send_datagrams(batch: DatagramBatch) -> Result<bool, String> {
+    if batch.off_flag.load(Ordering::Acquire) {
+        return Ok(false);
+    }
+    let (start, total) = (Instant::now(), batch.datagrams.len());
+    for (i, d) in batch.datagrams.into_iter().enumerate() {
+        if batch.off_flag.load(Ordering::Acquire) {
+            return Ok(false);
         }
         #[cfg(test)]
-        if video {
-            self.took.push(start.elapsed());
+        if batch.before {
+            if i > 0 && i % 8 == 0 && total > 8 && start.elapsed() < PACE_BEFORE_MOST {
+                tokio::time::sleep(Duration::from_micros(250)).await;
+            }
+        } else if let Some(deadline) = pace_deadline(start, i, total, batch.key) {
+            if Instant::now() < deadline {
+                tokio::time::sleep_until(deadline).await;
+            } else if i % PACE_EVERY == 0 {
+                tokio::task::yield_now().await;
+            }
         }
-        crate::tally(if video { "dgram.video" } else { "dgram.audio" });
-        Ok(true)
+        #[cfg(not(test))]
+        if let Some(deadline) = pace_deadline(start, i, total, batch.key) {
+            if Instant::now() < deadline {
+                tokio::time::sleep_until(deadline).await;
+            } else if i % PACE_EVERY == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        match batch.conn.send_datagram_wait(Bytes::from(d)).await {
+            Ok(()) => {}
+            Err(SendDatagramError::ConnectionLost(e)) => return Err(e.to_string()),
+            Err(_) => return Ok(false),
+        }
     }
+    crate::tally(if batch.video { "dgram.video" } else { "dgram.audio" });
+    Ok(true)
 }
 
 // ---- What is received ----
@@ -974,8 +1288,21 @@ impl Pending {
             return false;
         }
         let all_data = block.shards[..block.k].iter().all(Option::is_some);
-        let shards = if all_data {
-            block.shards[..block.k].iter().map(|s| s.clone().unwrap()).collect()
+        let mut data = Vec::new();
+        if all_data {
+            // Zero-loss fast path: assemble directly from received data shards without cloning each Vec<u8>.
+            let total_len: usize = block.shards[..block.k].iter().map(|s| s.as_ref().unwrap().len().saturating_sub(2)).sum();
+            data.reserve(total_len);
+            for slot in &block.shards[..block.k] {
+                let s = slot.as_ref().unwrap();
+                let n = u16::from_be_bytes([s[0], s[1]]) as usize;
+                if 2 + n > s.len() {
+                    block.shards.iter_mut().for_each(|s| *s = None);
+                    block.have = 0;
+                    return false;
+                }
+                data.extend_from_slice(&s[2..2 + n]);
+            }
         } else {
             let len = block.len;
             let padded: Vec<Option<Vec<u8>>> = block
@@ -992,23 +1319,17 @@ impl Pending {
                     })
                 })
                 .collect();
-            match rs_decode(block.k, &padded, len) {
-                Some(d) => d,
-                None => return false,
+            let Some(shards) = rs_decode(block.k, &padded, len) else { return false };
+            for s in &shards {
+                let n = u16::from_be_bytes([s[0], s[1]]) as usize;
+                if 2 + n > s.len() {
+                    // not made again as it was sent: the frame cannot be had
+                    block.shards.iter_mut().for_each(|s| *s = None);
+                    block.have = 0;
+                    return false;
+                }
+                data.extend_from_slice(&s[2..2 + n]);
             }
-        };
-        let mut data = Vec::new();
-        for s in &shards {
-            let n = u16::from_be_bytes([s[0], s[1]]) as usize;
-            if 2 + n > s.len() {
-                // not made again as it was sent: the frame cannot be had
-                block.shards.iter_mut().for_each(|s| *s = None);
-                block.have = 0;
-                return false;
-            }
-            data.extend_from_slice(&s[2..2 + n]);
-        }
-        if !all_data {
             crate::tally("dgram.recovered");
         }
         block.data = Some(data);
@@ -1466,11 +1787,30 @@ impl MediaIn {
         }
         if self.video.broken {
             if !self.want_keyframe && self.asked_keyframe.is_some_and(|at| now.duration_since(at) >= KEYFRAME_RETRY) {
+                // Count any timed-out incomplete keyframe shards into `self.loss` immediately so the peer
+                // raises FEC parity instead of retrying with zero parity.
+                retain_counted(&mut self.video.pending, &mut self.loss, now, |_, p| {
+                    p.whole.is_some() || now.saturating_duration_since(p.last_activity) < STALE
+                });
                 self.want_keyframe = true;
             }
             return;
         }
         if self.first_frame.is_some_and(|(_, at)| now >= at) {
+            retain_counted(&mut self.video.pending, &mut self.loss, now, |_, p| p.whole.is_some());
+            self.give_up();
+            return;
+        }
+        // If an incomplete keyframe at the head of the stream went stale, count its missing shards immediately.
+        let next = self.video.last.wrapping_add(1);
+        let stale_key = self.video.pending.get(&next).is_some_and(|p| {
+            p.key
+                && p.whole.is_none()
+                && (now.saturating_duration_since(p.last_activity) >= STALE
+                    || now.saturating_duration_since(p.first) >= STALE_MAX_KEY)
+        });
+        if stale_key {
+            retain_counted(&mut self.video.pending, &mut self.loss, now, |s, _| s != next);
             self.give_up();
             return;
         }
@@ -1526,7 +1866,7 @@ pub(crate) struct Demux {
     conn: Connection,
     routes: StdMutex<HashMap<u32, mpsc::Sender<Bytes>>>,
     reports: StdMutex<HashMap<u32, Arc<PeerLoss>>>,
-    acks: StdMutex<HashMap<u32, mpsc::Sender<(u64, u32)>>>,
+    acks: StdMutex<HashMap<u32, (mpsc::Sender<(u64, u32)>, Arc<AtomicBool>)>>,
     task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1574,8 +1914,9 @@ fn demux_of(slot: Option<&StdMutex<Weak<Demux>>>, conn: &Connection) -> Arc<Demu
                     }
                     if let Some((token, ts, wait_us)) = ack_of(&datagram) {
                         let to = demux.acks.lock().unwrap().get(&token).cloned();
-                        if let Some(to) = to {
-                            let _ = to.try_send((ts, wait_us));
+                        if let Some((tx, has_acked)) = to {
+                            has_acked.store(true, Ordering::Release);
+                            let _ = tx.try_send((ts, wait_us));
                             crate::tally("dgram.ack.heard");
                         }
                         continue;
@@ -1724,7 +2065,7 @@ struct AckRoute {
 impl Drop for AckRoute {
     fn drop(&mut self) {
         let mut acks = self.demux.acks.lock().unwrap();
-        if acks.get(&self.token).is_some_and(|tx| tx.same_channel(&self.tx)) {
+        if acks.get(&self.token).is_some_and(|(tx, _)| tx.same_channel(&self.tx)) {
             acks.remove(&self.token);
         }
     }
@@ -1773,15 +2114,16 @@ impl AckRx {
     }
 }
 
-/// Registers datagram ACK reception for `token` on `conn` (sharing the connection's `Demux`). None outside a tokio runtime.
-pub(crate) fn hear_acks(conn: &Connection, token: u32) -> Option<AckRx> {
+/// Registers datagram ACK reception for `token` on `conn` (sharing the connection's `Demux`), flipping `has_acked`
+/// once the first ACK arrives. None outside a tokio runtime.
+pub(crate) fn hear_acks(conn: &Connection, token: u32, has_acked: Arc<AtomicBool>) -> Option<AckRx> {
     if token == 0 {
         return None;
     }
     tokio::runtime::Handle::try_current().ok()?;
     let demux = demux_of(None, conn);
     let (tx, rx) = mpsc::channel(ACK_QUEUE);
-    demux.acks.lock().unwrap().insert(token, tx.clone());
+    demux.acks.lock().unwrap().insert(token, (tx.clone(), has_acked));
     Some(AckRx { framing: AckFraming::default(), rx, rx_done: false, ready: VecDeque::new(), _route: AckRoute { demux, token, tx } })
 }
 
@@ -1866,20 +2208,25 @@ mod tests {
 
     #[test]
     fn the_parity_grows_with_the_loss() {
+        // clean LAN (< 0.1% loss): bypass RS parity completely
         assert_eq!(parity_for(1, false, 0.0), 0);
-        assert_eq!(parity_for(1, true, 0.0), 1);
+        assert_eq!(parity_for(1, true, 0.0), 0);
+        assert_eq!(parity_for(2, false, 0.0), 0);
+        assert_eq!(parity_for(40, false, 0.0005), 0);
+        assert_eq!(parity_for(48, true, 0.0009), 0);
+        // once measurable loss (>= 0.1%) is seen: a tenth (a key frame 15%, two at least)
         assert_eq!(parity_for(1, false, 0.001), 1);
-        // a clean link: a tenth (a key frame 15%, two at least), however few lost lately
-        assert_eq!(parity_for(2, false, 0.0), 1);
-        assert_eq!(parity_for(10, false, 0.0), 1);
-        assert_eq!(parity_for(11, false, 0.0), 2);
-        assert_eq!(parity_for(20, false, 0.0), 2);
-        assert_eq!(parity_for(30, false, 0.0), 3);
-        assert_eq!(parity_for(40, false, 0.0), 4);
+        assert_eq!(parity_for(1, true, 0.001), 1);
+        assert_eq!(parity_for(2, false, 0.002), 1);
+        assert_eq!(parity_for(10, false, 0.002), 1);
+        assert_eq!(parity_for(11, false, 0.002), 2);
+        assert_eq!(parity_for(20, false, 0.002), 2);
+        assert_eq!(parity_for(30, false, 0.002), 3);
+        assert_eq!(parity_for(40, false, 0.002), 4);
         assert_eq!(parity_for(48, false, 0.004), 5);
-        assert_eq!(parity_for(2, true, 0.0), 2);
-        assert_eq!(parity_for(42, true, 0.0), 7);
-        assert_eq!(parity_for(48, true, 0.0), 8);
+        assert_eq!(parity_for(2, true, 0.002), 2);
+        assert_eq!(parity_for(42, true, 0.002), 7);
+        assert_eq!(parity_for(48, true, 0.002), 8);
         assert_eq!(parity_for(20, false, 0.01), 4); // 20 * 0.17
         assert_eq!(parity_for(20, false, 0.02), 4); // 20 * 0.20
         assert_eq!(parity_for(20, false, 0.05), 6); // 20 * 0.29
@@ -2227,9 +2574,9 @@ mod tests {
         let ms = |n: u64| t + Duration::from_millis(n);
         let mut media = MediaIn::new(6, false);
         stream_of(&mut media, &config(1));
-        // 40 frames of 10 shards, one parity shard each
+        // 40 frames of 10 shards, one parity shard each (0.2% loss arms baseline parity)
         let frames: Vec<(u8, bool, Vec<u8>)> = (0..40).map(|i| (FRAME_VIDEO, i == 0, video_body(i == 0, i, 11_000, i as u8))).collect();
-        let sent = send(6, &frames, 1, 0.0);
+        let sent = send(6, &frames, 1, 0.002);
         assert!(sent[1..].iter().all(|d| d.len() == 11 && Head::of(&d[0]).unwrap().k == 10));
         // the first 20 whole: had at their 10th data shard, the parity after it not counted lost
         for (i, d) in sent[..20].iter().enumerate() {
@@ -2250,7 +2597,7 @@ mod tests {
         assert_eq!(report_of(&report), Some((6, 20 * 1_000_000 / 220)));
         assert_eq!(u32::from_be_bytes(report[10..14].try_into().unwrap()), 220);
         // a frame let go, lost past its parity long enough: all its shards that did not come
-        let more = send(6, &[(FRAME_VIDEO, false, video_body(false, 41, 11_000, 0))], 1, 0.0);
+        let more = send(6, &[(FRAME_VIDEO, false, video_body(false, 41, 11_000, 0))], 1, 0.002);
         let mut seq41 = more[0].clone();
         for d in &mut seq41 {
             d[7..11].copy_from_slice(&41u32.to_be_bytes());
@@ -2675,5 +3022,286 @@ mod tests {
         );
         assert!(new_b_del >= 115 && new_b_del > old_b_del, "Scenario B expected >=95% delivery vs old: new={new_b_del} vs old={old_b_del}");
         assert!(new_b_gu <= 1, "Scenario B expected at most genuine unrecoverable burst loss, got {new_b_gu}");
+    }
+
+    #[test]
+    fn clean_lan_bypasses_rs_parity_and_cooldown_arms_on_burst_loss() {
+        let body = video_body(true, 1, 48_000, 7);
+        // Clean LAN (loss < 0.001): parity == 0, every datagram is a data shard.
+        let clean = datagrams_of(7, FRAME_VIDEO, true, 1, 1, &body, None, 1200, 0.0).unwrap();
+        assert!(clean.len() >= 40);
+        assert!(clean.iter().all(|d| {
+            let h = Head::of(d).unwrap();
+            h.m == 0 && h.shard < h.k
+        }));
+
+        // Receiver reassembles zero-parity clean-LAN frame cleanly on the zero-clone fast path.
+        let t = Instant::now();
+        let mut media = MediaIn::new(7, false);
+        stream_of(&mut media, &config(1));
+        for d in &clean {
+            media.datagram(d, t);
+        }
+        assert_eq!(given(&mut media), vec![(FRAME_VIDEO, body.clone())]);
+
+        // Recent burst loss arms parity cooldown even after instantaneous loss drops to 0.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap();
+            let ep2 = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .alpns(vec![b"stillfail-test".to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let addr = ep2.addr();
+            let accept = tokio::spawn(async move {
+                let incoming = ep2.accept().await.unwrap();
+                let _conn = incoming.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ep2.close().await;
+            });
+            let conn = ep.connect(addr, b"stillfail-test").await.unwrap();
+            let mut out = MediaOut::new(conn, 9).unwrap();
+            let t0 = Instant::now();
+            assert_eq!(out.effective_loss(t0, 0.0), 0.0);
+            assert_eq!(parity_for(40, false, out.effective_loss(t0, 0.0)), 0);
+            // Burst loss arrives: parity immediately arms and stays armed during CLEAN_LAN_COOLDOWN.
+            assert_eq!(out.effective_loss(t0 + Duration::from_millis(100), 0.02), 0.02);
+            let during = out.effective_loss(t0 + Duration::from_secs(2), 0.0);
+            assert!(during >= CLEAN_LAN_LOSS && parity_for(40, false, during) > 0);
+            // After cooldown expires with zero loss, returns to clean-LAN zero-parity bypass.
+            let after = out.effective_loss(t0 + Duration::from_millis(100) + CLEAN_LAN_COOLDOWN, 0.0);
+            assert_eq!(after, 0.0);
+            assert_eq!(parity_for(40, false, after), 0);
+            drop(out);
+            ep.close().await;
+            let _ = accept.await;
+        });
+    }
+
+    #[test]
+    fn clean_lan_encode_decode_microbench() {
+        let body = video_body(false, 42, 48_000, 3);
+        let iters = 200usize;
+        let t_base = Instant::now();
+
+        let start_fec = std::time::Instant::now();
+        let mut fec_shards = 0usize;
+        for _ in 0..iters {
+            let dgrams = datagrams_of(11, FRAME_VIDEO, false, 1, 1, &body, None, 1200, 0.002).unwrap();
+            fec_shards += dgrams.len();
+            let mut media = MediaIn::new(11, false);
+            stream_of(&mut media, &config(1));
+            for d in &dgrams {
+                media.datagram(d, t_base);
+            }
+            assert_eq!(given(&mut media).len(), 1);
+        }
+        let fec_us = start_fec.elapsed().as_micros();
+
+        let start_lan = std::time::Instant::now();
+        let mut lan_shards = 0usize;
+        for _ in 0..iters {
+            let dgrams = datagrams_of(11, FRAME_VIDEO, false, 1, 1, &body, None, 1200, 0.0).unwrap();
+            lan_shards += dgrams.len();
+            let mut media = MediaIn::new(11, false);
+            stream_of(&mut media, &config(1));
+            for d in &dgrams {
+                media.datagram(d, t_base);
+            }
+            assert_eq!(given(&mut media).len(), 1);
+        }
+        let lan_us = start_lan.elapsed().as_micros();
+
+        eprintln!(
+            "CLEAN_LAN_BENCH ({iters}x48KB): fec(0.2% loss)={fec_us}us ({fec_shards} shards) | clean_lan(0% loss)={lan_us}us ({lan_shards} shards)"
+        );
+        assert!(lan_shards < fec_shards, "clean LAN must send strictly fewer shards than FEC path");
+    }
+
+    #[test]
+    fn prepare_emits_only_complete_head_lines_and_complete_frames() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap();
+            let ep2 = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .alpns(vec![b"stillfail-prepare-test".to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let addr = ep2.addr();
+            let accept = tokio::spawn(async move {
+                let incoming = ep2.accept().await.unwrap();
+                let _conn = incoming.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ep2.close().await;
+            });
+            let conn = ep.connect(addr, b"stillfail-prepare-test").await.unwrap();
+            let mut out = MediaOut::new(conn, 17).unwrap();
+
+            // 1. Split head line across two writes: first half must be buffered with 0 Stream steps.
+            let p1 = out.prepare(b"HTTP/1.1 200 ");
+            assert!(p1.steps.is_empty(), "partial head line must not emit a Stream step");
+            let p2 = out.prepare(b"OK\n\x04\x00");
+            assert_eq!(p2.steps.len(), 1, "completed head line emitted atomically; partial 2-byte frame buffered");
+            let d2 = p2.owned.as_deref().unwrap();
+            match &p2.steps[0] {
+                OutStep::Stream(r) => assert_eq!(&d2[r.clone()], b"HTTP/1.1 200 OK\n"),
+                _ => panic!("expected complete head line Stream step"),
+            }
+
+            // 2. Remaining bytes of a 4-byte control frame: still incomplete -> 0 steps, then complete -> 1 atomic frame.
+            let p3 = out.prepare(b"\x00\x00\x04pi");
+            assert!(p3.steps.is_empty(), "incomplete frame body must remain buffered");
+            let p4 = out.prepare(b"ng");
+            assert_eq!(p4.steps.len(), 1);
+            let d4 = p4.owned.as_deref().unwrap();
+            match &p4.steps[0] {
+                OutStep::Stream(r) => assert_eq!(&d4[r.clone()], b"\x04\x00\x00\x00\x04ping"),
+                _ => panic!("expected complete frame Stream step"),
+            }
+
+            drop(out);
+            ep.close().await;
+            let _ = accept.await;
+        });
+    }
+
+    #[test]
+    fn same_batch_datagram_fallback_routes_subsequent_frames_to_stream() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap();
+            let ep2 = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .alpns(vec![b"stillfail-fallback-test".to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let addr = ep2.addr();
+            let accept = tokio::spawn(async move {
+                let incoming = ep2.accept().await.unwrap();
+                let _conn = incoming.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ep2.close().await;
+            });
+            let conn = ep.connect(addr, b"stillfail-fallback-test").await.unwrap();
+            let mut out = MediaOut::new(conn, 21).unwrap();
+            let _ = out.prepare(b"ok\n");
+
+            // Prepare a single write containing two video frames A and B.
+            let mut two = frame_bytes(FRAME_VIDEO, &video_body(true, 1, 2_000, 1));
+            two.extend_from_slice(&frame_bytes(FRAME_VIDEO, &video_body(false, 2, 2_000, 2)));
+            let prepared = out.prepare(&two);
+            assert_eq!(prepared.steps.len(), 2, "both frames prepared as Datagrams steps");
+
+            // Simulate frame A failing datagram send and calling `mark_off(true)`.
+            out.mark_off(true);
+
+            // Frame B (already prepared in the same batch!) must immediately return Ok(false)
+            // without sending any datagram so the caller writes `&two[fallback]` on the reliable stream.
+            let mut fallback_ranges = Vec::new();
+            for step in prepared.steps {
+                match step {
+                    OutStep::Datagrams { batch, ticket } => {
+                        ticket.wait().await;
+                        let fallback = batch.fallback.clone();
+                        assert_eq!(send_datagrams(batch).await.unwrap(), false);
+                        fallback_ranges.push(fallback);
+                        drop(ticket);
+                    }
+                    _ => panic!("expected Datagrams steps"),
+                }
+            }
+            assert_eq!(fallback_ranges.len(), 2);
+            assert_eq!(&two[fallback_ranges[0].clone()], frame_bytes(FRAME_VIDEO, &video_body(true, 1, 2_000, 1)).as_slice());
+            assert_eq!(&two[fallback_ranges[1].clone()], frame_bytes(FRAME_VIDEO, &video_body(false, 2, 2_000, 2)).as_slice());
+
+            drop(out);
+            ep.close().await;
+            let _ = accept.await;
+        });
+    }
+
+    #[test]
+    fn dropped_keyframe_shard_triggers_loss_report_and_recovery_keyframe_parity() {
+        let t0 = Instant::now();
+        // 1. Receiver side: a 40-shard keyframe losing 1 shard at 0% initial parity must count missing shards
+        // into `MediaIn.loss` when it times out, rather than looping with 0 reported loss.
+        let key_body = video_body(true, 1, 44_000, 5);
+        let dgrams = datagrams_of(31, FRAME_VIDEO, true, 1, 1, &key_body, None, 1200, 0.0).unwrap();
+        assert!(dgrams.len() >= 35);
+        let mut media = MediaIn::new(31, false);
+        stream_at(&mut media, &config(1), t0);
+        // Drop shard 0 of the keyframe.
+        for d in &dgrams[1..] {
+            media.datagram(d, t0);
+        }
+        assert!(given(&mut media).is_empty());
+        // Advance past STALE: incomplete keyframe is evicted, counted into loss, and keyframe requested.
+        media.tick(t0 + STALE);
+        assert!(media.take_keyframe(t0 + STALE));
+        assert!(media.loss.missing >= 1 && media.loss.shards >= dgrams.len() as u64, "timed-out incomplete keyframe must record loss");
+
+        // 2. Sender side: before any ACK, never bypass RS; after ACK, P-frames bypass RS; a recovery keyframe
+        // always arms baseline parity and triggers the 5 s cooldown.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap();
+            let ep2 = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .alpns(vec![b"stillfail-kf-parity".to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let addr = ep2.addr();
+            let accept = tokio::spawn(async move {
+                let incoming = ep2.accept().await.unwrap();
+                let _conn = incoming.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ep2.close().await;
+            });
+            let conn = ep.connect(addr, b"stillfail-kf-parity").await.unwrap();
+            let mut out = MediaOut::new(conn, 31).unwrap();
+            let now = Instant::now();
+
+            // Fresh connection (no ACK yet): even with 0% loss, parity stays armed.
+            let initial_loss = out.effective_loss_for_frame(now, 0.0, true);
+            assert!(parity_for(40, true, initial_loss) >= 6, "initial keyframe must carry baseline parity");
+            out.video_seq = 1;
+
+            // Once an ACK arrives with 0% loss, normal P-frames bypass RS.
+            out.has_acked.store(true, Ordering::Release);
+            let p_loss = out.effective_loss_for_frame(now + Duration::from_millis(16), 0.0, false);
+            assert_eq!(parity_for(40, false, p_loss), 0, "clean LAN P-frame after ACK bypasses RS");
+
+            // A recovery keyframe (`key && video_seq > 0`) MUST carry baseline parity and arm 5 s cooldown.
+            let rec_loss = out.effective_loss_for_frame(now + Duration::from_millis(32), 0.0, true);
+            assert!(parity_for(40, true, rec_loss) >= 6, "recovery keyframe must carry baseline parity");
+            let post_rec_p = out.effective_loss_for_frame(now + Duration::from_secs(1), 0.0, false);
+            assert!(parity_for(40, false, post_rec_p) > 0, "5 s cooldown keeps parity armed after recovery keyframe");
+
+            drop(out);
+            ep.close().await;
+            let _ = accept.await;
+        });
     }
 }

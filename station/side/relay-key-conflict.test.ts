@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,6 +20,7 @@ import type { Endpoint, Mesh } from "../src/mesh/native.ts";
 import { writeHealth } from "../src/ops/health.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
+import { freePort } from "../test/free-port.ts";
 
 // Never skipped: `test:side` brings both (native.ts `iroh-relay`, `reader`); one not there is a failure, not a pass.
 const RELAY_BIN = process.env.STILLFAIL_RELAY_BIN;
@@ -43,16 +43,6 @@ const until = async (what: () => boolean, ms = 10_000) => {
   const by = wall.now() + ms;
   while (!what() && wall.now() < by) await sleep(50);
 };
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as { port: number }).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 /// iroh-relay in dev mode (plain HTTP) on this machine: its url, and the process.
 async function relay(t: { after(f: () => unknown): void }): Promise<string> {

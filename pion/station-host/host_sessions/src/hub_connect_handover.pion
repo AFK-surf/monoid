@@ -50,13 +50,15 @@ fn connect_chat_movable_in_whole_move(data : String, ws : String, local : String
 }
 
 /// Packs `described` entries for every platform connect of a chat being handed over.
-/// Refuses non-routed (`single-session`), non-Slack/Feishu (Telegram, Group, Comma, plugin),
-/// cross-workspace, or unknown connects with `PLATFORM_STAYS`.
+/// Refuses non-routed (`single-session`), non-Slack/Feishu (Telegram, Group, Weixin, Comma, plugin),
+/// cross-workspace, or unknown connects with localized `station.move.why.connectFirst`.
 fn pack_chat_connects_described(
   data : String,
   here : String,
   home : String,
   ws : String,
+  lang : host_upkeep::Words,
+  chat_label : String,
   platform_rows : Array[(String, String)],
 ) -> Result[Array[base_codec::Json], String] {
   // Deduplicate by local connect id while preserving first-seen order and preferring a non-empty surface team.
@@ -70,6 +72,19 @@ fn pack_chat_connects_described(
     } else if surface_team_of(surfaces[local]) == "" && surface_team_of(surface) != "" {
       surfaces.set(local, surface)
     }
+  }
+  let refuse_connect = fn(local : String, surface : String, connect_name : String, kind : String, mode : String) -> String {
+    let cname = if connect_name != "" { connect_name } else { local }
+    let kind_word = if mode == "single-session" {
+      lang.tr("station.move.why.oneSession", [])
+    } else if kind != "" {
+      kind
+    } else if surface != "" {
+      surface
+    } else {
+      lang.tr("station.move.why.oneSession", [])
+    }
+    lang.tr("station.move.why.connectFirst", [("chat", chat_label), ("connect", cname), ("kind", kind_word)])
   }
   let out : Array[base_codec::Json] = []
   for local in order {
@@ -94,6 +109,9 @@ fn pack_chat_connects_described(
           ("described", described),
         ]))
       }
+      Some((_, described)) => {
+        return Err(refuse_connect(local, surface, field(described, "name"), field(described, "kind"), field(described, "mode")))
+      }
       None => match local_connect_entry(data, local) {
         Some(entry) if connect_effective_ws(entry, home_ws_opt(home)) == ws && is_routed_station_connect_kind(entry.kind, entry.mode) => {
           let described = build_connect_described(entry, ws, "", surface_team_of(surface))
@@ -105,9 +123,11 @@ fn pack_chat_connects_described(
             ("described", described),
           ]))
         }
-        _ => return Err(PLATFORM_STAYS)
+        Some(entry) => {
+          return Err(refuse_connect(local, surface, entry.name, entry.kind, entry.mode))
+        }
+        None => return Err(refuse_connect(local, surface, "", "", ""))
       }
-      _ => return Err(PLATFORM_STAYS)
     }
   }
   Ok(out)

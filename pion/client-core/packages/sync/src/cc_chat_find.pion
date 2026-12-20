@@ -288,13 +288,7 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
   match res {
     sql::SqlResult::Err(_) => false
     sql::SqlResult::Ok(more) => {
-      self.chat_find_made(made_all, gone_all, more)
-      // One inline transaction can serve two different subscriptions in the same generation.
-      // A maintenance step may itself clear find_owed and never grants this permission.
-      let s = self.station_searches
-      if !more && made_all.length() == 1 && gone_all.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
-        s.find_one = s.chat_table_gen.gen
-      }
+      let _ = self.chat_find_stepped(made_all, gone_all, more, inline=true)
       more
     }
   }
@@ -317,7 +311,7 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 /// step runs out, the row in parts never found meanwhile, and what is left of it read of the database again where
 /// `chat` was written or the app stopped between. A budget of time is the whole step's: what reading and planning spent
 /// is the writes' no more, and past half of it they wait for the next steps (`ChatFindPlannedRun`), never read twice.
-fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int, inline~ : Bool = false) -> store::MaintStepped {
   let t0 = self.rt.now()
   let s = self.station_searches
   s.find_out_shrank = false
@@ -341,7 +335,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let key = self.chat_find_key()
   match s.find_chunk_run {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_chunk_step(b, run)
+      return self.chat_find_chunk_step(b, run, inline=inline)
     } else {
       s.find_chunk_run = None
     }
@@ -349,7 +343,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   match s.find_planned {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_planned_step(b, run, n)
+      return self.chat_find_planned_step(b, run, n, inline=inline)
     } else {
       s.find_planned = None
     }
@@ -362,10 +356,11 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     sql::Within::Failed(e) => return store::maint_failed(e)
   }
   if records.length() == 0 {
-    return self.chat_find_stepped([], [], false)
+    return self.chat_find_stepped([], [], false, inline=inline)
   }
   let step_ms = match b { Some(bb) => bb.ms; None => None }
   let cap = match b {
+    Some(bb) if inline => Some(chat_find_plan_cap(CHAT_FIND_PLAN_MS, Some(bb.ms.unwrap_or(CHAT_FIND_PLAN_MS) / 2L), self.rt.now() - t0))
     Some(_) => Some(chat_find_plan_cap(if self.maint_web() { CHAT_FIND_PLAN_MS_WEB } else { CHAT_FIND_PLAN_MS }, step_ms, self.rt.now() - t0))
     None => None
   }
@@ -375,7 +370,12 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let wb = match (b, step_ms) {
     (Some(bb), Some(ms)) => {
       let spent = self.rt.now() - t0
-      if spent >= ms / 2L {
+      // Activity-only updates change no grams. Defer heavy batches before opening a write transaction.
+      let mut grams = 0
+      if inline {
+        for plan in plans { grams += plan.grams() }
+      }
+      if spent >= ms / 2L || grams > CHAT_FIND_GRAM_CHUNK {
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }
       Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
@@ -385,7 +385,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   if b.is_some() && plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
     let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
     s.find_chunk_run = Some(run)
-    return self.chat_find_chunk_step(wb, run)
+    return self.chat_find_chunk_step(wb, run, inline=inline)
   }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
@@ -395,7 +395,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     chat_find_apply_plans(d, key, plans, made_all, gone_all)
   })
   match w {
-    sql::Within::Done(_) => self.chat_find_stepped(made_all, gone_all, more)
+    sql::Within::Done(_) => self.chat_find_stepped(made_all, gone_all, more, inline=inline)
     sql::Within::Out(_) => {
       // (one row alone is written in parts from the next step on; several under a budget of time, fewer a step)
       if b.is_some() && plans.length() == 1 && plans[0].grams() > 1 {
@@ -414,9 +414,15 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
 
 /// What a step of `chat.find` made and dropped, noted; `more` false: none left, the searches answered meanwhile said
 /// again.
-fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool) -> store::MaintStepped {
+fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool, inline~ : Bool = false) -> store::MaintStepped {
   self.chat_find_made(made, gone, more)
-  if !more && self.station_searches.find_owed {
+  let s = self.station_searches
+  if inline {
+    // Never re-enter a subscription. The registered step owns every outstanding refresh.
+    if !more && made.length() == 1 && gone.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
+      s.find_one = s.chat_table_gen.gen
+    }
+  } else if !more && s.find_owed {
     self.station_searches.find_owed = false
     self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
   }
@@ -831,7 +837,8 @@ fn ClientCore::chat_find_settle(self : ClientCore) -> Unit {
     return
   }
   if !self.db.is_read_only() && !self.chat_find_filling() {
-    let _ = self.chat_find_step(CHAT_FIND_INLINE)
+    let budget = sql::budget(steps=Some(32000L), ms=Some(8L), give_way=true)
+    let _ = self.chat_find_maint_step(Some(budget), CHAT_FIND_INLINE, inline=true)
   }
   if self.chat_find_left() {
     self.station_searches.find_owed = true
