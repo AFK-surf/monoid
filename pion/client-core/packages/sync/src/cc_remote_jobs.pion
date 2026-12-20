@@ -16,6 +16,36 @@ fn task_owner(exec : String, session : String) -> Option[(String, String, String
   Some((if local { exec } else { source }, rest.slice(at + 1, rest.length()), rest.slice(0, at)))
 }
 
+// A possible match still needs the roster's permission and online checks in append_remote_jobs.
+fn StationEvents::has_remote_job_for(self : StationEvents, addr : String, owner_station : String, keys : Map[String, Bool]) -> Bool {
+  let authoritative = self.authoritative_jobs_loaded
+  let order = if authoritative { self.authoritative_jobs_order } else { self.job_order }
+  for jid in order {
+    let (id, session) = if authoritative {
+      match self.authoritative_jobs_by_id.get(jid) { Some(j) => (j_str(j, "id"), j_str(j, "session")); None => continue }
+    } else {
+      let j = match self.jobs.get(jid) { Some(j) if j.open => j; _ => continue }
+      match self.cached_job_json(j.id) {
+        Some(cached) => (j_str(cached, "id"), j_str(cached, "session"))
+        None => (j.id, j.session.unwrap_or(""))
+      }
+    }
+    if id != "" && task_owner(addr, session) is Some((owner, key, _)) && owner == owner_station && keys.contains(key) { return true }
+  }
+  false
+}
+
+fn ClientCore::has_remote_jobs_for_chat(self : ClientCore, station : String, agents : Array[String]) -> Bool {
+  let keys : Map[String, Bool] = Map::new()
+  for agent in agents { keys.set(agent, true) }
+  let ws = choose_scope_of(station)
+  if choose_scope_of(self.station) == ws && self.events.has_remote_job_for(self.station, station, keys) { return true }
+  for addr in self.extra_events.keys() {
+    if choose_scope_of(addr) == ws && self.extra_events.get(addr) is Some(ev) && ev.has_remote_job_for(addr, station, keys) { return true }
+  }
+  false
+}
+
 fn ClientCore::append_remote_jobs(
   self : ClientCore, station : String, agents : Array[String], jobs : Array[base_codec::Json], briefs : Array[views::StationBrief],
 ) -> Unit {
