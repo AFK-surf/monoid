@@ -188,7 +188,15 @@ test "rows_ours platform thread admission and isolation rules" {
     rows_ours("threads", [hpt_thread_row("chat", base_codec::json_str("s-other"))], keys, threads, allow_platform_connects=true) == Some("a thread that is not this hand-over's (chat)"),
     "allow_platform_connects still rejects foreign native thread",
   )
-  for bad_surf in [":foo", "chat:fake", "stillfail:fake", "ember:fake"] {
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu@w1", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu).is_none(),
+    "feishu admits workspace-scoped bare feishu@w1",
+  )
+  hpt_check(
+    rows_ours("threads", [hpt_thread_row("feishu@w1:2", base_codec::json_null())], keys, threads, platform_kinds=pk_feishu).is_none(),
+    "feishu admits workspace-scoped bare feishu@w1:2",
+  )
+  for bad_surf in [":foo", "chat:fake", "stillfail:fake", "ember:fake", "@foo", "chat@fake", "stillfail@fake", "ember@fake"] {
     hpt_check(
       rows_ours("threads", [hpt_thread_row(bad_surf, base_codec::json_null())], keys, threads, allow_platform_connects=true) == Some("a thread that is not this hand-over's (" + bad_surf + ")"),
       "allow_platform_connects must reject malformed/native-prefixed surface: " + bad_surf,

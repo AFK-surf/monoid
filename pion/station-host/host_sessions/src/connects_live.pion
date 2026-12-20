@@ -62,7 +62,8 @@ fn resolve_connect_profile(data : String, want_runtime : String, want_profile : 
 fn connect_surface_kind(surface : String) -> String {
   let b = surface.to_bytes()
   for i in 0..<b.length() {
-    if b[i].to_int() == 58 { return station_common::slice_bytes_str(b, 0, i) }
+    let c = b[i].to_int()
+    if c == 58 || c == 64 { return station_common::slice_bytes_str(b, 0, i) }
   }
   surface
 }
@@ -112,7 +113,7 @@ fn find_workspace_thread_in_tx(
     let kind = connect_surface_kind(base_surface)
     if kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember" {
       let migrated = t.first(
-        "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface LIKE ?4) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?8)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?8 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+        "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface LIKE ?4 OR t.surface LIKE ?10) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?8)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?8 AND COALESCE(s.ws,'')<>?9) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
         [
           base_codec::json_str(channel),
           base_codec::json_str(thread_ts),
@@ -123,6 +124,7 @@ fn find_workspace_thread_in_tx(
           base_codec::json_str(connect_id),
           base_codec::json_str(handed_ws),
           base_codec::json_str(coming_ws),
+          base_codec::json_str(kind + "@%"),
         ],
       )?
       match migrated {

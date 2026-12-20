@@ -52,7 +52,8 @@ fn is_native_surface(surface : String) -> Bool {
 fn surface_kind(surface : String) -> String {
   let b = surface.to_bytes()
   for i in 0..<b.length() {
-    if b[i].to_int() == 58 {
+    let c = b[i].to_int()
+    if c == 58 || c == 64 {
       return station_common::slice_bytes_str(b, 0, i)
     }
   }
