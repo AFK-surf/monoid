@@ -1743,3 +1743,149 @@ test "winTextPolish loads cached Noto in the first batch without fonts.file" {
     if extra != (if cached { 0 } else { 1 }) { panic("unexpected extra resets: " + extra.to_string()) }
   }
 }
+
+///|
+test "selecting jetbrains-mono uses bundled code face directly without fonts.fetch, fonts.file, or stale disk path" {
+  sfapp::new_run()
+  let base = sffixture::fixture("home")
+  let fetched = signals::ref_new(0)
+  let file_reads = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let t = base.topic(name, params).get().snapshot()
+      if name == "prefs" {
+        match settings::field(t.value, "faces") {
+          Some(codec::Json::Object(faces)) => {
+            for f in settings::items(collections::ordered_map_get_mapkey(faces, "code"), "files") {
+              match f {
+                codec::Json::Object(m) => m.set("path", codec::to_json("/stale/jetbrains-mono-2.211.ttf"))
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      t
+    },
+    call: fn(name, params, done) {
+      if name == "fonts.fetch" && settings::text(Some(params), "id") == "jetbrains-mono" {
+        fetched.v += 1
+      }
+      (base.call)(name, params, done)
+    },
+    read_bytes: fn(name, params, done) {
+      if name == "fonts.file" {
+        file_reads.v += 1
+      }
+      (base.read_bytes)(name, params, done)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/fonts_test.pion")
+  let h = hostapi::host()
+  let orig_add = h.face_add
+  let orig_add_bytes = h.face_add_bytes
+  let orig_lig = h.face_set_ligatures
+  let path_adds = signals::ref_new(0)
+  let byte_adds : Array[Int] = []
+  let lig_seen : Array[(Int, Bool)] = []
+  h.face_add = fn(face, path, weight) {
+    if face == hostapi::face_code {
+      path_adds.v += 1
+    }
+    orig_add(face, path, weight)
+  }
+  h.face_add_bytes = fn(face, data, weight) {
+    if face == hostapi::face_code {
+      byte_adds.push(data.length())
+    }
+    orig_add_bytes(face, data, weight)
+  }
+  h.face_set_ligatures = fn(face, on) {
+    lig_seen.push((face, on))
+    orig_lig(face, on)
+  }
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("jetbrains-mono"))])))])), fn(_) { })
+  t.draw()
+  let loaded_count = byte_adds.length()
+  let loaded_len = if loaded_count > 0 { byte_adds[loaded_count - 1] } else { -1 }
+  let in_slot = sfbase::faces_in[hostapi::face_code]
+  let here = sfbase::face_here("jetbrains-mono")
+  let given = ui::face_given(hostapi::face_code)
+  // Toggle codeLigatures -> updates face_code without reloading bytes
+  lig_seen.clear()
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("typography", codec::Json::Object(collections::ordered_map_from_array([("codeLigatures", codec::Json::False)])))])), fn(_) { })
+  t.draw()
+  let lig_off_seen = collections::arr_iter(lig_seen).any(fn(p) { p.0 == hostapi::face_code && p.1 == false })
+  let reloads_after_lig = byte_adds.length() - loaded_count
+  // Reset code font to default -> restores "" with bundled face still given
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::Null)])))])), fn(_) { })
+  t.draw()
+  let after_reset_in = sfbase::faces_in[hostapi::face_code]
+  let after_reset_given = ui::face_given(hostapi::face_code)
+  h.face_add = orig_add
+  h.face_add_bytes = orig_add_bytes
+  h.face_set_ligatures = orig_lig
+  if fetched.v != 0 { panic("unexpected fonts.fetch for jetbrains-mono: " + fetched.v.to_string()) }
+  if file_reads.v != 0 { panic("unexpected fonts.file for jetbrains-mono: " + file_reads.v.to_string()) }
+  if path_adds.v != 0 { panic("unexpected stale path face_add for jetbrains-mono: " + path_adds.v.to_string()) }
+  if loaded_count != 1 { panic("expected 1 bundled code face load, got " + loaded_count.to_string()) }
+  if loaded_len != sf::code_face().length() || loaded_len <= 0 { panic("expected bundled code face bytes, got " + loaded_len.to_string()) }
+  if in_slot != "jetbrains-mono" { panic("expected jetbrains-mono in face_code, got " + in_slot) }
+  if !here { panic("expected face_here(\"jetbrains-mono\") to be true") }
+  if !given { panic("expected face_code to be given") }
+  if !lig_off_seen { panic("expected codeLigatures=false to reach face_code") }
+  if reloads_after_lig != 0 { panic("expected no reload when toggling codeLigatures, got " + reloads_after_lig.to_string()) }
+  if after_reset_in != "" { panic("expected empty faces_in[face_code] after reset, got " + after_reset_in) }
+  if !after_reset_given { panic("expected face_code to stay given after reset") }
+}
+
+///|
+test "selecting jetbrains-mono while built-in code face bytes are empty clears old code face without fetching and loads on arrival" {
+  sfapp::new_run()
+  let base = sffixture::fixture("settings")
+  let fetched_jb = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "fonts.fetch" && settings::text(Some(params), "id") == "jetbrains-mono" {
+      fetched_jb.v += 1
+    }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp_pages_test/fonts_test.pion")
+  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
+  t.run_for(ui::move_most_ms)
+  // First switch to a non-bundled code face (Fira Code)
+  tap_matrix_slot(t, 2, false)
+  t.run_for(ui::move_most_ms)
+  tap_picker_row(t, "Fira Code")
+  t.run_for(ui::move_most_ms)
+  if sfbase::faces_in[hostapi::face_code] != "fira-code" { panic("expected fira-code in face_code") }
+  if !ui::face_given(hostapi::face_code) { panic("expected face_code given for fira-code") }
+  // Simulate Web before jetbrains_mono.ttf arrives
+  sfbase::default_code_face_override.v = Some("".to_bytes())
+  let h = hostapi::host()
+  let orig_clear = h.face_clear
+  let cleared : Array[Int] = []
+  h.face_clear = fn(face) {
+    cleared.push(face)
+    orig_clear(face)
+  }
+  tap_matrix_slot(t, 2, false)
+  t.run_for(ui::move_most_ms)
+  tap_picker_row(t, "JetBrains Mono")
+  t.run_for(ui::move_most_ms)
+  h.face_clear = orig_clear
+  let empty_in = sfbase::faces_in[hostapi::face_code]
+  let empty_given = ui::face_given(hostapi::face_code)
+  // Built-in bytes arrive -> next frame loads bundled JetBrains Mono automatically
+  sfbase::default_code_face_override.v = Option::None
+  t.draw()
+  if fetched_jb.v != 0 { panic("unexpected fonts.fetch for jetbrains-mono: " + fetched_jb.v.to_string()) }
+  if !cleared.contains(hostapi::face_code) { panic("expected face_code to be cleared") }
+  if empty_in != "" { panic("expected empty faces_in[face_code] before arrival, got " + empty_in) }
+  if empty_given { panic("expected face_code not given before arrival") }
+  if sfbase::faces_in[hostapi::face_code] != "jetbrains-mono" { panic("expected jetbrains-mono after arrival, got " + sfbase::faces_in[hostapi::face_code]) }
+  if !ui::face_given(hostapi::face_code) { panic("expected face_code given after arrival") }
+  if !sfbase::face_here("jetbrains-mono") { panic("expected face_here(\"jetbrains-mono\") after arrival") }
+}
