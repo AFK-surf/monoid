@@ -117,6 +117,7 @@ fi
 # non-model files whose old weight or median reached 25 s. Keep the five largest models on separate slices.
 # Scale usage-15m by its four-core test time ratio (27 x 0.41). After the tab event, browser-headful-config
 # takes less than a second. Keep it listed at 2 to preserve isolation. Both workload fixtures now fit at 2.
+# Scale move-plan-bounded (32 x 0.66) and replica-s3 (33 x 0.79) by their mean wall time ratios on four cores.
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
 long="test/replica-heap-bounded.test.ts:56 test/rules-fork.test.ts:42 test/move-accounts.test.ts:37"
 long="$long test/chat-handover-steps.test.ts:21 test/hub.test.ts:39 test/chat-handover-moves.test.ts:36"
@@ -127,8 +128,8 @@ long="$long test/rules-fork-person-b.test.ts:25 test/hub-tools.test.ts:24 test/r
 long="$long test/repo-branch-cleanup.test.ts:13 test/rules-fork-person-c.test.ts:22 test/lock-roster4.test.ts:21"
 long="$long test/agy-lifecycle.test.ts:14 test/dirsync.test.ts:24 test/lock-world-3.test.ts:16"
 long="$long test/mb-reader-timeline.test.ts:16 test/mb-dirsync.test.ts:15 test/cold-hub.test.ts:12"
-long="$long test/replica-s3.test.ts:33 test/scale-propagate.test.ts:20 test/updates.test.ts:12"
-long="$long test/mb-replica-fold.test.ts:10 test/move-plan-bounded.test.ts:32 test/override-replace.test.ts:20"
+long="$long test/replica-s3.test.ts:26 test/scale-propagate.test.ts:20 test/updates.test.ts:12"
+long="$long test/mb-replica-fold.test.ts:10 test/move-plan-bounded.test.ts:21 test/override-replace.test.ts:20"
 long="$long test/scale-reads.test.ts:13 test/mb-reader-search-chats.test.ts:25"
 long="$long test/browser-headful-config.test.ts:2 test/cas-image.test.ts:14"
 long="$long test/chat-handover-pause.test.ts:9 test/chat-handover-told.test.ts:16"
