@@ -1,0 +1,175 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn batch_edit(db : sql_db::Db, n : Int) -> Unit {
+  for i in 0..<n { patch_write(db, "p" + (n - 1 - i).to_string(), PATCH_EDIT) }
+}
+
+fn batch_check(db : sql_db::Db, oracle : sql_db::Db, points : Int, batches : Int, scans : Int) -> Unit {
+  let mark = db.meter_mark()
+  patch_oracle(db, oracle, points, scans)
+  sched_must(occ_ran(db, mark, "CROSS JOIN profile_status") == batches, "batch count")
+  let expected : Array[(Int64, String, String, String)] = []
+  fst_ok(oracle.each_row("SELECT rowid, profile, check_json, quota_json FROM profile_status ORDER BY rowid", [], fn(c : sql_db::RowCursor) -> Unit {
+    expected.push((c.raw_i64(0), c.str(1), c.str(2), c.str(3)))
+  }), "rowid oracle")
+  match profile_status_rows_hit(db, db.path()) {
+    Some((_, rows, ids, _)) => sched_must(ids.length() == 0 && rows == expected, "cached rowids and values")
+    None => panic("missing whole table")
+  }
+}
+
+test "profile_status batch T1 index before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let (db, _) = pspc_store("batch-plan", 125)
+  let plans : Array[String] = []
+  for i in 0..<2 {
+    if i == 1 { fst_ok(db.exec("ANALYZE"), "analyze") }
+    plans.push(d2_eqp_text(db, PROFILE_STATUS_BATCH_SQL, [base_codec::json_str("[\"p0\",\"p1\",\"p2\",\"p3\",\"p4\"]")]))
+  }
+  for plan in plans {
+    sched_must(plan.contains("SEARCH p USING INDEX sqlite_autoindex_profile_status_1 (profile=?)") && !plan.contains("SCAN p") && !plan.contains("TEMP B-TREE"), plans.join(" / "))
+  }
+  db.close()
+}
+
+test "profile_status batch T2 latest commit survives eviction" (w : World) {
+  station_sys::set_world(w)
+  let (db, _) = pspc_store("batch-tail", 20)
+  let start = sql_db::profile_status_told_seq()
+  for i in 0..<1000 { patch_write(db, "p" + (i % 20).to_string(), PATCH_EDIT) }
+  sched_must(sql_db::profile_status_touched_since(start).unwrap_or([]).length() == 20, "one touch per profile")
+  patch_write(db, "p0", PATCH_EDIT)
+  for i in 20..<512 { patch_write(db, "p" + i.to_string(), PATCH_EDIT) }
+  sched_must(sql_db::profile_status_touched_since(start).unwrap_or([]).length() == 512, "full ring")
+  patch_write(db, "p512", PATCH_EDIT)
+  sched_must(sql_db::profile_status_one_touched(start + 1000, "p0") == Some((true, false)), "repeat advances latest commit")
+  let dropped = start + 982
+  sched_must(sql_db::profile_status_touched_since(dropped - 1) is None, "lost p1")
+  let rest = sql_db::profile_status_touched_since(dropped).unwrap_or([])
+  sched_must(rest.length() == 512 && rest[0] is sql_db::ProfileStatusTouch::Profile("p2") && rest[18] is sql_db::ProfileStatusTouch::Profile("p0"), "latest p0 retained")
+  db.close()
+}
+
+test "profile_status batch T3 pool rows match a full scan" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("batch-pool", 125)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  for n in 1..<66 {
+    batch_edit(db, n)
+    if n < 5 { batch_check(db, oracle, n, 0, 0) }
+    else if n <= 62 { batch_check(db, oracle, 0, 1, 0) }
+    else { batch_check(db, oracle, 0, 0, 1) }
+  }
+  patch_write(db, "p9", "DELETE FROM profile_status WHERE profile=?1")
+  patch_write(db, "p3", "REPLACE INTO profile_status(profile) VALUES(?1)")
+  patch_write(db, "p\"new", "INSERT INTO profile_status(profile) VALUES(?1)")
+  patch_write(db, "missing", PATCH_EDIT)
+  patch_write(db, "p100", PATCH_EDIT)
+  batch_check(db, oracle, 0, 1, 0)
+  // Make the absolute limit apply before the half-table limit.
+  for i in 125..<130 { patch_write(db, "p" + i.to_string(), "INSERT INTO profile_status(profile) VALUES(?1)") }
+  batch_check(db, oracle, 0, 1, 0)
+  batch_edit(db, 64)
+  batch_check(db, oracle, 0, 1, 0)
+  batch_edit(db, 65)
+  batch_check(db, oracle, 0, 0, 1)
+  oracle.close()
+  db.close()
+}
+
+test "profile_status batch T4 untouched profiles need no SQL" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("batch-one", 125)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  let expected = pspc_one(db, "p124")
+  for n in [40, 120] {
+    batch_edit(db, n)
+    let mark = db.meter_mark()
+    sched_must(pspc_one(db, "p124") == expected && pspc_one(db, "absent") == "none" && occ_ran(db, mark, "") == 0, "zero SQL")
+    sched_must(pspc_one(db, "p3").starts_with("new|") && pspc_reads(db, mark) == 1, "one point read")
+    match profile_status_one_hit(db, path, "p3") {
+      Some((e, (true, false), _)) => sched_must(e.whole is Some(_), "retained whole table")
+      _ => panic("lost entry")
+    }
+    if n == 40 { batch_check(db, oracle, 0, 1, 0) } else { batch_check(db, oracle, 0, 0, 1) }
+  }
+  oracle.close()
+  db.close()
+}
+
+test "profile_status batch T5 commit between miss and point read" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("batch-lock", 20)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  let raw = patch_raw(path)
+  sched_must(raw.exec("BEGIN IMMEDIATE").is_ok(), "hold writer")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let writer = pspc_attach(path)
+      patch_write(writer, "p0", PATCH_EDIT)
+      writer.close()
+    })
+    let end = clock_monotonic_us() + 5000000L
+    while !sql_db::profile_status_committing() && clock_monotonic_us() < end { () }
+    sched_must(sql_db::profile_status_committing() && profile_status_one_hit(db, path, "p1") is None, "miss during commit")
+    let mark = db.meter_mark()
+    sched_must(pspc_one(db, "p1") != "none" && pspc_reads(db, mark) == 1, "read during commit")
+    sched_must(raw.exec("COMMIT").is_ok(), "release writer")
+  })
+  let _ = raw.close()
+  // Resume the missed lookup at the point where load_one samples its marks.
+  let before = match profile_status_shared_before(db) { Some(b) => b; None => panic("marks") }
+  let one = match profile_status_read_one(db, "p1") { Ok(x) => x; Err(e) => panic(e.message) }
+  sched_must(profile_status_shared_still(db, before), "stable point read")
+  profile_status_shared_keep_one(path, before, "p1", one)
+  batch_check(db, oracle, 1, 0, 0)
+  fst_ok(db.run("UPDATE profile_status SET quota_json='all'", []), "unknown write")
+  let mark = db.meter_mark()
+  for _ in 0..<2 { sched_must(pspc_one(db, "p1").ends_with("|all"), "fresh point") }
+  sched_must(pspc_reads(db, mark) == 1, "point cached after unknown write")
+  oracle.close()
+  db.close()
+}
+
+test "profile_status batch T6 external write invalidates batch" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("batch-race", 20)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  batch_edit(db, 5)
+  let raw = patch_raw(path)
+  let mut changed = false
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql == PROFILE_STATUS_BATCH_SQL && !changed {
+      changed = true
+      sched_must(raw.exec("UPDATE profile_status SET check_json='external' WHERE profile='p0'").is_ok(), "external update")
+    }
+  }))
+  batch_check(db, oracle, 0, 1, 1)
+  db.set_query_observer(None)
+  sched_must(changed && pspc_one(db, "p0").starts_with("external|"), "external commit visible")
+  let _ = raw.close()
+  oracle.close()
+  db.close()
+}
+
+test "profile_status batch T7 repeated keys in one transaction" (w : World) {
+  station_sys::set_world(w)
+  let (db, path) = pspc_store("batch-tx", 20)
+  let oracle = pspc_attach(path)
+  let _ = pspc_rows(db)
+  let start = sql_db::profile_status_told_seq()
+  fst_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for _ in 0..<100 { batch_edit(t, 5) }
+    Ok(())
+  }), "commit")
+  sched_must(sql_db::profile_status_touched_since(start).unwrap_or([]).length() == 5, "five keys")
+  batch_check(db, oracle, 0, 1, 0)
+  oracle.close()
+  db.close()
+}
