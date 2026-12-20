@@ -49,6 +49,7 @@ pub fn PlaneInbox::recv_next(self : PlaneInbox, delay_ms : Int64) -> Result[Opti
   }
   match self.actor_answers.try_recv() {
     Ok(Some(answer)) => Ok(Some(answer))
+    _ if self.take_network_changed() => Ok(Some(PlaneMessage::NetworkChanged))
     _ => self.input.recv_timeout(delay_ms)
   }
 }

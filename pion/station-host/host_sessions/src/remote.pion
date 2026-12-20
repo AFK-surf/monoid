@@ -532,21 +532,17 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method() == "sched.policy" { self.sched_policy_heard(req,request); return }
   if self.peer_session(w,s,engine,owner,waits,req,request) { return }
   if req.method() == "rig.add" && !is_rig_ws {
-    match self.plane {
-      None => { req.answer(Err("mesh unavailable")); return }
-      Some(p) => {
-        let rig_id = field(request, "rig")
-        let signed_v = prop(request, "signed")
-        let roster_j = roster_of_plane(p, req.workspace)
-        match find_any_roster_rig(roster_j, rig_id) {
-          None => { req.answer(Err("no such rig in this workspace")); return }
-          Some(rr) => match p.take_rig_add(req.workspace, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v), pin_json=None) {
-            Ok(_) => { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("vouched", base_codec::json_bool(true))]), None))); return }
-            Err((_, why)) => { req.answer(Err(why)); return }
-          }
-        }
-      }
+    let plane = match self.plane { Some(p) => p; None => { req.answer(Err("mesh unavailable")); return } }
+    let job = RigAddJob::{
+      plane: plane,
+      req: req,
+      rig_id: field(request, "rig"),
+      signed_json: base_codec::json_stringify(prop(request, "signed")),
     }
+    if !waits.submit(Job::RigAdd(job)) {
+      req.answer(Err(if waits.stopped.load() != 0 { "station stopping" } else { "station is busy; retry shortly" }))
+    }
+    return
   }
   if (req.method() == "rig.hello" || req.method() == "rig.changed") && !is_rig_ws {
     match self.devices {
@@ -971,4 +967,23 @@ fn Remoting::close(self : Remoting) -> Unit {
 fn Remoting::install_waits(self : Remoting, waits : WaitPool) -> Unit {
   self.jobs_ends.waits = Some(waits)
   self.events.attach_pool(waits, self.box)
+}
+
+struct RigAddJob {
+  plane : host_mesh::PlaneInbox
+  req : host_mesh::PeerRequest
+  rig_id : String
+  signed_json : String
+}
+
+fn RigAddJob::run(self : RigAddJob) -> Unit {
+  let req = self.req
+  let roster = roster_of_plane(self.plane, req.workspace)
+  match find_any_roster_rig(roster, self.rig_id) {
+    None => req.answer(Err("no such rig in this workspace"))
+    Some(rr) => match self.plane.take_rig_add(req.workspace, self.rig_id, field(rr, "owner"), self.signed_json, pin_json=None) {
+      Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("vouched", base_codec::json_bool(true))]), None)))
+      Err((_, why)) => req.answer(Err(why))
+    }
+  }
 }
