@@ -130,11 +130,38 @@ struct PhRoom {
   total_short : Option[String]
 }
 
-/// `host`'s `meter`: how much is left, its fill, and that in words.
-fn ph_meter(label : String, short : String, percent : Double, value : String, note : Option[String], room : PhRoom) -> base_codec::Json {
+fn ph_clamped_percent(percent : Double) -> Double {
   let lo = if percent < 0.0 { 0.0 } else { percent }
-  let p = js_round(if lo > 100.0 { 100.0 } else { lo })
-  let level = if p >= 90.0 { "red" } else if p >= 75.0 { "amber" } else { "ok" }
+  js_round(if lo > 100.0 { 100.0 } else { lo })
+}
+
+/// Level for a memory or disk meter: percentage thresholds only warn when the absolute room left is also low,
+/// so multi-terabyte disks or high-RAM machines with plenty of gigabytes free are not flagged as low on room.
+fn ph_room_level(p : Double, free_bytes : Double, amber_below : Double, red_below : Double) -> String {
+  if p >= 90.0 && free_bytes < red_below {
+    "red"
+  } else if p >= 75.0 && free_bytes < amber_below {
+    "amber"
+  } else {
+    "ok"
+  }
+}
+
+/// `host`'s `meter`: how much is left, its fill, and that in words.
+fn ph_meter(
+  label : String,
+  short : String,
+  percent : Double,
+  value : String,
+  note : Option[String],
+  room : PhRoom,
+  level : Option[String] = None,
+) -> base_codec::Json {
+  let p = ph_clamped_percent(percent)
+  let level = match level {
+    Some(l) => l
+    None => if p >= 90.0 { "red" } else if p >= 75.0 { "amber" } else { "ok" }
+  }
   let out : Array[(String, base_codec::Json)] = [
     ("label", base_codec::json_str(label)),
     ("short", base_codec::json_str(short)),
@@ -344,10 +371,12 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
   let remaining = fn(bytes : Double) -> String {
     i18n::tr(lang, "core-views.present.host.remaining", args=[("size", js_fixed1((if bytes < 0.0 { 0.0 } else { bytes }) / GIB))])
   }
+  let mem_free = if mem_total > mem_used { mem_total - mem_used } else { 0.0 }
+  let mem_percent = if mem_total > 0.0 { mem_used / mem_total * 100.0 } else { 0.0 }
   let memory = ph_meter(
     i18n::tr(lang, "core-views.present.host.memory"),
     i18n::tr(lang, "core-views.present.host.memory_short"),
-    if mem_total > 0.0 { mem_used / mem_total * 100.0 } else { 0.0 },
+    mem_percent,
     js_gb1(mem_used) + " / " + js_gb1(mem_total),
     if swap > 0.0 { Some("swap " + js_gb1(swap)) } else { None },
     PhRoom::{
@@ -359,11 +388,13 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
       total: i18n::tr(lang, "core-views.present.host.memory_total", args=[("size", js_gb(mem_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(mem_total))])),
     },
+    level=Some(ph_room_level(ph_clamped_percent(mem_percent), mem_free, 16.0 * GIB, 8.0 * GIB)),
   )
+  let disk_percent = if disk_total > 0.0 { (disk_total - disk_free) / disk_total * 100.0 } else { 0.0 }
   let disk = ph_meter(
     i18n::tr(lang, "core-views.present.host.disk"),
     i18n::tr(lang, "core-views.present.host.disk_short"),
-    if disk_total > 0.0 { (disk_total - disk_free) / disk_total * 100.0 } else { 0.0 },
+    disk_percent,
     i18n::tr(lang, "core-views.present.host.disk_value", args=[("free", js_gb1(disk_free)), ("total", js_gb1(disk_total))]),
     None,
     PhRoom::{
@@ -375,6 +406,7 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
       total: i18n::tr(lang, "core-views.present.host.disk_total", args=[("size", js_gb(disk_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(disk_total))])),
     },
+    level=Some(ph_room_level(ph_clamped_percent(disk_percent), disk_free, 50.0 * GIB, 20.0 * GIB)),
   )
   o = cj_with(o, "gpus", ph_gpus(src, lang))
   let identity : Array[String] = []
