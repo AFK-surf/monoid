@@ -236,7 +236,7 @@ fn handle_native_chat_handoff_prepared(
   }
   if outcome.turn != "" {
     engine.app.gen().counters.now = now_ms.to_double()
-    let _ = engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key))
+    if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
   }
   let out_file = handoff_out_path(data, outcome.key)
   let de_json = base_codec::json_stringify(base_codec::json_arr(delta_entries))

@@ -121,6 +121,42 @@ fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGathere
   match w { Some(world) => io_eprintln(world, msg); None => () }
 }
 
+fn TranscriptLengthsGatherer::write_one(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, count : Int64, now_mono : Int64, w : Option[World]) -> Bool {
+  match write_transcript_lengths(db, [(key, count)], true) {
+    Ok(changed) => {
+      self.written_value.set(key, count)
+      self.last_error = None
+      return changed.length() > 0
+    }
+    Err(e) if sql_db::is_busy(e) => {
+      if !self.pending.contains(key) { self.pending.set(key, count) }
+      self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
+    }
+    Err(e) => self.report_write_error(w, e)
+  }
+  false
+}
+
+// The next store notification will include this length. If the store fails,
+// the caller must tell readers about the committed length itself.
+fn TranscriptLengthsGatherer::flush_key_quiet(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, now_mono : Int64, w~ : Option[World] = None) -> Bool {
+  let n = match self.pending.get(key) { Some(n) => n; None => return false }
+  let _ = self.pending.remove(key)
+  if self.pending.length() == 0 && self.deferred_refreshes.length() == 0 { self.due_at = None }
+  self.written_value.get(key) != Some(n) && self.write_one(db,key,n,now_mono,w)
+}
+
+fn finish_with_length(lengths : Option[TranscriptLengthsGatherer], db : sql_db::Db, key : String, now : Int64, w : Option[World], commit : () -> Result[Unit,String]) -> Result[Unit,String] {
+  match lengths {
+    Some(g) if g.flush_key_quiet(db,key,now,w=w) => {
+      let result = commit()
+      if result is Err(_) { (g.on_written)([key]) }
+      result
+    }
+    _ => commit()
+  }
+}
+
 fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None, immediate~ : Bool = false) -> Unit {
   let count = if n < 0L { 0L } else { n }
   self.counts.set(key, count)
@@ -129,18 +165,7 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
   }
   if immediate || (!self.written_value.contains(key) && !self.pending.contains(key)) {
     let _ = self.pending.remove(key)
-    match write_transcript_lengths(db, [(key, count)], true) {
-      Ok(changed) => {
-        self.written_value.set(key, count)
-        self.last_error = None
-        if changed.length() > 0 { (self.on_written)(changed) }
-      }
-      Err(e) if sql_db::is_busy(e) => {
-        if !self.pending.contains(key) { self.pending.set(key, count) }
-        self.schedule(now_mono, delay=LENGTHS_BUSY_RETRY_MS)
-      }
-      Err(e) => self.report_write_error(w, e)
-    }
+    if self.write_one(db,key,count,now_mono,w) { (self.on_written)([key]) }
     return
   }
   self.pending.set(key, count)

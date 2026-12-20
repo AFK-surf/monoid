@@ -593,14 +593,14 @@ fn stop_remote_connect_sessions(
 
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
-fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true) -> Result[Unit,String] {
+fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => {
       e.app.gen().counters.now = now_ms.to_double()
-      e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key))?
+      finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key)) })?
     }
-    Ok(None) => e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
+    Ok(None) => finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) })?
     Err(err) => return Err(err.message)
   }
   if !say { return Ok(()) }
@@ -613,8 +613,8 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
   }) { Err(err) => Err(err.message); Ok(_) => Ok(()) }
 }
 
-fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true) -> Result[Unit,String] {
-  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say)
+fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
+  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say,lengths~)
 }
 
 fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {

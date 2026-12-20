@@ -101,7 +101,13 @@ pub fn ActorsGen::store_k(
     args,
     0,
     LOCAL_STORE_BUSY_INITIAL_MS,
-    fn() -> Unit { self.rpc_k(a.key, "store." + f, args, k) },
+    fn() -> Unit {
+      // Node only accepts the original six fields. Dropping a stop or
+      // quiet flag would acknowledge a different mutation.
+      if f == "endTurn" && args.length() > 6 {
+        k(effect::Exit::Failed(effect::EffectError::IoError("extended endTurn requires a local store")))
+      } else { self.rpc_k(a.key, "store." + f, args, k) }
+    },
     k,
   )
 }
