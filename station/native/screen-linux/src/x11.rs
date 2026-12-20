@@ -117,10 +117,26 @@ impl ShmBuffer {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
     fn detach(&self, conn: &RustConnection) {
         let _ = conn.shm_detach(self.seg);
         let _ = conn.flush();
     }
+}
+
+fn allocate_shm_pair(conn: &RustConnection, width: u32, height: u32) -> Option<[ShmBuffer; 2]> {
+    let first = ShmBuffer::new(conn, width, height)?;
+    let second = match ShmBuffer::new(conn, width, height) {
+        Some(buf) => buf,
+        None => {
+            first.detach(conn);
+            return None;
+        }
+    };
+    Some([first, second])
 }
 
 impl Drop for ShmBuffer {
@@ -138,6 +154,27 @@ pub struct DirtyRect {
     pub y: u32,
     pub w: u32,
     pub h: u32,
+}
+
+/// Metadata describing what region of the display was updated by a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureResult {
+    /// `Some(rect)` when only `rect` (in display pixels) was updated on top of the previous frame;
+    /// `None` when a full-screen frame was captured.
+    pub dirty: Option<DirtyRect>,
+}
+
+/// Outcome of an X11 frame capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// Frame captured. When `used_shm` is true, the cursor-free BGRA pixels live in `X11Capture`'s
+    /// active double-buffered SHM slot (`active_shm_bgra()`); otherwise in `out_bgra`.
+    Frame {
+        result: CaptureResult,
+        used_shm: bool,
+    },
+    /// Pixel diff proved the captured region matches the previous committed frame.
+    Unchanged,
 }
 
 /// Fail-open threshold: if accumulated dirty events exceed this count or the bounding box covers
@@ -205,6 +242,38 @@ pub fn detect_damage_resize(cur_w: u32, cur_h: u32, geom_w: u16, geom_h: u16) ->
     }
 }
 
+/// Returns `true` if any pixel in tightly-packed `src_rect` (`rect.w x rect.h`) differs from
+/// the corresponding sub-rectangle in `dst_bgra` (`screen_w x screen_h`).
+pub fn rect_diff_bgra(
+    src_rect: &[u8],
+    rect: DirtyRect,
+    dst_bgra: &[u8],
+    screen_w: u32,
+    screen_h: u32,
+) -> bool {
+    let rw = rect.w as usize;
+    let rh = rect.h as usize;
+    let sw = screen_w as usize;
+    let sh = screen_h as usize;
+    if rect.x as usize + rw > sw || rect.y as usize + rh > sh {
+        return true;
+    }
+    let src_stride = rw * 4;
+    let dst_stride = sw * 4;
+    if src_rect.len() < src_stride * rh || dst_bgra.len() < dst_stride * sh {
+        return true;
+    }
+    let x_off = (rect.x as usize) * 4;
+    for row in 0..rh {
+        let s_off = row * src_stride;
+        let d_off = (rect.y as usize + row) * dst_stride + x_off;
+        if src_rect[s_off..s_off + src_stride] != dst_bgra[d_off..d_off + src_stride] {
+            return true;
+        }
+    }
+    false
+}
+
 /// Blits a tightly-packed `rect.w x rect.h` BGRA8 sub-image into `dst_bgra` (`screen_w x screen_h`).
 pub fn blit_rect_bgra(
     src_rect: &[u8],
@@ -239,7 +308,9 @@ pub struct X11Capture {
     root: Window,
     width: u32,
     height: u32,
-    shm: Option<ShmBuffer>,
+    shm: Option<[ShmBuffer; 2]>,
+    shm_idx: usize,
+    shm_has_prev: bool,
     damage: Option<damage::Damage>,
     dirty_rect: Option<DirtyRect>,
     dirty_events: usize,
@@ -268,7 +339,7 @@ impl X11Capture {
             return Err(format!("invalid x11 display size {width}x{height}"));
         }
 
-        let shm = ShmBuffer::new(&conn, width, height);
+        let shm = allocate_shm_pair(&conn, width, height);
 
         let damage = (|| {
             conn.damage_query_version(1, 1).ok()?.reply().ok()?;
@@ -298,6 +369,8 @@ impl X11Capture {
             width,
             height,
             shm,
+            shm_idx: 0,
+            shm_has_prev: false,
             damage,
             dirty_rect: None,
             dirty_events: 0,
@@ -354,10 +427,14 @@ impl X11Capture {
         self.dirty_rect = None;
         self.dirty_events = 0;
         self.dirty_overflow = true;
+        self.shm_idx = 0;
+        self.shm_has_prev = false;
         if let Some(old_shm) = self.shm.take() {
-            old_shm.detach(&self.conn);
+            for buf in old_shm {
+                buf.detach(&self.conn);
+            }
         }
-        self.shm = ShmBuffer::new(&self.conn, new_w, new_h);
+        self.shm = allocate_shm_pair(&self.conn, new_w, new_h);
     }
 
     /// Drain pending X11 events. Returns `(screen_damaged, cursor_changed)` and accumulates
@@ -404,26 +481,55 @@ impl X11Capture {
         Ok((damaged, cursor_changed))
     }
 
-    /// Capture the screen into `out_bgra` (`width * height * 4` BGRA8).
-    /// When `with_damage` is true and a bounded XDamage dirty rectangle is available, copies only
-    /// that sub-rectangle into the existing `out_bgra`; fails open to full-screen on first frame,
-    /// resize, dirty overflow, or partial-capture error.
-    pub fn capture_bgra(&mut self, out_bgra: &mut Vec<u8>, with_damage: bool) -> Result<(), String> {
+    /// Zero-copy read-only view of the active double-buffered SHM frame (`width * height * 4` BGRA8).
+    pub fn active_shm_bgra(&self) -> Option<&[u8]> {
+        if !self.shm_has_prev {
+            return None;
+        }
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(4)?;
+        let pair = self.shm.as_ref()?;
+        let slice = pair[self.shm_idx].as_slice();
+        if slice.len() >= expected {
+            Some(&slice[..expected])
+        } else {
+            None
+        }
+    }
+
+    /// Capture the screen using double-buffered MIT-SHM (zero full-frame copies on the 1:1 path),
+    /// falling back to `GetImage` into `out_bgra` if SHM is unavailable.
+    /// When `skip_if_unchanged` is true, diffs directly against the previous committed frame
+    /// (only `r` on partial XDamage, or full frame otherwise) and returns `CaptureOutcome::Unchanged`
+    /// without blitting or flipping if no pixels changed.
+    pub fn capture_bgra(
+        &mut self,
+        out_bgra: &mut Vec<u8>,
+        with_damage: bool,
+        skip_if_unchanged: bool,
+    ) -> Result<CaptureOutcome, String> {
         let expected = (self.width as usize) * (self.height as usize) * 4;
         let rect = self.dirty_rect.take();
         let overflow = self.dirty_overflow;
         self.dirty_events = 0;
         self.dirty_overflow = false;
+        let partial_rect = if with_damage && self.damage.is_some() && !overflow {
+            rect.filter(|&r| should_use_partial_capture(r, self.width, self.height))
+        } else {
+            None
+        };
 
-        if with_damage
-            && self.damage.is_some()
-            && !overflow
-            && out_bgra.len() == expected
-            && let Some(r) = rect.filter(|&r| should_use_partial_capture(r, self.width, self.height))
-        {
-            let partial_bytes = (r.w as usize) * (r.h as usize) * 4;
-            if let Some(ref shm) = self.shm {
-                if partial_bytes <= shm.len {
+        if let Some(ref mut pair) = self.shm {
+            let cur_idx = self.shm_idx;
+            let next_idx = 1 - cur_idx;
+
+            // Partial XDamage capture into staging SHM slot; diff & blit only `r` into active slot.
+            if self.shm_has_prev
+                && let Some(r) = partial_rect
+            {
+                let partial_bytes = (r.w as usize) * (r.h as usize) * 4;
+                if partial_bytes <= pair[next_idx].len && expected <= pair[cur_idx].len {
                     if let Ok(cookie) = self.conn.shm_get_image(
                         self.root,
                         r.x as i16,
@@ -432,17 +538,95 @@ impl X11Capture {
                         r.h as u16,
                         !0u32,
                         ImageFormat::Z_PIXMAP.into(),
-                        shm.seg,
+                        pair[next_idx].seg,
                         0,
                     ) {
-                        if cookie.reply().is_ok()
-                            && blit_rect_bgra(&shm.as_slice()[..partial_bytes], r, out_bgra, self.width, self.height)
-                        {
-                            return Ok(());
+                        if cookie.reply().is_ok() {
+                            let (first, second) = pair.split_at_mut(1);
+                            let (active_buf, staging_buf) = if cur_idx == 0 {
+                                (&mut first[0], &second[0])
+                            } else {
+                                (&mut second[0], &first[0])
+                            };
+                            let staging = &staging_buf.as_slice()[..partial_bytes];
+                            if skip_if_unchanged
+                                && !rect_diff_bgra(
+                                    staging,
+                                    r,
+                                    &active_buf.as_slice()[..expected],
+                                    self.width,
+                                    self.height,
+                                )
+                            {
+                                return Ok(CaptureOutcome::Unchanged);
+                            }
+                            if blit_rect_bgra(
+                                staging,
+                                r,
+                                &mut active_buf.as_mut_slice()[..expected],
+                                self.width,
+                                self.height,
+                            ) {
+                                // Invalidate any stale GetImage buffer so a later SHM fallback
+                                // always performs a clean full-screen capture.
+                                out_bgra.clear();
+                                return Ok(CaptureOutcome::Frame {
+                                    result: CaptureResult { dirty: Some(r) },
+                                    used_shm: true,
+                                });
+                            }
                         }
                     }
                 }
-            } else if let Ok(cookie) = self.conn.get_image(
+            }
+
+            // Full-screen MIT-SHM capture into the alternate slot; diff in place and flip on change.
+            if expected <= pair[next_idx].len {
+                if let Ok(cookie) = self.conn.shm_get_image(
+                    self.root,
+                    0,
+                    0,
+                    self.width as u16,
+                    self.height as u16,
+                    !0u32,
+                    ImageFormat::Z_PIXMAP.into(),
+                    pair[next_idx].seg,
+                    0,
+                ) {
+                    if cookie.reply().is_ok() {
+                        if skip_if_unchanged
+                            && self.shm_has_prev
+                            && expected <= pair[cur_idx].len
+                            && !crate::diff::has_dirty_tile(
+                                &pair[cur_idx].as_slice()[..expected],
+                                &pair[next_idx].as_slice()[..expected],
+                                self.width as usize,
+                                self.height as usize,
+                            )
+                        {
+                            return Ok(CaptureOutcome::Unchanged);
+                        }
+                        self.shm_idx = next_idx;
+                        self.shm_has_prev = true;
+                        // Invalidate any stale GetImage buffer so a later SHM fallback
+                        // always performs a clean full-screen capture.
+                        out_bgra.clear();
+                        return Ok(CaptureOutcome::Frame {
+                            result: CaptureResult { dirty: None },
+                            used_shm: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Fallback to standard GetImage (copies into `out_bgra`).
+        self.shm_has_prev = false;
+        if out_bgra.len() == expected
+            && let Some(r) = partial_rect
+        {
+            let partial_bytes = (r.w as usize) * (r.h as usize) * 4;
+            if let Ok(cookie) = self.conn.get_image(
                 ImageFormat::Z_PIXMAP,
                 self.root,
                 r.x as i16,
@@ -452,36 +636,35 @@ impl X11Capture {
                 !0u32,
             ) {
                 if let Ok(reply) = cookie.reply() {
-                    if reply.data.len() >= partial_bytes
-                        && blit_rect_bgra(&reply.data[..partial_bytes], r, out_bgra, self.width, self.height)
-                    {
-                        return Ok(());
+                    if reply.data.len() >= partial_bytes {
+                        if skip_if_unchanged
+                            && !rect_diff_bgra(
+                                &reply.data[..partial_bytes],
+                                r,
+                                out_bgra,
+                                self.width,
+                                self.height,
+                            )
+                        {
+                            return Ok(CaptureOutcome::Unchanged);
+                        }
+                        if blit_rect_bgra(
+                            &reply.data[..partial_bytes],
+                            r,
+                            out_bgra,
+                            self.width,
+                            self.height,
+                        ) {
+                            return Ok(CaptureOutcome::Frame {
+                                result: CaptureResult { dirty: Some(r) },
+                                used_shm: false,
+                            });
+                        }
                     }
                 }
             }
         }
 
-        if let Some(ref shm) = self.shm {
-            if let Ok(cookie) = self.conn.shm_get_image(
-                self.root,
-                0,
-                0,
-                self.width as u16,
-                self.height as u16,
-                !0u32,
-                ImageFormat::Z_PIXMAP.into(),
-                shm.seg,
-                0,
-            ) {
-                if cookie.reply().is_ok() {
-                    out_bgra.resize(expected, 0);
-                    out_bgra.copy_from_slice(&shm.as_slice()[..expected]);
-                    return Ok(());
-                }
-            }
-        }
-
-        // Fallback to standard GetImage.
         let reply = self
             .conn
             .get_image(
@@ -505,7 +688,10 @@ impl X11Capture {
         }
         out_bgra.resize(expected, 0);
         out_bgra.copy_from_slice(&reply.data[..expected]);
-        Ok(())
+        Ok(CaptureOutcome::Frame {
+            result: CaptureResult { dirty: None },
+            used_shm: false,
+        })
     }
 
     /// Refresh XFixes cursor shape/image (only called on first frame or `XfixesCursorNotify`).
@@ -600,8 +786,10 @@ impl X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
-        if let Some(ref shm) = self.shm {
-            shm.detach(&self.conn);
+        if let Some(ref pair) = self.shm {
+            for shm in pair {
+                shm.detach(&self.conn);
+            }
         }
         if let Some(d) = self.damage {
             let _ = self.conn.damage_destroy(d);
@@ -1589,5 +1777,109 @@ mod tests {
         assert!(ok, "paste with held Ctrl must confirm delivery");
         assert_eq!(received.as_deref(), Some("CTRL_KEEP"));
         assert!(ctrl_still_held, "ControlLeft (keycode 37) must remain held after apply_paste(ctrl_already_held=true)");
+    }
+
+    #[test]
+    fn shm_fallback_to_get_image_never_reuses_stale_buffer() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        use x11rb::protocol::xproto::{CreateGCAux, Rectangle};
+
+        let (draw_conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let screen = &draw_conn.setup().roots[screen_num];
+        let root = screen.root;
+        let w = screen.width_in_pixels;
+        let h = screen.height_in_pixels;
+        let gc = draw_conn.generate_id().expect("gc id");
+        draw_conn
+            .create_gc(gc, root, &CreateGCAux::new().foreground(screen.black_pixel))
+            .unwrap()
+            .check()
+            .unwrap();
+        let fill = |pixel: u32, rw: u16, rh: u16| {
+            draw_conn
+                .change_gc(
+                    gc,
+                    &x11rb::protocol::xproto::ChangeGCAux::new().foreground(pixel),
+                )
+                .unwrap();
+            draw_conn
+                .poly_fill_rectangle(
+                    root,
+                    gc,
+                    &[Rectangle {
+                        x: 0,
+                        y: 0,
+                        width: rw,
+                        height: rh,
+                    }],
+                )
+                .unwrap();
+            draw_conn.flush().unwrap();
+            let _ = draw_conn.get_input_focus().unwrap().reply();
+        };
+
+        // 1. Start with black root window and force a GetImage capture to populate `out_bgra`.
+        fill(screen.black_pixel, w, h);
+        let mut cap = X11Capture::open().expect("open X11Capture");
+        let saved_shm = cap.shm.take();
+        assert!(saved_shm.is_some(), "Xvfb must support MIT-SHM for this regression test");
+
+        let mut out_bgra = Vec::new();
+        let res1 = cap
+            .capture_bgra(&mut out_bgra, false, false)
+            .expect("GetImage(black)");
+        assert_eq!(
+            res1,
+            CaptureOutcome::Frame {
+                result: CaptureResult { dirty: None },
+                used_shm: false,
+            }
+        );
+        assert_eq!(out_bgra.len(), (w as usize) * (h as usize) * 4);
+        assert_eq!(&out_bgra[..3], &[0, 0, 0]);
+
+        // 2. Restore MIT-SHM, draw white, and capture via SHM: `out_bgra` must be cleared.
+        cap.shm = saved_shm;
+        fill(screen.white_pixel, w, h);
+        let _ = cap.poll_events();
+        let res2 = cap
+            .capture_bgra(&mut out_bgra, true, true)
+            .expect("MIT-SHM(white)");
+        assert!(matches!(
+            res2,
+            CaptureOutcome::Frame { used_shm: true, .. }
+        ));
+        assert!(
+            out_bgra.is_empty(),
+            "MIT-SHM capture must clear stale GetImage out_bgra"
+        );
+        let shm_px = cap.active_shm_bgra().expect("active SHM pixels");
+        assert_eq!(&shm_px[..3], &[255, 255, 255]);
+
+        // 3. Draw black again (small partial damage rect), simulate SHM failure, and capture with
+        //    `with_damage = true, skip_if_unchanged = true`. Must fall back to full GetImage(black),
+        //    never returning Unchanged against the stale black `out_bgra` from step 1.
+        fill(screen.black_pixel, 64, 64);
+        let _ = cap.poll_events();
+        if let Some(pair) = cap.shm.take() {
+            for buf in pair {
+                buf.detach(&cap.conn);
+            }
+        }
+        let res3 = cap
+            .capture_bgra(&mut out_bgra, true, true)
+            .expect("GetImage fallback(black)");
+        assert_eq!(
+            res3,
+            CaptureOutcome::Frame {
+                result: CaptureResult { dirty: None },
+                used_shm: false,
+            }
+        );
+        assert_eq!(out_bgra.len(), (w as usize) * (h as usize) * 4);
+        assert_eq!(&out_bgra[..3], &[0, 0, 0]);
+        let _ = draw_conn.free_gc(gc);
     }
 }
