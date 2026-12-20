@@ -1381,6 +1381,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 8 << 20 });
   const allFiles = tracked.toString().split("\0");
+  const trackedFiles = new Set(allFiles);
   const sets = new Map<string, Set<string>>();
   function selected(patterns: string) {
     const cached = sets.get(patterns);
@@ -1415,6 +1416,12 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
     for (const m of source.matchAll(refs)) {
       paths.push(posix.join(posix.dirname(file), m[1]!));
+    }
+    if (file.startsWith("station/")) {
+      for (const m of source.matchAll(/\bimport\(\s*["'](\.\.?\/[^"']+)["']/g)) {
+        const path = posix.join(posix.dirname(file), m[1]!);
+        if (trackedFiles.has(path)) paths.push(path);
+      }
     }
     // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
     for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
@@ -1529,6 +1536,46 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
           cone = coneFor(job === "natives-build" ? "linux-arm64" : "linux-x64");
           seen.clear();
+          if (workflow === ".github/workflows/pipeline.yml" &&
+              ["check-station", "check-station-pr", "station-win-arm64", "station-win-arm64-tests", "mac-build"].includes(job)) {
+            assert.equal(cone, false, job);
+            assert.equal(typeof paths, "string", job);
+            selectedFiles = selected(String(paths));
+            // The native binaries come from the cache. Their keys use the Git index, including sparse entries.
+            // The setup hook imports store-template at load time, outside the static import graph.
+            for (const file of [".node-version", "package.json", "pnpm-lock.yaml", "cloud/pnpm-lock.yaml",
+              "station/package.json", "station/pnpm-lock.yaml", "station/pnpm-workspace.yaml", "station/test/setup-env.mjs",
+              "station/test/store-template.ts", "scripts/native.ts", "pion/rules/js/rules.wasm"]) visit(file);
+            if (job.startsWith("check-station")) {
+              // The PR job can select any test. Follow file imports and check the recursive source scans separately:
+              // a URL for the Pion root does not require every app and client file below it.
+              const pending = allFiles.filter(f => /^station\/test\/.*\.test\.ts$/.test(f));
+              const checked = new Set<string>();
+              for (const file of pending) {
+                if (checked.has(file)) continue;
+                checked.add(file);
+                assert.ok(selectedFiles.has(file), job + " needs " + file);
+                if (/\.(?:ts|m?js)$/.test(file)) {
+                  for (const dep of dependencies(file)) if (trackedFiles.has(dep)) pending.push(dep);
+                }
+              }
+              for (const file of allFiles) {
+                if (/^pion\/station-host\/.*\.pion$/.test(file) && !file.endsWith("_test.pion")) visit(file);
+              }
+              for (const file of ["station/test/", "station/src/", "station/assets/", "pion/station/packages/",
+                "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
+                ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
+                "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
+            } else if (job === "station-win-arm64-tests") {
+              for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
+            } else {
+              for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
+              if (job === "mac-build") {
+                visit("scripts/with-timeout.sh");
+                visit("station/test/station-bundle-builders.test.ts");
+              } else visit("pion/station-host/tests/windows_lifecycle.mjs");
+            }
+          }
           if (workflow === ".github/workflows/pipeline.yml" && typeof paths === "string" &&
               (job === "check-base" || job === "natives-build-linux" || job === "station-host-sessions" || job.startsWith("station-host-macos"))) {
             assert.equal(cone, false, job);
