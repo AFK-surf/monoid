@@ -6,7 +6,7 @@
 // 3. `move.tool` Peer/Hub RPC between two real Pion station hosts (`station_move` with `station: "<peer>"`), including
 //    waiting for real final outcome (never masking a failure with `underWay: true`) and `plan` target validation.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -172,6 +172,8 @@ async function planeWithFeedback(stateOf: (station: string) => object) {
   };
 }
 
+// The two cases use separate stations, data directories and loopback listeners.
+describe("member door parity", { concurrency: 2 }, () => {
 test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset skills, feedback gate, single-session bind", { skip, timeout: 120000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -1027,4 +1029,5 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     await stA.stop();
     await stB.stop();
   }
+});
 });
