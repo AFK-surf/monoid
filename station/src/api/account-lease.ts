@@ -16,6 +16,7 @@ import { agyExpiryIn, agyLentFile, agyRenew, agyToken, AGY_FILE_TOKENS, AGY_NO_U
 import { accessKind, billedPerUse, isMachine } from "../agents/profiles.ts";
 import type { CloudState } from "../cloud/state.ts";
 import { activeGardenBindings, validGardenOrigin } from "../garden/index.ts";
+import { withProfileEgress } from "../ops/agent-env.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
@@ -647,7 +648,7 @@ export class AccountLeaseManager {
     const existing = this.#agyRenewInFlight.get(profileId);
     if (existing) return existing;
     const renewFn = this.#deps.localAgyRenew ?? ((h: string) => agyRenew(h));
-    const run = renewFn(home).finally(() => {
+    const run = withProfileEgress(profileId, () => renewFn(home)).finally(() => {
       if (this.#agyRenewInFlight.get(profileId) === run) this.#agyRenewInFlight.delete(profileId);
     });
     this.#agyRenewInFlight.set(profileId, run);

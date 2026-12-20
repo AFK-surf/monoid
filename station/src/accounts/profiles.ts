@@ -25,7 +25,7 @@ import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
@@ -304,7 +304,14 @@ const sorted = (list: string[]) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 :
 
 /// Runs a runtime's own status command, in `env` only; what it said and how it ended.
 /// `lookup`: environment used for shell PATH discovery when `env` overrides `HOME` (default `env`).
-async function statusOf(command: string, args: string[], env: Env, lookup: Env = env): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function statusOf(
+  command: string,
+  args: string[],
+  env: Env,
+  lookup: Env = env,
+  profile?: { id: string; share?: unknown } | string,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  env = await childEgressEnv(env, profile);
   env = await withShellCommand(command, env, lookup);
   const r = await platform.runnableSoon(command, args, env as NodeJS.ProcessEnv);
   return new Promise((resolve, reject) => {
@@ -387,7 +394,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   // harness's catalog's are its.
   const ultra = ultraOf(o.runtime, { kind: o.kind, plan: (o.profile?.access as Json)?.plan });
   if (ultra !== undefined) {
-    const output = await statusOf(ultra.command, [...ultra.check.args], ultraEnv(ultra, o.home, o.env));
+    const output = await statusOf(ultra.command, [...ultra.check.args], ultraEnv(ultra, o.home, o.env), undefined, o.profile);
     const said = ultra.check.read(output);
     const text = `${output.stdout}${output.stderr}`.trim();
     // Not renewed, why not untold: what to do either way (check again later, else sign in again), then what it said.
@@ -418,7 +425,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       await takeBack(o.home);
       await fileCredentialsSoon(env as Record<string, string>);
     }
-    const output = await statusOf("claude", ["auth", "status"], env);
+    const output = await statusOf("claude", ["auth", "status"], env, env, o.profile);
     // Signed out, it says so and exits 1: its answer is still the JSON on stdout.
     if (output.code !== 0 && !(output.code === 1 && output.stdout.trimStart().startsWith("{"))) throw new Error(`Command failed: claude auth status\n${output.stderr}`);
     const status: Json = JSON.parse(output.stdout);
@@ -492,7 +499,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   }
   if (o.kind === "subscription" && o.runtime === "codex") {
     if (o.machine) await linkCodexAuthSoon(o.home, o.env);
-    const output = await statusOf("codex", ["login", "status"], { ...o.env, CODEX_HOME: o.home });
+    const output = await statusOf("codex", ["login", "status"], { ...o.env, CODEX_HOME: o.home }, undefined, o.profile);
     const text = `${output.stdout}${output.stderr}`.trim();
     if (text.toLowerCase().includes("not logged in")) return check("login", t("station.profile.signedOut"), null);
     if (output.code !== 0) throw new Error(`Command failed: codex login status\n${text}`);
@@ -503,7 +510,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   }
   if (o.kind === "subscription" && o.runtime === "grok") {
     // `grok models` says whether it is signed in, and the account's models (* the default, - the rest).
-    const output = await statusOf("grok", ["models"], { ...o.env, GROK_HOME: join(o.home, "grok"), GROK_DISABLE_AUTOUPDATER: "1" });
+    const output = await statusOf("grok", ["models"], { ...o.env, GROK_HOME: join(o.home, "grok"), GROK_DISABLE_AUTOUPDATER: "1" }, undefined, o.profile);
     const text = `${output.stdout}${output.stderr}`;
     if (/not authenticated|not logged in|sign in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
     if (output.code !== 0) throw new Error(`Command failed: grok models\n${text.trim()}`);
@@ -525,11 +532,11 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // `devin auth status` in the profile's data directory says whether it is signed in, and as whom; `devin models list`
     // the account's models, a family at its thinking levels each (agents/devin.ts devinCatalog).
     const env = { ...o.env, XDG_DATA_HOME: devinData(o.home) };
-    const status = await statusOf("devin", ["auth", "status"], env);
+    const status = await statusOf("devin", ["auth", "status"], env, env, o.profile);
     const text = `${status.stdout}${status.stderr}`;
     if (/not logged in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
     if (status.code !== 0) throw new Error(`Command failed: devin auth status\n${text.trim()}`);
-    const listed = await statusOf("devin", ["models", "list", "--format", "json"], env);
+    const listed = await statusOf("devin", ["models", "list", "--format", "json"], env, env, o.profile);
     let catalog: ReturnType<typeof devinCatalog> | null = null;
     try {
       catalog = devinCatalog(JSON.parse(listed.stdout));
@@ -571,7 +578,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   if (o.kind === "subscription" && o.runtime === "kiro") {
     const rawExplicitHome = (o.profile?.env as Record<string, unknown> | undefined)?.HOME;
     const explicitHome = typeof rawExplicitHome === "string" && rawExplicitHome !== "" ? rawExplicitHome : null;
-    const who = await readKiroAccount(o.home, o.env, { explicitHome, os: o.os });
+    const who = await readKiroAccount(o.home, o.env, { explicitHome, os: o.os, profile: o.profile });
     const text = `${who.stdout}${who.stderr}`;
     const parsed = who.parsed;
     if (!parsed.loggedIn) {
@@ -580,7 +587,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     }
     let models: string[] = [];
     try {
-      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], who.env, o.env);
+      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], who.env, o.env, o.profile);
       if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
@@ -589,7 +596,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // `fx doctor auth` asks the provider whether the profile's credential works, and says which model it runs.
     const env = fxEnv({ profile: o.profile ?? { id: "", home: o.home, runtime: "fx" }, route: "check", mcpUrl: "" });
     const provider = fxProvider(o.profile ?? { id: "", home: o.home, runtime: "fx" }, env);
-    const output = await statusOf("fx", ["doctor", "auth", "--json"], provider !== null ? { ...env, FX_PROVIDER: provider } : env, o.env);
+    const output = await statusOf("fx", ["doctor", "auth", "--json"], provider !== null ? { ...env, FX_PROVIDER: provider } : env, o.env, o.profile);
     const said = fxDoctor(output.stdout);
     if (said === null) throw new Error(`Command failed: fx doctor auth --json\n${`${output.stdout}${output.stderr}`.trim()}`);
     if (said.auth === "missing") return check("failed", t("station.profile.fxNoKey", { detail: said.detail }), null);
@@ -637,10 +644,10 @@ async function kiroCliEnv(home: string, baseEnv: Env, o: { explicitHome?: string
 export async function readKiroAccount(
   home: string,
   baseEnv: Env,
-  o: { command?: string; explicitHome?: string | null; os?: string; method?: KiroMethod } = {},
+  o: { command?: string; explicitHome?: string | null; os?: string; method?: KiroMethod; profile?: { id: string; share?: unknown } } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string; env: Env; parsed: ReturnType<typeof kiroWhoami> }> {
   const env = await kiroCliEnv(home, baseEnv, o);
-  const who = await statusOf(o.command ?? "kiro-cli", ["whoami", "--format", "json"], env, baseEnv);
+  const who = await statusOf(o.command ?? "kiro-cli", ["whoami", "--format", "json"], env, baseEnv, o.profile);
   const parsed = kiroWhoami(who.stdout);
   if (parsed.loggedIn) {
     const method = o.method ?? parsed.method;

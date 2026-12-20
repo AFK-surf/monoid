@@ -844,7 +844,7 @@ fn fetch_lease_credential_worker(
         Err(_) => 0L
       }
       if rejected != "" || cur_exp - clock_now_ms(w) < host_upkeep::AGY_LEND_MS {
-        match host_upkeep::agy_renew(w, stop, abs_home) {
+        match host_upkeep::agy_renew(w, stop, abs_home, data=data, profile_id=profile_id) {
           Ok(_) => ()
           Err(e) => return AccountLeaseFetchOutcome::Failed(e, slot_claimed)
         }

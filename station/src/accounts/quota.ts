@@ -24,7 +24,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
 import { unanswered } from "../ops/unanswered.ts";
@@ -506,7 +506,7 @@ export function copilotQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQ
 async function copilotQuota(profile: Profile, lang: Lang): Promise<ProfileQuota> {
   const token = await copilotToken(profile);
   if (token === undefined) return quota("unsupported", [], tr(lang, "station.profile.signedOut"));
-  const answer = await fetch("https://api.github.com/copilot_internal/user", {
+  const answer = await profileFetch("https://api.github.com/copilot_internal/user", {
     headers: { authorization: `token ${token}`, accept: "application/json", "user-agent": "stillfail-station" },
   });
   if (!answer.ok) return refused("GitHub Copilot", answer, lang);
@@ -749,6 +749,7 @@ export function grokQuotaOf(said: Json, lang: Lang = stationLang()): ProfileQuot
 
 /// Asks a Grok Build started for it (ACP over stdio) for its billing: initialize, then `x.ai/billing`.
 async function grokBilling(env: Env): Promise<Json> {
+  env = await childEgressEnv(env);
   const r = await platform.runnableSoon("grok", ["agent", "--no-leader", "stdio"], env as NodeJS.ProcessEnv);
   return new Promise((resolve, reject) => {
     const child = spawn(r.file, r.args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: r.windowsVerbatimArguments, windowsHide: true });

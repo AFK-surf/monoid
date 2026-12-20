@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
+import { childEgressEnv } from "../ops/agent-env.ts";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
@@ -807,9 +808,9 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     const marked = agyTokenIn(gemini);
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
     // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
-    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, ...AGY_NO_UPDATES, ...AGY_FILE_TOKENS };
+    const env = await childEgressEnv({ ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, ...AGY_NO_UPDATES, ...AGY_FILE_TOKENS });
     const ran = await new Promise<Error | null>((resolve) => {
-      execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
+      execFile(command, ["models"], { env: env as NodeJS.ProcessEnv, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
     });
     const renewed = ran === null ? await readFile(marked, "utf8") : "";
     if (ran !== null || agyExpiryIn(renewed) <= wall.now()) {

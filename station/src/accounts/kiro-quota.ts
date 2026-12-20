@@ -11,7 +11,7 @@ import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroMacAuthHome, kiroWhoami, noteKiroAccount } from "../agents/kiro.ts";
 import type { Env } from "../agents/machine-logins.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -310,7 +310,8 @@ async function refreshViaKiroCli(
   let resolvedEnv: Env;
   let runnable: Awaited<ReturnType<typeof platform.runnableSoon>>;
   try {
-    resolvedEnv = await withShellCommand(command, runEnv, env);
+    const egressEnv = await childEgressEnv(runEnv);
+    resolvedEnv = await withShellCommand(command, egressEnv, env);
     runnable = await platform.runnableSoon(command, ["whoami", "--format", "json"], resolvedEnv as NodeJS.ProcessEnv);
   } catch (e: any) {
     return { ok: false, detail: typeof e?.message === "string" ? e.message : String(e) };

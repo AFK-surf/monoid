@@ -324,7 +324,7 @@ fn apply_pool_egress_to_launch(
   )
 }
 
-/// Applies pool egress proxy routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`).
+/// Applies pool egress proxy routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`, `profile_check`).
 fn apply_pool_egress_to_env_map(
   w : World,
   data : String,
@@ -332,6 +332,7 @@ fn apply_pool_egress_to_env_map(
   share_id : String,
   env_map : Map[String, String],
   pool_borrowed~ : Option[Bool] = None,
+  env_unset~ : Option[Array[String]] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
   match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
@@ -344,6 +345,13 @@ fn apply_pool_egress_to_env_map(
       pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
       let _ = env_map.remove("ALL_PROXY")
       let _ = env_map.remove("all_proxy")
+      match env_unset {
+        Some(u) => {
+          if !u.contains("ALL_PROXY") { u.push("ALL_PROXY") }
+          if !u.contains("all_proxy") { u.push("all_proxy") }
+        }
+        None => ()
+      }
       for kv in arr { env_map.set(kv.0, kv.1) }
       Ok(())
     }
@@ -354,6 +362,13 @@ fn apply_pool_egress_to_env_map(
       pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
       let _ = env_map.remove("ALL_PROXY")
       let _ = env_map.remove("all_proxy")
+      match env_unset {
+        Some(u) => {
+          if !u.contains("ALL_PROXY") { u.push("ALL_PROXY") }
+          if !u.contains("all_proxy") { u.push("all_proxy") }
+        }
+        None => ()
+      }
       for kv in arr { env_map.set(kv.0, kv.1) }
       Ok(())
     }

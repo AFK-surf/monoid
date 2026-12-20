@@ -660,7 +660,7 @@ export class Accounts {
         const pid = typeof profile?.id === "string" ? profile.id : "";
         const run = async () => {
           const { token } = await this.claudeToken(profile);
-          return claudeProbe(this.env, profile.home, token, timeoutMs);
+          return claudeProbe(this.env, profile.home, token, timeoutMs, profile);
         };
         return pid !== "" ? withProfileEgress(pid, run) : run();
       });
@@ -3463,12 +3463,12 @@ export class Accounts {
     // (none lent yet, run out, refused) it comes with its host's check.
     if (borrowed(profile) && accessKind(profile) === "subscription" && this.deps.shared) {
       const now = this.background.now();
-      let own = profile.runtime === "codex" ? await lentCodexUsage(profile.home, now, this.urls).catch(() => null) : null;
+      let own = profile.runtime === "codex" ? await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, now, this.urls)).catch(() => null) : null;
       if (profile.runtime === "codex" && (own === null || own.signedOut) && this.deps.shared.lendCodex) {
         try {
           // A revoked token may still have days until its expiry. Ask the host now, without falling back to that token.
           await this.deps.shared.lendCodex(profile, true);
-          const refreshed = await lentCodexUsage(profile.home, this.background.now(), this.urls);
+          const refreshed = await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, this.background.now(), this.urls));
           if (refreshed?.state === "ok") {
             own = refreshed;
             await this.deps.codex?.()?.loginChanged?.(id);

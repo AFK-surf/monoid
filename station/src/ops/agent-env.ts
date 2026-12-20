@@ -151,6 +151,7 @@ export type PoolEgressConfig = {
   role: string;
   account_egress?: Record<string, { source_ip?: string; proxy_url?: string; dns_server?: string; hosts?: string[] }>;
   egress_strict?: boolean;
+  corrupt_reason?: string;
 };
 
 export type PoolEgressRoute =
@@ -249,6 +250,28 @@ export function readPoolEgressFrom(fn: () => PoolEgressConfig | null, dataDir?: 
   if (dataDir !== undefined) poolEgressDataDir = dataDir;
 }
 
+type PoolEgressDiskRead =
+  | { kind: "missing" }
+  | { kind: "ok"; config: PoolEgressConfig }
+  | { kind: "error"; reason: string };
+
+function readPoolEgressDisk(dir: string): PoolEgressDiskRead {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, "share", "pool.json"), "utf8"); // sync: fallback only when in-memory pool snapshot is unset; tiny pool.json fail-closed check
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { kind: "missing" };
+    return { kind: "error", reason: `pool.json is unreadable: ${(err as Error)?.message ?? String(err)}` };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObject(parsed)) return { kind: "error", reason: "pool.json is invalid (expected JSON object); refusing outbound request" };
+    return { kind: "ok", config: parsed as PoolEgressConfig };
+  } catch (err) {
+    return { kind: "error", reason: `pool.json is corrupted: ${(err as Error)?.message ?? String(err)}` };
+  }
+}
+
 /// Returns whether `egress_strict` is currently enabled in pool config.
 /// Checks in-memory snapshot first (corrupted/throwing -> fail-closed `true`), then `<data>/share/pool.json` when
 /// `dataDir` is known (`ENOENT` -> `false`, unreadable or invalid JSON -> fail-closed `true`).
@@ -261,22 +284,15 @@ export function isPoolEgressStrict(dataDir?: string): boolean {
   }
   if (snap !== null) {
     if (!isObject(snap)) return true;
+    if (typeof snap.corrupt_reason === "string" && snap.corrupt_reason !== "") return true;
     return snap.egress_strict === true;
   }
   const dir = dataDir ?? poolEgressDataDir;
   if (typeof dir === "string" && dir !== "") {
-    let raw: string;
-    try {
-      raw = readFileSync(join(dir, "share", "pool.json"), "utf8"); // sync: fallback only when in-memory pool snapshot is unset; tiny pool.json fail-closed check
-    } catch (err) {
-      return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? false : true;
-    }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return isObject(parsed) ? parsed.egress_strict === true : true;
-    } catch {
-      return true;
-    }
+    const disk = readPoolEgressDisk(dir);
+    if (disk.kind === "missing") return false;
+    if (disk.kind === "error") return true;
+    return disk.config.egress_strict === true;
   }
   return false;
 }
@@ -351,6 +367,11 @@ export function withProfileEgress<T>(profileId: string, fn: () => T): T {
   return profileEgressStore.run(profileId, fn);
 }
 
+/// Returns the active profile id bound via `withProfileEgress`, if any.
+export function activeProfileEgressId(): string | undefined {
+  return profileEgressStore.getStore();
+}
+
 /// Whether `p` is a pool-borrowed profile (`share.borrowed === true && share.origin === "pool"`).
 export function isPoolBorrowedProfile(p: unknown): boolean {
   if (p === null || typeof p !== "object") return false;
@@ -384,13 +405,15 @@ export function poolEgressHostMatches(rawHost: string, hosts: readonly string[])
 }
 
 /// Resolves outbound egress binding for `profileId` (with optional `shareId` fallback, also read from config.json).
-/// Checks temporary `loginEgressOverrides` first, then `account_egress` (`proxy_url` preferred over `source_ip`).
+/// Checks temporary `loginEgressOverrides` first, then in-memory `poolEgressSource()`, falling back to
+/// `<dataDir>/share/pool.json` when unregistered (`ENOENT` -> `default`, unreadable/corrupted -> `refused`).
 /// Supports all roles (`pool`, `consumer`, `none`).
 export function resolvePoolEgress(
   profileId: string,
   shareId?: string,
   poolBorrowed?: boolean,
   nowMs: number = nowWallMs(),
+  dataDir?: string,
 ): PoolEgressRoute {
   const effectiveShareId = shareId && shareId !== "" ? shareId : profileShareIdFromConfig(profileId);
   const keys = [profileId];
@@ -409,8 +432,26 @@ export function resolvePoolEgress(
       return { kind: "proxy", proxyUrl: override.proxyUrl, hosts: [] };
     }
   }
-  const pool = poolEgressSource();
-  if (pool === null) return { kind: "default" };
+  let pool: PoolEgressConfig | null;
+  try {
+    pool = poolEgressSource();
+  } catch (err) {
+    return { kind: "refused", reason: `pool egress snapshot failed: ${(err as Error)?.message ?? String(err)}` };
+  }
+  if (pool !== null && !isObject(pool)) {
+    return { kind: "refused", reason: "in-memory pool egress snapshot is invalid; refusing outbound request" };
+  }
+  if (pool !== null && typeof pool.corrupt_reason === "string" && pool.corrupt_reason !== "") {
+    return { kind: "refused", reason: pool.corrupt_reason };
+  }
+  if (pool === null) {
+    const dir = dataDir ?? poolEgressDataDir;
+    if (typeof dir !== "string" || dir === "") return { kind: "default" };
+    const disk = readPoolEgressDisk(dir);
+    if (disk.kind === "missing") return { kind: "default" };
+    if (disk.kind === "error") return { kind: "refused", reason: disk.reason };
+    pool = disk.config;
+  }
   for (const k of keys) {
     if (!k) continue;
     const entry = pool.account_egress?.[k];
@@ -566,6 +607,42 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
     configurable: true,
   });
   return wrapped;
+}
+
+/// Resolves pool egress for a profile's CLI subprocess (`checkProfile`, `claudeProbe`, `agyRenew`, etc.),
+/// automatically reading the active `withProfileEgress` profile id when `profile` is omitted.
+/// Returns `env` unchanged for `default`, throws fail-closed for `refused` or missing proxy ensurer, or returns
+/// a copy with loopback TCP proxy env applied (`HTTPS_PROXY`/`https_proxy`, cleared `ALL_PROXY`, filtered `NO_PROXY`).
+export async function childEgressEnv(
+  env: Record<string, string | undefined>,
+  profile: { id: string; share?: unknown } | string | undefined = profileEgressStore.getStore(),
+  ensureProxy: PoolEgressTcpProxyEnsurer | null = poolEgressTcpProxyEnsurer,
+  ensureUpstreamProxy: PoolEgressUpstreamTcpProxyEnsurer | null = poolEgressUpstreamTcpProxyEnsurer,
+): Promise<Record<string, string | undefined>> {
+  if (profile === undefined) return env;
+  const profileId = typeof profile === "string" ? profile : profile.id;
+  const share = typeof profile === "object" && profile !== null && isObject(profile.share) ? profile.share : undefined;
+  const shareId = typeof share?.id === "string" && share.id !== "" ? share.id : undefined;
+  if (profileId === "" && shareId === undefined) return env;
+  const poolBorrowed = typeof profile === "object" && profile !== null ? isPoolBorrowedProfile(profile) : undefined;
+  const route = resolvePoolEgress(profileId, shareId, poolBorrowed);
+  if (route.kind === "default") return env;
+  if (route.kind === "refused") throw new Error(route.reason);
+  let proxyUrl: string;
+  if (route.kind === "proxy") {
+    if (ensureUpstreamProxy === null) {
+      throw new Error(`pool egress upstream TCP proxy unavailable for proxy=${redactProxyUrlForError(route.proxyUrl)}`);
+    }
+    proxyUrl = await ensureUpstreamProxy(route.proxyUrl, route.hosts);
+  } else {
+    if (ensureProxy === null) throw new Error(`pool egress TCP proxy unavailable for source_ip=${route.sourceIp}`);
+    proxyUrl = await ensureProxy(route.sourceIp, route.hosts);
+  }
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) clean[k] = v;
+  }
+  return applyPoolEgressProxyEnv(clean, proxyUrl, route.hosts);
 }
 
 /// Encodes a single-question RFC 1035 DNS query (A=1 or AAAA=28) with a random 16-bit transaction id.
