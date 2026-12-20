@@ -198,7 +198,7 @@ test("planned-out: the web app planned (web_beta) and app-web skipped fails main
 // Each client part's release goes out as its own chain ends (put-android, put-mac, put-win, put-win-arm64), never
 // waiting for another part; deployed/beta (done) moves only once every client part the plan
 // said to release is out (station releases live in beta-station.yml).
-const COMMON = ["plan", "api", "static", "monoid-api"];
+const COMMON = ["plan", "changelog-build", "api", "static", "monoid-api"];
 const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
   "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
   "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], deltas: ["deltas-desktop"], planned: "mac_beta" },
@@ -437,6 +437,20 @@ test("done: deployed/beta moves only once every part the plan said to release is
     "a planned Windows release skipped behind its updater holds the tag");
 });
 
+test("only main builds the changelog, and every put requires it", () => {
+  assert.equal(evalJob("changelog-build", {}), true);
+  assert.equal(evalJob("changelog-build", {}, { ref: "refs/heads/feature" }), false);
+  assert.equal(evalStationJob("changelog-build", {}, { outputs: { station: "false" } }), false);
+  assert.equal(evalStationJob("changelog-build", {}, { outputs: { station: "true" } }), true);
+  const none = Object.fromEntries(Object.keys(PUTS).map((n) => [n, "skipped"]));
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    const failed = { "changelog-build": result };
+    for (const job of [...Object.keys(PUTS), "done"]) assert.equal(evalJob(job, failed), false, job);
+    assert.equal(evalJob("changelog", { ...none, ...failed }), false);
+    assert.equal(evalStationJob("put-station", failed), false);
+  }
+});
+
 test("changelog follows the client puts: runs only when no client put ran", () => {
   const none = Object.fromEntries(Object.keys(PUTS).map((n) => [n, "skipped"]));
   assert.equal(evalJob("changelog", none), true, "nothing released: the changelog alone");
@@ -541,7 +555,7 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
 
 test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
   const putBlock = jobBlock(betaStation, "put-station");
-  assert.deepEqual(needsOf(putBlock).sort(), ["deltas-station", "plan", "station"]);
+  assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station", "plan", "station"]);
   assert.equal(evalStationJob("put-station", {}), true);
   assert.equal(evalStationJob("put-station", { "deltas-station": "failure" }), true);
   assert.equal(evalStationJob("put-station", { "deltas-station": "skipped" }), true);
@@ -754,7 +768,11 @@ test("hosted releases keep the selected revision, SDK and handoffs", () => {
     assert.match(android, /^    runs-on: ubuntu-24\.04$/m);
     assert.match(android, /actions\/setup-android-release/);
     assert.match(android, /slot: android, seed: pion-ui-cas-host-linux-x64-v2-/);
-    if (workflow === pipeline) assert.match(android, /scripts\/git-history\.sh/);
+    if (workflow === pipeline) {
+      assert.match(android, /STILLFAIL_BUILD: \$\{\{ needs\.plan\.outputs\.build_number \}\}/);
+      assert.match(android, /case "\$STILLFAIL_BUILD" in ''\|\*\[!0-9\]\*\|0\*\).*exit 1[\s\S]*sh \.github\/release\.sh android/);
+      assert.doesNotMatch(android, /scripts\/git-history\.sh/);
+    }
   }
   for (const job of ["android", "desktop-build", "station-natives-mac", "site"]) {
     const block = jobBlock(stable, job);

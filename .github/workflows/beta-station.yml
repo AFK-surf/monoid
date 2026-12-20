@@ -312,9 +312,44 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
 
+  changelog-build:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &put-paths |
+            .github/actions/node
+            scripts
+            docs
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - run: bash scripts/git-history.sh
+      - uses: ./.github/actions/node
+      - run: sh scripts/changelog-put.sh --build "$RUNNER_TEMP/changelog"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: "changelog-station-${{ github.sha }}"
+          path: ${{ runner.temp }}/changelog
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   put-station:
-    needs: [plan, station, deltas-station]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.station.result == 'success'
+    needs: [plan, changelog-build, station, deltas-station]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && needs.station.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -329,6 +364,12 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &station-put-paths |
+            .github/actions/node
+            scripts
+            shared
+            cloud
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -336,9 +377,12 @@ jobs:
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-put-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh # the changelog's entries are numbered by the commits up to them
+      - uses: actions/download-artifact@v8
+        with: { name: "changelog-station-${{ github.sha }}", path: "${{ runner.temp }}/changelog" }
       - uses: ./.github/actions/node
       - if: env.RELEASES != ''
         uses: actions/download-artifact@v8
@@ -367,9 +411,12 @@ jobs:
           MONOID_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
-          CLOUDFLARE_API_TOKEN=$STILLFAIL_TOKEN sh scripts/changelog-put.sh &
+          (unset MONOID_TOKEN; CLOUDFLARE_API_TOKEN=$STILLFAIL_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
           stillfail=$!
-          if [ "$MONOID_CI" = on ]; then CLOUDFLARE_API_TOKEN=$MONOID_TOKEN sh scripts/changelog-put.sh & monoid=$!; fi
+          if [ "$MONOID_CI" = on ]; then
+            (unset STILLFAIL_TOKEN; CLOUDFLARE_API_TOKEN=$MONOID_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
+            monoid=$!
+          fi
           status=0
           wait "$stillfail" || { echo "changelog.json not put in still.fail's bucket" >&2; status=1; }
           if [ -n "${monoid:-}" ]; then wait "$monoid" || { echo "changelog.json not put in monoid's bucket" >&2; status=1; }; fi
