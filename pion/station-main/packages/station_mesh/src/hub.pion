@@ -707,7 +707,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors", "records"])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, HUB_DUPLEX_V1, "connectors", "records"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),
