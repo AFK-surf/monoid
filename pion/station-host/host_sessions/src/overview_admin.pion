@@ -420,7 +420,13 @@ fn publish_overview(
   let publish_overview_once = fn() -> Bool {
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
-    let cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    if upgrade_default_profile_names(w, data, cfg, owner.borrow.share) {
+      match disk_json(w, data + "/config.json") {
+        Ok(Obj(fs)) => cfg = base_codec::json_obj(fs)
+        _ => ()
+      }
+    }
     owner.borrow.drain_placed_statuses(w, db)
     let batch = overview_batch(w, db, data, cfg, machine_logins, match member_events { Some(me) => me.overviews.emails; None => Map::new() })
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
