@@ -1195,7 +1195,7 @@ fn merge_secondary_prefs_into_device(
       }
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
-        if k == "workspace" {
+        if k == "workspace" || k == "classic" {
           continue
         }
         let prev_v_opt = base_codec::json_get(prev_prefs, k)

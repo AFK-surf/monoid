@@ -1,6 +1,10 @@
-// Classic mode per-device switches (`prefs.classic`, 设置 › 经典模式): only known ids kept when `true`.
+// Classic mode per-account switches (`classic_sync`, 设置 › 经典模式): only known ids kept when `true`.
 
 import "base_codec"
+import "sql"
+
+/// SQLite `account_doc` row name storing this account's synced classic state (`{ classic, rev, pending }`).
+pub let CLASSIC_SYNC_DOC_NAME : String = "classic_sync"
 
 /// Known classic mode switch ids, sorted in ASCII order.
 let CLASSIC_KEYS : Array[String] = [
@@ -12,9 +16,181 @@ let CLASSIC_KEYS : Array[String] = [
   "workingStop",
 ]
 
+/// Account-scoped synced classic mode state persisted in `account_doc("classic_sync")`.
+pub struct ClassicSyncDoc {
+  pub mut classic : Map[String, Bool]
+  pub mut rev : Int
+  pub pending : Map[String, Bool]
+}
+
+/// Copy of all known classic mode switch ids in ASCII order.
+pub fn classic_keys() -> Array[String] {
+  let out : Array[String] = []
+  for id in CLASSIC_KEYS {
+    out.push(id)
+  }
+  out
+}
+
 /// Whether `id` is a known classic mode switch.
 pub fn is_classic_key(id : String) -> Bool {
   CLASSIC_KEYS.contains(id)
+}
+
+/// Empty synced classic mode document (`rev = 0`).
+pub fn classic_sync_empty() -> ClassicSyncDoc {
+  ClassicSyncDoc::{ classic: Map::new(), rev: 0, pending: Map::new() }
+}
+
+fn classic_non_neg_int(j : base_codec::Json) -> Option[Int] {
+  match j {
+    base_codec::Json::Num(n, _) =>
+    if n >= 0.0 && n <= 2147483647.0 {
+      let i = n.to_int()
+      if i.to_double() == n { Some(i) } else { None }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+/// Extract known `true` classic switch ids from a JSON object into a map.
+pub fn classic_map_from_json(raw : Option[base_codec::Json]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let obj = match raw {
+    Some(j) =>
+    match j {
+      base_codec::Json::Obj(_) => j
+      _ => return out
+    }
+    None => return out
+  }
+  for id in CLASSIC_KEYS {
+    match base_codec::json_get(obj, id) {
+      Some(base_codec::Json::Bool(true)) => out.set(id, true)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn classic_map_to_json(m : Map[String, Bool], include_false : Bool) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for id in CLASSIC_KEYS {
+    match m.get(id) {
+      Some(true) => out.push((id, base_codec::json_bool(true)))
+      Some(false) => if include_false { out.push((id, base_codec::json_bool(false))) }
+      None => ()
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// Validate a `prefs.set` `classic` patch (`null` clears all switches; object accepts only known ids with bool/null values).
+pub fn validate_classic_patch(raw : base_codec::Json) -> Result[Array[(String, Bool)], String] {
+  match raw {
+    base_codec::Json::Null => {
+      let out : Array[(String, Bool)] = []
+      for id in CLASSIC_KEYS {
+        out.push((id, false))
+      }
+      Ok(out)
+    }
+    base_codec::Json::Obj(pairs) => {
+      let out : Array[(String, Bool)] = []
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        if !is_classic_key(k) {
+          return Err("invalid:classic." + k)
+        }
+        match v {
+          base_codec::Json::Bool(b) => out.push((k, b))
+          base_codec::Json::Null => out.push((k, false))
+          _ => return Err("invalid:classic." + k)
+        }
+      }
+      Ok(out)
+    }
+    _ => Err("invalid:classic")
+  }
+}
+
+/// Parse `ClassicSyncDoc` from stored JSON; returns `None` if not an object.
+pub fn classic_sync_from_json(raw : base_codec::Json) -> Option[ClassicSyncDoc] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let classic = classic_map_from_json(base_codec::json_get(raw, "classic"))
+  let rev = match base_codec::json_get(raw, "rev") {
+    Some(v) => classic_non_neg_int(v).unwrap_or(0)
+    None => 0
+  }
+  let pending : Map[String, Bool] = Map::new()
+  match base_codec::json_get(raw, "pending") {
+    Some(p) =>
+    match p {
+      base_codec::Json::Obj(_) => {
+        for id in CLASSIC_KEYS {
+          match base_codec::json_get(p, id) {
+            Some(base_codec::Json::Bool(b)) => pending.set(id, b)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  Some(ClassicSyncDoc::{ classic: classic, rev: rev, pending: pending })
+}
+
+/// Serialize `ClassicSyncDoc` deterministically for SQLite persistence.
+pub fn classic_sync_to_json(doc : ClassicSyncDoc) -> base_codec::Json {
+  base_codec::json_obj([
+    ("classic", classic_map_to_json(doc.classic, false)),
+    ("rev", base_codec::json_int(doc.rev)),
+    ("pending", classic_map_to_json(doc.pending, true)),
+  ])
+}
+
+/// Effective `prefs.classic` view JSON: server-confirmed `classic` overlaid with local unpushed `pending` edits.
+pub fn classic_sync_effective(doc : ClassicSyncDoc) -> Option[base_codec::Json] {
+  let out : Array[(String, base_codec::Json)] = []
+  for id in CLASSIC_KEYS {
+    let on = match doc.pending.get(id) {
+      Some(b) => b
+      None => doc.classic.get(id).unwrap_or(false)
+    }
+    if on {
+      out.push((id, base_codec::json_bool(true)))
+    }
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_obj(out)) }
+}
+
+/// Read `account_doc("classic_sync")` from SQLite.
+pub fn get_classic_sync_doc(db : sql::Sql) -> sql::SqlResult[Option[ClassicSyncDoc]] {
+  match get_account_doc(db, CLASSIC_SYNC_DOC_NAME) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(raw)) =>
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => sql::SqlResult::Ok(classic_sync_from_json(j))
+      base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(None)
+    }
+  }
+}
+
+/// Write `account_doc("classic_sync")` into SQLite.
+pub fn put_classic_sync_doc(db : sql::Sql, doc : ClassicSyncDoc) -> sql::SqlResult[Unit] {
+  put_account_doc(db, CLASSIC_SYNC_DOC_NAME, base_codec::json_stringify(classic_sync_to_json(doc)))
+}
+
+/// Write `account_doc("classic_sync")` inside an existing SQLite burst transaction.
+pub fn put_classic_sync_doc_in_burst(b : sql::Burst, doc : ClassicSyncDoc) -> sql::SqlResult[Unit] {
+  put_account_doc_in_burst(b, CLASSIC_SYNC_DOC_NAME, base_codec::json_stringify(classic_sync_to_json(doc)))
 }
 
 /// Normalize `prefs.classic` to only known ids set to `true`; `None` when absent or empty.

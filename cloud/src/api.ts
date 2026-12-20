@@ -539,7 +539,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
@@ -577,12 +577,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
     return directory(async () => {
       const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
-      const [me, invitations] = await Promise.all([
+      const [me, invitations, classic] = await Promise.all([
         readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
+        onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
         note,
       ]);
-      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
+      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(classic.rev > 0 ? { user_classic: classic } : {}) };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
@@ -638,6 +639,20 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         await dir.personalLockChanged(sub, said.head, said.changed);
       }
       return reply({ head: said.head, entries: said.entries });
+    }
+  }
+  // Account-level Classic mode switches, synced across all devices of this account.
+  if (path === "/v1/me/classic") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).classicState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      if (res.changed && sockets.where(env) === "primary") {
+        await dir.userClassicChanged(sub, res.classic, res.rev);
+      }
+      return reply({ classic: res.classic, rev: res.rev });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or

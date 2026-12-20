@@ -254,6 +254,7 @@ pub fn project_prefs(
   own_built_at : Int64 = 0L,
   traced : Bool = false,
   stored_override : Option[base_codec::Json] = None,
+  classic_override : Option[store::ClassicSyncDoc] = None,
   memo : Option[PrefsViewMemo] = None,
   font_storage_gen : Int = 0,
 ) -> sql::SqlResult[base_codec::Json] {
@@ -262,6 +263,14 @@ pub fn project_prefs(
     None => match store::get_device_prefs(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(j) => j
+    }
+  }
+  let effective_classic = match classic_override {
+    Some(doc) => store::classic_sync_effective(doc)
+    None =>
+    match store::get_classic_sync_doc(db) {
+      sql::SqlResult::Ok(Some(doc)) => store::classic_sync_effective(doc)
+      _ => store::classic_of(base_codec::json_get(stored, "classic"))
     }
   }
   // (`font_storage_gen`: what the host's storage keeps of the fonts' files, moved as any is written or let go of, so
@@ -273,6 +282,7 @@ pub fn project_prefs(
   let stale = is_build_stale(own_built_at, now_ms)
   let whole_key = [
     stored,
+    prefs_key_opt(effective_classic),
     base_codec::json_str(default_workspace),
     base_codec::json_str(device_app),
     base_codec::json_str(device_locale),
@@ -285,12 +295,13 @@ pub fn project_prefs(
     base_codec::json_bool(traced),
     base_codec::json_int(font_storage_gen),
   ]
-  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
+  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_classic, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
 }
 
 fn project_prefs_of(
   m : PrefsViewMemo,
   stored : base_codec::Json,
+  effective_classic : Option[base_codec::Json],
   default_workspace : String,
   device_app : String,
   device_locale : String,
@@ -456,7 +467,7 @@ fn project_prefs_of(
     Some(bk) => fields.push(("badgeKinds", bk))
     None => ()
   }
-  match store::classic_of(prefs_m.get("classic")) {
+  match effective_classic {
     Some(c) => fields.push(("classic", c))
     None => ()
   }

@@ -1,0 +1,267 @@
+// Unit tests for account-scoped classic mode sync (`cc_classic_sync.pion`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+struct ClassicReq {
+  sub : String
+  method : String
+  path : String
+  body : Option[base_codec::Json]
+  after_write : Bool
+  may_send : () -> Bool
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
+}
+
+fn cls_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("classic_sync_test: " + msg)
+  }
+}
+
+fn cls_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("classic_sync_test: json_parse: " + e)
+  }
+}
+
+fn cls_core(rt : effect::Runtime, sub : String, reqs : Array[ClassicReq]) -> (ClientCore, Array[String]) {
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let _ = core.set_db_account_sub(sub)
+  core.set_viewer(sub + "@example.com", sub=sub)
+  let saved : Array[String] = []
+  core.set_on_prefs_saved(fn(j : base_codec::Json) -> Result[Unit, String] {
+    saved.push(base_codec::json_stringify(j))
+    Ok(())
+  })
+  core.set_cloud_op_executor(fn(
+    rsub : String,
+    method : String,
+    path : String,
+    body : Option[base_codec::Json],
+    after_write : Bool,
+    may_send : () -> Bool,
+    k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    reqs.push(ClassicReq::{
+      sub: rsub,
+      method: method,
+      path: path,
+      body: body,
+      after_write: after_write,
+      may_send: may_send,
+      k: k,
+    })
+  })
+  (core, saved)
+}
+
+fn cls_prefs_set(core : ClientCore, id : Int64, params_json : String) -> protocol::CoreEvent {
+  let req = protocol::CoreRequest::Call(id, "prefs.set", cls_parse(params_json), None)
+  match core.handle_request(req) {
+    Some(ev) => ev
+    None => panic("classic_sync_test: prefs.set returned None")
+  }
+}
+
+fn cls_classic_of_view(core : ClientCore) -> String {
+  match core.prefs_view() {
+    sql::SqlResult::Ok(v) =>
+    match base_codec::json_get(v, "classic") {
+      Some(c) => base_codec::json_stringify(c)
+      None => ""
+    }
+    sql::SqlResult::Err(e) => panic("classic_sync_test: prefs_view: " + e.to_string())
+  }
+}
+
+fn cls_reply_ok(req : ClassicReq, rev : Int, classic_json : String) -> Unit {
+  (req.k)(Ok(cls_parse("{\"rev\":" + rev.to_string() + ",\"classic\":" + classic_json + "}")))
+}
+
+fn cls_reply_err(req : ClassicReq, code : String) -> Unit {
+  (req.k)(Err(protocol::CoreError::{ code: code, message: code }))
+}
+
+fn cls_me(sub : String, raw_json : String) -> CloudMe {
+  CloudMe::{ sub: sub, email: sub + "@example.com", name: sub, workspaces: [], relays: [], raw: cls_parse(raw_json) }
+}
+
+test "classic sync: optimistic write, single-flight PATCH, no device/prefs write" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, saved) = cls_core(rt, "u-alice", reqs)
+  let ev = cls_prefs_set(core, 1L, "{\"classic\":{\"stopOnEmpty\":true}}")
+  match ev {
+    protocol::CoreEvent::Ok(1L, v, None) => cls_must(v is base_codec::Json::Null, "prefs.set returns null")
+    _ => panic("classic_sync_test: expected ok(null)")
+  }
+  cls_must(saved.length() == 0, "classic-only prefs.set must not call on_prefs_saved")
+  cls_must(cls_classic_of_view(core) == "{\"stopOnEmpty\":true}", "optimistic view")
+  cls_must(reqs.length() == 1, "one PATCH sent")
+  let r0 = reqs[0]
+  cls_must(r0.sub == "u-alice" && r0.method == "PATCH" && r0.path == "/v1/me/classic", "route")
+  cls_must(!r0.after_write, "after_write must be false")
+  cls_must(base_codec::json_stringify(r0.body.unwrap_or(base_codec::json_null())) == "{\"classic\":{\"stopOnEmpty\":true}}", "patch body")
+  cls_reply_ok(r0, 1, "{\"stopOnEmpty\":true}")
+  cls_must(cls_classic_of_view(core) == "{\"stopOnEmpty\":true}", "confirmed view")
+  match store::get_classic_sync_doc(core.db) {
+    sql::SqlResult::Ok(Some(doc)) => {
+      cls_must(doc.rev == 1 && doc.pending.length() == 0, "confirmed doc persisted and pending cleared")
+      cls_must(doc.classic.get("stopOnEmpty") == Some(true), "classic map persisted")
+    }
+    _ => panic("classic_sync_test: expected classic_sync doc")
+  }
+}
+
+test "classic sync: in-flight toggle race preserves newer edits and flushes second PATCH" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"stopOnEmpty\":true}}")
+  cls_must(reqs.length() == 1, "PATCH 1 in flight")
+  let _ = cls_prefs_set(core, 2L, "{\"classic\":{\"stopOnEmpty\":false,\"escStop\":true}}")
+  cls_must(reqs.length() == 1, "single-flight keeps only one PATCH in flight")
+  cls_must(cls_classic_of_view(core) == "{\"escStop\":true}", "optimistic overlay reflects latest toggle")
+  cls_reply_ok(reqs[0], 1, "{\"stopOnEmpty\":true}")
+  cls_must(cls_classic_of_view(core) == "{\"escStop\":true}", "stale reply must not clobber newer toggle")
+  cls_must(reqs.length() == 2, "PATCH 2 flushed immediately")
+  let body2 = base_codec::json_stringify(reqs[1].body.unwrap_or(base_codec::json_null()))
+  cls_must(body2 == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":false}}", "PATCH 2 body: " + body2)
+  cls_reply_ok(reqs[1], 2, "{\"escStop\":true}")
+  match store::get_classic_sync_doc(core.db) {
+    sql::SqlResult::Ok(Some(doc)) => cls_must(doc.rev == 2 && doc.pending.length() == 0, "converged at rev 2")
+    _ => panic("classic_sync_test: missing doc")
+  }
+}
+
+test "classic sync: offline pending merges with /v1/me and flushes" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"autoScroll\":true}}")
+  cls_reply_err(reqs[0], "network_error")
+  let me = cls_me("u-alice", "{\"sub\":\"u-alice\",\"workspaces\":[],\"user_classic\":{\"rev\":2,\"classic\":{\"escStop\":true}}}")
+  let _ = core.accept_account_me(me, "", req_seq=1L, now_ms=100L)
+  cls_must(cls_classic_of_view(core) == "{\"autoScroll\":true,\"escStop\":true}", "merged view: " + cls_classic_of_view(core))
+  cls_must(reqs.length() == 2, "pending flushed after /v1/me merge")
+  cls_must(base_codec::json_stringify(reqs[1].body.unwrap_or(base_codec::json_null())) == "{\"classic\":{\"autoScroll\":true}}", "flushed autoScroll")
+  cls_reply_ok(reqs[1], 3, "{\"autoScroll\":true,\"escStop\":true}")
+  cls_must(cls_classic_of_view(core) == "{\"autoScroll\":true,\"escStop\":true}", "server confirmed merged state")
+}
+
+test "classic sync: WS event ignores stale rev and applies newer rev" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = core.drain_pending_wire_events()
+  core.on_cloud_event("u-alice", CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":2,\"classic\":{\"workingStop\":true}}")))
+  cls_must(cls_classic_of_view(core) == "{\"workingStop\":true}", "rev 2 applied")
+  let evs1 = core.drain_pending_wire_events()
+  cls_must(evs1.length() > 0, "prefs topic refreshed on change")
+  core.on_cloud_event("u-alice", CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":1,\"classic\":{\"stopOnEmpty\":true}}")))
+  cls_must(cls_classic_of_view(core) == "{\"workingStop\":true}", "stale rev 1 ignored")
+  core.on_cloud_event("u-bob", CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":5,\"classic\":{\"autoScroll\":true}}")))
+  cls_must(cls_classic_of_view(core) == "{\"workingStop\":true}", "other account event ignored")
+  core.on_cloud_event("u-alice", CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":3,\"classic\":{}}")))
+  cls_must(cls_classic_of_view(core) == "", "rev 3 cleared")
+}
+
+test "classic sync: classic null clears all switches" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"stopOnEmpty\":true,\"escStop\":true}}")
+  cls_reply_ok(reqs[0], 1, "{\"stopOnEmpty\":true,\"escStop\":true}")
+  let _ = cls_prefs_set(core, 2L, "{\"classic\":null}")
+  cls_must(cls_classic_of_view(core) == "", "optimistic clear")
+  cls_must(reqs.length() == 2, "clear PATCH sent")
+  let body = base_codec::json_stringify(reqs[1].body.unwrap_or(base_codec::json_null()))
+  cls_must(
+    body == "{\"classic\":{\"autoScroll\":false,\"composerOpen\":false,\"escStop\":false,\"instantReply\":false,\"stopOnEmpty\":false,\"workingStop\":false}}",
+    "clear body: " + body,
+  )
+  cls_reply_ok(reqs[1], 2, "{}")
+  cls_must(cls_classic_of_view(core) == "", "confirmed empty")
+}
+
+test "classic sync: unsupported/404 disables retries until reconnect" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"escStop\":true}}")
+  cls_reply_err(reqs[0], "http_404")
+  let _ = rt.advance(60000)
+  let _ = rt.run_ready()
+  cls_must(reqs.length() == 1, "no retries after 404")
+  let _ = cls_prefs_set(core, 2L, "{\"classic\":{\"autoScroll\":true}}")
+  cls_must(reqs.length() == 1, "suppressed while cloud_unsupported")
+  core.classic_cloud_opened()
+  cls_must(reqs.length() == 2, "flushes after cloud_opened")
+  cls_reply_ok(reqs[1], 1, "{\"autoScroll\":true,\"escStop\":true}")
+  cls_must(cls_classic_of_view(core) == "{\"autoScroll\":true,\"escStop\":true}", "converged after reconnect")
+}
+
+test "classic sync: bounded backoff max 4 retries" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"escStop\":true}}")
+  cls_must(reqs.length() == 1, "attempt 1")
+  cls_reply_err(reqs[0], "network_error")
+  let delays = [1000, 3000, 10000, 30000]
+  for i in 0..<delays.length() {
+    let _ = rt.advance(delays[i] - 1)
+    let _ = rt.run_ready()
+    cls_must(reqs.length() == i + 1, "no early retry at step " + i.to_string())
+    let _ = rt.advance(1)
+    let _ = rt.run_ready()
+    cls_must(reqs.length() == i + 2, "retry fired at step " + i.to_string())
+    cls_reply_err(reqs[i + 1], "network_error")
+  }
+  let _ = rt.advance(120000)
+  let _ = rt.run_ready()
+  cls_must(reqs.length() == 5, "stopped after 4 retries (5 attempts total): " + reqs.length().to_string())
+}
+
+test "classic sync: account switch epoch fence drops late PATCH reply" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = cls_prefs_set(core, 1L, "{\"classic\":{\"stopOnEmpty\":true}}")
+  let r0 = reqs[0]
+  core.clear_account_scoped_runtime_state()
+  cls_must(!(r0.may_send)(), "may_send must turn false after account reset")
+  cls_reply_ok(r0, 9, "{\"escStop\":true}")
+  match store::get_classic_sync_doc(core.db) {
+    sql::SqlResult::Ok(Some(doc)) => cls_must(doc.rev == 0 && doc.classic.length() == 0, "stale reply must not write rev 9")
+    _ => panic("classic_sync_test: expected original doc")
+  }
+}
+
+test "classic sync: legacy prefs.classic fallback seeds pending on first edit and rejects invalid classic atomically" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = store::put_account_doc(core.db, "prefs", "{\"classic\":{\"stopOnEmpty\":true}}")
+  cls_must(cls_classic_of_view(core) == "{\"stopOnEmpty\":true}", "legacy fallback visible")
+  let bad = cls_prefs_set(core, 1L, "{\"lang\":\"en\",\"classic\":{\"unknown\":true}}")
+  match bad {
+    protocol::CoreEvent::Err(1L, e) => cls_must(e.code == "invalid_params", "invalid classic rejected")
+    _ => panic("classic_sync_test: expected invalid_params")
+  }
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(p) => cls_must(base_codec::json_get(p, "lang").is_none(), "sibling lang untouched on invalid classic")
+    _ => panic("classic_sync_test: prefs read failed")
+  }
+  let _ = cls_prefs_set(core, 2L, "{\"classic\":{\"escStop\":true}}")
+  cls_must(cls_classic_of_view(core) == "{\"escStop\":true,\"stopOnEmpty\":true}", "seeded legacy kept")
+  cls_must(reqs.length() == 1, "PATCH sent")
+  let body = base_codec::json_stringify(reqs[0].body.unwrap_or(base_codec::json_null()))
+  cls_must(body == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true}}", "seeded legacy included in PATCH: " + body)
+}

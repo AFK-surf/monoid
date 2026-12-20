@@ -1,0 +1,101 @@
+// Multi-account isolation tests for account-scoped classic mode (`slot_routing.pion`, `startup.pion`, `account_slots.pion`).
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+
+fn cai_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("classic_account_isolation_test: " + msg)
+  }
+}
+
+fn cai_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("classic_account_isolation_test: json_parse: " + e)
+  }
+}
+
+fn cai_device_prefs_writes(h : Harness) -> Array[String] {
+  let out : Array[String] = []
+  for c in h.held {
+    if c.op == "storage.set" && base_codec::json_get(c.args, "key") is Some(base_codec::Json::Str(k)) && k == "device/prefs" {
+      out.push(match c.bytes { Some(b) => bytes_to_str(b); None => "" })
+    }
+  }
+  out
+}
+
+fn cai_prefs_get(sess : RuntimeSession, id : Int64) -> base_codec::Json {
+  match sess.core.handle_request(protocol::CoreRequest::Call(id, "prefs.get", base_codec::json_obj([]), None)) {
+    Some(protocol::CoreEvent::Ok(_, v, _)) => v
+    _ => panic("classic_account_isolation_test: prefs.get failed")
+  }
+}
+
+fn cai_classic_of(sess : RuntimeSession, id : Int64) -> String {
+  match base_codec::json_get(cai_prefs_get(sess, id), "classic") {
+    Some(c) => base_codec::json_stringify(c)
+    None => ""
+  }
+}
+
+test "classic mode isolation: classic never writes device/prefs or fans out to other account slots" {
+  let h = Harness::new()
+  let (dev, cs, p, c) = ag_signed_in(h)
+  let writes_before = cai_device_prefs_writes(h).length()
+  let fetches_before = h.fetches_of(IT_ORIGIN + "/v1/me/classic")
+  // 1) Classic-only prefs.set on primary account.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":801,\"call\":\"prefs.set\",\"params\":{\"classic\":{\"stopOnEmpty\":true}}}")
+  let _ = h.rt.run_ready()
+  cai_must(emitted("\"id\":801,\"ok\"") == 1, "classic-only prefs.set ok: " + emitted_text())
+  cai_must(cai_classic_of(dev, 811L) == "{\"stopOnEmpty\":true}", "primary sees classic")
+  cai_must(cai_classic_of(cs, 812L) == "", "secondary slot must NOT receive primary classic")
+  cai_must(!dev.prefs.contains("classic"), "dev.prefs must not contain classic")
+  cai_must(cai_device_prefs_writes(h).length() == writes_before, "classic-only prefs.set must not write device/prefs")
+  cai_must(h.fetches_of(IT_ORIGIN + "/v1/me/classic") <= fetches_before + 1, "at most primary PATCH issued")
+
+  // 2) Mixed prefs.set fans out sibling appearance only and strips classic from device/prefs.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":802,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\",\"classic\":{\"escStop\":true}}}")
+  let _ = h.rt.run_ready()
+  cai_must(emitted("\"id\":802,\"ok\"") == 1, "mixed prefs.set ok: " + emitted_text())
+  cai_must(cai_classic_of(dev, 813L) == "{\"escStop\":true,\"stopOnEmpty\":true}", "primary keeps both classic switches")
+  cai_must(cai_classic_of(cs, 814L) == "", "secondary slot still has no classic after mixed prefs.set")
+  let sec_prefs = cai_prefs_get(cs, 815L)
+  cai_must(base_codec::json_get(sec_prefs, "appearance") is Some(base_codec::Json::Str("dark")), "secondary still receives sibling appearance")
+  cai_must(!dev.prefs.contains("classic"), "dev.prefs still excludes classic after mixed write")
+  let writes_after = cai_device_prefs_writes(h)
+  for i in writes_before..<writes_after.length() {
+    cai_must(!writes_after[i].contains("\"classic\""), "device/prefs write must never contain classic: " + writes_after[i])
+  }
+
+  // 3) Secondary slot setting classic stays isolated in secondary account DB and never leaks to dev.prefs or primary.
+  let _ = cs.core.handle_request(protocol::CoreRequest::Call(901L, "prefs.set", cai_parse("{\"classic\":{\"autoScroll\":true}}"), None))
+  cai_must(cai_classic_of(cs, 816L) == "{\"autoScroll\":true}", "secondary has its own classic")
+  cai_must(cai_classic_of(dev, 817L) == "{\"escStop\":true,\"stopOnEmpty\":true}", "primary unaffected by secondary classic")
+  let _ = merge_secondary_prefs_into_device(
+    dev,
+    cai_parse("{\"appearance\":\"dark\"}"),
+    cai_parse("{\"appearance\":\"dark\",\"classic\":{\"autoScroll\":true}}"),
+  )
+  cai_must(!dev.prefs.contains("classic"), "merge_secondary_prefs_into_device must ignore classic")
+
+  // 4) Legacy device/prefs map containing classic must not copy into account DB.
+  let legacy_map : Map[String, base_codec::Json] = Map::new()
+  legacy_map.set("classic", cai_parse("{\"workingStop\":true}"))
+  legacy_map.set("appearance", base_codec::json_str("light"))
+  let _ = sync_device_prefs_into_account_db_result(cs.db, legacy_map, core_opt=None)
+  match store::get_device_prefs(cs.db) {
+    sql::SqlResult::Ok(d) => {
+      cai_must(base_codec::json_get(d, "classic").is_none(), "sync_device_prefs must skip classic")
+      cai_must(base_codec::json_get(d, "appearance") is Some(base_codec::Json::Str("light")), "sync_device_prefs still copies appearance")
+    }
+    sql::SqlResult::Err(e) => panic("get_device_prefs: " + e.to_string())
+  }
+  let _ = p
+  let _ = c
+}

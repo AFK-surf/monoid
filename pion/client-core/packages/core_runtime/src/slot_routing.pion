@@ -568,14 +568,13 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     match req {
       protocol::CoreRequest::Call(_, n, p, b) => {
         if n == "prefs.set" {
-          match opt_str_param(p, "workspace") {
-            Some(ws) if ws.length() > 0 && !slot_owns_workspace(s.db, ws) => {
-              match strip_workspace_param(p) {
-                Some(stripped) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, stripped, b), quiet=true)
-                None => ()
-              }
-            }
-            _ => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
+          let drop_ws = match opt_str_param(p, "workspace") {
+            Some(ws) => ws.length() > 0 && !slot_owns_workspace(s.db, ws)
+            None => false
+          }
+          match strip_prefs_params(p, drop_ws=drop_ws) {
+            Some(stripped) => dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, stripped, b), quiet=true)
+            None => ()
           }
         } else {
           dispatch_to_core(s, protocol::CoreRequest::Call(TOLD_ID, n, p, b), quiet=true)
@@ -599,14 +598,14 @@ fn slot_owns_workspace(db : sql::Sql, ws : String) -> Bool {
   }
 }
 
-fn strip_workspace_param(params : base_codec::Json) -> Option[base_codec::Json] {
+fn strip_prefs_params(params : base_codec::Json, drop_ws~ : Bool = false) -> Option[base_codec::Json] {
   match params {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       let mut has_non_fill = false
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if k == "workspace" { continue }
+        if k == "classic" || (drop_ws && k == "workspace") { continue }
         if k != "fill" { has_non_fill = true }
         out.push((k, v))
       }

@@ -545,7 +545,7 @@ fn sync_device_prefs_into_account_db_result(
   let base_pairs : Array[(String, base_codec::Json)] = []
   let pairs : Array[(String, base_codec::Json)] = []
   for key in prefs_map.keys() {
-    if key == "workspace" { continue }
+    if key == "workspace" || key == "classic" { continue }
     match prefs_map.get(key) {
       Some(v) => {
         base_pairs.push((key, v))
@@ -973,6 +973,7 @@ fn save_primary_device_prefs(
       let mut wrote_ws = false
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
+        if k == "classic" { continue }
         if k == "workspace" && !ws_explicit && prev_dev_ws.length() > 0 {
           let kept = base_codec::json_str(prev_dev_ws)
           prefs_map.set(k, kept)

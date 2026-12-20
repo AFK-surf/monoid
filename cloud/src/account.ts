@@ -4,12 +4,25 @@ import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
-import type { LockHead } from "./types";
+import type { ClassicPrefs, ClassicState, ClassicSwitchId, LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic"];
+const CLASSIC_KEYS: readonly ClassicSwitchId[] = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"];
+const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_KEYS);
+const USER_CLASSIC_KEY = "user-classic";
+
+function normalizeClassic(raw: unknown): ClassicPrefs {
+  const out: ClassicPrefs = {};
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
+  const obj = raw as Record<string, unknown>;
+  for (const key of CLASSIC_KEYS) {
+    if (obj[key] === true) out[key] = true;
+  }
+  return out;
+}
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
 /** Cap on external (never-active-in-Cloud) retired roots stored per account to bound KV growth without evicting existing tombstones. */
@@ -350,7 +363,45 @@ export class Account extends DurableObject<Env> {
     }
   }
 
-  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null }): void {
+  /** The account's synced Classic mode switches (GET /v1/me/classic and `/v1/me`). */
+  classicState(): ClassicState {
+    const stored = this.ctx.storage.kv.get<ClassicState>(USER_CLASSIC_KEY);
+    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev <= 0) {
+      return { classic: {}, rev: 0 };
+    }
+    return { classic: normalizeClassic(stored.classic), rev: Math.floor(stored.rev) };
+  }
+
+  /** Merge a per-key Classic mode patch, increment `rev` only on change, and notify connected devices. */
+  patchClassic(rawPatch: unknown): { ok: true; classic: ClassicPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_classic" } {
+    if (rawPatch === null || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      return { ok: false, error: "invalid_classic" };
+    }
+    const patch = rawPatch as Record<string, unknown>;
+    const keys = Object.keys(patch);
+    for (const key of keys) {
+      if (!CLASSIC_KEY_SET.has(key)) return { ok: false, error: "invalid_classic" };
+      const value = patch[key];
+      if (typeof value !== "boolean" && value !== null) return { ok: false, error: "invalid_classic" };
+    }
+    const cur = this.classicState();
+    const merged: Record<string, unknown> = { ...cur.classic };
+    for (const key of keys) {
+      if (patch[key] === true) merged[key] = true;
+      else delete merged[key];
+    }
+    const next = normalizeClassic(merged);
+    const changed = CLASSIC_KEYS.some((key) => Boolean(cur.classic[key]) !== Boolean(next[key]));
+    if (!changed) {
+      return { ok: true, classic: cur.classic, rev: cur.rev, changed: false };
+    }
+    const rev = cur.rev + 1;
+    this.ctx.storage.kv.put(USER_CLASSIC_KEY, { classic: next, rev });
+    this.#broadcastEvent({ type: "classic", classic: next, rev });
+    return { ok: true, classic: next, rev, changed: true };
+  }
+
+  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
     if (this.#opening > 0) this.#toldMeanwhile.push(frame);
