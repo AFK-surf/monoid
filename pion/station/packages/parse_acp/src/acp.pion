@@ -629,6 +629,39 @@ pub fn classify(flavor : String, text : String) -> String {
   }
 }
 
+/// agy.ts `serviceDisabled`: Google closing the account itself ("⚠ This service has been disabled in this account for
+/// violation of Terms of Service. …\n\nSubmit Appeal: <link>"), the lines of its notice from its own on where what
+/// `said` ends on is it (its last line of its own (⚠) that notice, every line after it the appeal's link).
+pub fn service_disabled(said : String) -> Option[Array[String]] {
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    let t = line.trim()
+    if t != "" { lines.push(t) }
+  }
+  let mut at = lines.length() - 1
+  while at >= 0 && !lines[at].starts_with("⚠") {
+    at = at - 1
+  }
+  if at < 0 || !jscase::lower(lines[at]).starts_with("⚠ this service has been disabled in this account") {
+    return None
+  }
+  let rest : Array[String] = []
+  for i in at..<lines.length() {
+    if i > at && !jscase::lower(lines[i]).starts_with("submit appeal:") { return None }
+    rest.push(lines[i])
+  }
+  Some(rest)
+}
+
+/// agy.ts `agyNoticeMessage`: what a turn failed by its notice is said to have failed with: the notice of a closed
+/// account whole (`service_disabled`), else its last line.
+pub fn notice_message(said : String) -> String {
+  match service_disabled(said) {
+    Some(lines) => lines.join(" ")
+    None => js_json::sanitize_str(u16_last_line(u16_trim(js_json::utf16_units(said))))
+  }
+}
+
 /// agy.ts `noticeFailure`: a failure Antigravity CLI tells only in words.
 pub fn notice_failure(said : String) -> Option[String] {
   let u = u16_trim(js_json::utf16_units(said))
@@ -656,6 +689,9 @@ pub fn notice_failure(said : String) -> Option[String] {
   }
   if lower.starts_with("⚠") && lower.contains("user location is not supported") {
     return Some("refused")
+  }
+  if service_disabled(text).is_some() {
+    return Some("auth")
   }
   if u[0] != 0x26A0 || text.contains("\n") {
     return None
@@ -1656,7 +1692,7 @@ fn Session::end_with(
   if self.flavor == "agy" && live_wire::is_str(outcome.get("kind"), "completed") && said_u16.length() > 0 {
     match notice_failure(js_json::sanitize_str(said_u16)) {
       Some(reason) => {
-        outcome = live_wire::failed_u16(reason, parse_claude::chars_u16(u16_last_line(said_u16), 1000))
+        outcome = live_wire::failed_u16(reason, parse_claude::chars_u16(js_json::utf16_units(notice_message(js_json::sanitize_str(said_u16))), 1000))
       }
       None => ()
     }

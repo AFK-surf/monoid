@@ -646,17 +646,6 @@ fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String) -> String {
 
 let ACP_LENT_REOPEN : String = "auth_retry: "
 
-fn acp_last_non_empty_line(text : String) -> String {
-  let lines = text.split("\n")
-  let mut i = lines.length() - 1
-  while i >= 0 {
-    let trimmed = lines[i].trim()
-    if trimmed != "" { return trimmed }
-    i = i - 1
-  }
-  text.trim()
-}
-
 fn acp_sync_terminal_notice(spec : station_drivers::DriverLaunchSpec, p : AcpProcess, stall : station_drivers::AcpTurnGuard) -> Unit {
   if spec.runtime is Agy && parse_acp::notice_failure(p.last_said).is_some() {
     stall.terminal_notice_grace_ms = Some(station_drivers::AGY_TERMINAL_NOTICE_GRACE_MS)
@@ -700,7 +689,7 @@ fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[T
   let now_ms = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   match parse_acp::notice_failure(p.last_said) {
     Some(reason) => {
-      let last_line = head_chars(acp_last_non_empty_line(p.last_said), 1000)
+      let last_line = head_chars(parse_acp::notice_message(p.last_said), 1000)
       if reason == "auth" || (reason == "other" && acp_is_agy_terminated(p.last_said) && p.sign_in_expired(now_ms)) {
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
         let msg = if reason == "other" { "Antigravity CLI sign-in expired" } else { last_line }
