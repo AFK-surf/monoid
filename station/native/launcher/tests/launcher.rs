@@ -1620,13 +1620,50 @@ fn install_built_pion_station(station: &Station, build: &str, version_exit: i32,
     } else {
         format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
     };
+    let crash = station.data.join(format!("crash-{build}"));
     write_exec_script(
         &station.app.join("station/stillfail-station-pion"),
         &format!(
-            "#!/bin/sh\nbuild=$(tr -d ' \\r\\n' 2>/dev/null < \"$(dirname \"$(dirname \"$0\")\")/BUILD\")\ncase \"$build\" in ''|*[!0-9]*) version=0.1.0 ;; *) version=0.1.$build ;; esac\nif [ \"$1\" = \"--version\" ]; then\n  [ {version_exit} = 0 ] || exit {version_exit}\n  printf '%s\\n' \"stillfail-station-pion $version roles:whole commands:\"\n  exit 0\nfi\necho \"$version $$\" >> '{}'\n{run}",
-            engines.display()
+            "#!/bin/sh\nbuild=$(tr -d ' \\r\\n' 2>/dev/null < \"$(dirname \"$(dirname \"$0\")\")/BUILD\")\ncase \"$build\" in ''|*[!0-9]*) version=0.1.0 ;; *) version=0.1.$build ;; esac\nif [ \"$1\" = \"--version\" ]; then\n  [ {version_exit} = 0 ] || exit {version_exit}\n  printf '%s\\n' \"stillfail-station-pion $version roles:whole commands:\"\n  exit 0\nfi\necho \"$version $$\" >> '{}'\nif [ -f '{}' ]; then exit 1; fi\n{run}",
+            engines.display(), crash.display()
         ),
     );
+}
+
+#[test]
+fn pion_last_good_prev_runs_after_a_stable_update_crashes_three_times() {
+    let mut station = Station::new("g6-stable-update");
+    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
+    let times = "stable=200,backoff=10,backoff_max=20";
+    let main = station.data.join("run/pion-last-good");
+    let prev = station.data.join("run/pion-last-good-prev");
+    let read = |dir: &Path| serde_json::from_slice::<Value>(&std::fs::read(dir.join("meta.json")).ok()?).ok();
+    let mut records = Vec::new();
+    for build in ["16351", "16354"] {
+        install_built_pion_station(&station, build, 0, false);
+        station.conf(&format!("version=0.1.{build}\n"));
+        station.start(times);
+        station.up();
+        records.push(until("stable Pion saved", || read(&main).filter(|v| v["version"] == format!("0.1.{build}"))));
+        stop_and_forget(&mut station);
+    }
+    assert_eq!(read(&prev).unwrap(), records[0]);
+    assert_eq!(std::fs::read_to_string(prev.join("BUILD")).unwrap(), "16351\n");
+    // Start the same v2 file again. Replacing it to induce crashes would change its stamp.
+    std::fs::write(station.data.join("crash-16354"), "1").unwrap();
+    station.start(times);
+    let record = until("three late crashes", || station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok()));
+    assert_eq!(record["fallbackEngine"], "pion-prev", "{record}\n{}", station.launcher_log());
+    assert_eq!(record["pionStamp"], records[1]["stamp"]);
+    assert_eq!(record["fallbackPionStamp"], records[0]["stamp"]);
+    assert_eq!(record["fallbackPionVersion"], "0.1.16351");
+    station.up();
+    let engines = pion_engines(&station);
+    let versions: Vec<_> = engines.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(versions, ["0.1.16351", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16351"]);
+    assert_eq!(station.started(), vec![engines[0].1, engines[1].1, engines[5].1], "no Node: {}", station.launcher_log());
+    assert!(!station.launcher_log().contains("falling back to Node"));
+    stop_and_forget(&mut station);
 }
 
 // The last known good Pion as releases ship it: its `--version` reads its release's BUILD, so it is kept with it

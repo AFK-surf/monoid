@@ -151,10 +151,17 @@ fn requested(w : World, c : Config) -> String {
   }
 }
 
-fn previous(w : World, c : Config, failed : String, needed : String) -> Engine {
-  let dir = c.run + "pion-last-good/"
+fn previous(w : World, c : Config, failed : String, want_ver : String, want_stamp : String, needed : String) -> Engine {
+  let first = previous_in(w, c, c.run + "pion-last-good/", failed, want_ver, want_stamp, needed)
+  if first.kind != "" { return first }
+  previous_in(w, c, c.run + "pion-last-good-prev/", failed, want_ver, want_stamp, needed)
+}
+
+fn previous_in(w : World, c : Config, dir : String, failed : String, want_ver : String, want_stamp : String, needed : String) -> Engine {
   let v = parse(read(w, dir + "meta.json"))
   if str(v, "version") == "" || (failed != "" && str(v, "stamp") == failed) { return empty_engine() }
+  if want_ver != "" && str(v, "version") != want_ver { return empty_engine() }
+  if want_stamp != "" && str(v, "stamp") != want_stamp { return empty_engine() }
   let e = match pion(c, kept_binary(dir), "pion-prev", "run", needed) {
     Ok(found) => found
     Err(_) => return empty_engine()
@@ -255,8 +262,10 @@ fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[
       let fallback = str(record, "fallbackEngine")
       if fallback == "node" { return choose_node(node, engine, why, report && !hard) }
       if fallback == "pion-prev" || !hard {
-        let prev = previous(w, c, if old != "" { old } else { stamp(path).split("/")[0] }, needed)
-        if prev.kind != "" && (fallback != "pion-prev" || str(record, "fallbackPionVersion") == "" || (prev.version == str(record, "fallbackPionVersion") && (str(record, "fallbackPionStamp") == "" || prev.key == str(record, "fallbackPionStamp")))) { return Ok(prev) }
+        let want_ver = if fallback == "pion-prev" { str(record, "fallbackPionVersion") } else { "" }
+        let want_stamp = if fallback == "pion-prev" { str(record, "fallbackPionStamp") } else { "" }
+        let prev = previous(w, c, if old != "" { old } else { stamp(path).split("/")[0] }, want_ver, want_stamp, needed)
+        if prev.kind != "" { return Ok(prev) }
         if fallback == "pion-prev" { return choose_node(node, engine, why, report && !hard) }
       }
       if current.kind != "" { return Ok(current) }
@@ -283,10 +292,11 @@ fn holds(v : json::JsonValue, e : Engine) -> Bool {
 // it; the flat file an older launcher kept goes once the new layout is.
 fn save_good(w : World, c : Config, e : Engine) -> Unit {
   let dir = c.run + "pion-last-good/"
+  let prev_dir = c.run + "pion-last-good-prev/"
   let meta = dir + "meta.json"
   let target = kept_binary(dir)
   let build = dir + "BUILD"
-  if e.kind != "pion" || e.key == "" || stamp(e.program).split("/")[0] != e.key || e.program.starts_with(dir) { return }
+  if e.kind != "pion" || e.key == "" || stamp(e.program).split("/")[0] != e.key || e.program.starts_with(dir) || e.program.starts_with(prev_dir) { return }
   let rel = release_of(e.program)
   let wanted : Option[String] = if rel == "" {
     None
@@ -300,17 +310,20 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
     Some(b) => fs_exists(w, build) && read(w, build) == b
     None => !fs_exists(w, build)
   }
-  let old = parse(read(w, meta))
+  let raw = read(w, meta)
+  let old = parse(raw)
   if str(old, "stamp") == e.key && str(old, "version") == e.version && fs_exists(w, target) && same_build { return }
-  if !fs_mkdir_p(w, dir + "station") || save_file(e.program.as_cstr(), target.as_cstr(), meta.as_cstr()) != 0 { return }
-  let kept = match wanted {
-    Some(b) => put(build, b)
-    None => {
-      forget(build)
-      !fs_exists(w, build)
+  // Keep a different stable binary for crashes that start after the stable interval.
+  if str(old, "version") != "" && str(old, "stamp") != "" && str(old, "stamp") != e.key && fs_exists(w, target) {
+    let prior = match fs_read(w, build) {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
+    if save_release(w, target, prev_dir, prior) {
+      let _ = put(prev_dir + "meta.json", raw)
     }
   }
-  if !kept || stamp(e.program).split("/")[0] != e.key { return }
+  if !save_release(w, e.program, dir, wanted) || stamp(e.program).split("/")[0] != e.key { return }
   let _ = put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n")
   if stamp(e.program).split("/")[0] != e.key {
     forget(meta)
@@ -319,7 +332,21 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
   forget(dir + pion_file)
 }
 
-// The kept Pion in `dir` (`<run>/pion-last-good/`).
+// Invalidate the slot before replacing its files. The caller commits it with meta.json.
+fn save_release(w : World, source : String, dir : String, wanted : Option[String]) -> Bool {
+  let target = kept_binary(dir)
+  let meta = dir + "meta.json"
+  let build = dir + "BUILD"
+  if !fs_mkdir_p(w, dir + "station") || save_file(source.as_cstr(), target.as_cstr(), meta.as_cstr()) != 0 { return false }
+  match wanted {
+    Some(b) => put(build, b)
+    None => {
+      forget(build)
+      !fs_exists(w, build)
+    }
+  }
+}
+
 fn kept_binary(dir : String) -> String { dir + "station/" + pion_file }
 
 // The release holding `program` (`<app>/station/<pion_file>`), with a trailing separator; "" for none.

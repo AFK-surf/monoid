@@ -91,3 +91,81 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   forget(run + "engine-circuit-breaker.json")
   forget(run + "launcher-events.jsonl")
 }
+
+test "three late crashes of a stable update select the previous stable release" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-late-" + pid().to_string()
+  let app = base + "/app"
+  let run = base + "/run/"
+  let path = app + "/station/" + pion_file
+  let main = run + "pion-last-good/"
+  let prev = run + "pion-last-good-prev/"
+  debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
+  debug_assert(put(base + "/config.json", "{\"engine\":\"pion\"}"), "config")
+  let cfg = Config::{
+    app : app,
+    data : base,
+    run : run,
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  debug_assert(put(app + "/BUILD", "16351\n") && put(path, "v1"), "install v1")
+  let v1 = Engine::{
+    program : path,
+    script : "",
+    kind : "pion",
+    version : "0.1.16351",
+    key : stamp(path).split("/")[0]
+  }
+  save_good(w, cfg, v1)
+  let raw = read(w, main + "meta.json")
+  save_good(w, cfg, v1)
+  debug_assert(raw != "" && !fs_exists(w, prev + "meta.json"), "one stable release")
+  forget(path)
+  debug_assert(put(app + "/BUILD", "16354\n") && put(path, "version two"), "install v2")
+  let v2 = Engine::{
+    program : path,
+    script : "",
+    kind : "pion",
+    version : "0.1.16354",
+    key : stamp(path).split("/")[0]
+  }
+  save_good(w, cfg, v2)
+  debug_assert(read(w, prev + "meta.json") == raw && read(w, prev + "BUILD") == "16351\n", "v1 rotated")
+  save_good(w, cfg, v2)
+  debug_assert(read(w, main + "BUILD") == "16354\n" && read(w, kept_binary(main)) == "version two", "v2 kept")
+  debug_assert(read(w, prev + "meta.json") == raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
+
+  // Supply the probe outputs for the fixture files. The black-box test runs executable probes.
+  for file in [path, kept_binary(main), kept_binary(prev)] {
+    let version = release_version(w, file)
+    cfg.cache.push(Probe::{
+      path : file,
+      metadata : stamp(file),
+      until : never,
+      words : words("stillfail-station-pion " + version + " roles:whole commands:")
+    })
+  }
+  debug_assert(previous(w, cfg, "", v1.version, v1.key, "whole").program == kept_binary(prev), "pinned v1")
+  let s = fixture()
+  let state = initial(cfg, s.ports, s.times, "", never)
+  let a = child(101, -1, v2, never)
+  debug_assert(!crash(w, state, a, 7200000L, 1), "late crash")
+  debug_assert(!crash(w, state, a, 7380000L, 1), "second crash")
+  debug_assert(crash(w, state, a, 7560000L, 1), "third crash")
+  let rec = breaker(read(w, run + "engine-circuit-breaker.json"))
+  debug_assert(str(rec, "fallbackEngine") == "pion-prev" && str(rec, "fallbackPionStamp") == v1.key, "trip to v1")
+  let chosen = station(w, cfg, "run")
+  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(prev) && chosen.version == v1.version, "v1 without Node")
+  for dir in [main, prev] {
+    forget(dir + "meta.json")
+    forget(dir + "BUILD")
+    forget(kept_binary(dir))
+  }
+  forget(path)
+  forget(app + "/BUILD")
+  forget(base + "/config.json")
+  forget(run + "engine-circuit-breaker.json")
+  forget(run + "launcher-events.jsonl")
+}
