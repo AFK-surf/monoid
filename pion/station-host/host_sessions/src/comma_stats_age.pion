@@ -517,7 +517,7 @@ fn comma_prepare_and_apply_stats(
   // (`task_gone` told by a row's station alone, where that settles it)
   let task_station_decision = match task_drop {
     Some(d) => d.station_decision
-    None => fn(at : String) -> Option[Bool] { Some(!unread.contains(at)) }
+    None => fn(at : String, _hex : String, _task_eq_key : Bool) -> Option[Bool] { Some(!unread.contains(at)) }
   }
   let mut installed = false
   let mut retry_ms : Int64 = 25L
@@ -717,14 +717,14 @@ fn stats_scope_each(
   })))
 }
 
-// Every active Task row in rowid order from `cache`'s one scope (each row's station kept beside it, for
+// Every active Task row in rowid order from `cache`'s one scope (each row's station and task/key comparison, for
 // `station_decision`), read once now (as the stats' are) when it keeps none; None (the write's own scan) when they do
 // not fit.
 fn task_scope_each(
   t : sql_db::Db,
   tasks : RevIndex,
   cache : TableWriteCache,
-  station_decision : (String) -> Option[Bool],
+  station_decision : (String, String, Bool) -> Option[Bool],
 ) -> Result[Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], String] {
   match cache.scope_of(INDEX_TASK_SCOPE) {
     Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision))))
