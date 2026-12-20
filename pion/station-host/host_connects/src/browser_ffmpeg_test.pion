@@ -322,3 +322,82 @@ test "BrowserFfmpeg real ffmpeg FLV encode, static IDR cache hit without restart
   enc.close(w)
   debug_assert(enc.last_idr_config == "" && enc.last_idr_payload.length() == 0, "close clears IDR cache")
 }
+
+test "BrowserFfmpeg unexpected exit between frames returns error and falls back to JPEG via wrap_browser_h264_fallback" (w : World) {
+  if !bft_has_ffmpeg(w) { return }
+  let jpg1 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg1")
+  }
+  let jpg2 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.04,drawbox=x=8:y=8:w=32:h=32:color=blue:t=fill", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg2")
+  }
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+    ("fps", base_codec::json_int(30)),
+  ]))
+  let stop = host_runtime::CancelToken::new()
+  let enc = BrowserFfmpeg::new(opts, 2000000)
+  let mut idx = 0
+  let raw_cap = ScreenCapture::{
+    next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
+      idx += 1
+      let data = if idx == 1 { jpg1 } else { jpg2 }
+      Ok(Some(jpeg_screen_video(320, 240, data)))
+    },
+    input: fn(_a, _b, _c) { Ok(()) },
+    volume: None,
+    desktop: None,
+    browser_clip: None,
+    browser_mic: None,
+    browser_login: None,
+    browser_passkeys: None,
+    rate: None,
+    screen: "browser:fv_ffmpeg_exit",
+    title: "fv",
+    address: "https://example.com",
+    owner: "",
+    farview: true,
+    meta: None,
+  }
+  let mut closed = 0
+  let wrapped = wrap_browser_h264_fallback(
+    stop,
+    true,
+    raw_cap,
+    fn(jpeg, force) { enc.encode(w, stop, jpeg, force) },
+    fn(bps) { enc.target_rate = browser_target_rate(bps) },
+    fn() {
+      closed += 1
+      enc.close(w)
+    },
+  )
+  match (wrapped.next)(true, false) {
+    Ok(Some(f1)) => debug_assert(f1.config.contains("\"codec\":\"h264\""), "frame 1 encoded as H.264")
+    _ => {
+      enc.close(w)
+      panic("expected H.264 frame 1")
+    }
+  }
+  // Close stdin and wait for ffmpeg to exit between frames so child_try_wait observes the unexpected exit.
+  match enc.child {
+    Some(child) => {
+      proc::child_close_stdin(w, child)
+      let _ = proc::child_wait(w, child)
+    }
+    None => panic("expected live ffmpeg child after frame 1")
+  }
+  match (wrapped.next)(false, false) {
+    Ok(Some(f2)) => {
+      debug_assert(f2.config.contains("\"codec\":\"jpeg\""), "frame 2 must fall back to JPEG when ffmpeg exited unexpectedly")
+      debug_assert(closed == 1, "encoder close callback runs once on fallback")
+      debug_assert(enc.child.is_none(), "ffmpeg child cleared on unexpected exit")
+    }
+    _ => {
+      enc.close(w)
+      panic("expected JPEG fallback on frame 2 after unexpected ffmpeg exit")
+    }
+  }
+  enc.close(w)
+}

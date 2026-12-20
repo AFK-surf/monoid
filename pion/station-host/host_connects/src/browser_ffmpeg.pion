@@ -224,6 +224,10 @@ fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::C
     Some(child) => proc::child_try_wait(w, child)?.is_none()
     None => false
   }
+  if self.child.is_some() && !child_alive {
+    self.close(w)
+    return Err("FFmpeg exited unexpectedly")
+  }
   let rate_changed = child_alive && browser_rate_changed(self.target_rate, self.active_rate, at - self.origin)
   if force && child_alive && size_same && self.target_rate == self.active_rate && self.last_idr_config != "" && self.last_idr_payload.length() > 0 && self.last_idr_jpeg == raw {
     self.last_out_ts = out_ts

@@ -339,7 +339,8 @@ class FarviewView implements ScreenView {
   readonly #link: FrameLink;
   readonly #screen: FarviewScreen;
   readonly #gone: () => void;
-  readonly #encoder: BrowserVideoEncoder | null;
+  readonly #allowJpeg: boolean;
+  #encoder: BrowserVideoEncoder | null;
   readonly #now: () => number;
   #size: Size;
   /// Who hears what this view's person copies on the tab.
@@ -360,6 +361,7 @@ class FarviewView implements ScreenView {
   constructor(screen: FarviewScreen, link: FrameLink, o: ViewOptions, encoder: BrowserVideoEncoder | null, now: () => number, gone: () => void) {
     this.#screen = screen;
     this.#link = link;
+    this.#allowJpeg = o.codecs.includes("jpeg");
     this.#encoder = encoder;
     this.#now = now;
     this.#gone = gone;
@@ -401,31 +403,70 @@ class FarviewView implements ScreenView {
     wake?.();
   }
 
+  #fallbackToJpeg(encoder: BrowserVideoEncoder) {
+    if (this.#closed || this.#encoder !== encoder) return;
+    this.#encoder = null;
+    this.#config = null;
+    try {
+      encoder.close();
+    } catch {}
+    if (this.#sent >= this.#seq) this.#sent = this.#seq - 1;
+    this.#poke();
+  }
+
   async #pumpH264() {
     const encoder = this.#encoder;
     if (encoder === null) return;
-    try {
-      while (!this.#closed) {
-        while (!this.#closed && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
-        if (this.#closed) break;
-        const asked = this.#seq;
-        const got = await this.#link.picture("jpeg", H264_JPEG_QUALITY);
-        if (got === null || this.#closed) break;
-        this.#sent = Math.max(asked, Number(got.header.seq) || asked);
-        this.#ts = Math.max(this.#ts + 1, Math.round(wall.now() * 1000));
+    while (!this.#closed && this.#encoder === encoder) {
+      while (!this.#closed && this.#encoder === encoder && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
+      if (this.#closed || this.#encoder !== encoder) break;
+      const asked = this.#seq;
+      const got = await this.#link.picture("jpeg", H264_JPEG_QUALITY);
+      if (got === null || this.#closed || this.#encoder !== encoder) break;
+      this.#sent = Math.max(asked, Number(got.header.seq) || asked);
+      this.#ts = Math.max(this.#ts + 1, Math.round(wall.now() * 1000));
+      try {
         encoder.pushJpeg(got.data, this.#ts);
+      } catch {
+        if (!this.#closed && this.#encoder === encoder) {
+          if (this.#allowJpeg) {
+            this.#fallbackToJpeg(encoder);
+            return;
+          }
+          this.close();
+        }
+        return;
       }
-    } catch {}
-    if (!this.#closed) this.close();
+    }
+    if (!this.#closed && this.#encoder === encoder) this.close();
   }
 
   async next(): Promise<Frame | null> {
-    if (this.#encoder !== null) return this.#encoder.next();
+    if (this.#closed) return null;
+    const encoder = this.#encoder;
+    if (encoder !== null) {
+      let frame: Frame | null = null;
+      try {
+        frame = await encoder.next();
+      } catch {
+        frame = null;
+      }
+      if (this.#closed) return null;
+      if (frame !== null) {
+        if (frame.ts > this.#ts) this.#ts = frame.ts;
+        return frame;
+      }
+      if (!this.#allowJpeg) {
+        this.close();
+        return null;
+      }
+      this.#fallbackToJpeg(encoder);
+    }
     while (!this.#closed && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
     if (this.#closed) return null;
     const asked = this.#seq;
     const got = await this.#link.picture();
-    if (got === null) return null;
+    if (got === null || this.#closed) return null;
     this.#sent = Math.max(asked, Number(got.header.seq) || asked);
     const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
     let config: FrameConfig | undefined;
@@ -442,6 +483,7 @@ class FarviewView implements ScreenView {
   }
 
   keyframe() {
+    if (this.#closed) return;
     if (this.#encoder !== null) {
       this.#encoder.requestKeyframe();
       return;
@@ -497,7 +539,7 @@ class FarviewView implements ScreenView {
   }
 
   bounds(maxWidth: number, maxHeight: number) {
-    if (this.peek) return;
+    if (this.#closed || this.peek) return;
     const size = sizeFor({ maxWidth, maxHeight, codecs: this.#encoder ? ["h264", "jpeg"] : ["jpeg"] });
     if (size.width === this.#size.width && size.height === this.#size.height && size.scale === this.#size.scale) return;
     this.#size = size;
@@ -516,7 +558,11 @@ class FarviewView implements ScreenView {
     if (this.#closed) return;
     this.#closed = true;
     this.#lastHumanActionAt = null;
-    this.#encoder?.close();
+    const encoder = this.#encoder;
+    this.#encoder = null;
+    try {
+      encoder?.close();
+    } catch {}
     this.#link.close();
     this.#gone();
     this.#poke();

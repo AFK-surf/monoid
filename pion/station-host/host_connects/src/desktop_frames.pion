@@ -443,23 +443,36 @@ fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper
   let _ = path.length()
   if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let result = match opened {
+  match opened {
     Ok(reactor) => {
+      let mut closed_conn = false
+      let close_conn = fn() -> Unit {
+        if !closed_conn {
+          closed_conn = true
+          reactor.close(w)
+          tcp_close(w,fd)
+        }
+      }
       let write = fn(text : String) -> Result[Unit,String] { write_helper_screen(w,reactor,fd,text) }
       let read = fn(wait : Int) -> Result[Option[Bytes],String] { read_helper_screen(w,reactor,fd,wait) }
       let result = if reactor.add(w,fd,0,net::EV_READ) {
         match write(base_codec::json_stringify(base_codec::json_obj(fields))+"\n") {
-          Ok(_) => use(desktop_pipe(stop,wire,options,codec,read,write))
+          Ok(_) => {
+            let pipe = desktop_pipe(stop,wire,options,codec,read,write)
+            pipe.on_close = Some(close_conn)
+            use(pipe)
+          }
           Err(e) => Err(e)
         }
       } else { Err("cannot watch still.fail Helper's screen") }
-      reactor.close(w)
+      close_conn()
       result
     }
-    Err(e) => Err(e)
+    Err(e) => {
+      tcp_close(w,fd)
+      Err(e)
+    }
   }
-  tcp_close(w,fd)
-  result
 }
 
 fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, message : String) -> Result[Unit,String] {
