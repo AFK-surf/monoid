@@ -130,6 +130,8 @@ struct TurnOwner {
   failed_input : Map[String,String]
   notices : InboxNotices
   quota_generation : Map[String,String]
+  // The main loop stops before handover. Wake any remaining workers only after it has finished.
+  runners_stop : host_runtime::CancelToken
   warm : Map[String,WarmRunner]
   // The runners left running (by the process before, or let go here), by id: when each is ended unless its session went
   // on first, and whose it is.

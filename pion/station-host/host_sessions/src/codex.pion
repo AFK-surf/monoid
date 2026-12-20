@@ -861,7 +861,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   let data = owner.data
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let slot = next_codex_account_slot()
-  let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot)
+  let account = AccountRunner::new(box,host_runtime::CancelToken::child(owner.runners_stop),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot)
   owner.accounts.set(profile, account.assign(owner, request.input.key, request.input.turn))
   let data = owner.data
   codex_serving_told(data,profile,true)
