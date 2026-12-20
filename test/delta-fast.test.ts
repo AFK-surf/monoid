@@ -101,6 +101,63 @@ test("delta-fast.c's records are delta.ts's, on small and odd inputs", { skip },
   }
 });
 
+function checkRecords(what: string, old: Buffer, made: Buffer) {
+  const c = inC(() => makeDelta(old, made, [], [], []));
+  const js = inJs(() => makeDelta(old, made, [], [], []));
+  gives(c, old, made);
+  gives(js, old, made);
+  assert.deepEqual(records(c), records(js), what);
+}
+
+test("delta-fast sorts short suffixes and the gaps outside matching blocks", { skip }, () => {
+  const rand = prng(134);
+  assert.equal(delta.BLOCK, 64);
+  for (const n of [0, 1, 2, 3, 7, 63, 64, 65, 256, 4096]) {
+    const patterns = [Buffer.alloc(n), Buffer.alloc(n, "ab"), Buffer.alloc(n, "abcabca"), random(rand, n)];
+    for (const [i, old] of patterns.entries()) {
+      const made = Buffer.concat([Buffer.of(255), old, Buffer.of(254)]);
+      checkRecords(`length ${n}, pattern ${i}`, old, made);
+      // Force a full sort even when the original input has many repeated blocks.
+      if (n >= 64) checkRecords(`full sort ${n}, pattern ${i}`, old, made.subarray(0, 32));
+    }
+  }
+});
+
+test("delta-fast matches at the current offset and stops at the next block or EOF", { skip }, () => {
+  const old = Buffer.from(Array.from({ length: 128 }, (_, i) => i));
+  for (const n of [15, 16]) {
+    checkRecords(`prefix ${n}`, old, Buffer.concat([old.subarray(0, n), Buffer.of(255)]));
+  }
+  // The first search finds 32 bytes at offset 32. Of these, 30 match at offset zero.
+  // At scan 2 the current match ends at 22, before scsc (32), so search again.
+  const made = old.subarray(0, 32);
+  const near = Buffer.from(made);
+  near[0] = near[22] = 255;
+  checkRecords("score extends past the current match", Buffer.concat([near, made]), made);
+
+  for (const gap of [1, 2, 3, 4]) {
+    const input = Buffer.concat([Buffer.alloc(gap, 255), old.subarray(64), Buffer.alloc(gap, 254)]);
+    assert.deepEqual(sameBlocks(old, input, []), [{ old: 64, made: gap, len: 64 }]);
+    checkRecords(`block after ${gap} bytes and tail of ${gap} bytes`, old, input);
+  }
+});
+
+test("delta-fast widens the step after 4 and 16 misses and resets it on a scored match", { skip }, () => {
+  // 0xff never matches. The fourth miss starts at 6 and the sixteenth at 54.
+  const old = Buffer.from(Array.from({ length: 192 }, (_, i) => i));
+  for (const at of [4, 6, 10, 50, 54, 62]) {
+    const gap = Buffer.alloc(at, 255);
+    // A short match away from the current offset ends the scan. The next scan starts with two misses.
+    checkRecords(`miss boundary at ${at}`, old, Buffer.concat([gap, old.subarray(128, 140), Buffer.alloc(4, 255), old.subarray(160, 172)]));
+    // The displaced copy matches 12 bytes, 11 of them at the current offset too.
+    // It resets the miss count without ending the scan. The next step is two bytes.
+    const scored = Buffer.from(old);
+    old.copy(scored, 128, at, at + 12);
+    scored[at] = 254;
+    checkRecords(`score reset at ${at}`, scored, Buffer.concat([gap, old.subarray(at, at + 12), Buffer.alloc(9, 255)]));
+  }
+});
+
 test("delta-fast.c with the old files found whole (sparse) and with too few found (the whole blob sorted)", { skip }, () => {
   const rand = prng(9570);
   const kept = [texty(rand, 30_000), random(rand, 12_000), texty(rand, 200_000)], big = texty(rand, 300_000);

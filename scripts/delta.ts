@@ -178,7 +178,7 @@ export function wholeFiles(old: Uint8Array, files: Range[], made: Uint8Array): R
 }
 
 /** The blocks old bytes are found by where no whole file was: a run found is at least this long. */
-export const BLOCK = 256;
+export const BLOCK = 64;
 
 /**
  * `runs` (sorted by `made`, not overlapping) with the stretches of `made` between them that are old bytes as they were,
@@ -317,14 +317,11 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
   };
   // (scan never goes back: the run that may hold it is found by going forward)
   let k = 0;
-  const search = (scan: number) => {
-    while (k < known.length && known[k]!.made + known[k]!.len <= scan) k++;
-    const run = known[k];
-    if (run && run.made <= scan) {
-      pos = run.old + (scan - run.made);
-      const n = run.made + run.len - scan;
-      return n + matchlen(pos + n, scan + n);
-    }
+  const equal16 = (o: number, s: number) => {
+    for (let i = 0; i < 16; i++) if (old[o + i] !== made[s + i]) return false;
+    return true;
+  };
+  const searchSa = (scan: number) => {
     // (from the bucket of its first 3 bytes: the bounds the whole search would come to, without its first two dozen
     // steps, each a miss of the cache once the array is tens of MB. Only where a suffix sorted ran past a reduced range's
     // end could the two differ: a shorter match)
@@ -347,11 +344,48 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
   let scan = 0, len = 0, lastscan = 0, lastpos = 0, lastoffset = 0;
   while (scan < newsize) {
     let oldscore = 0, scsc = (scan += len);
-    for (; scan < newsize; scan++) {
-      len = search(scan);
-      for (; scsc < scan + len; scsc++) if (at(scsc + lastoffset) === made[scsc]) oldscore++;
+    let misses = 0;
+    for (; scan < newsize;) {
+      while (k < known.length && known[k]!.made + known[k]!.len <= scan) k++;
+      const run = known[k];
+      const cur = scan + lastoffset;
+      if (run && run.made <= scan) {
+        pos = run.old + (scan - run.made);
+        const n = run.made + run.len - scan;
+        len = n + matchlen(pos + n, scan + n);
+      } else {
+        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize && equal16(cur, scan)) {
+          pos = cur;
+          len = 16 + matchlen(cur + 16, scan + 16);
+          if (scsc < scan + len) {
+            oldscore += scan + len - scsc;
+            scsc = scan + len;
+          }
+          if (len === oldscore) break;
+        }
+        len = searchSa(scan);
+      }
+      // oldscore counts matches at the current offset in [scan, scsc).
+      // When the match uses that offset, every new byte counts.
+      if (pos === cur && len > 0) {
+        if (scsc < scan + len) {
+          oldscore += scan + len - scsc;
+          scsc = scan + len;
+        }
+      } else {
+        for (; scsc < scan + len; scsc++) if (at(scsc + lastoffset) === made[scsc]) oldscore++;
+      }
       if ((len === oldscore && len !== 0) || len > oldscore + 8) break;
-      if (at(scan + lastoffset) === made[scan]) oldscore--;
+      // Skip more bytes only after repeated short matches with no score at the current offset.
+      if (len <= 8 && oldscore === 0) misses++; else misses = 0;
+      let step = misses >= 16 ? 8 : misses >= 4 ? 4 : 2;
+      if (run && run.made > scan && run.made - scan < step) step = run.made - scan;
+      if (scan + step > newsize) step = newsize - scan;
+      for (let i = 0; i < step; i++) {
+        if (scan < scsc && at(scan + lastoffset) === made[scan]) oldscore--;
+        scan++;
+      }
+      if (scsc < scan) scsc = scan;
     }
     if (len === oldscore && scan !== newsize) continue;
     // The match found extends forward from the last one (lenf) and back from this one (lenb) while at least half its
