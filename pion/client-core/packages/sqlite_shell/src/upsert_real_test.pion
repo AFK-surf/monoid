@@ -32,6 +32,7 @@ fn ur_total(db : sql::Sql) -> Int {
 }
 
 fn ur_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
   let db = ur_ok(store::open_account_db(s.sh, name)).db
   ur_ok(db.exec(store::sql_ensure_chat_opened_pack()))
   db

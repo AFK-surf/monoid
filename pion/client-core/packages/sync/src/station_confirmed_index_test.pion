@@ -209,6 +209,7 @@ test "an account whose stations hold rows makes station_kind_addr_confirmed afte
 
 test "the accounts' rows read of the brief kept say what the overview says, value for value, and as before without it" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-same")
   let db = sci_open(s, "sci-same")
   // (each a station's own fields as its overview says them: as usual, absent, null, empty, not a boolean, a number,
   // escaped, made of objects and arrays; and one of no accounts, read whole)
@@ -308,6 +309,7 @@ fn sci_misses(as_name : String, stmt : String, params : Array[String]) -> (Int64
 
 test "the accounts' rows and the briefs of stations whose parts are kept read none of their overviews' pages" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sci-pages")
   let db = sci_open(s, "sci-pages")
   let n = 40
   for i in 0..<n { sci_station(db, "w1/s" + i.to_string(), sci_overview("w1", i, "\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"online\":true,", 200000), 1000 + i) }
