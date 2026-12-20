@@ -1,12 +1,172 @@
 import "host_native"
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_connects"
 import "station_mesh"
+import "station_store"
 import "station_sys"
+
+/// Derives a deterministic, stable `hubRelayId` from a transport-authenticated local Hub scope.
+fn hub_relay_id_of_local(key : station_store::HubInboxScope) -> String {
+  let suffix = if key.msg_id != "" { "m:" + key.msg_id } else { "s:" + key.seq.to_string() }
+  let raw = key.hub_id + "\n" + key.station_id + "\n" + key.workspace_id + "\n" + suffix
+  "hub:" + crypto::sha256_hex(raw.to_bytes())
+}
+
+fn hub_relay_id_valid(raw : String) -> Option[String] {
+  if raw != "" && raw.length() <= 256 { Some(raw) } else { None }
+}
+
+/// Builds a transport-authenticated `HubRelayDedupKey` ONLY for non-outside peer relays
+/// (never from `HUB_PEER` itself, never when `req.outside`, never with empty peer/workspace/target).
+fn hub_relay_key_of(req : host_mesh::PeerRequest, method : String, target : String, raw_id : String) -> Option[station_store::HubRelayDedupKey] {
+  if req.outside || req.peer == "" || req.peer == station_mesh::HUB_PEER || req.workspace == "" || target == "" {
+    return None
+  }
+  match hub_relay_id_valid(raw_id) {
+    Some(rk) => Some(station_store::HubRelayDedupKey::{
+      source_peer: req.peer,
+      workspace_id: req.workspace,
+      method,
+      target,
+      relay_key: rk,
+    })
+    None => None
+  }
+}
+
+/// Checks whether `hub_inbox_key` (local Hub receipt) OR `relay_key` (cross-station relay dedup)
+/// already exists inside open write tx `t`.
+/// On local hit: clears any matching local `hub_inbox_pending` row and returns `true`.
+/// On relay hit: STILL writes local `'applied'` receipt and clears local pending inside `t`
+/// (when `hub_inbox_key.is_some()`), so this hop's Hub ACK advances, then returns `true`.
+fn hub_inbox_check_dup_tx(
+  t : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Bool, sql_db::SqlError] {
+  match key {
+    Some(hk) => match station_store::hub_inbox_lookup(t, hk)? {
+      Some(_) => {
+        let _ = station_store::hub_inbox_clear_pending_tx(t, hk)?
+        return Ok(true)
+      }
+      None => ()
+    }
+    None => ()
+  }
+  match relay_key {
+    Some(rk) => if station_store::hub_relay_lookup(t, rk)? {
+      match key {
+        Some(hk) => {
+          let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)?
+        }
+        None => ()
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  Ok(false)
+}
+
+/// Inserts relay dedup row (if present) AND local `'applied'` receipt + pending clear (if present)
+/// inside open write tx `t`.
+fn hub_inbox_commit_tx(
+  t : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  match relay_key {
+    Some(rk) => { let _ = station_store::hub_relay_put_tx(t, rk, now)? }
+    None => ()
+  }
+  match key {
+    Some(hk) => {
+      let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)?
+      Ok(())
+    }
+    None => Ok(())
+  }
+}
+
+/// Fast-path receipt/relay lookup before touching disk or waking actors (re-checked inside `db.tx`).
+/// Returns `Ok(true)` if already committed (and atomically writes/resolves any local Hub receipt/pending).
+fn hub_inbox_precheck(
+  db : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+  now~ : Int64 = 0L,
+) -> Result[Bool, String] {
+  if key.is_none() && relay_key.is_none() { return Ok(false) }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match key {
+    Some(hk) => match station_store::hub_inbox_lookup(db, hk) {
+      Ok(Some(_)) => match station_store::hub_inbox_resolve_pending_from_receipt(db, hk) {
+        Ok(_) => return Ok(true)
+        Err(e) => return Err(e.message)
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+    None => ()
+  }
+  match relay_key {
+    Some(rk) => match station_store::hub_relay_lookup(db, rk) {
+      Ok(true) => match key {
+        Some(hk) => {
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            match station_store::hub_inbox_lookup(t, hk)? {
+              Some(_) => { let _ = station_store::hub_inbox_clear_pending_tx(t, hk)? }
+              None => { let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)? }
+            }
+            Ok(())
+          }) {
+            Ok(_) => Ok(true)
+            Err(e) => Err(e.message)
+          }
+        }
+        None => Ok(true)
+      }
+      Ok(false) => Ok(false)
+      Err(e) => Err(e.message)
+    }
+    None => Ok(false)
+  }
+}
+
+/// Commits relay dedup row and/or local `'applied'` receipt in a single write tx for no-op branches.
+fn hub_inbox_commit_noop(
+  db : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Bool, String] {
+  if key.is_none() && relay_key.is_none() { return Ok(false) }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if hub_inbox_check_dup_tx(t, key, now, relay_key~)? {
+      return Ok(true)
+    }
+    hub_inbox_commit_tx(t, key, now, relay_key~)?
+    Ok(false)
+  }) {
+    Ok(dup) => Ok(dup)
+    Err(e) => Err(e.message)
+  }
+}
 
 // connects/remote.ts and workspace.ts `taken`: a connect runs on one station of its workspace, and a chat of its thread
 // may run on another. That other station takes the connect's platform events it is handed (`connect.event`), keeping
@@ -282,13 +442,23 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = []) -> Result[Bool, String] {
+  if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
+    hub_dup.push(true)
+    return Ok(false)
+  }
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
-    if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 { return Ok(false) }
+    if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
+      if hub_inbox_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now)?) }
+      return Ok(false)
+    }
     let id = wire.slice(0, wire.length() - 4)
-    if id.contains("@") || prop(request, "kept") is Bool(true) { return Ok(false) }
+    if id.contains("@") || prop(request, "kept") is Bool(true) {
+      if hub_inbox_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now)?) }
+      return Ok(false)
+    }
     (id, "hub." + workspace)
   } else { (field(known, "id"), field(known, "origin")) }
   if id == "" || origin == "" || workspace == "" || peer == "" { return Err("no such connect") }
@@ -367,7 +537,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     _ => ""
   }
   match ev_opt {
-    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now)
+    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
@@ -379,7 +549,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         auto_run_of(bind)
       }
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made,on_rows~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~)
     }
   }
 }
@@ -411,17 +581,23 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let here = field(self.cloud_state(), "station")
   let from_hub = req.peer == station_mesh::HUB_PEER
   let relayed = prop(request,"hubRelay") is Bool(true)
+  let hub_key = req.hub_inbox_key()
+  if req.hub_inbox_required && hub_key.is_none() {
+    req.answer(Err("missing hub inbox scope"))
+    return
+  }
+  let mut hub_relay_key : Option[station_store::HubRelayDedupKey] = None
   let mut imported : Option[String] = None
   if from_hub || relayed {
     let wire = field(request,"connect")
     if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
-      req.answer(Err("Invalid Hub connector event"))
+      req.reject("Invalid Hub connector event")
       return
     }
     let connect = wire.slice(0,wire.length()-4)
     let desc = prop(request, "described")
     if !is_hub_connect_id(connect) || (from_hub && (field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(field(desc,"kind")))) {
-      req.answer(Err("Invalid Hub connector binding for this workspace"))
+      req.reject("Invalid Hub connector binding for this workspace")
       return
     }
     let event = prop(request,"event")
@@ -433,7 +609,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     if !["message", "changed", "ownNotice", "stop", "loginCode", "capAction"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
     (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) ||
     (kind == "capAction" && (field(item,"action") != "retry" && field(item,"action") != "reassign")) {
-      req.answer(Err("Invalid Hub connector event"))
+      req.reject("Invalid Hub connector event")
       return
     }
     let home = home_workspace(w,self.data).unwrap_or("")
@@ -457,7 +633,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         None => remote_hub_resolve_alias(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread)
       }
     }
-    if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
+    if relayed && alias.is_none() { req.reject("Hub connector handover not found"); return }
     if from_hub && !relayed && imported.is_none() && direct_alias.is_none() {
       match alias {
         Some(adopted) => { let _ = remote_connect_learn(self.data,adopted,station_mesh::HUB_PEER,desc,wire_id=connect) }
@@ -475,20 +651,105 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       }
     }
     if target != "" && target != here {
-      if relayed { req.answer(Err("This station has handed the Hub connector chat on")); return }
-      let out = with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true))
+      if relayed { req.reject("This station has handed the Hub connector chat on"); return }
+      let mut out = without_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)), "hubRelayId")
+      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` (never trust JSON input).
+      match hub_key {
+        Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+        None => ()
+      }
       let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) },unreached=retry)
       return
     }
-    if kind == "stop" {
-      match stop_remote_connect_sessions(self.db, owner, self.jobs, local, channel, thread, req.workspace, clock_now_ms(w), fn(key : String) -> Result[Unit, (Int, String)] {
-        match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
-          Err(e) => Err((500, e.message))
-          Ok(_) => Ok(())
+    // Bind `hub_relay_key` strictly AFTER verifying handover alias, ownership, AND that `req.peer`
+    // actually handed this thread's session to this station (`came_from` or `began_on`).
+    if relayed && alias.is_some() {
+      let prov_args = [
+        base_codec::json_str(local),
+        base_codec::json_str(channel),
+        base_codec::json_str(thread),
+        base_codec::json_str(home),
+        base_codec::json_str(req.workspace),
+      ]
+      match self.db.all(
+        "SELECT m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id = m.thread JOIN sessions s ON s.key = m.session " +
+        "WHERE m.connect = ?1 AND m.left_at IS NULL AND t.channel = ?2 AND t.thread_ts = ?3 " +
+        "AND COALESCE(s.ws, ?4) = ?5",
+        prov_args,
+      ) {
+        Ok(rows) => {
+          let mut authorized = false
+          for r in rows {
+            match station_store::hub_handover_peer_authorized(
+              self.db,
+              text_column(r, "session"),
+              req.peer,
+              text_column(r, "came_from"),
+              text_column(r, "began_on"),
+            ) {
+              Ok(true) => {
+                authorized = true
+                break
+              }
+              Ok(false) => ()
+              Err(e) => {
+                if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+                return
+              }
+            }
+          }
+          if authorized {
+            let relay_target = local + "/" + channel + "/" + thread
+            hub_relay_key = hub_relay_key_of(req, "connect.event", relay_target, field(request, "hubRelayId"))
+          } else {
+            req.reject("Hub connector handover not found")
+            return
+          }
         }
-      }) {
-        Ok(()) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+        Err(e) => {
+          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+          return
+        }
+      }
+    }
+    match hub_inbox_precheck(self.db, hub_key, relay_key=hub_relay_key, now=clock_now_ms(w)) {
+      Ok(true) => {
+        req.answer_with_hub_receipt(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("duplicate", base_codec::json_bool(true))]), None)), duplicate=true)
+        return
+      }
+      Ok(false) => ()
+      Err(e) => {
+        if from_hub && sql_db::is_busy(sql_db::sql_error(0, e)) { req.retry_hub_event(e) } else { req.answer(Err(e)) }
+        return
+      }
+    }
+    if kind == "stop" {
+      let hub_dup : Array[Bool] = []
+      let stop_now = clock_now_ms(w)
+      let stop_text = host_upkeep::config_lang(w, owner.data).tr("station.notice.stopped", [])
+      match stop_remote_connect_sessions(
+        self.db, owner, self.jobs, local, channel, thread, req.workspace, stop_now,
+        fn(key : String) -> Result[Unit, (Int, String)] {
+          match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
+            Err(e) => Err((500, e.message))
+            Ok(_) => Ok(())
+          }
+        },
+        hub_inbox_key=hub_key,
+        hub_relay_key~,
+        hub_dup~,
+        notice_text=stop_text,
+      ) {
+        Ok(()) => {
+          let is_dup = hub_dup.length() > 0 && hub_dup[0]
+          let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
+          if hub_key.is_some() {
+            req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+          } else {
+            req.answer(Ok(ans))
+          }
+        }
         Err((busy, msg)) => if from_hub && busy { req.retry_hub_event(msg) } else { req.answer(Err(msg)) }
       }
       return
@@ -501,11 +762,18 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       let ckind = field(desc, "kind")
       let team = field(desc, "team")
       let surface = if ckind == "slack" { "slack:" + team } else if team != "" { ckind + ":" + team } else { ckind }
-      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, channel, thread, field(item, "action"), field(item, "session"), field(item, "turn"), workspace=req.workspace, home_ws=home)
+      let hub_dup : Array[Bool] = []
+      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, channel, thread, field(item, "action"), field(item, "session"), field(item, "turn"), workspace=req.workspace, home_ws=home, hub_inbox_key=hub_key, hub_relay_key~, hub_dup~)
       if status == "err" {
         req.answer(Err("cap action failed"))
       } else {
-        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)))
+        let is_dup = hub_dup.length() > 0 && hub_dup[0]
+        let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)
+        if hub_key.is_some() && hub_dup.length() > 0 {
+          req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+        } else {
+          req.answer(Ok(ans))
+        }
       }
       return
     }
@@ -626,32 +894,59 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind)))
   }
   let made : Array[String] = []
+  let hub_dup : Array[Bool] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events)) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~) {
     Ok(deliver) => {
-      // (each chat this event began, its rows committed: the plugins' `chat.created`)
-      for k in made { chat_made(owner, k, now) }
-      if field(ev, "type") == "message" && resolved_auto.is_some() {
-        for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
+      let is_dup = hub_dup.length() > 0 && hub_dup[0]
+      if !is_dup {
+        // (each chat this event began, its rows committed: the plugins' `chat.created`)
+        for k in made { chat_made(owner, k, now) }
+        if field(ev, "type") == "message" && resolved_auto.is_some() {
+          for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
+        }
+        if deliver {
+          match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+        }
       }
-      if deliver {
-        match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+      let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("delivered", base_codec::json_bool(deliver))]), None)
+      if hub_key.is_some() && hub_dup.length() > 0 {
+        req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+      } else {
+        req.answer(Ok(ans))
       }
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("delivered", base_codec::json_bool(deliver))]), None)))
     }
     Err(e) => {
       if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
         req.retry_hub_event(e)
-      } else {
-        // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
-        // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
-        if from_hub {
+      } else if from_hub {
+        if is_permanent_hub_connect_event_err(e) {
+          // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
+          // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
           if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
-        } else { io_eprintln(w, "connect inbound error: " + e) }
+          req.reject(e)
+        } else {
+          // Non-whitelisted errors (SQLITE_FULL/IOERR/READONLY/NOMEM, legacy edits pending/failed,
+          // workspace creation, imported connector unavailable, etc.) stay transient and un-ACKed.
+          io_eprintln(w, "connect inbound error: " + e)
+          req.answer(Err(e))
+        }
+      } else {
+        io_eprintln(w, "connect inbound error: " + e)
         req.answer(Err(e))
       }
     }
   }
+}
+
+fn is_permanent_hub_connect_event_err(e : String) -> Bool {
+  e.starts_with(CONNECT_REFUSED) ||
+  e.contains(ACP_REFUSED) ||
+  e == "no such connect" ||
+  e == "that connect runs on this station" ||
+  e == "Hub connector handover not found" ||
+  e == "remote connect belongs to another workspace" ||
+  e.ends_with(" event of another station's connect is not taken on this station")
 }
 
 /// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that

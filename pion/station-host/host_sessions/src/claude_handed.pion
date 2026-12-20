@@ -325,6 +325,7 @@ fn kimi_handed_arrived_with(owner : TurnOwner, profile : String, resume : () -> 
 // is held as an opening run meanwhile (`wait_login_start`).
 enum Parked {
   ParkedRetry(String, String)
+  ParkedHubRetry(String, String, station_store::HubInboxScope, Int, String)
   ParkedCompact(String, Bool)
   ParkedResume(String, ResumeFrom)
 }
@@ -421,6 +422,7 @@ fn let_go_login_hold(owner : TurnOwner, key : String, release : (host_runtime::M
 fn parked_key(p : Parked) -> String {
   match p {
     ParkedRetry(key, _) => key
+    ParkedHubRetry(key, _, _, _, _) => key
     ParkedCompact(key, _) => key
     ParkedResume(key, _) => key
   }
@@ -566,6 +568,86 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   replay_parked_with(owner, profile, fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) }, fn(p : Parked) -> Unit {
     match p {
       ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
+      ParkedHubRetry(key, body, hk, seq_idx, target_turn_id) => {
+        let now = clock_now_ms(w)
+        let mut stale_or_skip = false
+        let mut db_err = false
+        match station_store::hub_inbox_get_action(db, hk, seq_idx~) {
+          Ok(None) => stale_or_skip = true
+          Ok(Some(a)) if a.status == "done" || a.status == "stale" => stale_or_skip = true
+          Ok(Some(a)) if a.status == "cleanup" || a.status == "starting" => {
+            hub_actions_mark_dirty(owner.data, now + 500L)
+            stale_or_skip = true
+          }
+          Ok(Some(_)) => ()
+          Err(err) => {
+            io_eprintln(w, "hub parked retry action query " + key + ": " + err.message)
+            hub_actions_mark_dirty(owner.data, now + 500L)
+            db_err = true
+          }
+        }
+        if !stale_or_skip && !db_err && target_turn_id != "" {
+          match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+            Ok(Some(tr)) => if text_column(tr, "id") != target_turn_id {
+              let _ = station_store::hub_inbox_mark_action_status(db, hk, "stale", now, seq_idx~)
+              stale_or_skip = true
+            }
+            Ok(None) => {
+              let _ = station_store::hub_inbox_mark_action_status(db, hk, "stale", now, seq_idx~)
+              stale_or_skip = true
+            }
+            Err(err) => {
+              io_eprintln(w, "hub parked retry turn query " + key + ": " + err.message)
+              hub_actions_mark_dirty(owner.data, now + 500L)
+              db_err = true
+            }
+          }
+        }
+        if !stale_or_skip && !db_err {
+          match retry_failed_checked(w, s, e, db, owner, key, body, hub_action_key=Some((hk, seq_idx, target_turn_id))) {
+            Ok(RetryFailedOutcome::Started) => {
+              if station_store::hub_inbox_mark_action_done(db, hk, now, seq_idx~).is_err() {
+                hub_actions_mark_dirty(owner.data, now + 500L)
+              }
+            }
+            Ok(RetryFailedOutcome::TerminalNotice) => ()
+            Ok(RetryFailedOutcome::ViaDeliverPending) => {
+              let (about_thread, about_n) = match base_codec::json_parse(body) {
+                Ok(j) => (json_int(prop(j, "thread")).unwrap_or(0L), json_int(prop(j, "seq")).unwrap_or(0L))
+                Err(_) => (0L, 0L)
+              }
+              match cap_action_check_landed(db, owner, "retry", key, about_thread, about_n, target_turn_id, "", action_key=Some((hk, seq_idx))) {
+                CapActionLanded::Landed => {
+                  if station_store::hub_inbox_mark_action_done(db, hk, now, seq_idx~).is_err() {
+                    hub_actions_mark_dirty(owner.data, now + 500L)
+                  }
+                }
+                CapActionLanded::AlreadyDone => ()
+                CapActionLanded::LandedStale => {
+                  let _ = station_store::hub_inbox_mark_action_status(db, hk, "stale", now, seq_idx~)
+                }
+                CapActionLanded::StillPending => {
+                  hub_actions_mark_dirty(owner.data, now + 500L)
+                }
+                CapActionLanded::LandedDbErr(err) => {
+                  io_eprintln(w, "hub parked retry landed check " + key + ": " + err)
+                  hub_actions_mark_dirty(owner.data, now + 500L)
+                }
+              }
+            }
+            Ok(RetryFailedOutcome::Waiting) => {
+              hub_actions_mark_dirty(owner.data, now + 500L)
+            }
+            Err(RetryFailedErr::RetryStale(_, _)) => {
+              let _ = station_store::hub_inbox_mark_action_status(db, hk, "stale", now, seq_idx~)
+            }
+            Err(RetryFailedErr::RetryBusy(_, why)) | Err(RetryFailedErr::RetryTransient(_, why)) => {
+              io_eprintln(w, "hub parked retry " + key + ": " + why)
+              hub_actions_mark_dirty(owner.data, now + 500L)
+            }
+          }
+        }
+      }
       ParkedCompact(key, true) => { let _ = try_compact_to_cap(w, s, e, db, owner, key) }
       ParkedCompact(key, false) => match compact_chat(w, s, e, db, owner, key) { Err(why) => io_eprintln(w, "compact " + key + ": " + why.text()); _ => () }
       // (the auto-resume's own entry, as at the start: its checks, what waits for the session now, its failure left

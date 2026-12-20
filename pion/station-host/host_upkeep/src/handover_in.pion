@@ -593,7 +593,10 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
 
 // (`from`, `from_data`, `to_data`: what its agent is told once of it, handover.ts `movedHere`, in the same transaction:
 // a chat shown here is never left untold)
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String) -> Result[Unit,sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "") -> Result[Unit,sql_db::SqlError] {
+  if origin != "" {
+    station_store::hub_handover_peers_ensure(db)?
+  }
   let now = base_codec::json_int64(now_ms)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in keys {
@@ -602,6 +605,9 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       // Node's said only on its way to `shown`, never once its step is)
       let arrived = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[if ws == home { base_codec::json_null() } else { base_codec::json_str(ws) },key,base_codec::json_str("coming:" + ws)])? > 0
       let _ = t.run("DELETE FROM handed_over WHERE session=?1",[key])?
+      if origin != "" {
+        station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?
+      }
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
       if arrived {
         match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
@@ -708,7 +714,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   }
   let origin = jstr(meta,"origin")
   let from = peer_name_in(w,self.data,ws,origin,short=12)
-  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data)
+  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin)
   db.close()
   match r {
     Err(e) => {
