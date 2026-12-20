@@ -146,6 +146,7 @@ pub fn agy_renew(
       PoolEgressRoute::EgressRefused(why) => return Err(why)
       PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
       PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
+      PoolEgressRoute::EgressCgroup(_) => None
     }
   } else { None }
   let dir = home + "/agy/renewing"

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { Env } from "../agents/machine-logins.ts";
 import { providerAccountRestricted } from "../agents/runtime.ts";
 import { platform } from "../platform/index.ts";
-import { childEgressEnv } from "../ops/agent-env.ts";
+import { childEgressEnv, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 
 type Json = any;
@@ -196,12 +196,13 @@ export async function claudeProbe(
   const dir = await mkdtemp(join(tmpdir(), "stillfail-claude-probe-"));
   try {
     const r = await platform.runnableSoon("claude", PROBE_ARGS, run as NodeJS.ProcessEnv);
+    const cgroup = wrapCgroupSpawn(r.file, r.args, run);
     return await new Promise<ClaudeProbe>((resolve) => {
       try {
         const child = execFile(
-          r.file,
-          r.args,
-          { cwd: dir, env: run as NodeJS.ProcessEnv, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, windowsVerbatimArguments: r.windowsVerbatimArguments },
+          cgroup.program,
+          cgroup.args,
+          { cwd: dir, env: cgroup.env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, windowsVerbatimArguments: r.windowsVerbatimArguments },
           (error, stdout, stderr) => {
             resolve(classifyProbe(String(stdout), String(stderr), Boolean(error), Boolean(error && error.killed)));
           },
