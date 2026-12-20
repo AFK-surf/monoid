@@ -1019,7 +1019,7 @@ fn handle_turn_ended_failover_with(
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
 ) -> Bool {
   // (this machine's own failure: another account would fail alike, local_failure.pion)
-  if local_failure(error_msg) { return false }
+  if fail_kind is TurnFailKind::Other && local_failure(error_msg) { return false }
   if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
