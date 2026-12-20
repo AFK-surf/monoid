@@ -579,7 +579,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let ended : Array[Int] = [ENDED_PLAIN]
   let ended_err : Array[Option[effect::EffectError]] = [None]
   let began = rt.now()
-  let idle_anchor = IdleAnchor::new(began, self.wall(rt))
+  let began_wall = self.wall(rt)
+  self.woke.pending_opens += 1
+  let pending_no = self.woke.pending_opens
+  let idle_anchor = IdleAnchor::new(began, began_wall)
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
   let hub_watched : Array[Bool] = [false]
@@ -674,6 +677,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       // 2xx response headers mean the stream open succeeded (`requests.ts:473`): end open span immediately!
       opened_box[0] = true
+      self.drop_pending_open(pending_no)
       if opened_at[0] < 0L { opened_at[0] = rt.now() }
       // (the link it opened on, as its head came: one held from before it was asked is the link it replaced)
       if !hub_watched[0] { stream_link_uid_box[0] = self.opened_stream_link_uid(adopt) }
@@ -757,6 +761,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           self.back_opened(rt.now(), false, hub_watched[0])
         }
         opened_box[0] = true
+        self.drop_pending_open(pending_no)
         if opened_at[0] < 0L {
           opened_at[0] = rt.now()
         }
@@ -996,6 +1001,25 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   } else {
     self.active_stream_fiber = Some(child)
     self.arm_stream_sql_fail(aborted, my_epoch, done_sig)
+    // (unanswered yet: a wake back from longer than it has waited lets it go and opens again at once, as one replaced)
+    if !opened_box[0] {
+      self.woke.pending_open = Some(PendingOpen::{
+        no: pending_no,
+        wake_gen: start_wake_gen,
+        at: began,
+        wall_at: began_wall,
+        abort: fn() -> Unit {
+          if opened_box[0] || aborted[0] || self.stopped || self.stream_epoch != my_epoch {
+            return
+          }
+          ended[0] = ENDED_REPLACED
+          emit_open_span(2, true, None)
+          aborted[0] = true
+          self.cancel_active_stream()
+          let _ = done_sig.succeed(true)
+        },
+      })
+    }
     // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
     self.stop_idle_watch()
     if !hub_watched[0] || !established[0] {
@@ -1032,6 +1056,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   done_sig.wait_k(fn(wex : effect::Exit[Bool]) -> Unit {
+    self.drop_pending_open(pending_no)
     stop_local_burst()
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
       if !opened_box[0] {

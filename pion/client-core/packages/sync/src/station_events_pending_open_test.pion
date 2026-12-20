@@ -1,0 +1,117 @@
+// An `/events` open begun before a long absence and still unanswered as the app comes back (`note_wake`'s `away`,
+// `abort_open_from_before`): let go of and opened again at once, as one replaced, never left to its idle wait; a
+// stream that opened, or an open begun since the app came back, is left be.
+
+import "effect"
+import "outbox"
+
+/// As `wk_env`, but the stream's open left unanswered: nothing heard on it.
+fn po_env() -> WkEnv {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-pending-open") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let streams : Array[WkStream] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      streams.push(WkStream::{ at: rt.now(), on_chunk: on_chunk, k: k })
+    },
+  }
+  let ev = StationEvents::new(WK_WS, WK_WS + "/st1", db, outbox::FrameOutbox::new(fn() -> Unit {}), tr)
+  ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (1, 1L) }))
+  let wall : Array[Int64] = [0L]
+  ev.set_wall_clock(fn() -> Int64 { rt.now() + wall[0] })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  wk_must(streams.length() == 1, "opened at start")
+  WkEnv::{ rt: rt, ev: ev, streams: streams, wall: wall }
+}
+
+/// The app frozen `ms` (the wall clock on, the runtime's a second only) and back, told so.
+fn po_back(env : WkEnv, id : Int, ms : Int64) -> Unit {
+  env.rt.advance(1000)
+  env.wall[0] = env.wall[0] + ms
+  env.ev.note_wake(env.rt, id, true, away=ms)
+  let _ = env.rt.run_ready()
+}
+
+test "pending open: an open from before a 60s absence, unanswered, is opened again at once as the app comes back" {
+  let env = po_env()
+  wk_must(env.ev.woke.pending_open.is_some(), "the open noted while unanswered")
+  po_back(env, 1, 60000L)
+  wk_must(env.streams.length() == 2, "opened again at once: " + env.streams.length().to_string())
+  wk_must(env.streams[1].at == env.streams[0].at + 1000L, "with no backoff and no idle wait")
+  wk_must(env.ev.woke.pending_open.is_some(), "the new open noted in its place")
+  // the new one answers and is kept
+  wk_ping(env, 1)
+  wk_must(wk_up(env), "up on the new stream")
+  wk_must(env.ev.woke.pending_open.is_none(), "an answered open lets go of what would end it")
+  env.rt.advance(POST_FREEZE_IDLE_MS + 1000)
+  wk_must(env.streams.length() == 2, "nothing opened after")
+}
+
+test "pending open: a short absence, or a wake that does not count, leaves the unanswered open be" {
+  let env = po_env()
+  po_back(env, 1, 5000L)
+  wk_must(env.streams.length() == 1, "a 5s absence leaves it")
+  env.rt.advance(1000)
+  env.wall[0] = env.wall[0] + 60000L
+  env.ev.note_wake(env.rt, 2, false, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 1, "a wake that does not count leaves it")
+}
+
+test "pending open: a stream that opened is never let go of by a long absence's wake" {
+  let env = po_env()
+  wk_ping(env, 0)
+  wk_must(wk_up(env) && env.ev.woke.pending_open.is_none(), "opened, nothing noted")
+  po_back(env, 1, 60000L)
+  wk_must(env.streams.length() == 1 && wk_up(env), "the open stream kept")
+}
+
+test "pending open: an open begun since the app came back is left be by another wake" {
+  let env = po_env()
+  po_back(env, 1, 60000L)
+  wk_must(env.streams.length() == 2, "the open from before opened again")
+  // another long wake told a little later (the network said changed, a second window): the new open is younger
+  env.rt.advance(2000)
+  env.ev.note_wake(env.rt, 2, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "the open begun since kept: " + env.streams.length().to_string())
+  wk_ping(env, 1)
+  wk_must(wk_up(env), "and it opens")
+}
+
+test "pending open: the same wake told again, the wall clock on past its absence, never lets go of the open since" {
+  let env = po_env()
+  po_back(env, 1, 60000L)
+  wk_must(env.streams.length() == 2, "the open from before opened again")
+  env.wall[0] = env.wall[0] + 60000L
+  env.ev.note_wake(env.rt, 1, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "the same wake told twice lets go of nothing: " + env.streams.length().to_string())
+}
+
+test "pending open: the runtime's clock stopped and the wall clock set back still let go of the open from before" {
+  let env = po_env()
+  env.wall[0] = env.wall[0] - 5000L
+  env.ev.note_wake(env.rt, 1, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "opened again at once: " + env.streams.length().to_string())
+}
+
+test "pending open: an open begun since the app came back, slow to its first byte, is left be by the next wake" {
+  let env = po_env()
+  po_back(env, 1, 60000L)
+  env.rt.advance(3000)
+  env.ev.note_wake(env.rt, 2, true, away=60000L)
+  let _ = env.rt.run_ready()
+  wk_must(env.streams.length() == 2, "the slow open kept")
+  wk_ping(env, 1)
+  wk_must(wk_up(env), "and it opens")
+}
