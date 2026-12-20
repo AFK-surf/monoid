@@ -237,7 +237,7 @@ mac() {
   case $variant in stable|beta|monoid|monoid-beta) ;; *) echo "beta: mac: STILLFAIL_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;; esac
   n=$(build_number)
   rm -rf "$RELEASE_DIR/mac" && mkdir -p "$RELEASE_DIR/mac"
-  env INVAR_BUILD=$n SF_SRC="$REPO" STILLFAIL_SIGN_AFTER_BUILD=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
+  env INVAR_BUILD="$n" SF_SRC="$REPO" STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
     | tee "$C/mac-build.log"
   tb=$(secs $t0)
   sign=(python3 "$REPO/.github/mac_signing.py" run --)

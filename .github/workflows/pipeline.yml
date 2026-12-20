@@ -5624,13 +5624,24 @@ jobs:
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
           # _moonbit_make_string and the like are its C helpers)
-          syms=$(nm "$exe")
-          printf '%s\n' "$syms" | grep -q ' _pion_rc_inc$' || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
-          ! printf '%s\n' "$syms" | grep -q 'moonbitlang\$core' || { echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1; }
-          lipo -archs "$exe"
-          ls -l "$exe"
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
-          ditto -c -k --sequesterRsrc --keepParent pion/app/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip"
+          ditto -c -k --sequesterRsrc --keepParent pion/app/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip" &
+          zip_pid=$!
+          (
+            syms=$(nm "$exe")
+            grep -q ' _pion_rc_inc$' <<< "$syms" || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
+            ! grep -q 'moonbitlang\$core' <<< "$syms" || { echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1; }
+            lipo -archs "$exe"
+            ls -l "$exe"
+          ) &
+          check_pid=$!
+          check_rc=0 zip_rc=0
+          wait "$check_pid" || check_rc=$?
+          wait "$zip_pid" || zip_rc=$?
+          if [ "$check_rc" != 0 ] || [ "$zip_rc" != 0 ]; then
+            rm -f "$RUNNER_TEMP/mac-unsigned/bundle.zip"
+            exit 1
+          fi
       # On Mini1, hand bundle.zip to macos-26 signing jobs through R2 (direct Cloudflare API via STILLFAIL_DIRECT_DNS,
       # avoiding Shanghai proxy stalls on actions/upload-artifact); hosted runs keep actions/upload-artifact.
       - name: Hand unsigned beta Mac bundle to signing through R2 (Mini1)
@@ -6145,6 +6156,9 @@ jobs:
           "$LLVM/clang.exe" --version | head -n 1
       - name: Build (the beta Windows app), started
         id: started
+        env:
+          MONOID_CI: ${{ vars.MONOID_CI }}
+          MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           build=$STILLFAIL_BUILD
@@ -6153,6 +6167,15 @@ jobs:
           nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
+          # On a miss, wait for the first build and reuse its library and runtime.
+          if [ "${MONOID_CI:-}" = on ] && [ "${MQ_PREBUILT_HIT:-}" = true ]; then
+            M=$RUNNER_TEMP/build-monoid
+            mkdir -p "$M"
+            touch "$M/started"
+            STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
+              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+            cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
+          fi
       # Cache the compiled setup-bare.exe by exact source hash (shared with preview.yml's windows job); intentionally
       # omits runner image/MSVC version so routine image updates keep reusing the standalone PE binary (verified every
       # run by check_crt and check_machine inside win.sh setup). Touch on hit so setup_bare_for's -nt check returns in 0 s.
@@ -6187,6 +6210,7 @@ jobs:
           # The installer's signature (its .sig): none is an error.
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_DIR: ${{ runner.temp }}/release
+          MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
           B=$RUNNER_TEMP/build
           wait=$(( JOB_END - $(date +%s) - 35 )); [ "$wait" -ge 20 ] || wait=20
@@ -6198,61 +6222,61 @@ jobs:
           echo "(waited $((SECONDS - t0)) s for it)"
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
-          bash pion/app/scripts/win.sh put
-          STILLFAIL_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
-          echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
+          build=$(cat "$B/build")
+          used=$(( $(date +%s) - JOB_BEGAN ))
+          monoid=""
+          if [ "$MONOID_CI" = on ] && [ "$used" -le 220 ]; then
+            (
+              M=$RUNNER_TEMP/build-monoid
+              export STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built"
+              export STILLFAIL_SETUP_OUT="$RUNNER_TEMP/monoid-setup" RELEASE_DIR="$RUNNER_TEMP/monoid"
+              if [ -f "$M/started" ]; then
+                while [ ! -s "$M/status" ]; do
+                  [ "$(date +%s)" -lt $((JOB_END - 25)) ] || { tail -60 "$M/log"; exit 1; }
+                  sleep 1
+                done
+                cat "$M/log"
+                [ "$(cat "$M/status")" = 0 ] || exit 1
+                export STILLFAIL_WIN_BUILT="monoid-beta:$build"
+              else
+                base_dir="$GITHUB_WORKSPACE/pion/app/out/pion-ui/windows"
+                if [ -s "$base_dir/libstillfail_win_x64.a" ] && [ -s "$base_dir/pion_rt.obj" ]; then
+                  export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_x64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
+                fi
+              fi
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win
+            ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
+            monoid=$!
+          elif [ "$MONOID_CI" = on ]; then
+            echo "::warning::monoid's beta Windows app left for the next release: this job has used ${used} s of its 300"
+          fi
+          still_rc=0 monoid_rc=0
+          STILLFAIL_WIN_BUILT="beta:$build" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win || still_rc=$?
+          if [ -n "$monoid" ]; then
+            if wait "$monoid"; then
+              echo "::group::monoid's beta Windows app"; cat "$RUNNER_TEMP/monoid.log"; echo "::endgroup::"
+              echo "monoid_packed=1" >> "$GITHUB_OUTPUT"
+            else
+              cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app was not packed"; monoid_rc=1
+            fi
+          fi
+          [ "$still_rc" = 0 ] && [ "$monoid_rc" = 0 ] || exit 1
           mkdir -p "$RUNNER_TEMP/packages/desktop"
           mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
       # Upload the feeds first. After a failed upload, a new signature would conflict with an immutable installer in R2.
       - uses: actions/upload-artifact@v7
         with: { name: "release-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7, overwrite: true }
-      # Its files put (named by its version, nothing points at them until put writes the feeds), beside monoid's beta
-      # Windows app (build.monoid.desktop.beta): the same program, linked again with its own resources (its id, name and
-      # environment: pion/app/scripts/win.sh), nothing compiled again; put by monoid-desktop-win once the check passed.
-      # The put is the network's ~7 s and monoid's the CPU's ~30, one after the other until 2026-11-20, as android's.
-      # Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/packages alone.
-      # Monoid's is made in $RUNNER_TEMP/monoid and pion/app/out/setup; each without the other's
-      # secret. Only while the job's 5 minutes leave room for it: it never holds still.fail's release back. 3b0992b9's
-      # job was 304 s with it, stopped at its 5 minutes, and the release with it (43054413565, 2026-11-11): left out,
-      # monoid's Windows app comes with the next release. Either failing fails the step, as before.
-      - name: Put its files, and pack and sign monoid's beta Windows app from the same build
-        id: monoid
+      - name: Put its files
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
-          monoid=""
-          if [ "$MONOID_CI" = on ]; then
-            used=$WIN_BUILD_SECONDS
-            if [ "$used" -gt 220 ]; then
-              echo "::warning::monoid's beta Windows app left for the next release: this job has used ${used} s of its 300"
-            else
-              (unset CLOUDFLARE_API_TOKEN; RELEASE_DIR="$RUNNER_TEMP/monoid" sh scripts/release.sh --product monoid --beta desktop-win) \
-                > "$RUNNER_TEMP/monoid.log" 2>&1 &
-              monoid=$!
-            fi
-          fi
-          failed=""
-          put_rc=0
-          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/packages") || put_rc=$?
-          [ "$put_rc" = 0 ] || echo "::error::still.fail's beta Windows app's files were not put"
-          if [ -n "$monoid" ]; then
-            if wait "$monoid"; then
-              echo "::group::monoid's beta Windows app"; cat "$RUNNER_TEMP/monoid.log"; echo "::endgroup::"
-              echo "packed=1" >> "$GITHUB_OUTPUT"
-            else
-              cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app was not packed"; failed=1
-            fi
-          fi
-          [ "$put_rc" = 0 ] && [ -z "$failed" ]
-      # (not uploaded, left for the next release, monoid-desktop-win skipped, as android's)
-      - if: steps.monoid.outputs.packed == '1'
+          sh scripts/release-put.sh --files "$RUNNER_TEMP/packages" || { echo "::error::still.fail's beta Windows app's files were not put"; exit 1; }
+      - if: steps.build.outputs.monoid_packed == '1'
         id: monoid-upload
         uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
-        with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true }
+        with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true, compression-level: 0 }
       # (main's caches, however the build ended, last: after the release is put, never holding it back: what a cut build
       # left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: What a cut build left running, stopped
@@ -6261,6 +6285,7 @@ jobs:
           B=$RUNNER_TEMP/build
           if [ "${{ steps.build.outcome }}" != success ]; then
             [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
+            [ ! -s "$RUNNER_TEMP/build-monoid/winpid" ] || taskkill //F //T //PID "$(cat "$RUNNER_TEMP/build-monoid/winpid")" > /dev/null 2>&1 || true
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
             sleep 1
           fi
@@ -6271,7 +6296,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome == 'failure' }}" }
     outputs:
-      monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
+      monoid: ${{ steps.build.outputs.monoid_packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 
   # The beta Windows app for Windows on ARM64 (fail.still.desktop.beta's, STILLFAIL_WIN_ARCH=arm64: pion/app/scripts/win.sh),
   # on win-arm64/beta/latest.json alone (no Electron app was made for that machine: no .yml): cross-built on GitHub's
@@ -6418,12 +6443,24 @@ jobs:
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started
+        env:
+          MONOID_CI: ${{ vars.MONOID_CI }}
+          MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
           nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
+          # On a miss, wait for the first build and reuse its library and runtime.
+          if [ "${MONOID_CI:-}" = on ] && [ "${MQ_PREBUILT_HIT:-}" = true ]; then
+            M=$RUNNER_TEMP/build-monoid
+            mkdir -p "$M"
+            touch "$M/started"
+            STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built" \
+              nohup bash -c 'STILLFAIL_VARIANT=monoid-beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$M" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+            cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
+          fi
       # Cache compiled x64 + arm64 setup-bare.exe by exact source hash (shared with preview.yml's windows-arm64; includes
       # win-compiler.sh where arm64_env lives; intentionally omits runner image/MSVC version, checked every run by
       # check_crt and check_machine in win.sh setup).
@@ -6456,6 +6493,7 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_DIR: ${{ runner.temp }}/release
+          MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
           B=$RUNNER_TEMP/build
           wait=$(( JOB_END - $(date +%s) - 35 )); [ "$wait" -ge 20 ] || wait=20
@@ -6467,47 +6505,68 @@ jobs:
           echo "(waited $((SECONDS - t0)) s for it)"
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
-          bash pion/app/scripts/win.sh put
-          STILLFAIL_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
-          echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
+          build=$(cat "$B/build")
+          used=$(( $(date +%s) - JOB_BEGAN ))
+          monoid=""
+          if [ "$MONOID_CI" = on ] && [ "$used" -le 220 ]; then
+            (
+              M=$RUNNER_TEMP/build-monoid
+              export STILLFAIL_WIN_RES_DIR="$RUNNER_TEMP/monoid-res" STILLFAIL_WIN_BUILT_DIR="$RUNNER_TEMP/monoid-built"
+              export STILLFAIL_SETUP_OUT="$RUNNER_TEMP/monoid-setup" RELEASE_DIR="$RUNNER_TEMP/monoid"
+              if [ -f "$M/started" ]; then
+                while [ ! -s "$M/status" ]; do
+                  [ "$(date +%s)" -lt $((JOB_END - 25)) ] || { tail -60 "$M/log"; exit 1; }
+                  sleep 1
+                done
+                cat "$M/log"
+                [ "$(cat "$M/status")" = 0 ] || exit 1
+                export STILLFAIL_WIN_BUILT="monoid-beta:$build"
+              else
+                base_dir="$GITHUB_WORKSPACE/pion/app/out/pion-ui/windows-arm64"
+                if [ -s "$base_dir/libstillfail_win_arm64.a" ] && [ -s "$base_dir/pion_rt.obj" ]; then
+                  export STILLFAIL_UI_LIB="$base_dir/libstillfail_win_arm64.a" PION_RT_LIB="$base_dir/pion_rt.obj"
+                fi
+              fi
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --product monoid --beta desktop-win-arm64
+            ) > "$RUNNER_TEMP/monoid.log" 2>&1 &
+            monoid=$!
+          elif [ "$MONOID_CI" = on ]; then
+            echo "::warning::monoid's beta Windows app for ARM64 left for the next release: this job has used ${used} s of its 300"
+          fi
+          still_rc=0 monoid_rc=0
+          STILLFAIL_WIN_BUILT="beta:$build" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64 || still_rc=$?
+          if [ -n "$monoid" ]; then
+            if wait "$monoid"; then
+              echo "::group::monoid's beta Windows app for ARM64"; cat "$RUNNER_TEMP/monoid.log"; echo "::endgroup::"
+              echo "monoid_packed=1" >> "$GITHUB_OUTPUT"
+            else
+              cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app for ARM64 was not packed"; monoid_rc=1
+            fi
+          fi
+          [ "$still_rc" = 0 ] && [ "$monoid_rc" = 0 ] || exit 1
           mkdir -p "$RUNNER_TEMP/packages/desktop"
           mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
       # Upload the feeds first. After a failed upload, a new signature would conflict with an immutable installer in R2.
       - uses: actions/upload-artifact@v7
         with: { name: "release-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7, overwrite: true }
-      - name: Put its files, and pack and sign monoid's beta Windows app for ARM64 from the same build
-        id: monoid
+      - name: Put its files
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
-          monoid=""
-          if [ "$MONOID_CI" = on ] && [ "$WIN_BUILD_SECONDS" -le 220 ]; then
-            (unset CLOUDFLARE_API_TOKEN; RELEASE_DIR="$RUNNER_TEMP/monoid" sh scripts/release.sh --product monoid --beta desktop-win-arm64) > "$RUNNER_TEMP/monoid.log" 2>&1 &
-            monoid=$!
-          elif [ "$MONOID_CI" = on ]; then echo "::warning::monoid's beta Windows app for ARM64 left for the next release"; fi
-          put_rc=0
-          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/packages") || put_rc=$?
-          [ "$put_rc" = 0 ] || echo "::error::still.fail's beta Windows app for ARM64's files were not put"
-          failed=""
-          if [ -n "$monoid" ]; then
-            if wait "$monoid"; then cat "$RUNNER_TEMP/monoid.log"; echo "packed=1" >> "$GITHUB_OUTPUT"
-            else cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app for ARM64 was not packed"; failed=1; fi
-          fi
-          [ "$put_rc" = 0 ] && [ -z "$failed" ]
-      - if: steps.monoid.outputs.packed == '1'
+          sh scripts/release-put.sh --files "$RUNNER_TEMP/packages" || { echo "::error::still.fail's beta Windows app for ARM64's files were not put"; exit 1; }
+      - if: steps.build.outputs.monoid_packed == '1'
         id: monoid-upload
         uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
-        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true }
+        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true, compression-level: 0 }
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped
         if: always() && steps.started.outcome == 'success' && steps.build.outcome != 'success'
         run: |
           B=$RUNNER_TEMP/build
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
+          [ ! -s "$RUNNER_TEMP/build-monoid/winpid" ] || taskkill //F //T //PID "$(cat "$RUNNER_TEMP/build-monoid/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
@@ -6516,7 +6575,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome == 'failure' }}" }
     outputs:
-      monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
+      monoid: ${{ steps.build.outputs.monoid_packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 
   # monoid's beta Windows app for ARM64, packed by desktop-win-arm64 from its own build, put whole in monoid's bucket.
   monoid-desktop-win-arm64:

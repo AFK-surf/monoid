@@ -1143,6 +1143,35 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
 const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
 
 for (const job of ["desktop-win", "desktop-win-arm64"]) {
+  test(`${job}: isolate both Windows builds and give only the put step the upload token`, () => {
+    const block = jobBlock(pipeline, job);
+    const steps = stepsOf(block);
+    const step = (name: string) => {
+      const found = steps.find(s => s.includes(name));
+      assert.ok(found, name);
+      return found;
+    };
+    const start = step("id: started");
+    assert.ok(start.includes("MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}"));
+    assert.match(start, /MONOID_CI.* = on .*&& .*MQ_PREBUILT_HIT.* = true .*then[\s\S]*nohup .*STILLFAIL_VARIANT=monoid-beta/);
+    const build = step("id: build\n");
+    for (const s of [start, build]) {
+      assert.match(s, /STILLFAIL_WIN_RES_DIR="\$RUNNER_TEMP\/monoid-res"/);
+      assert.match(s, /STILLFAIL_WIN_BUILT_DIR="\$RUNNER_TEMP\/monoid-built"/);
+    }
+    assert.match(build, /RELEASE_SIGNING_KEY:/);
+    assert.doesNotMatch(build, /CLOUDFLARE_API_TOKEN|win\.sh put/);
+    assert.match(build, /STILLFAIL_SETUP_OUT="\$RUNNER_TEMP\/monoid-setup"/);
+    assert.match(build, /STILLFAIL_UI_LIB=.*PION_RT_LIB=/);
+    assert.match(build, /still_rc=\$\?[\s\S]*wait "\$monoid"[\s\S]*monoid_packed=1/);
+    const put = step("name: Put its files");
+    assert.match(put, /CLOUDFLARE_API_TOKEN:/);
+    assert.doesNotMatch(put, /RELEASE_SIGNING_KEY/);
+    assert.match(step("id: monoid-upload"), /steps\.build\.outputs\.monoid_packed[\s\S]*compression-level: 0/);
+    assert.match(step(job === "desktop-win" ? "name: What a cut build" : "name: A cut build"), /build-monoid\/winpid.*taskkill/);
+    assert.match(block, /monoid: .*steps\.build\.outputs\.monoid_packed.*steps\.monoid-upload\.outcome/);
+  });
+
   test(`${job}: upload the feeds before the immutable put and replace artifacts on reruns`, () => {
     const steps = stepsOf(jobBlock(pipeline, job));
     const build = steps.findIndex((s) => /^        id: build$/m.test(s));
