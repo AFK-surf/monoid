@@ -536,13 +536,24 @@ export class DirectoryStations {
   // credential of an account (`sub`) or of a sign-in session (`sid`) issued up to `at` is refused from then on. Each
   // station hears it at once if connected, and all of its workspaces' (of the last 31 days) when it connects.
 
-  /** Takes back an account's credentials in a workspace, or one session's. */
-  revoke(workspace: string, kind: "sub" | "sid", id: string): void {
-    const at = nowSeconds();
-    this.#db.run("INSERT INTO revocations (workspace, kind, id, at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, kind, id) DO UPDATE SET at = excluded.at", workspace, kind, id, at);
-    this.#db.run("DELETE FROM revocations WHERE at < ?", at - REVOCATION_DAYS * 86400);
+  /** Takes back an account's credentials in a workspace, or one session's.
+   * For `kind === "sub"`, also enqueues a signed enterprise Hub kick in the caller's transaction unless `opts.kick === false`. */
+  revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void {
+    const at = opts?.at ?? nowSeconds();
+    const stored = this.#db.one(
+      "INSERT INTO revocations (workspace, kind, id, at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, kind, id) DO UPDATE SET at = MAX(revocations.at, excluded.at) RETURNING at",
+      workspace,
+      kind,
+      id,
+      at,
+    );
+    const effectiveAt = typeof stored?.at === "number" ? stored.at : at;
+    this.#db.run("DELETE FROM revocations WHERE at < ?", effectiveAt - REVOCATION_DAYS * 86400);
+    if (opts?.kick !== false && kind === "sub") {
+      this.#host.enqueueHubKickTx(workspace, id, effectiveAt);
+    }
     // Which workspace's: a station in several takes it back there alone (one from before them reads no such field).
-    const frame = JSON.stringify({ type: "revoke", kind, id, at, workspace });
+    const frame = JSON.stringify({ type: "revoke", kind, id, at: effectiveAt, workspace });
     for (const station of this.#db.stationsIn(workspace)) {
       this.#host.deliver("station", station, { frames: [frame] }, { urgent: true });
       for (const ws of this.#host.presence(station)) {

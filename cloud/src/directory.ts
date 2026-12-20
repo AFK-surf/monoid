@@ -132,7 +132,13 @@ export class Directory extends DurableObject<Env> {
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
       isStation: (station) => this.isStation(station),
-      revoke: (workspace, kind, id) => this.#stations.revoke(workspace, kind, id),
+      revoke: (workspace, kind, id, opts) => this.#stations.revoke(workspace, kind, id, opts),
+      enqueueHubKickTx: (workspace, sub, cutoff, device) =>
+        this.#hub.enqueueKickTx(workspace, sub, cutoff, (this.env.PUBLIC_ORIGIN ?? "").startsWith("http://"), device),
+      flushHubKicks: () => this.#hub.flushKicks(),
+      nextHubKickAt: () => this.#hub.nextKickAt(),
+      hubKicksSettled: () => this.#hub.kicksSettled(),
+      scheduleAlarm: (atMs) => this.#sockets.scheduleAlarm(atMs),
       meshRelays: () => this.meshRelays(),
       lockHead: (workspace) => this.#locks.lockHead(workspace),
       locked: (workspace) => this.#locks.locked(workspace),
@@ -161,7 +167,7 @@ export class Directory extends DurableObject<Env> {
       orgEnrolled: (org, station, name, by, workspace) => this.#orgs.orgEnrolled(org, station, name, by, workspace),
       joinOrgInvited: (sub, email) => this.#orgs.joinOrgInvited(sub, email),
       orgExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
-      orgCredentialLimit: (sub, workspace) => this.#orgs.credentialLimit(sub, workspace),
+      orgCredentialLimit: (sub, workspace, now) => this.#orgs.credentialLimit(sub, workspace, now),
       orgAccountGoing: (sub) => this.#orgs.orgAccountGoing(sub),
       orgAccountGoneTx: (sub, email) => this.#orgs.orgAccountGoneTx(sub, email),
       orgsTold: (orgs) => this.#orgs.orgsTold(orgs),
@@ -197,7 +203,9 @@ export class Directory extends DurableObject<Env> {
     const ends = this.#db.one("SELECT MIN(expires_at) AS at FROM org_role_bindings WHERE expires_at IS NOT NULL")?.at;
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
     // What deliveries a restart cut short still owe.
-    if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
+    if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
+      void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
+    }
     if (this.#db.one(`SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%' LIMIT 1`)) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
     if (this.#db.one("SELECT 1 AS x FROM workspace_garden LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#garden.hydrate());
   }

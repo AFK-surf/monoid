@@ -320,7 +320,12 @@ export interface DirectoryHost {
   left(station: string, home: string): void;
   rigsGone(workspace: string, sub: string): boolean;
   isStation(station: string): boolean;
-  revoke(workspace: string, kind: "sub" | "sid", id: string): void;
+  revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void;
+  enqueueHubKickTx(workspace: string, sub: string, cutoff: number, device?: string): boolean;
+  flushHubKicks(): Promise<void>;
+  nextHubKickAt(): number | null;
+  hubKicksSettled(): Promise<void>;
+  scheduleAlarm(atMs: number): Promise<void>;
   meshRelays(): MeshRelay[];
   lockHead(workspace: string): LockHead | null;
   locked(workspace: string): boolean;
@@ -362,7 +367,7 @@ export interface DirectoryHost {
   /** An org's binding ends at `at` (seconds): the Directory's alarm set no later (directory/orgs.ts `sweepExpiredBindings`). */
   orgExpiry(at: number): Promise<void>;
   /** What a member's credential for an org's workspace says (directory/orgs.ts `credentialLimit`); throws where none is given. */
-  orgCredentialLimit(sub: string, workspace: string): { role: Role; expiresAt?: number } | undefined;
+  orgCredentialLimit(sub: string, workspace: string, now?: number): { role: Role; expiresAt?: number } | undefined;
   /** An account about to be deleted: refused while it is an org's last active owner (directory/orgs.ts `orgAccountGoing`). */
   orgAccountGoing(sub: string): void;
   /** An account deleted, inside its transaction: out of every org, the orgs it left (directory/orgs.ts `orgAccountGoneTx`). */

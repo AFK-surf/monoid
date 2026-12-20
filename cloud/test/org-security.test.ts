@@ -266,7 +266,7 @@ test("⑧ a Hub token says what the rules give now and ends with them; refused o
     await later(h, 90);
     // (Aud a member for good: a member's token for its usual time; Olga by nothing now: none)
     const member = await json(aud("POST", "/v1/hub/token", { pk_sha256: pk, workspace: ws }));
-    assert.ok(member.expires_at > now + 3600);
+    assert.equal(member.expires_at, now + 90 + 1800);
     assert.deepEqual(payload(member.token).admin_workspaces, []);
     assert.deepEqual(await refused(olga("POST", "/v1/hub/token", { pk_sha256: pk, workspace: ws })), [403, "forbidden"]);
     // (asked for none by name: the workspace no longer among hers, so none of hers has Hub)

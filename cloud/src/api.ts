@@ -61,7 +61,7 @@ const STATUS: Record<string, number> = {
   invalid_scope: 400, invalid_permissions: 400, builtin_role: 400, role_not_found: 404, role_in_use: 409, role_unreadable: 409,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
+  hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -132,7 +132,10 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
     const code = error instanceof Error ? error.message : "";
-    if (Object.hasOwn(STATUS, code)) return reply({ error: code }, STATUS[code]);
+    if (Object.hasOwn(STATUS, code)) {
+      const headers: HeadersInit = code === "hub_kick_cooldown" ? { "retry-after": "1" } : {};
+      return reply({ error: code }, STATUS[code], headers);
+    }
     throw error;
   }
 }
@@ -403,6 +406,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "station",
         sub: station,
+        iat: ctx.iat,
         workspaces: ctx.workspaces,
         pk_sha256: pkSha256,
       }, ctx.keyId);
@@ -594,11 +598,21 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         sub: clientId,
         account: sub,
         readOnly: ctx.readOnly === true,
+        iat: ctx.iat,
         workspaces: ctx.workspaces,
         admin_workspaces: ctx.adminWorkspaces,
+        ...(ctx.orgWorkspaces ? { org_workspaces: ctx.orgWorkspaces } : {}),
         pk_sha256: pkSha256,
       }, ctx.keyId, ctx.expiresAt);
-      return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };
+      return {
+        hub_url: ctx.hubUrl,
+        client_id: clientId,
+        token: signed.token,
+        expires_at: signed.expires_at,
+        ...(signed.org_workspaces ? { org_workspaces: signed.org_workspaces, org_exp: signed.org_exp } : {}),
+        workspaces: ctx.workspaces,
+        read_only: ctx.readOnly === true,
+      };
     });
   }
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).

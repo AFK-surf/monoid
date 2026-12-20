@@ -2,7 +2,7 @@
 // and zero-secret ML-DSA-87 Hub identity verification — all managed in Directory SQLite.
 import { ulid } from "ulid";
 import { clock, nowSeconds } from "../auth";
-import { generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl } from "../grants";
+import { generateHubSigningSeed, hubKickUrl, hubPublicKeyFromSeed, normalizeHubUrl, signHubKickJwtWithSeed, validKeyHex } from "../grants";
 import {
   fetchHubIdentityKeys,
   hubIdentityOrigin,
@@ -12,7 +12,7 @@ import {
 } from "../hub-identity";
 import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { DirectoryError, LIST, fail } from "./types";
+import { DirectoryError, LIST, OUTBOX_MAX_DELAY, fail } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
 export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
@@ -46,10 +46,14 @@ export interface HubTokenMaterial {
   hubUrl: string;
   seed: string;
   keyId: string;
+  /** Snapshot issued-at timestamp (integer seconds) fixed when reading authorization state. */
+  iat: number;
   workspaces: string[];
   adminWorkspaces?: string[];
   readOnly?: boolean;
-  /** The soonest a workspace it names lets its member in until, by an org's rules (directory/orgs.ts `credentialLimit`). */
+  /** Enterprise org workspaces included in `workspaces`. Omitted for pure personal tokens. */
+  orgWorkspaces?: string[];
+  /** The soonest an org workspace it names lets its member in until, by an org's rules (directory/orgs.ts `credentialLimit`). */
   expiresAt?: number;
 }
 
@@ -62,6 +66,9 @@ export class DirectoryHub {
   #identityInFlight: { origin: string; gen: number; promise: Promise<Map<string, string> | null> } | null = null;
   #identityLastAttemptMs = 0;
   #identityLastRefreshFailed = false;
+  #kickSoon: Promise<void> | null = null;
+  #kickFlushing: Promise<void> | null = null;
+  #kickRerun = false;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -402,8 +409,279 @@ export class DirectoryHub {
     this.#host.adminChanged("workspaces", "hub");
   }
 
-  /** Returns signing material for a signed-in user's Hub-enabled workspaces (`POST /v1/hub/token`). */
+  /** Enqueues a signed Hub kick (Contract A v1) inside the caller's DB transaction.
+   * Only fires for explicitly enabled enterprise org workspaces when Hub is configured with an existing signing key;
+   * NEVER lazily creates a signing key. SQLite transaction errors propagate to roll back the revocation transaction;
+   * delivery errors only update outbox state and never roll back revocation. */
+  enqueueKickTx(workspace: string, sub: string, cutoff: number, allowInsecure: boolean, device = "*"): boolean {
+    if (!sub || sub.startsWith("cli-")) return false;
+    if (device !== "*" && !validKeyHex(device)) return false;
+    if (!Number.isSafeInteger(cutoff)) return false;
+    // Read-only lookup: never lazily generate a signing key just to emit a kick.
+    const cfg = this.#db.one("SELECT url, mode, signing_seed, key_id FROM hub_config WHERE id = 1");
+    if (!cfg) return false;
+    const url = typeof cfg.url === "string" ? cfg.url : "";
+    const mode = MODES.includes(cfg.mode as AdminHubMode) ? (cfg.mode as AdminHubMode) : "allowlist";
+    const seed = typeof cfg.signing_seed === "string" ? cfg.signing_seed : "";
+    const keyId = typeof cfg.key_id === "string" ? cfg.key_id : "";
+    if (!url || mode === "off" || !seed || !keyId) return false;
+    const aud = hubKickUrl(url, allowInsecure);
+    if (!aud) return false;
+    const ws = this.#db.one("SELECT org, hub_enabled FROM workspaces WHERE id = ?", workspace);
+    if (!ws) return false;
+    // Only enterprise org workspaces receive Hub kicks; personal workspaces are untouched.
+    if (typeof ws.org !== "string" || ws.org === "") return false;
+    if (mode !== "all" && ws.hub_enabled !== 1) return false;
+    this.#db.run(
+      `INSERT INTO hub_kick_cutoffs (workspace, sub, cutoff) VALUES (?, ?, ?)
+       ON CONFLICT (workspace, sub) DO UPDATE SET cutoff = MAX(hub_kick_cutoffs.cutoff, excluded.cutoff)`,
+      workspace,
+      sub,
+      cutoff,
+    );
+    this.#db.run(
+      `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, ?, ?)`,
+      aud,
+      sub,
+      workspace,
+      device,
+      cutoff,
+      cutoff,
+      cutoff,
+    );
+    this.#scheduleKickFlush();
+    return true;
+  }
+
+  #pruneHubKickState(now: number): void {
+    const expiredCutoff = now - HUB_KEY_ROTATION_GRACE_SEC;
+    const expiredRows = this.#db.rows(
+      "SELECT id, aud, sub, workspace, cutoff FROM hub_kick_outbox WHERE state = 'pending' AND cutoff < ?",
+      expiredCutoff,
+    );
+    if (expiredRows.length > 0) {
+      this.#db.run(
+        "UPDATE hub_kick_outbox SET state = 'failed', last_error = 'expired', updated_at = ? WHERE state = 'pending' AND cutoff < ?",
+        now,
+        expiredCutoff,
+      );
+      for (const r of expiredRows) {
+        console.warn(JSON.stringify({ kind: "hub_kick_failed", id: r.id, workspace: r.workspace, sub: r.sub, cutoff: r.cutoff, aud: r.aud, reason: "expired" }));
+      }
+    }
+    this.#db.run("DELETE FROM hub_kick_outbox WHERE state = 'failed' AND updated_at < ?", now - 7 * 86400);
+    this.#db.run("DELETE FROM hub_kick_cutoffs WHERE cutoff < ?", expiredCutoff);
+  }
+
+  #scheduleKickFlush(): void {
+    this.#kickSoon ??= Promise.resolve().then(() => {
+      this.#kickSoon = null;
+      return this.flushKicks();
+    });
+  }
+
+  /** Raw earliest retry deadline (seconds) among pending Hub kicks, ignoring in-flight drain state. */
+  #nextPendingKickAt(): number | null {
+    const row = this.#db.one("SELECT MIN(next_at) AS at FROM hub_kick_outbox WHERE state = 'pending'");
+    return typeof row?.at === "number" ? row.at : null;
+  }
+
+  /** Earliest retry deadline (seconds) among pending Hub kicks for external alarm arming,
+   * or null if none are queued or a drain is already in flight (avoiding tight alarm spin loops). */
+  nextKickAt(): number | null {
+    if (this.#kickFlushing !== null) return null;
+    return this.#nextPendingKickAt();
+  }
+
+  /** Waits until any scheduled or in-flight Hub kick dispatch finishes (or schedules backoff). */
+  async kicksSettled(): Promise<void> {
+    while (this.#kickSoon !== null || this.#kickFlushing !== null) {
+      await Promise.all([this.#kickSoon, this.#kickFlushing]);
+    }
+  }
+
+  /** Drains due pending Hub kick outbox rows asynchronously after transaction commit.
+   * Transient failures (network, 429, 5xx) short-circuit that `aud` for this round, advance all due rows
+   * for that `aud` in one UPDATE, and re-sign on retry with a fresh `jti` preserving original `cutoff`.
+   * Permanent failures (other 4xx, 3xx redirect, missing signing key) alert and stay `failed` without infinite retry. */
+  flushKicks(): Promise<void> {
+    if (this.#kickFlushing !== null) {
+      this.#kickRerun = true;
+      return this.#kickFlushing;
+    }
+    const run = this.#drainKicks().finally(() => {
+      this.#kickFlushing = null;
+    });
+    this.#kickFlushing = run;
+    return run;
+  }
+
+  #deferAud(
+    aud: string,
+    failedId: number,
+    tries: number,
+    nextAt: number,
+    status: number | null,
+    error: string,
+    jti: string,
+    ts: number,
+    dueAt: number,
+  ): void {
+    this.#db.run(
+      `UPDATE hub_kick_outbox
+       SET tries = CASE WHEN id = ? THEN ? ELSE tries END,
+           next_at = ?,
+           last_status = CASE WHEN id = ? THEN ? ELSE last_status END,
+           last_error = CASE WHEN id = ? THEN ? ELSE last_error END,
+           last_jti = CASE WHEN id = ? THEN ? ELSE last_jti END,
+           updated_at = ?
+       WHERE state = 'pending' AND aud = ? AND next_at <= ?`,
+      failedId, tries,
+      nextAt,
+      failedId, status,
+      failedId, error,
+      failedId, jti,
+      ts,
+      aud,
+      dueAt,
+    );
+  }
+
+  async #drainKicks(): Promise<void> {
+    let afterId = 0;
+    const failedAuds = new Set<string>();
+    for (;;) {
+      this.#kickRerun = false;
+      const now = nowSeconds();
+      this.#pruneHubKickState(now);
+      const rows = this.#db.rows(
+        "SELECT id, aud, sub, workspace, device, cutoff, tries FROM hub_kick_outbox WHERE state = 'pending' AND next_at <= ? AND id > ? ORDER BY id LIMIT 32",
+        now,
+        afterId,
+      );
+      if (rows.length === 0) {
+        if (this.#kickRerun) {
+          afterId = 0;
+          continue;
+        }
+        const next = this.#nextPendingKickAt();
+        if (next !== null) {
+          await this.#host.scheduleAlarm(Math.max(next * 1000, Date.now())).catch(() => {});
+          if (this.#kickRerun) {
+            afterId = 0;
+            continue;
+          }
+        }
+        return;
+      }
+      for (const row of rows) {
+        const id = row.id as number;
+        afterId = id;
+        const aud = row.aud as string;
+        if (failedAuds.has(aud)) continue;
+        const sub = row.sub as string;
+        const workspace = row.workspace as string;
+        const device = row.device as string;
+        const cutoff = row.cutoff as number;
+        const prevTries = row.tries as number;
+        const tries = prevTries + 1;
+
+        // Read-only lookup: never lazily generate a signing key for a queued kick.
+        const cfg = this.#db.one("SELECT signing_seed, key_id FROM hub_config WHERE id = 1");
+        const seed = typeof cfg?.signing_seed === "string" ? cfg.signing_seed : "";
+        const keyId = typeof cfg?.key_id === "string" ? cfg.key_id : "";
+        if (!seed || !keyId) {
+          const ts = nowSeconds();
+          this.#db.run(
+            "UPDATE hub_kick_outbox SET state = 'failed', tries = ?, last_status = NULL, last_error = ?, updated_at = ? WHERE id = ?",
+            tries,
+            "hub_key_missing",
+            ts,
+            id,
+          );
+          console.warn(JSON.stringify({ kind: "hub_kick_failed", id, workspace, sub, cutoff, aud, reason: "hub_key_missing" }));
+          continue;
+        }
+
+        let signed: ReturnType<typeof signHubKickJwtWithSeed>;
+        try {
+          signed = signHubKickJwtWithSeed(seed, { aud, sub, workspace, device, cutoff }, keyId);
+        } catch (err) {
+          const ts = nowSeconds();
+          const msg = err instanceof Error ? err.message : String(err);
+          this.#db.run(
+            "UPDATE hub_kick_outbox SET state = 'failed', tries = ?, last_status = NULL, last_error = ?, updated_at = ? WHERE id = ?",
+            tries,
+            msg.slice(0, 200),
+            ts,
+            id,
+          );
+          console.warn(JSON.stringify({ kind: "hub_kick_failed", id, workspace, sub, cutoff, aud, reason: msg.slice(0, 200) }));
+          continue;
+        }
+
+        try {
+          const response = await fetch(aud, {
+            method: "POST",
+            headers: { "content-type": "application/jwt" },
+            body: signed.token,
+            redirect: "manual",
+            // timer: bound outbound Hub kick request.
+            signal: AbortSignal.timeout(5000),
+          });
+          void response.body?.cancel();
+          const status = response.status;
+          const ts = nowSeconds();
+          if (status >= 200 && status < 300) {
+            this.#db.run("DELETE FROM hub_kick_outbox WHERE id = ?", id);
+            continue;
+          }
+          if (status === 429 || (status >= 500 && status <= 599)) {
+            let delay = Math.min(2 ** tries, OUTBOX_MAX_DELAY);
+            if (status === 429 || status === 503) {
+              const retryAfter = Number(response.headers.get("retry-after"));
+              if (Number.isFinite(retryAfter) && retryAfter > 0) {
+                delay = Math.min(Math.max(Math.ceil(retryAfter), delay), OUTBOX_MAX_DELAY);
+              }
+            }
+            const nextAt = ts + delay;
+            this.#deferAud(aud, id, tries, nextAt, status, `http_${status}`, signed.jti, ts, Math.max(now, ts));
+            failedAuds.add(aud);
+            await this.#host.scheduleAlarm(nextAt * 1000).catch(() => {});
+            continue;
+          }
+          // Non-retryable 4xx or 3xx redirect (redirect: "manual"): keep row as `failed` and alert without rollback.
+          this.#db.run(
+            "UPDATE hub_kick_outbox SET state = 'failed', tries = ?, last_status = ?, last_error = ?, last_jti = ?, updated_at = ? WHERE id = ?",
+            tries,
+            status,
+            `http_${status}`,
+            signed.jti,
+            ts,
+            id,
+          );
+          console.warn(JSON.stringify({ kind: "hub_kick_failed", id, workspace, sub, status, jti: signed.jti, cutoff, aud }));
+        } catch (err) {
+          const ts = nowSeconds();
+          const delay = Math.min(2 ** tries, OUTBOX_MAX_DELAY);
+          const nextAt = ts + delay;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.#deferAud(aud, id, tries, nextAt, null, msg.slice(0, 200), signed.jti, ts, Math.max(now, ts));
+          failedAuds.add(aud);
+          await this.#host.scheduleAlarm(nextAt * 1000).catch(() => {});
+        }
+      }
+      if (this.#kickRerun) {
+        afterId = 0;
+      }
+    }
+  }
+
+  /** Returns signing material for a signed-in user's Hub-enabled workspaces (`POST /v1/hub/token`).
+   * Fixes `iat` at authorization snapshot time so async signing can never leapfrog a revocation `cutoff`. */
   tokenMaterialForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
+    const iat = nowSeconds();
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const list = this.#db.rows(
@@ -422,7 +700,7 @@ export class DirectoryHub {
       if (w.org === null || w.source !== "iam") return true;
       let limit: { role: string; expiresAt?: number } | undefined;
       try {
-        limit = this.#host.orgCredentialLimit(sub, w.id as string);
+        limit = this.#host.orgCredentialLimit(sub, w.id as string, iat);
       } catch (error) {
         if (requestedWs !== null || !(error instanceof DirectoryError)) throw error;
         return false;
@@ -435,13 +713,35 @@ export class DirectoryHub {
     });
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     const workspaces = enabled.map((w) => w.id as string);
+    const orgWorkspaces = enabled.filter((w) => w.org !== null).map((w) => w.id as string);
+    if (orgWorkspaces.length > 0) {
+      const blocked = this.#db.one(
+        `SELECT MAX(cutoff) AS cutoff FROM hub_kick_cutoffs
+         WHERE sub = ? AND workspace IN (SELECT value FROM json_each(?)) AND cutoff >= ?`,
+        sub,
+        JSON.stringify(orgWorkspaces),
+        iat,
+      );
+      if (typeof blocked?.cutoff === "number") fail(503, "hub_kick_cooldown");
+    }
     const readOnly = enabled.some((w) => w.role === "viewer");
     const adminWorkspaces = readOnly ? [] : enabled.filter((w) => w.role === "admin" || w.role === "owner").map((w) => w.id as string);
-    return { hubUrl: row.url, seed: row.signing_seed, keyId: row.key_id, workspaces, adminWorkspaces, readOnly, ...(expiresAt !== undefined ? { expiresAt } : {}) };
+    return {
+      hubUrl: row.url,
+      seed: row.signing_seed,
+      keyId: row.key_id,
+      iat,
+      workspaces,
+      adminWorkspaces,
+      readOnly,
+      ...(orgWorkspaces.length > 0 ? { orgWorkspaces } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
   }
 
   /** Returns signing material for a station's Hub-enabled full workspaces (`POST /v1/stations/hub/token`). */
   tokenMaterialForStation(station: string): HubTokenMaterial {
+    const iat = nowSeconds();
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const rows = this.#db.rows(
@@ -459,6 +759,7 @@ export class DirectoryHub {
       hubUrl: row.url,
       seed: row.signing_seed,
       keyId: row.key_id,
+      iat,
       workspaces: enabled.map((r) => r.workspace as string),
     };
   }
