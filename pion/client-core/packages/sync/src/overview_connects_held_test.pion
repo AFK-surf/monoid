@@ -244,7 +244,7 @@ test "overview connects held: a connect's put shown is laid over the sessions he
   o.sh.dispose()
 }
 
-test "overview connects held: anything else moved of the connects is written whole, none held after" {
+test "overview connects held: other connect changes persist in the field row and clear held sessions" {
   let cases : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_arr([occ_connect("c0", "5", name="Other"), occ_connect("c1", "1"), occ_connect("c2", "2")])),
     ("enabled", base_codec::json_arr([occ_connect("c0", "5", enabled=false), occ_connect("c1", "1"), occ_connect("c2", "2")])),
@@ -259,12 +259,14 @@ test "overview connects held: anything else moved of the connects is written who
   for c in cases {
     let o = occ_open("acct-occ-whole-" + c.0)
     let db = o.core.db
-    // (sessions held first: the write whole takes them with it)
+    // A durable change replaces the sessions held over the previous field.
     occ_patch(o, [3, 1, 2])
     occ_must(occ_held(o.core), c.0 + ": held first")
-    let gen = db.table_generation("station")
+    let st_gen = db.table_generation("station")
+    let field_gen = db.table_generation("station_overview_field")
     och_patch(o.core, [("connects", c.1)])
-    occ_must(db.table_generation("station") != gen, c.0 + ": written whole")
+    occ_must(db.table_generation("station") == st_gen, c.0 + ": primary unchanged")
+    occ_must(db.table_generation("station_overview_field") != field_gen, c.0 + ": field written")
     occ_must(occ_kept_connects(o.core) == base_codec::json_stringify(c.1), c.0 + ": kept as told")
     occ_must(!occ_held(o.core), c.0 + ": none held")
     o.sh.dispose()

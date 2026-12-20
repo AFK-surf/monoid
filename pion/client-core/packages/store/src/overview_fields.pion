@@ -1,7 +1,7 @@
 import "base_codec"
 import "sql"
 
-pub let OVERVIEW_OVERLAY_FIELDS : Array[String] = ["updates", "permissions", "machineLogins", "mesh", "builtAt"]
+pub let OVERVIEW_OVERLAY_FIELDS : Array[String] = ["updates", "permissions", "machineLogins", "mesh", "builtAt", "connects", "mcpServers", "move"]
 
 pub fn is_overview_overlay_field(key : String) -> Bool {
   OVERVIEW_OVERLAY_FIELDS.contains(key)
