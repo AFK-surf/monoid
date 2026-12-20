@@ -183,7 +183,7 @@ fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
                     let params : Array[base_codec::Json] = [base_codec::json_int(th), sql_db::double_to_json(a)]
                     if three { params.push(sql_db::double_to_json(b)) }
                     params.push(base_codec::json_int(lim))
-                    params.push(base_codec::json_str("%" + word + "%"))
+                    for arg in builders_search::search_filter_args(words) { params.push(arg) }
                     let got = sme_rows(db, new_sql, params)
                     let ck = old_sql + "|" + th.to_string() + "|" + a.to_string() + "|" + (if three { b.to_string() } else { "" }) + "|" + lim.to_string() + "|" + word
                     let want = match old_cache.get(ck) {
@@ -296,7 +296,7 @@ test "search merged: plans read the indexes alone, edits by their target, with n
   for after in [false, true] {
     for letters in [false, true] {
       let sql = builders_search::search_thread_candidates_sql(words, true, after, true, letters~)
-      let cp = spd_plan(db, sql, [base_codec::json_int(3), base_codec::json_int(1), base_codec::json_int(12), base_codec::json_int(256), base_codec::json_str("%needle%")])
+      let cp = spd_plan(db, sql, [base_codec::json_int(3), base_codec::json_int(1), base_codec::json_int(12), base_codec::json_int(256), builders_search::search_filter_args(words)[0]])
       clean("candidates", cp)
       debug_assert(!sql.contains("merged") && cp.contains("MATERIALIZE ed") && cp.contains("SEARCH entries USING COVERING INDEX entries_edits (thread=? AND target>? AND target<?)"), "candidates: " + cp)
       debug_assert(cp.contains("BLOOM FILTER ON ed") && cp.contains("entries_said") && cp.contains("entries_letters") == letters && cp.contains("MERGE") == letters, "candidates: " + cp)

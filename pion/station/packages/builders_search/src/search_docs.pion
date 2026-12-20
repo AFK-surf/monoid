@@ -103,6 +103,7 @@ pub struct ReadingStepper {
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
   mut batch_messages : Bool
+  mut said_index : Bool
   // The store has `entries_letters` (as a search of messages or chats began): each window asks whether it holds a
   // letter at all.
   mut letters_index : Bool
@@ -221,6 +222,7 @@ pub fn ReadingStepper::new(
     next_jobs: job_scan(job_words, false),
     window_revision: None,
     batch_messages: false,
+    said_index: false,
     letters_index: false,
     edits_index: false,
     has_runtime_sessions_ordered: None,
@@ -1015,6 +1017,10 @@ pub fn ReadingStepper::step(
         }
         if (self.wants("chat") || self.wants("message")) && !self.legacy {
           self.edits_index = match db.has_schema("index", "entries_edits") {
+            Ok(v) => v
+            Err(e) => return ReadStepResult::Failed(e.message)
+          }
+          self.said_index = match db.has_schema("index", "entries_said") {
             Ok(v) => v
             Err(e) => return ReadStepResult::Failed(e.message)
           }

@@ -142,7 +142,7 @@ test "job scan where: (':' || port) only for a word a port can hold, and every r
   }
   for q in [":8080", "8080", "-1", ":", "-", "0"] {
     let filter = builders_search::search_job_filter_sql(builders_search::terms(q))
-    debug_assert(filter.contains("instr(" + port_part + ",?1) > 0") && !filter.contains(port_part + " LIKE"), "'" + q + "' seeks the port: " + filter)
+    debug_assert(filter.contains("stq_search_match(") && filter.contains(port_part) && !filter.contains("LIKE"), "'" + q + "' seeks the port: " + filter)
   }
   // No narrowing word: no WHERE beyond the page's bounds.
   debug_assert(builders_search::search_job_filter_sql([]) == "", "no words, no filter")

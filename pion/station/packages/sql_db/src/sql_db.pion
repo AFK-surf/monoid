@@ -6,6 +6,8 @@ import "base_codec"
 import "host_shim"
 import "sqlite_ffi"
 
+pub fn has_search_match() -> Bool { sqlite_ffi::has_search_match() }
+
 pub let KEPT_MOST : Int = 256
 
 /// What a long-lived read connection runs as it opens (`reader_data::Reader::db_now`, the members' read lane's

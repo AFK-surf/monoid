@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "host_shim"
+import "jscase"
 import "sql_db"
 
 /// `desc`: a bounded search reads a thread's newest messages first (`ORDER BY n DESC`). `letters: false` (a thread
@@ -152,10 +153,10 @@ pub fn search_bounded_threads_sql(first : Bool) -> String {
 }
 
 /// The candidate scan of a window's short threads (`size` marks), newest first while bounded (`desc`).
-pub fn search_candidates_sql(words : Array[String], size : Int, edited : Bool, desc : Bool) -> String {
+pub fn search_candidates_sql(words : Array[String], size : Int, edited : Bool, desc : Bool, said~ : Bool = false) -> String {
   let marks : Array[String] = []
   for _ in 0..<size { marks.push("?") }
-  message_scan(words, host_shim::join_strings(marks, ", "), size, edited, desc~).sql
+  message_scan(words, host_shim::join_strings(marks, ", "), size, edited, desc~, said~).sql
 }
 
 /// The candidate scan of one page of a long thread (`thread_message_scan`).
@@ -490,7 +491,6 @@ pub fn jobs_window_chats_sql(marks : String) -> String {
 }
 
 /// A necessary condition for has(). Each term fits in one field because terms split on whitespace.
-/// LIKE stops at NUL. JSON escapes can hide any part of an attachment name.
 struct SearchFilter {
   sql : String
   args : Array[base_codec::Json]
@@ -509,34 +509,54 @@ fn is_port_word(w : String) -> Bool {
   true
 }
 
-fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilter {
-  let clauses : Array[String] = []
-  let args : Array[base_codec::Json] = []
+struct SearchTerm {
+  record : String
+  size : Int
+  priority : Int
+}
+
+fn search_filter_with_udf(words : Array[String], jobs : Bool, offset : Int, use_udf : Bool) -> SearchFilter {
+  let empty = SearchFilter::{ sql: "", args: [] }
+  if !use_udf { return empty }
+  let parts : Array[SearchTerm] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut port = false
   for w in words {
-    // Escaping can double the pattern size. Leave room below SQLite's 50,000-byte LIKE limit.
     let exact = is_caseless_exact_word(w)
-    if w == "" || w.contains("\u{0}") || (!exact && (!is_pure_ascii_bytes(w.to_bytes()) || w.to_bytes().length() > 24999)) {
-      continue
-    }
-    let pat = if exact { w } else { "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" }
-    args.push(base_codec::json_str(pat))
-    let mark = "?" + (offset + args.length()).to_string()
-    let any : Array[String] = []
-    let cols = if !jobs { ["text", "attachments"] } else if is_port_word(w) { ["name", "command", "cwd", "(':' || port)"] } else { ["name", "command", "cwd"] }
-    for col in cols {
-      if exact {
-        any.push("instr(" + col + "," + mark + ") > 0")
-      } else {
-        any.push(col + " LIKE " + mark + " ESCAPE '\\'")
-        any.push("instr(" + col + ",char(0)) > 0")
-        if w.contains("k") { any.push("instr(" + col + ",'K') > 0") }
-        if w.contains("i") { any.push("instr(" + col + ",'İ') > 0") }
-      }
-      if col == "attachments" { any.push("instr(attachments,'\\') > 0") }
-    }
-    clauses.push("(" + host_shim::join_strings(any, " OR ") + ")")
+    let wb = w.to_bytes()
+    let n = wb.length()
+    if n == 0 || w.contains("\u{0}") || (!exact && (!is_pure_ascii_bytes(wb) || n > 24999)) { continue }
+    let word = if exact { w } else { jscase::lower(w) }
+    // The only two non-ASCII characters that can lower to ASCII are İ and K.
+    let (mode, priority) = if exact { ("E", 0) } else if word.contains("i") {
+      if word.contains("k") { ("B", 4) } else { ("I", 3) }
+    } else if word.contains("k") { ("K", 2) } else { ("A", 1) }
+    let record = mode + n.to_string() + ":" + word
+    if seen.get(record).is_some() { continue }
+    seen.set(record, true)
+    parts.push(SearchTerm::{ record: record, size: n, priority: priority })
+    if jobs && is_port_word(w) { port = true }
   }
-  SearchFilter::{sql: host_shim::join_strings(clauses, " AND "), args: args}
+  if parts.length() == 0 { return empty }
+  // Try long terms first, breaking ties in favor of fewer fallback scans.
+  sort_by(parts, fn(a : SearchTerm, b : SearchTerm) -> Int {
+    if a.size == b.size { a.priority - b.priority } else { b.size - a.size }
+  })
+  let spec = StringBuilder::new()
+  for part in parts { spec.write_string(part.record) }
+  let mark = "?" + (offset + 1).to_string()
+  let cols = if !jobs { "2, text, attachments" } else if port {
+    "0, name, command, cwd, (':' || port)"
+  } else { "0, name, command, cwd" }
+  SearchFilter::{ sql: "stq_search_match(" + mark + ", " + cols + ")", args: [base_codec::json_str(spec.to_string())] }
+}
+
+fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilter {
+  search_filter_with_udf(words, jobs, offset, sql_db::has_search_match())
+}
+
+pub fn search_filter_args(words : Array[String], jobs~ : Bool = false) -> Array[base_codec::Json] {
+  search_filter(words, jobs, 0).args
 }
 
 /// Keep the limit on source rows. Even a page with no hits must yield and recheck visibility at P4.
@@ -551,9 +571,14 @@ fn job_scan(words : Array[String], first : Bool) -> SearchFilter {
 }
 
 /// `desc`: a bounded search takes the newest threads and their newest messages first.
-fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool, desc~ : Bool = false) -> SearchFilter {
-  let filter = search_filter(words, false, size + 1)
-  let source = if edited { "created_at, thread FROM merged WHERE " } else { "at, thread FROM entries WHERE kind = 'message' AND " }
+fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool, desc~ : Bool = false, said~ : Bool = false) -> SearchFilter {
+  message_scan_filter(search_filter(words, false, size + 1), marks, edited, desc, said)
+}
+
+fn message_scan_filter(filter : SearchFilter, marks : String, edited : Bool, desc : Bool, said : Bool) -> SearchFilter {
+  let source = if edited { "created_at, thread FROM merged WHERE " } else if said {
+    "at, thread FROM entries INDEXED BY entries_said WHERE kind = 'message' AND letter IS NULL AND "
+  } else { "at, thread FROM entries WHERE kind = 'message' AND " }
   let order = if desc { " ORDER BY thread DESC, n DESC LIMIT " } else { " ORDER BY thread, n LIMIT " }
   SearchFilter::{sql: "SELECT n, author_kind, author, text, attachments, agent_identity, " + source +
     "thread IN (" + marks + ") AND n <= ? AND " + filter.sql + order + (SEARCH_BATCH + 1).to_string(), args: filter.args}
