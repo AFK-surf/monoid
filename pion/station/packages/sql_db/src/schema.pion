@@ -336,6 +336,7 @@ fn shared_schema_forget_path(path : String) -> Unit {
 /// After `exec` ran `sql`, the connection in a transaction before it or not (`was_auto`): a transaction begun or ended
 /// starts over; anything but beginning or ending one is taken as a write (a `PRAGMA`, `ROLLBACK TO` too).
 fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : Bool) -> Unit {
+  if self.skipped_readonly_temp_probe { self.flush_shared_writes_with(succeeded); return }
   let auto = self.raw.autocommit()
   if auto || !is_tx_control_sql(sql) {
     self.in_read_snapshot = false
@@ -373,7 +374,11 @@ fn is_pure_dml_sql(sql : String) -> Bool {
 /// table's rows (`is_pure_dml_sql`) leaves what is known of the schema as it was. No read-only statement
 /// changes `main`'s schema (`ATTACH`/`DETACH` leave its `sqlite_master` as it is); transaction control, which is
 /// read-only, runs here through `exec`, and where it is prepared it has the cookie read again.
-fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
+fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
+  self.start_tx_notes(sql)
+  let reads_only = sqlite_readonly && !sql_starts(sql, "attach")
+  if !reads_only || (self.query_only && sql_starts(sql, "pragma")) { let _ = self.before_pragma(sql) }
+  if !reads_only && self.readonly_temp_probe(sql) { self.skipped_readonly_temp_probe = true; return }
   self.note_table_write(sql, reads_only)
   if !reads_only || is_tx_word(sql) {
     self.in_read_snapshot = false

@@ -2509,3 +2509,16 @@ test "isolated writes keep connection generations and skip even pending notifica
   main.publish_shared_writes()
   expect(outflow_chats_write_gen() > before[0], "ordinary writer publishes")
 }
+
+test "transaction note syntax and strict query-only probe classification" {
+  let db = Db::mock_for_test(1L)
+  expect(db.before_pragma("/* x */ PRAGMA query_only = ON;"), "single assignment")
+  db.query_only = true
+  expect(!db.before_pragma("PRAGMA main.data_version /* = ( */") && db.query_only, "read")
+  expect(db.readonly_temp_probe("-- x\nCREATE TEMPORARY TABLE probe(x);"), "probe")
+  expect(!db.readonly_temp_probe("CREATE TEMP TABLE t(x); SELECT 1"), "batch")
+  expect(!db.readonly_temp_probe("CREATE TEMP TRIGGER t"), "trigger")
+  expect(!db.before_pragma("PRAGMA main.query_only(0)") && !db.query_only, "parameter")
+  let rows = control_tokens("SAVEPOINT 'A;B'; /* ; */ ROLLBACK TO [a;b]; RELEASE `a;b`")
+  expect(rows.length() == 3 && rows[0][1].0 == rows[1][2].0 && rows[2][1].0 == "a;b", "quoted names")
+}

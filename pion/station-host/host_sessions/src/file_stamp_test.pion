@@ -2,6 +2,9 @@
 // and cross-connection >15s cache survival on `search_chats_cache`, `outflow_chats_cache`, and `projects_live_cache`.
 
 import "base_codec"
+import "builders_requested"
+import "host_runtime"
+import "station_store"
 import "host_shim"
 import "readops_chats"
 import "readops_usage"
@@ -478,5 +481,119 @@ test "file_stamp POSIX lock survival: WAL BEGIN IMMEDIATE write lock survives re
   fst_ok(w1.exec("ROLLBACK"), "w1 rollback")
   let _ = w2.close()
   w1.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T1 actor commits preserve profile and exclusive path caches" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("actor")
+  let path = dir + "/actor.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec("CREATE TABLE entries(n); CREATE TABLE jobs(n); CREATE TABLE sessions(key, workspace, cwd, updated_at); CREATE TABLE profile_status(profile,check_json,quota_json); INSERT INTO profile_status VALUES('p','{}','{}')"), "tables")
+  fst_ok(db.run("INSERT INTO sessions VALUES('s',?1,?1,0)", [base_codec::json_str(dir)]), "seed")
+  fst_ok(open_station_said(db), "enable")
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (fk, eg) = fst_token(r, "initial")
+  fst_ok(profile_status_load_rows(r), "warm")
+  debug_assert(exclusive_paths(r, "s"), "exclusive")
+  let seen : Array[String] = []
+  r.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit { seen.push(sql) }))
+  for sql in ["INSERT INTO entries VALUES(1)", "UPDATE sessions SET updated_at=1", "INSERT INTO jobs VALUES(1)"] {
+    fst_ok(db.run(sql, []), "actor write")
+    debug_assert(r.external_unchanged(fk, eg), "actor token")
+    fst_ok(profile_status_load_rows(r), "hit")
+    debug_assert(exclusive_paths(r, "s") && seen.length() == 0, "zero SQL")
+  }
+  r.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T6 upjobs leaves the ordinary worker connection tracked" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("worker")
+  let path = dir + "/worker.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec(station_store::core_schema_ddl()), "schema")
+  fst_ok(db.exec("CREATE TABLE mark(n)"), "mark")
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let slot : Array[Option[sql_db::Db]] = [None]
+  let stats = ReadIndexWorkerStats::new()
+  for key in [KEY_WORKSPACE_UP, job_name_first_key("o", 1L), KEY_SESSION_LIST] {
+    b.enqueue_keys([key])
+    let out = b.step_worker_session(None, slot, builders_requested::Cc::new(), Map::new(), Map::new(), Some(stats))
+    debug_assert(out is WorkerStepOutcome::Progressed, "worker progress")
+    if key != KEY_SESSION_LIST { debug_assert(slot[0].is_none(), "temporary step") }
+  }
+  let worker = match slot[0] { Some(d) => d; None => panic("ordinary worker") }
+  let (fk, eg) = fst_token(db, "after backfill")
+  fst_ok(worker.run("INSERT INTO mark VALUES(1)", []), "tracked")
+  debug_assert(stats.starts.load() == 1 && db.external_unchanged(fk, eg), "ordinary worker stays tracked")
+  worker.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T7 query-only temp probes leave shared generations unchanged" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("probe")
+  let path = dir + "/probe.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec("CREATE TABLE t(x)"), "table")
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_read_pragmas(query_only=true), "readonly")
+  fst_ok(db.first("PRAGMA main.data_version", []), "bare pragma")
+  let (fk, eg) = fst_token(r, "probe")
+  let g = sql_db::profile_status_write_gen()
+  let seq = sql_db::profile_status_told_seq()
+  let paths = sql_db::session_paths_write_gen()
+  debug_assert(db.exec("CREATE TEMP TABLE probe AS SELECT 1").is_err(), "exec refused")
+  debug_assert(db.run("/* c */ CREATE TEMPORARY TABLE probe AS SELECT 1", []).is_err(), "prepared refused")
+  debug_assert(r.external_unchanged(fk, eg), "probe token")
+  debug_assert(g == sql_db::profile_status_write_gen() && seq == sql_db::profile_status_told_seq() && paths == sql_db::session_paths_write_gen(), "probe generations")
+  fst_ok(db.set_query_only(false), "restore")
+  fst_ok(db.run("INSERT INTO t VALUES(1)", []), "write")
+  debug_assert(r.external_unchanged(fk, eg), "tracked")
+  r.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T7b and T9 attach, partial batches and writable temp tables remain untracked" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("untracked")
+  for i in 0..<5 {
+    let path = dir + "/" + i.to_string() + ".db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    fst_ok(db.set_journal_wal(), "wal")
+    fst_ok(db.exec("CREATE TABLE t(x)"), "table")
+    let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    if i < 4 { fst_ok(db.set_query_only(true), "readonly") }
+    let (fk, eg) = fst_token(r, "initial")
+    match i {
+      0 => fst_ok(db.exec("ATTACH ':memory:' AS aux"), "attach")
+      1 => fst_ok(db.run("/* c */ ATTACH ':memory:' AS aux", []), "prepared attach")
+      2 => debug_assert(db.exec("PRAGMA query_only=OFF; CREATE TEMP TABLE shadow(x); INSERT INTO t VALUES(1); SELECT * FROM missing").is_err(), "partial batch")
+      3 => {
+        fst_ok(db.run("-- c\nPRAGMA query_only=OFF", []), "off")
+        fst_ok(db.run("CREATE TEMP TABLE shadow(x)", []), "prepared temp")
+      }
+      _ => fst_ok(db.exec("CREATE TEMP TABLE shadow(x)"), "temp")
+    }
+    debug_assert(!r.external_unchanged(fk, eg), "untracked")
+    fst_ok(db.set_query_only(false), "write enabled")
+    let (key, gen) = fst_token(r, "fresh")
+    fst_ok(db.run("INSERT INTO t VALUES(2)", []), "write")
+    debug_assert(!r.external_unchanged(key, gen), "sticky")
+    r.close()
+    db.close()
+  }
   fst_rm(dir)
 }

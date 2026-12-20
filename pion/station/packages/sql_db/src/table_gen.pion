@@ -2038,6 +2038,22 @@ fn Db::note_shared_write_result(self : Db, succeeded : Bool) -> Unit {
 }
 
 fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
+  if self.tx_notes_enabled && self.tx_notes_sql != "" { self.finish_tx_notes(self.tx_notes_sql, self.tx_notes_was_auto, succeeded) }
+  if self.skipped_readonly_temp_probe {
+    self.skipped_readonly_temp_probe = false
+    if !succeeded { return }
+    self.conn_has_temp = true
+    self.query_only = false
+    self.schema.checked = false
+    if !self.raw.autocommit() {
+      self.schema.dirty = true
+      self.tx_had_write = true
+      self.tx_untracked_write = true
+    }
+    self.any_table_gen = self.any_table_gen + 1L
+    if !self.isolated_shared_writes { self.note_all_shared_writes() }
+    file_stamp_forget_path(self.path)
+  }
   if !self.isolated_shared_writes {
     self.note_shared_write_result(succeeded)
     if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
