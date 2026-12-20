@@ -1145,6 +1145,24 @@ export class DirectoryOrgs {
     for (const b of held) this.#mayBind(c, this.#roleOfKept(c.org, b), this.#scopeOfKept(c.org, b), b.principal_type, giving ? b.expires_at : undefined);
   }
 
+  // The authorized write's result, including when the caller just suspended themselves.
+  // Read only that member and their IAM workspaces, in the same order as orgMembers.
+  #memberView(id: string, target: string): OrgMemberView {
+    const row = this.#db.one(`SELECT om.status, om.added_by, om.added_at, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name,
+        (SELECT COUNT(*) FROM org_role_bindings WHERE org = ? AND principal_type = 'user' AND principal_id = ?
+          AND (expires_at IS NULL OR expires_at > ?)) AS direct_bindings
+      FROM org_members om LEFT JOIN users u ON u.sub = om.sub WHERE om.org = ? AND om.sub = ?`, id, target, nowSeconds(), id, target)!;
+    const teams = this.#db.rows("SELECT team_id FROM org_team_members WHERE org = ? AND sub = ? ORDER BY team_id", id, target)
+      .map(r => r.team_id as string);
+    const workspaces = this.#db.rows(`SELECT w.id, m.role FROM members m JOIN workspaces w ON w.id = m.workspace
+      WHERE m.sub = ? AND w.org = ? AND m.source = 'iam' ORDER BY w.created_at, w.id`, target, id)
+      .map(r => ({ id: r.id as string, role: r.role as Role }));
+    return {
+      sub: target, email: row.email as string, name: row.name as string, status: row.status as OrgStatus,
+      added_by: row.added_by as string, added_at: row.added_at as number, teams, workspaces, direct_bindings: row.direct_bindings as number,
+    };
+  }
+
   /** An org member's membership suspended (out of every workspace of the org at once) or active again (`#mayHandle`). */
   async updateOrgMember(sub: string, id: string, target: string, input: Record<string, unknown>): Promise<OrgMemberView> {
     const c = this.#writer(sub, id);
@@ -1155,7 +1173,7 @@ export class DirectoryOrgs {
     let moved: Moved[] = [];
     let entered: Intervention[] = [];
     const mine = this.#mine(sub);
-    this.#db.ctx.storage.transactionSync(() => {
+    const member = this.#db.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
       const touched = workspacesOfSub(this.#db, id, target);
       const before = status === "active" ? this.#targets(id, touched, mine, now) : null;
@@ -1167,13 +1185,14 @@ export class DirectoryOrgs {
       // (suspended, out of the org's workspaces it is in otherwise too: a guest from before it joined, say)
       if (status === "suspended") moved.push(...this.#dropOthers(id, target));
       this.#audit(id, sub, "org.member.update", { kind: "member", id: target, label: this.#label(target) }, { status, was: current.status, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
+      return this.#memberView(id, target);
     });
     this.#announce(moved);
     for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
     this.#host.tell([target], LIST, { type: "org", id, lists: ["overview"] });
     this.#told(id, "members", "access");
     await this.#host.delivered();
-    return this.orgMembers(sub, id).find((m) => m.sub === target)!;
+    return member;
   }
 
   /** One person out of the org's workspaces it is in other than by its rules, in the caller's transaction. */
@@ -2260,8 +2279,8 @@ export class DirectoryOrgs {
       if (ws !== undefined && ws !== before) {
         if (before !== null) {
           this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", before, station);
-          this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE id = ? AND agent_station = ?", before, station);
         }
+        this.#releasePrimary(id, station, null);
         if (ws !== null) this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access) VALUES (?, ?, ?, ?, ?, NULL, NULL)
           ON CONFLICT (workspace, station) DO UPDATE SET rig = NULL, access = NULL, enrolled_by = excluded.enrolled_by`, ws, station, label, nowSeconds(), orgActor(id));
         this.#db.run("UPDATE org_stations SET workspace_id = ? WHERE station = ?", ws, station);
@@ -2362,16 +2381,17 @@ export class DirectoryOrgs {
       this.#workspace(org, row.workspace_id as string);
       return { into: "workspace", by: row.created_by as string, org, workspace: row.workspace_id as string, name: row.name as string };
     }
-    if (!st && this.#db.memberships(station).length > 0) fail(409, "station_outside_org");
+    const was = this.#db.memberships(station);
+    if (!st && was.length > 0) fail(409, "station_outside_org");
     let touched = { stations: new Set<string>(), workspaces: new Set<string>() };
     this.#db.ctx.storage.transactionSync(() => {
       if (!st && orgStationCount(this.#db, org) >= (this.#org(org).max_stations as number)) fail(429, "too_many_stations");
-      const was = this.#db.memberships(station);
       this.#db.run("DELETE FROM org_enrollments WHERE token_hash = ?", hash);
       this.#db.run("INSERT OR IGNORE INTO enrolled_stations (station, at) VALUES (?, ?)", station, nowSeconds());
       this.#db.run(`INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version`, station, nowSeconds(), version);
       // (enrolled again, it serves what this enrollment says alone)
+      if (st) this.#releasePrimary(org, station, null);
       this.#db.run("DELETE FROM station_members WHERE station = ?", station);
       this.#db.run(`INSERT INTO org_stations (station, org, name, mode, workspace_id, pool_id, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
         ON CONFLICT (station) DO UPDATE SET name = excluded.name, mode = excluded.mode, workspace_id = NULL, pool_id = excluded.pool_id, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by`,
@@ -2381,13 +2401,20 @@ export class DirectoryOrgs {
       this.#audit(org, row.created_by as string, "org.station.enroll", { kind: "station", id: station, label: row.name as string }, { mode: row.mode, pool: row.pool_id, workspace: null });
     });
     for (const ws of touched.workspaces) this.#host.changed(ws, true, [], null, "all");
-    this.#told(org, "stations", "pools", "overview");
+    this.#told(org, "stations", "pools", "overview", ...(was.length ? ["workspaces" as const] : []));
     return { into: "inventory", org, name: row.name as string };
+  }
+
+  // Re-enrollment replaces the placement too. Keep the explicit choice only when the station stays in place.
+  #releasePrimary(org: string, station: string, next: string | null): void {
+    this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE org = ? AND agent_station = ? AND id IS NOT ?", org, station, next);
   }
 
   /** A station enrolled by an org's token into a workspace of it (stations.ts `enroll`): the org's agent station serving
    * that workspace alone from now on. Inside its transaction. */
   orgEnrolled(org: string, station: string, name: string, by: string, workspace: string): void {
+    const keep = this.#db.one("SELECT 1 FROM org_stations WHERE station = ? AND org = ? AND workspace_id = ?", station, org, workspace) ? workspace : null;
+    this.#releasePrimary(org, station, keep);
     this.#db.run(`INSERT INTO org_stations (station, org, name, mode, workspace_id, pool_id, enrolled_at, enrolled_by) VALUES (?, ?, ?, 'agent', ?, NULL, ?, ?)
       ON CONFLICT (station) DO UPDATE SET name = excluded.name, mode = 'agent', workspace_id = excluded.workspace_id, pool_id = NULL, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by`,
       station, org, name, workspace, nowSeconds(), by);

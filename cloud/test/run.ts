@@ -41,6 +41,7 @@ const FILE_WEIGHT_MS: Record<string, number> = {
   "test/org-hardening.test.ts": 5000,
   "test/hub-load.test.ts": 5000,
   "test/afk-login.test.ts": 4500,
+  "test/org-pbt.test.ts": 3000,
 };
 const DEFAULT_WEIGHT_MS = 1000;
 

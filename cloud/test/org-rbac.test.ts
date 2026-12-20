@@ -642,3 +642,24 @@ test("RFD v3.1's grants and rules move into the bindings once, nothing lost, and
     await h.close();
   }
 });
+
+test("PATCH returns 200 for an admin's own suspension before subsequent reads lose access", async () => {
+  const h = await harness();
+  try {
+    const { org, sub, olga, adam } = await orgSetUp(h);
+    const ws = await orgWorkspace(olga, org, "Ops");
+    await json(bind(olga, org, userBinding(sub.adam, "ws_admin", { scope_type: "workspace", scope_id: ws })));
+    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`]);
+    const path = `/v1/orgs/${org}`;
+    const response = await adam("PATCH", `${path}/members/${sub.adam}`, { status: "suspended" });
+    assert.equal(response.status, 200);
+    const member = await json(response);
+    assert.equal(member.status, "suspended");
+    assert.deepEqual(member.workspaces, []);
+    assert.deepEqual(await iamOf(h, ws), []);
+    assert.deepEqual(await refused(adam("GET", path)), [404, "org_not_found"]);
+    assert.deepEqual(await refused(olga("PATCH", `${path}/members/${sub.olga}`, { status: "suspended" })), [409, "last_org_owner"]);
+  } finally {
+    await h.close();
+  }
+});
