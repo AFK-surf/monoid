@@ -119,7 +119,7 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
       Some(n) => n
       None => 0.0
     }
-    if total > 0.0 && (free / total * 100.0 <= 10.0 || free <= 10.0 * 1073741824.0) {
+    if total > 0.0 && ((free / total * 100.0 <= 10.0 && free < 50.0 * 1073741824.0) || free <= 10.0 * 1073741824.0) {
       out.push(base_codec::json_obj([("kind", base_codec::json_str("disk")), ("text", base_codec::json_str(i18n::tr(lang, "core-views.attention.disk", args=[("size", pa_gb(free))])))]))
     }
   }
