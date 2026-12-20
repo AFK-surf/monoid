@@ -499,15 +499,26 @@ pub fn save_pion_last_good(run: &Path, src: &Path, id: &PionIdentity) -> Result<
         return Ok(PionLastGoodSaved::Unchanged);
     }
 
-    // Stage first so a missing source leaves both slots intact. Rotation is best effort.
+    // Stage first so a missing source leaves both slots intact. Keep the current slot until rotation succeeds.
     let (tmp, how) = stage_binary(&dir, src)?;
     if let Some(old) = old
         && let (Some(a), Some(b)) = (&old.stamp, &id.stamp)
         && !a.is_empty() && !b.is_empty() && a != b
     {
         let target = pion_last_good_binary(run);
-        if let Ok((prior, _)) = stage_binary(&prev, &target) {
-            let _ = commit_slot(&prev, prior, release_build(&target), &old.identity(), old.saved_at_ms);
+        let prior_build = match std::fs::read(dir.join(PION_LAST_GOOD_BUILD)) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        if let Err(error) = stage_binary(&prev, &target)
+            .and_then(|(prior, _)| commit_slot(&prev, prior, prior_build, &old.identity(), old.saved_at_ms))
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
         }
     }
     commit_slot(&dir, tmp, build, id, now_ms())?;
@@ -839,6 +850,47 @@ mod tests {
         assert!(!v1.same_as(&PionIdentity { version: "0.1.0".into(), stamp: Some("s2".into()) }));
         assert!(!v1.same_as(&v2));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pion_last_good_survives_a_blocked_previous_slot() {
+        check_failed_rotation("blocked-slot", |prev| std::fs::write(prev, b"blocked").unwrap());
+    }
+
+    #[test]
+    fn pion_last_good_survives_blocked_previous_metadata() {
+        check_failed_rotation("blocked-meta", |prev| std::fs::create_dir_all(prev.join(PION_LAST_GOOD_META)).unwrap());
+    }
+
+    fn check_failed_rotation(name: &str, block: impl FnOnce(&Path)) {
+        let dir = temp(name);
+        let run = dir.join("run");
+        let main = run.join(PION_LAST_GOOD_DIR);
+        let prev = run.join(PION_LAST_GOOD_PREV_DIR);
+        let src = dir.join("station").join(PION_LAST_GOOD_BINARY);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(dir.join("BUILD"), b"16351\n").unwrap();
+        std::fs::write(&src, b"v1").unwrap();
+        let v1 = PionIdentity { version: "0.1.16351".into(), stamp: Some("s1".into()) };
+        save_pion_last_good(&run, &src, &v1).unwrap();
+        let original = read_pion_last_good(&run).unwrap();
+        assert_eq!(original.identity(), v1);
+
+        block(&prev);
+        std::fs::remove_file(&src).unwrap();
+        std::fs::write(dir.join("BUILD"), b"16354\n").unwrap();
+        std::fs::write(&src, b"v2").unwrap();
+        let v2 = PionIdentity { version: "0.1.16354".into(), stamp: Some("s2".into()) };
+        assert!(save_pion_last_good(&run, &src, &v2).is_err());
+        assert_eq!(read_pion_last_good(&run), Some(original));
+        assert_eq!(std::fs::read(main.join(PION_LAST_GOOD_BUILD)).unwrap(), b"16351\n");
+        assert_eq!(std::fs::read(kept_binary(&main)).unwrap(), b"v1");
+        for slot in [main, prev].iter().filter(|slot| slot.is_dir()) {
+            for entry in std::fs::read_dir(slot.join(PION_LAST_GOOD_STATION)).unwrap() {
+                assert!(!entry.unwrap().file_name().to_string_lossy().contains(".tmp-"));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
