@@ -360,7 +360,9 @@ pub fn ClientCore::focus_chat_at_end(self : ClientCore, station : String, thread
 }
 
 /// Update per-slot visit visibility and re-evaluate due auto-reads when `client.focus` arrives (`attend.ts:292-325, 448-464`).
-pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, prev_shown : Bool, defer_marks_push : Bool = false) -> Unit {
+pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, prev_shown : Bool, defer_marks_push : Bool = false,
+  cleared_out : Option[Array[(String, Option[Int], Option[String])]] = None,
+) -> Unit {
   if !prev_shown && self.attend_shown() {
     self.read_recovery.attend_failed.clear()
   }
@@ -402,7 +404,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   let one_window = self.notices.windows.length() == 1 &&
   self.device_pages.focus_chats.length() == 0 && !j_bool(params, "closed")
   let single = prev_shown && self.attend_shown() && one_window
-  let mut cleared_any_said = false
+  let cleared : Array[(String, Option[Int], Option[String])] = []
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
@@ -410,9 +412,17 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None, session_threads=Some(session_threads))
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
         let prev_visit_top = slot.visit_top
-        let base_clean = slot.view_rendered && !slot.view_had_future_unread &&
+        let patch_base = slot.view_rendered && !slot.view_had_future_unread && slot.live_seqs.length() == 0
+        let mut patchable = false
+        if single && patch_base {
+          patchable = if showing { visible && !slot.visit_started } else { slot.visit_started && slot.visit_visible }
+        } else if one_window && patch_base && prev_shown && !self.attend_shown() && showing && !visible &&
+        slot.visit_started && slot.visit_visible {
+          patchable = true
+        }
+        let base_clean = patch_base &&
         !slot.visit_again && !slot.visit_made && slot.said_seqs.length() == 0 &&
-        slot.started_agents.length() == 0 && slot.live_seqs.length() == 0 && slot.visit_live_ranges.length() == 0
+        slot.started_agents.length() == 0 && slot.visit_live_ranges.length() == 0
         let mut clean = false
         if single && base_clean {
           clean = if showing {
@@ -428,7 +438,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         if !showing {
           if slot.visit_started {
             if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
-              cleared_any_said = true
+              cleared.push((slot.station, Some(slot.thread), None))
             }
             slot.said_seqs.clear()
             slot.visit_live_ranges.clear()
@@ -462,7 +472,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           }
         } else if slot.visit_started && visible != slot.visit_visible {
           if slot.said_seqs.length() > 0 || slot.started_agents.length() > 0 {
-            cleared_any_said = true
+            cleared.push((slot.station, Some(slot.thread), None))
           }
           slot.said_seqs.clear()
           slot.started_agents.clear()
@@ -475,6 +485,9 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
             slot.visit_read == slot.view_read_cursor && cur_latest <= prev_visit_top {
               clean = true
             }
+            if one_window && !prev_shown && self.attend_shown() && patch_base && cur_latest <= prev_visit_top {
+              patchable = true
+            }
             if cur_latest > slot.visit_top {
               slot.visit_top = cur_latest
             }
@@ -485,12 +498,16 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           slot.visit_visible = visible
         }
         slot.focus_clean = clean
+        slot.focus_patchable = patchable
       }
       None => ()
     }
   }
-  if cleared_any_said {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  if cleared.length() > 0 {
+    match cleared_out {
+      Some(out) => { for target in cleared { out.push(target) } }
+      None => self.push_subs_where(fn(t : protocol::Topic) -> Bool { self.chat_topic_matches_focus_targets(t, cleared) })
+    }
   }
   // Re-check due auto-read strictly against the rendered `ChatView` (`slot.view_shown_newest` & `slot.view_short`),
   // NEVER against unrendered DB `chat_latest` (`P1-3`).
@@ -744,6 +761,7 @@ pub fn ClientCore::attend_chat_view(
   view : base_codec::Json,
   known_read : Int = 0,
   now_ms : Int64 = -1L,
+  preserve_agents : Bool = false,
 ) -> base_codec::Json {
   let (shown_newest, short, shown_tail) = chat_view_shown_newest_and_short(view)
   let slot = self.chat_open_slot_for(st, th)
@@ -754,7 +772,9 @@ pub fn ClientCore::attend_chat_view(
     _ => false
   }
   slot.focus_clean = false
-  slot.view_agents = slot_view_agents(view)
+  slot.focus_patchable = false
+  // A compact reader omits the turn and start time captured by the full projection.
+  if !preserve_agents { slot.view_agents = slot_view_agents(view) }
   slot.view_offline = present::cj_bool(view, "offline").unwrap_or(false)
   slot.view_had_future_unread = false
   slot.view_rendered = true
@@ -762,6 +782,7 @@ pub fn ClientCore::attend_chat_view(
   slot.view_short = short
   slot.view_tail = shown_tail
   slot.view_thread_read = known_read
+  slot.focus_unread = None
   slot.view_now_ms = at_now
   slot.view_rt_now = self.rt.now()
   let (showing, visible) = self.focus_showing_chat(st, th, sess)

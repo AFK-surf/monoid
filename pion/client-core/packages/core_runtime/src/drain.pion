@@ -20,7 +20,7 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
   let readers = sess.runtime_subs.named("chat")
   let keep : Array[(String, Option[Int], Option[String])] = []
   for target in targets {
-    if !sess.core.focus_may_reuse(target.0, target.1) { keep.push(target); continue }
+    if !sess.core.focus_may_reuse(target.0, target.1) && !sess.core.focus_may_patch(target.0, target.1) { keep.push(target); continue }
     let thread = sess.core.focus_target_thread(target)
     if thread.is_none() { keep.push(target); continue }
     let one = [target]
@@ -34,11 +34,34 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
       if reader.is_some() { ambiguous = true; break }
       reader = Some(sub)
     }
-    if !ambiguous && reader is Some(sub) && runtime_current(sess, sub) && !sub.unseen_change &&
+    if !ambiguous && reader is Some(sub) && runtime_current(sess, sub) &&
+    (!sub.unseen_change || (sub.unseen_focus_val.is_some() && sess.core.attend_shown())) &&
     sub.opening.is_none() && sub.last_err.is_none() && sub.last_val is Some(value) &&
     sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) &&
-    runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) && sess.core.reuse_focus_view((target.0, thread, target.2), sub.topic, value) {
-      continue
+    runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) {
+      let current = if sub.unseen_change { sub.unseen_focus_val.unwrap_or(value) } else { value }
+      match sess.core.apply_focus_view((target.0, thread, target.2), sub.topic, current, now_ms=pion_core_wall_now_ms()) {
+        sync::FocusViewStep::Unchanged => {
+          if sub.unseen_change && sub.unseen_focus_val is Some(pending) {
+            sub.unseen_change = false
+            sub.unseen_focus_val = None
+            emit_runtime_chat_patched(sess, sub, value, pending)
+          }
+          continue
+        }
+        sync::FocusViewStep::Patched(next_val) => {
+          if !sess.core.attend_shown() && !protocol::topic_sends_unseen("chat") {
+            sub.unseen_change = true
+            sub.unseen_focus_val = Some(next_val)
+          } else {
+            sub.unseen_change = false
+            sub.unseen_focus_val = None
+            emit_runtime_chat_patched(sess, sub, value, next_val)
+          }
+          continue
+        }
+        sync::FocusViewStep::Rebuild => sub.unseen_focus_val = None
+      }
     }
     keep.push(target)
   }
@@ -760,6 +783,16 @@ fn drain_slot_frame(
       }
       // (a chat's entries, its rows or how far it was read; a station's overview, a thing asked for here, a job, a
       // session, the lock: tallied by `sync`)
+      if evs[i] is sync::CoreEvent::ThreadReadChanged(station, th, read, unread) {
+        sess.core.focus_read_changed(station, th, read, unread)
+        let canon = sess.core.membership.canonicalize(station, fallback_ws=sess.core.workspace)
+        for sub in sess.runtime_subs.named("chat") {
+          if sub.unseen_focus_val.is_some() && sess.core.chat_sub_resolved_target(sub.id) is Some((addr, Some(id))) &&
+          id == th && (addr == station || (canon != "" && sess.core.membership.canonicalize(addr, fallback_ws=sess.core.workspace) == canon)) {
+            sub.unseen_focus_val = None
+          }
+        }
+      }
       if sess.core.tally_chat_event(t, evs[i]) || sess.core.tally_station_event(st, t, evs[i]) {
         continue
       }

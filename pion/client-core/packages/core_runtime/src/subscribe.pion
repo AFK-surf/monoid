@@ -15,6 +15,7 @@ fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64
 
 /// Note `v` as what went to `sub` last (none: nothing, or a refusal), under the generations now.
 fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_codec::Json]) -> Unit {
+  sub.unseen_focus_val = None
   sub.last_val = v
   if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
   sub.kept_token = None
@@ -101,6 +102,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
   for sub in sess.runtime_subs.all() {
     if runtime_current(sess, sub) && sess.core.auth.matches_topic(sub.topic, ev) {
       sub.unseen_change = false
+      sub.unseen_focus_val = None
       note_runtime_sent(sess, sub, None)
       sub.asked = None
       sub.last_err = None
@@ -283,6 +285,7 @@ fn runtime_subscribe(
         walks: protocol::DiffWork::new(),
         last_err: err_opt,
         unseen_change: false,
+        unseen_focus_val: None,
         kept_token: None,
         auth_gen: ag,
         vault_gen: vg,
