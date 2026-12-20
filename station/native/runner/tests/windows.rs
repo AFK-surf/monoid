@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-//! runner.rs's cases on Windows: small `cmd` agents (PowerShell where one must say a pid), the runner talked to over its
+//! runner.rs's cases on Windows: small `cmd` and native agents, the runner talked to over its
 //! named pipe as a station would. As there, these wait for what the processes do, with no limit of time.
 
 use std::fs::{self, File, OpenOptions};
@@ -332,10 +332,67 @@ fn stdin_is_written_and_closed() {
     assert_eq!(exit["code"], 0);
 }
 
+// Compile once for the host. Starting PowerShell for each process is slow on Windows on ARM.
+fn helper_exe() -> &'static Path {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let dir = option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let exe = dir.join(format!("runner_helper_{}.exe", std::process::id()));
+        let src = exe.with_extension("rs");
+        fs::write(&src, r#"
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualAlloc(address: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+}
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap();
+    match mode.as_str() {
+        "grandchild-wait" | "grandchild-orphan" => {
+            let mut child = Command::new("ping.exe")
+                .args(["-n", "600", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn().unwrap();
+            println!("{}", child.id());
+            std::io::stdout().flush().unwrap();
+            if mode == "grandchild-wait" {
+                let _ = child.wait();
+            }
+        }
+        "alloc-512m" => {
+            // The job limits committed memory. Reserve and commit it in one call.
+            let p = unsafe { VirtualAlloc(std::ptr::null_mut(), 512 * 1024 * 1024, 0x3000, 0x04) };
+            if p.is_null() {
+                println!("refused");
+            } else {
+                unsafe { *p = 1 };
+                println!("given");
+            }
+        }
+        _ => panic!("unknown mode {mode}"),
+    }
+}
+"#).unwrap();
+        let output = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition", "2021", "-C", "debuginfo=0", "-C", "opt-level=0", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output();
+        fs::remove_file(src).unwrap();
+        let output = output.unwrap();
+        assert!(output.status.success(), "rustc: {}", String::from_utf8_lossy(&output.stderr));
+        exe
+    })
+}
+
 /// The agent starts a ping and says its pid.
 fn agent_with_grandchild(name: &str) -> (Runner, Client, i64) {
-    let script = "$p = Start-Process ping.exe -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput NUL; $p.Id; Wait-Process -Id $p.Id";
-    let agent = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+    let agent = [helper_exe().to_str().unwrap().to_owned(), "grandchild-wait".into()];
     let runner = Runner::start_with(name, &[], &agent);
     let mut client = runner.connect();
     client.send(json!({"op": "attach"}));
@@ -622,10 +679,11 @@ fn a_job_ends_once_what_its_command_left_behind_has_ended_too() {
 
 #[test]
 fn ending_a_job_ends_what_its_command_left_behind_whose_parent_is_gone() {
-    // PowerShell starts a ping, says its pid and exits: the ping's parent is gone, so no process tree has it.
-    let script = "$p = Start-Process ping.exe -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput NUL; $p.Id";
+    // The helper exits after it reports the ping's pid. The job still holds the ping.
     let mut runner = runner_command()
-        .args(["--job", "--", "powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["--job", "--"])
+        .arg(helper_exe())
+        .arg("grandchild-orphan")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -710,10 +768,9 @@ fn relay_pty_runs_a_program_on_a_conpty_of_the_size_asked_on_the_runners_pipes()
 /// the variable (the default fence, most of the machine) it is given it.
 #[test]
 fn a_job_is_refused_memory_over_its_fence() {
-    let script = "try { $a = New-Object byte[] (512MB); $a[0] = 1; 'given' } catch { 'refused' }";
     let run = |limit: Option<&str>| {
         let mut command = runner_command();
-        command.args(["--job", "--", "powershell", "-NoProfile", "-NonInteractive", "-Command", script]);
+        command.args(["--job", "--"]).arg(helper_exe()).arg("alloc-512m");
         match limit {
             Some(bytes) => command.env("STILLFAIL_JOB_MEMORY_LIMIT_BYTES", bytes),
             None => command.env_remove("STILLFAIL_JOB_MEMORY_LIMIT_BYTES"),
