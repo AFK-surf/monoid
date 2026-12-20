@@ -313,19 +313,26 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
   t.frame()
   if !(sfbase::app.nav.top() == .Home) { panic("assertion failed at first_page_moment_wbtest.mbt:325: tapping hidden bottom bar must not navigate") }
 
-  // Answer chats: Home and bottom bar must appear on the very same frame.
+  // Answer chats: Home and bottom bar become visible and interactive on the same frame while the root splash
+  // paints above the bottom bar during Android's non-blocking exit (`points(false)`).
   slow.set(false)
   t.frame()
   if !(first_shown.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:330: first_shown true once answered") }
   if sfbase::first_page_waits.get() { panic("assertion failed at first_page_moment_wbtest.mbt:331: first_page_waits false once answered") }
   if !(t.find("整理发布清单") is Some(_)) { panic("assertion failed at first_page_moment_wbtest.mbt:332: Home visible on release frame") }
-  if !(bar_drawn_at(t)) { panic("assertion failed at first_page_moment_wbtest.mbt:333: bottom bar drawn on the same frame as Home: \{t.sources_at(tap_x, tap_y)}") }
+  let release_src = t.sources_at(tap_x, tap_y)
+  if !release_src.contains("app.pion") || release_src.contains("bar_node.pion") || release_src.contains("bar.pion") {
+    panic("root splash must paint above bottom bar on Android release frame: \{release_src}")
+  }
   let bar_visible_now = collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label.starts_with("Profile") })
   if !(bar_visible_now) { panic("assertion failed at first_page_moment_wbtest.mbt:335: bottom bar visible on the same frame as Home") }
-  // And now tapping Profile switches to the profiles' place.
+  // Tapping Profile works immediately during the non-blocking exit (`points(false)`).
   t.tap(tap_x, tap_y)
   t.frame()
   if !(sfbase::app.nav.top() == sfbase::place_page("profiles")) { panic("assertion failed at first_page_moment_wbtest.mbt:339: bottom bar interactive once shown") }
+  // Once splash exit finishes, the bottom bar is the topmost drawn layer at its tap point.
+  t.run_for(splash_leave_ms + first_short_ms)
+  if !(bar_drawn_at(t)) { panic("bottom bar must be topmost at tap point after splash exit: \{t.sources_at(tap_x, tap_y)}") }
 }
 
 ///|
@@ -932,5 +939,112 @@ test "a first page let in by first_page_ms before what it shows was answered tel
   t.run_for(first_page_ms + 500.0)
   if !first_shown.get() || first_expired.get() || ready_told.length() != 0 {
     panic("a first page answered in time tells no late readiness")
+  }
+}
+
+///|
+test "root splash draws strictly above bar_glass_node during Android exit while remaining non-blocking" {
+  new_run()
+  let ref_src = sffixture::fixture("home")
+  let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:920:15-920:100@stillfail")
+  ref_t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = tab_named_at(ref_t, "Profile")
+  let (tap_x, tap_y) = (bx + bw / 2.0, by + bh / 2.0)
+
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:935:11-935:90@stillfail")
+  t.run_for(first_slow_ms * 0.25)
+  ready.set(true)
+  t.frame()
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected Android exit mask active on release frame")
+  }
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut bar_idx = -1
+  let mut splash_idx = -1
+  for i in 0..<drawn.length() {
+    let d = drawn[i]
+    if d.words == "Profile" && d.y > 700.0 {
+      bar_idx = i
+    }
+    if d.shapes.length() > 0 && d.x <= 0.0 && d.w >= 389.0 && d.y <= 0.0 && d.h >= 843.0 {
+      splash_idx = i
+    }
+  }
+  if bar_idx < 0 || splash_idx < 0 || splash_idx <= bar_idx {
+    panic("expected splash mask above bottom bar: bar_idx=\{bar_idx} splash_idx=\{splash_idx}")
+  }
+  let at_tap = t.sources_at(tap_x, tap_y)
+  if !at_tap.contains("app.pion") || at_tap.contains("bar_node.pion") || at_tap.contains("bar.pion") {
+    panic("expected splash to cover bar at tap point on frame 0: \{at_tap}")
+  }
+  t.tap(tap_x, tap_y)
+  t.frame()
+  if sfbase::app.nav.top() != sfbase::place_page("profiles") {
+    panic("expected tap to pass through non-blocking splash exit")
+  }
+}
+
+///|
+test "root splash covers full viewport and centers mark outside root.sides() when system_bars.left > 0" {
+  let left = 48.0
+  // 1) Starting state on narrow phone with left cutout inset
+  new_run()
+  ui::set_system_bars(0.0, 0.0, left, 0.0)
+  let base_start = sffixture::fixture("home")
+  let src_start : sfbase::Source = sfbase::Source::{ ..base_start, topic_read: fn(_name, _params) {
+    sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+  } }
+  let ts = ui::Tester::new(fn(c) { view(c, src_start) }, tree=app_tree(src_start), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:975:11-975:90@stillfail")
+  ts.frame()
+  let start_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let ground_ok = collections::arr_iter(start_drawn).any(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  let mark_ok = collections::arr_iter(start_drawn).any(fn(d) {
+    d.w >= 40.0 &&
+    d.w <= 80.0 &&
+    (d.w - d.h).abs() < 1.0 &&
+    (d.x + d.w / 2.0 - 195.0).abs() < 1.0
+  })
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  if !ground_ok || !mark_ok {
+    panic("Starting splash must span full viewport outside sides(): ground_ok=\{ground_ok} mark_ok=\{mark_ok}")
+  }
+
+  // 2) Android splash_leave in both Stacked (390x844) and Paned (1280x800) with left cutout inset
+  for dims in [(390.0, 844.0), (1280.0, 800.0)] {
+    let (win_w, win_h) = dims
+    new_run()
+    ui::set_system_bars(0.0, 0.0, left, 0.0)
+    let ready = signals::signal(false, same=fn(a, b) { a == b })
+    let base = sffixture::fixture("home")
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if !ready.get() {
+        return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1005:11-1005:90@stillfail")
+    t.run_for(first_slow_ms * 0.25)
+    ready.set(true)
+    t.frame()
+    let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    let leaving = sfbase::first_splash_leaving.get()
+    let mask_ok = collections::arr_iter(exit_drawn).any(fn(d) {
+      d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= win_w && d.y <= 0.0 && d.y + d.h >= win_h
+    })
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    if !leaving || !mask_ok {
+      panic("splash_leave must span full viewport at \{dmath::format_double_shortest(win_w)}x\{dmath::format_double_shortest(win_h)}: leaving=\{leaving} mask_ok=\{mask_ok}")
+    }
   }
 }

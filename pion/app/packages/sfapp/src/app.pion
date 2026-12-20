@@ -1354,6 +1354,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfbase::note_list_query_pref("", "", "")
     }
   })
+  // unified root-level splash mounted directly on root (outside root.sides() and above bar_glass_node across all shells,
+  // below full_layers_node / presented_nodes / toasts_node / window_keys_node)
+  if first {
+    root_splash_node(root, src)
+  }
   // full-window overlays mounted directly under root so their claimed stack order interleaves cleanly with
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
@@ -1464,7 +1469,9 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         if state is .Failed {
           launch_intro_spend()
         }
-        splash_tree(v, src, state)
+        if wid != 0 {
+          splash_tree(v, src, state)
+        }
       }
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
@@ -1565,11 +1572,11 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             h.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
             match held {
               Some(w) => workspace_held_tree(h, src, w)
-              None => desk_shells_tree(h, src, shell_was)
+              None => desk_shells_tree(h, src, shell_was, wid)
             }
           })
         } else {
-          desk_shells_tree(v, src, shell_was)
+          desk_shells_tree(v, src, shell_was, wid)
         }
       }
     }
@@ -1580,7 +1587,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
 /// The shell the signed-in app is laid out in, in `v` (app_state_tree's), a node picked by the window's width and what
 /// is in view (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels'
 /// nodes (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width.
-fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs]) -> Unit {
+fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs], wid : Int) -> Unit {
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
     if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
@@ -1597,19 +1604,15 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
     }
     match shell {
       .Stacked => narrow_shell(s, src)
-      .Taped => {
-        taped_shell(s, src)
-        first_splash_node(s)
-      }
-      .Paned => {
-        paned_shell(s, src)
-        first_splash_node(s)
-      }
+      .Taped => taped_shell(s, src)
+      .Paned => paned_shell(s, src)
       ShellIs::Landing => {
         launch_intro_spend()
         landing_tree(s, src)
       }
-      .Reading => reading_tree(s, src)
+      .Reading => if wid != 0 {
+        reading_tree(s, src)
+      }
       .Lone => {
         launch_intro_spend()
         lone_tree(s, src)
@@ -3280,55 +3283,137 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: splash_leave_ms
 
 ///|
-/// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
-/// the frame as it is: first_hide), in node `v`: on Android, keeps a non-blocking `splash_leave_ms` opaque
-/// borderless brand-silhouette zoom-through continuing directly from the live `launch_intro` scale straight past all
-/// 4 viewport corners over full-contrast Home; on non-Android platforms, unmounts immediately with `leave = 0.0`.
-fn first_splash_node(v : view::View) -> Unit {
+/// Active phase of the unified root-level splash mounted directly on `root` (outside `root.sides` and above shells).
+#derive(Eq)
+enum RootSplashMode {
+  SplashOff
+  SplashStarting
+  SplashFailed
+  SplashReading
+  SplashFirstPage
+}
+
+///|
+/// Unified full-viewport splash mounted directly on `root` (when `first` is true): covers `[0..window_w, 0..window_h]`
+/// outside `root.sides(...)` and above `bar_glass_node` across `Starting`, `Failed`, `Reading`, and `FirstPage`,
+/// while keeping `points(false)` non-blocking interaction during Android's hollow-eye exit (`splash_leave_ms`).
+/// Defers creating the splash host node until `mode()` first leaves `SplashOff` so idle screens pay zero nodes.
+fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
   let android = ui::platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
-  v.box(fn(host) {
-    if signals::untracked(fn() { first_shown.get() }) && signals::untracked(launch_intro_is_active) {
-      launch_intro_spend()
+  let in_workspace_shell = fn() {
+    !sfbase::share_over.get() &&
+    app_is(src) is .SignedIn &&
+    !(ui::windows_here() && workspace_held_now(src, 0) is Some(_)) &&
+    sfbase::workspace_in_view(src).0 is Some(_) &&
+    sfbase::first_lone_page() is None
+  }
+  let mode = fn() -> RootSplashMode {
+    if sfbase::share_over.get() {
+      return RootSplashMode::SplashOff
     }
-    host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
-    let want = fn() {
-      (sfbase::first_page_waits.get() &&
-        ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
-          (splash_waited.get() && !first_splash_suppressed.get()))) ||
-      (android && launch_intro_is_active() && !first_shown.get())
+    match app_is(src) {
+      AppIs::Starting => RootSplashMode::SplashStarting
+      AppIs::Failed => RootSplashMode::SplashFailed
+      .SignedOut => RootSplashMode::SplashOff
+      .SignedIn => {
+        if ui::windows_here() && workspace_held_now(src, 0) is Some(_) {
+          return RootSplashMode::SplashOff
+        }
+        match sfbase::workspace_in_view(src).0 {
+          Option::None =>
+          if sfbase::first_lone_page() is None && !landing_now(src) && root.window_w() > 0.0 {
+            RootSplashMode::SplashReading
+          } else {
+            RootSplashMode::SplashOff
+          }
+          Some(_) => {
+            if sfbase::first_lone_page() is Some(_) {
+              return RootSplashMode::SplashOff
+            }
+            let first_want = (sfbase::first_page_waits.get() &&
+              ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
+                (splash_waited.get() && !first_splash_suppressed.get()))) ||
+            (android && launch_intro_is_active() && !first_shown.get())
+            if first_want && root.window_w() > 0.0 {
+              RootSplashMode::SplashFirstPage
+            } else {
+              RootSplashMode::SplashOff
+            }
+          }
+        }
+      }
     }
-    let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
-    let leave_start_scale = signals::ref_new(1.0)
-    host.reacts(want, fn(on) {
-      if android && !on && signals::untracked(fn() { shown.get() }) &&
-      signals::untracked(launch_intro_is_active) {
-        leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
-        launch_intro_begin_leave() |> ignore
-        view::transition(within=host, fn() { shown.set(false) })
-      } else {
-        if !on && signals::untracked(launch_intro_is_active) {
+  }
+  let want = fn() { mode() != RootSplashMode::SplashOff }
+  let mount = fn() {
+    root.box(fn(host) {
+      host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
+      let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
+      let leave_start_scale = signals::ref_new(1.0)
+      // Clear stale `launch_intro_active` if `first_shown` completes while `Reading` (or another non-`SplashOff` mode) stays up.
+      host.reacts(fn() { first_shown.get() }, fn(done) {
+        if done && signals::untracked(launch_intro_is_active) && signals::untracked(fn() { mode() != RootSplashMode::SplashOff }) {
           launch_intro_spend()
         }
-        if on {
-          sfbase::first_splash_leaving.set(false)
+      })
+      host.reacts(want, fn(on) {
+        if android && !on && signals::untracked(fn() { shown.get() }) &&
+        signals::untracked(launch_intro_is_active) &&
+        signals::untracked(in_workspace_shell) {
+          leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
+          launch_intro_begin_leave() |> ignore
+          view::transition(within=host, fn() { shown.set(false) })
+        } else {
+          if !on && signals::untracked(launch_intro_is_active) {
+            launch_intro_spend()
+          }
+          if on {
+            sfbase::first_splash_leaving.set(false)
+          }
+          shown.set(on)
         }
-        shown.set(on)
-      }
-    }, at_start=false)
-    host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
-      s.owns(fn() { launch_intro_finish_leave() }) |> ignore
-      let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
-      s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
-      splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false }, show_details=fn() {
-        !first_splash_suppressed.get() &&
-        !(splash_from.v >= 0.0 &&
-          first_due.v >= 0.0 &&
-          first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
-      }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v })
+      }, at_start=false)
+      host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
+        s.owns(fn() { launch_intro_finish_leave() }) |> ignore
+        let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
+        s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
+        splash_of_tree(s, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed)
+            RootSplashMode::SplashReading => Some(reading_said_words(src).0)
+            RootSplashMode::SplashFirstPage => Some(first_words.get())
+            RootSplashMode::SplashOff => Option::None
+          }
+        }, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting) is Some(_)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed) is Some(_)
+            RootSplashMode::SplashReading => reading_said_words(src).1
+            RootSplashMode::SplashFirstPage | RootSplashMode::SplashOff => false
+          }
+        }, show_details=fn() {
+          match mode() {
+            RootSplashMode::SplashFirstPage =>
+            !first_splash_suppressed.get() &&
+            !(splash_from.v >= 0.0 &&
+              first_due.v >= 0.0 &&
+              first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
+            RootSplashMode::SplashOff => false
+            _ => true
+          }
+        }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v })
+      }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
-  }, loc="src/sfapp/app.pion@stillfail")
-  |> ignore
+    |> ignore
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { !made.v && want() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
 }
 
 ///|
