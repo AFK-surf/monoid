@@ -208,7 +208,7 @@ fn check_call_policy(names : Array[String], topic : Option[String], marks : Bool
     must_hold(policy.defer_prefs_push == (name == "prefs.set" || name == "keys.set"), name + " prefs")
     must_hold(policy.yield_first == (name == "inbox.keep"), name + " yield")
     let drain = match name {
-      "client.focus" => policy.drain_mode is CallDrainMode::FrameAlone
+      "client.focus" | "chat.send" | "notice.bring" => policy.drain_mode is CallDrainMode::FrameAlone
       "inbox.keep" => policy.drain_mode is CallDrainMode::OwnMarkYield
       _ => policy.drain_mode is CallDrainMode::Standard
     }
@@ -232,7 +232,8 @@ test "dispatch: exact call policies preserve topics, pushes, drain and device pr
   check_call_policy(["chat.draft", "draft.put"], Some("draft"))
   check_call_policy(["account.switch", "auth.complete"], Some("accounts"))
   check_call_policy(["preset.copy", "preset.add", "preset.put", "preset.delete"], Some("presets"))
-  check_call_policy(["chat.send"], Some("chat"))
+  check_call_policy(["chat.send"], Some("chat"), marks=true)
+  check_call_policy(["notice.bring"], None)
   check_call_policy(["decision.answer", "decision.reply", "chat.retry", "chat.discard"], Some("chat"), marks=true)
   check_call_policy(["decision.close", "decision.dismiss", "inbox.dismiss", "inbox.snooze", "inbox.clearRead"], None, marks=true)
   check_call_policy(["chat.read", "chat.rename", "chat.pin", "chat.archive", "chat.hide", "chat.mute", "chat.keep", "chat.create"], Some("chats"))

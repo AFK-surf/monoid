@@ -450,15 +450,15 @@ fn drain_giving_way(sess : RuntimeSession, whole : Option[Array[String]] = None,
 /// it dials: `station_autodial.pion`): what it set going before it, and what its frame readies, is no work of its own,
 /// left to the wake after it (`core_pion.c` asks one as a message ends), run there a task a step under `WAKE_SLICE_US`
 /// and the app's messages, as `client.wake`'s is (`drain_wake_call`). Taken in a wake, a drain as any.
-fn drain_frame_alone(sess : RuntimeSession, whole : Option[Array[String]] = None) -> Unit {
+fn drain_frame_alone(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None) -> Unit {
   let steps = sess.telemetry.steps
   let own = steps.own_mark
   if own < 0L {
-    let _ = drain_and_emit(sess, whole=whole)
+    let _ = drain_and_emit(sess, whole=whole, call=call)
     return
   }
   steps.own_mark = sess.sh.rt.ready_mark()
-  let _ = drain_and_emit(sess, whole=whole, frame_alone=true)
+  let _ = drain_and_emit(sess, whole=whole, call=call, frame_alone=true)
   steps.own_mark = own
 }
 
