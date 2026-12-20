@@ -108,8 +108,19 @@ function filesOf(msg: Json): InboundFile[] {
   if (msg.video_note) out.push(file(msg.video_note, `video-note-${id}.mp4`));
   if (msg.audio) out.push(file(msg.audio, msg.audio.file_name || `audio-${id}.mp3`));
   if (msg.voice) out.push(file(msg.voice, `voice-${id}.ogg`));
+  // (a sticker is its own file, never its thumbnail: WebP, an animated one's TGS, a video one's WebM; its emoji is
+  // the words of a message that has none: `stickerEmoji`)
+  const s = msg.sticker;
+  if (s && typeof s.file_id === "string" && s.file_id !== "") {
+    const ext = s.is_video === true ? "webm" : s.is_animated === true ? "tgs" : "webp";
+    const sized = Number.isSafeInteger(s.width) && s.width > 0 && Number.isSafeInteger(s.height) && s.height > 0;
+    out.push(file(s, `sticker-${id}.${ext}`, sized ? { width: s.width, height: s.height } : {}));
+  }
   return out.filter((f, i) => out.findIndex((g) => g.id === f.id) === i);
 }
+
+/// A sticker's emoji, the words of a message that has none of its own ("" when it has none).
+const stickerEmoji = (msg: Json): string => (typeof msg?.sticker?.emoji === "string" ? msg.sticker.emoji.trim() : "");
 
 /// Who a forwarded message came from (`forward_origin`), as a line of words; "" when it names no one (or is of a kind not
 /// known), and the message is then taken as none forwarded.
@@ -135,14 +146,15 @@ export function forwardName(origin: Json): string {
 }
 
 /// The message a reply answers (`reply_to_message`), as the hub's quoted block takes it: a part the person picked
-/// (`quote`) before the whole text or caption, and the files of a person's message (a bot's are the agent's own uploads).
-/// null where it has neither words nor files.
+/// (`quote`) before the whole text or caption (a sticker's emoji where it has no words), and the files of a person's
+/// message (a bot's are the agent's own uploads). null where it has neither words nor files.
 export function repliedOf(msg: Json, bot: { id: string }): ChatMessage | null {
   const r = msg?.reply_to_message;
   if (!r) return null;
   const fromBot = r.from?.is_bot === true || String(r.from?.id) === bot.id;
   const picked = typeof msg.quote?.text === "string" ? msg.quote.text.trim() : "";
-  const text = picked !== "" ? picked : (typeof r.text === "string" ? r.text : typeof r.caption === "string" ? r.caption : "").trim();
+  const said = (typeof r.text === "string" ? r.text : typeof r.caption === "string" ? r.caption : "").trim();
+  const text = picked !== "" ? picked : said !== "" ? said : stickerEmoji(r);
   const files = fromBot ? [] : filesOf(r);
   if (text === "" && files.length === 0) return null;
   return { ts: String(r.message_id), user: String(r.from?.id ?? ""), text, fromBot, ...(files.length > 0 ? { files } : {}) };
@@ -202,14 +214,15 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
     return { type: "event", event: { type: "changed", channel, threadTs, ts, text }, user, title };
   }
   const files = filesOf(msg);
-  if (text === "" && files.length === 0) return { type: "ignore" };
+  const words = text !== "" ? text : stickerEmoji(msg);
+  if (words === "" && files.length === 0) return { type: "ignore" };
   const replied = msg.reply_to_message;
   const quoted = replied && !replied.forum_topic_created && replied.message_id !== topic ? String(replied.message_id) : undefined;
   // (said last, after what is taken from the words: a forwarded message's own `@bot` and entities speak of its text alone)
   const origin = forwardName(msg.forward_origin);
   const cut = forwardedFrom.indexOf("{name}");
   const prefix = cut < 0 ? forwardedFrom : `${forwardedFrom.slice(0, cut)}${origin}${forwardedFrom.slice(cut + 6)}`;
-  const said = origin === "" ? text : `${prefix}${text !== "" ? `\n${text}` : ""}`;
+  const said = origin === "" ? words : `${prefix}${words !== "" ? `\n${words}` : ""}`;
   return {
     type: "event",
     event: { type: "message", message: { channel, threadTs, ts, user: user.id, text: said, addressed, ...(files.length > 0 ? { files } : {}), ...(quoted !== undefined ? { quoted } : {}) } },
