@@ -156,7 +156,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
     let path = match own_file(home,name) { Some(path) => path; None => continue }
     match sh_read(w,path) { Ok(t) => { files.push(name); credentials.push((name,base_codec::json_str(base_codec::base64_encode(t.to_bytes())))) }; Err(e) => { fail("the account's sign-in could not be read: " + e); return } }
   }
-  let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
+  let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)).unwrap_or("") } else { "" }
   let share = jget(p,"share")
   // (one shared by a selector is handed over with it, only to a station the selector lends it to (the new host is one
   // that may use it, as every other) and that reads selectors: one that does not would keep its `allow` and lend it

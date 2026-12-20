@@ -57,7 +57,7 @@ fn ss_make_sharing() -> (Sharing, ShareHandle) {
     peers: host_mesh::PeerQueue::new(),
     answers: host_mesh::ReplyQueue::new(1),
     roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0),
+    roster_pending: AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),
     seen,
     agy,
     copilot_exchanger: c_ex,
@@ -169,7 +169,7 @@ test "a borrower refused a slot as full is told when it opens, though it was nev
   debug_assert(ss_pushed(s, "sh-1", "peer-a").length() == 0, "the releasing station's own count did not change")
   // Told once: the same count again tells nobody.
   s.asks.clear()
-  s.broadcast_slots_for_account(t0 + 3L, resolve_account_key(s.data, profile), "")
+  s.local_active_changed(t0 + 3L)
   debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "nothing told twice")
   let _ = wqu_run_sync("/bin/rm", ["-rf", s.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 
