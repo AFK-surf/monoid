@@ -127,7 +127,8 @@ pub struct TgReplied {
 }
 
 /// The message a reply answers (`reply_to_message`): a part the person picked (`quote`) before the whole text or caption,
-/// and the files of a person's message (a bot's are the agent's own uploads). None where it has neither words nor files.
+/// (a sticker's emoji where it has no words), and the files of a person's message (a bot's are the agent's own uploads).
+/// None where it has neither words nor files.
 pub fn tg_replied_of(msg : base_codec::Json, bot_id : String) -> Option[TgReplied] {
   let r = match tg_get(msg, "reply_to_message") {
     Some(r) => r
@@ -146,7 +147,8 @@ pub fn tg_replied_of(msg : base_codec::Json, bot_id : String) -> Option[TgReplie
     Some(t) => t
     None => tg_str_or(r, "caption")
   }
-  let text = if picked != "" { picked } else { jscase::trim(whole) }
+  let said = jscase::trim(whole)
+  let text = if picked != "" { picked } else if said != "" { said } else { tg_sticker_emoji(r) }
   let files = if from_bot { [] } else { tg_files_of(r) }
   if text == "" && files.length() == 0 { return None }
   let user = match from {
