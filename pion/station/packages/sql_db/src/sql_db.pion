@@ -321,6 +321,8 @@ pub struct Db {
   mut committing_rig_adds : Bool
   mut pending_session_paths_write : Bool
   mut committing_session_paths : Bool
+  mut pending_sessions_conv_write : Bool
+  mut committing_sessions_conv : Bool
   pending_profile_status_touches : Array[ProfileStatusTouch]
   mut profile_status_touch : ProfileStatusTouch
   mut pending_profile_status_write : Bool
@@ -859,6 +861,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     committing_rig_adds: false,
     pending_session_paths_write: false,
     committing_session_paths: false,
+    pending_sessions_conv_write: false,
+    committing_sessions_conv: false,
     pending_profile_status_touches: [],
     profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
@@ -1005,6 +1009,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_rig_adds: false,
     pending_session_paths_write: false,
     committing_session_paths: false,
+    pending_sessions_conv_write: false,
+    committing_sessions_conv: false,
     pending_profile_status_touches: [],
     profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
@@ -1088,6 +1094,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
   self.end_session_paths_commit()
+  self.end_sessions_conv_commit()
   self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
@@ -1463,6 +1470,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if session_paths { self.begin_session_paths_commit() }
+    let sessions_conv = match sql_write_target_table(sql) {
+      Some(tbl) => sessions_conv_write_touches(tbl, sql)
+      None => true
+    }
+    if sessions_conv { self.begin_sessions_conv_commit() }
     let profile_status = match sql_write_target_table(sql) {
       Some(tbl) => tbl == "profile_status"
       None => true
@@ -1503,6 +1515,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
     if self.pending_session_paths_write { self.begin_session_paths_commit() }
+    if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
     if self.pending_profile_status_write { self.begin_profile_status_commit() }
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
@@ -1789,6 +1802,15 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
       reset_stmt(kept.stmt)
       return Err(SqlError::{ code: rc, message: self.errmsg() })
     }
+  }
+  // After binding, every autocommit writer steps next (including streaming RETURNING).
+  // Budget probes that only prepare a write run inside a transaction.
+  if !kept.reads_only && self.raw.autocommit() {
+    let touches = match sql_write_target_table(sql) {
+      Some(tbl) => sessions_conv_write_touches(tbl, sql)
+      None => true
+    }
+    if touches { self.begin_sessions_conv_commit() }
   }
   Ok(kept)
 }

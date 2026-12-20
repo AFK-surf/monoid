@@ -663,6 +663,43 @@ test "session_paths_write_gen tracks path writes and uncertain changes with comm
   expect(!session_paths_committing() && session_paths_cache_gen() == Some(bc + 2), "released after commit")
 }
 
+test "sessions_conv_write_gen tracks conversation writes and uncertain changes with committing barrier" {
+  let db = Db::mock_for_test(42L)
+  for sql in [
+    "INSERT INTO sessions VALUES('a','b','c')",
+    "REPLACE INTO sessions VALUES('a','b','c')",
+    "DELETE FROM sessions",
+    "UPDATE sessions SET key='x'",
+    "UPDATE sessions SET title='x', conv='y'",
+    "UPDATE sessions SET conv=?",
+    "UPDATE sessions SET title=?; DELETE FROM sessions",
+    "UPDATE sessions SET rowid=1",
+    "CREATE TABLE t(x)",
+    "WITH x AS (SELECT 1) DELETE FROM t",
+    "ROLLBACK",
+  ] {
+    let before = sessions_conv_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(sessions_conv_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET title='x', archived_at=1, state=0, runtime='r', model='m' WHERE key='a'",
+    "INSERT INTO _noise VALUES(1)",
+    "DELETE FROM jobs",
+  ] {
+    let before = sessions_conv_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(sessions_conv_write_gen() == before, "stays: " + sql)
+  }
+  let bc = sessions_conv_write_gen()
+  db.begin_sessions_conv_commit()
+  expect(sessions_conv_committing() && sessions_conv_write_gen() == bc + 1, "held while committing")
+  db.end_sessions_conv_commit()
+  expect(!sessions_conv_committing() && sessions_conv_write_gen() == bc + 2, "released after commit or rollback")
+}
+
 test "profile_status_write_gen tracks profile_status writes, DDL and rollbacks alone with committing barrier" {
   let db = Db::mock_for_test(43L)
   for sql in [
