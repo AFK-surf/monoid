@@ -120,43 +120,118 @@ test "$BIN_MODE" = "700" || { echo "clean_beamc_test: expected extracted helper 
 
 curl -sf "http://127.0.0.1:${PORT}/healthz" | grep -q '"ok":true'
 curl -sf "http://127.0.0.1:${PORT}/__meta/ops" | grep -q '"pion_verify"'
-curl -sf "http://127.0.0.1:${PORT}/openapi.json" | grep -q '"openapi":"3.1.0"'
+curl -sf "http://127.0.0.1:${PORT}/openapi.json" >"$TMP_CLEAN/openapi.json"
+node -e '
+  const doc = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (doc.openapi !== "3.1.0") throw new Error("unexpected openapi version");
+  const hz = doc.paths?.["/healthz"]?.get?.summary;
+  if (hz !== "Process liveness check") throw new Error("unexpected healthz summary: " + hz);
+  for (const [p, methods] of Object.entries(doc.paths ?? {})) {
+    const want = [...p.matchAll(/\{([^}]+)\}/g)].map(m => m[1]);
+    for (const [m, op] of Object.entries(methods)) {
+      const params = op.parameters ?? [];
+      if (params.length !== want.length) throw new Error(`${m} ${p}: expected ${want.length} params, got ${params.length}`);
+      want.forEach((name, i) => {
+        const param = params[i];
+        if (param?.name !== name || param?.in !== "path" || param?.required !== true || param?.schema?.type !== "string") {
+          throw new Error(`${m} ${p}: invalid path param ${i}: ${JSON.stringify(param)}`);
+        }
+      });
+    }
+  }
+' "$TMP_CLEAN/openapi.json"
+
+openapi_status() {
+  local oa_path="$1" method="$2"
+  node -e '
+    const doc = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const keys = Object.keys(doc.paths?.[process.argv[2]]?.[process.argv[3]]?.responses ?? {});
+    if (keys.length !== 1) process.exit(1);
+    console.log(keys[0]);
+  ' "$TMP_CLEAN/openapi.json" "$oa_path" "$method"
+}
+
+assert_http_matches_openapi() {
+  local oa_path="$1" method="$2" url_path="$3" out_file="$4"
+  shift 4
+  local want got
+  want="$(openapi_status "$oa_path" "$method")"
+  got="$(curl -sS -o "$out_file" -w '%{http_code}' -X "${method^^}" "http://127.0.0.1:${PORT}${url_path}" "$@")"
+  if [[ "$got" != "$want" ]]; then
+    echo "clean_beamc_test: status drift on ${method^^} ${url_path}: expected OpenAPI ${want}, got HTTP ${got}" >&2
+    cat "$out_file" >&2 || true
+    exit 1
+  fi
+}
+
+assert_http_matches_openapi "/healthz" "get" "/healthz" "$TMP_CLEAN/r_hz.json"
 
 # Exercise real PG 17 SCRAM-SHA-256 + real embedded Pion helper over Erlang Port!
-ORG_ID="$(curl -sf -X POST "http://127.0.0.1:${PORT}/v1/admin/orgs" \
+assert_http_matches_openapi "/v1/admin/orgs" "post" "/v1/admin/orgs" "$TMP_CLEAN/r_org1.json" \
   -H 'content-type: application/json' \
   -H 'x-monoid-operator: system' \
-  -d '{"name":"BeamcClean","owner_email":"lin@example.com","max_seats":5,"max_workspaces":5,"max_stations":5,"max_rigs":5}' \
-  | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.id ?? "");')"
+  -d '{"name":"BeamcClean","owner_email":"lin@example.com","max_seats":5,"max_workspaces":5,"max_stations":5,"max_rigs":5}'
+ORG_ID="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d.id ?? "");' "$TMP_CLEAN/r_org1.json")"
 test -n "$ORG_ID"
 
-curl -sf -X POST "http://127.0.0.1:${PORT}/v1/admin/orgs" \
+assert_http_matches_openapi "/v1/admin/orgs/{org}" "get" "/v1/admin/orgs/${ORG_ID}" "$TMP_CLEAN/r_org1_get.json" \
+  -H 'x-monoid-operator: system'
+
+assert_http_matches_openapi "/v1/admin/orgs" "post" "/v1/admin/orgs" "$TMP_CLEAN/r_org2.json" \
   -H 'content-type: application/json' \
   -H 'x-monoid-operator: system' \
-  -d '{"name":"BeamcClean2","owner_email":"alice@example.com","max_seats":5,"max_workspaces":5,"max_stations":5,"max_rigs":5}' >/dev/null
+  -d '{"name":"BeamcClean2","owner_email":"alice@example.com","max_seats":5,"max_workspaces":5,"max_stations":5,"max_rigs":5}'
 
 # Verify missing/cross-tenant org returns 404 (not 403/500)
 BAD_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/v1/orgs/nonexistent-org-id" \
   -H 'x-monoid-actor: user-does-not-exist')"
 test "$BAD_CODE" = "404"
 
-# If CLEAN_BEAMC_OWNER_SUB is set, hit real Org-scoped Pion Port routes!
+# If CLEAN_BEAMC_OWNER_SUB is set, hit all remaining 201 creation routes, non-201 routes, and Pion Port routes!
 if [[ -n "${CLEAN_BEAMC_OWNER_SUB:-}" && -n "${CLEAN_BEAMC_ORG_ID:-}" ]]; then
-  PION_OUT="$(curl -sf -X POST "http://127.0.0.1:${PORT}/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pion/verify" \
+  TAG="oacheck_$$"
+  assert_http_matches_openapi "/v1/orgs/{org}/teams" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/teams" "$TMP_CLEAN/r_team.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"name\":\"${TAG}_team\"}"
+  assert_http_matches_openapi "/v1/orgs/{org}/teams" "get" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/teams" "$TMP_CLEAN/r_teams.json" \
+    -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}"
+  assert_http_matches_openapi "/v1/orgs/{org}/roles" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/roles" "$TMP_CLEAN/r_role.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"name\":\"${TAG}_role\",\"permissions\":[\"audit.read\"],\"scope_kinds\":[\"org\"]}"
+  ROLE_ID="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d.id ?? "");' "$TMP_CLEAN/r_role.json")"
+  test -n "$ROLE_ID"
+  assert_http_matches_openapi "/v1/orgs/{org}/bindings" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/bindings" "$TMP_CLEAN/r_bind.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"principal_type\":\"user\",\"principal_id\":\"${CLEAN_BEAMC_OWNER_SUB}\",\"role_id\":\"${ROLE_ID}\",\"scope_type\":\"org\"}"
+  assert_http_matches_openapi "/v1/orgs/{org}/workspaces" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/workspaces" "$TMP_CLEAN/r_ws.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"name\":\"${TAG}_ws\"}"
+  WS_ID="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d.id ?? "");' "$TMP_CLEAN/r_ws.json")"
+  test -n "$WS_ID"
+  assert_http_matches_openapi "/v1/orgs/{org}/workspaces/{ws}/access" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/workspaces/${WS_ID}/access" "$TMP_CLEAN/r_acc.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"principal_type\":\"user\",\"principal_id\":\"${CLEAN_BEAMC_OWNER_SUB}\",\"role\":\"member\"}"
+  assert_http_matches_openapi "/v1/orgs/{org}/pools" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pools" "$TMP_CLEAN/r_pool.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"name\":\"${TAG}_pool\"}"
+  assert_http_matches_openapi "/v1/orgs/{org}/stations/enrollments" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/stations/enrollments" "$TMP_CLEAN/r_enr.json" \
+    -H 'content-type: application/json' -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
+    -d "{\"name\":\"${TAG}_st\",\"mode\":\"agent\"}"
+  assert_http_matches_openapi "/v1/orgs/{org}/pion/verify" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pion/verify" "$TMP_CLEAN/r_pion.json" \
     -H 'content-type: application/json' \
     -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
-    -d '{"op":"sha256","data":"abc"}')"
-  echo "$PION_OUT" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.result?.hex !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") process.exit(1);'
+    -d '{"op":"sha256","data":"abc"}'
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (d.result?.hex !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") process.exit(1);' "$TMP_CLEAN/r_pion.json"
   CANON_OUT="$(curl -sf -X POST "http://127.0.0.1:${PORT}/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pion/verify" \
     -H 'content-type: application/json' \
     -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
     -d '{"op":"lock_canonical","value":{"b":2,"a":1}}')"
   echo "$CANON_OUT" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.result?.canonical !== "{\"a\":1,\"b\":2}") process.exit(1);'
-  SCHED_OUT="$(curl -sf -X POST "http://127.0.0.1:${PORT}/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pion/sched" \
+  assert_http_matches_openapi "/v1/orgs/{org}/pion/sched" "post" "/v1/orgs/${CLEAN_BEAMC_ORG_ID}/pion/sched" "$TMP_CLEAN/r_sched.json" \
     -H 'content-type: application/json' \
     -H "x-monoid-actor: ${CLEAN_BEAMC_OWNER_SUB}" \
-    -d '{"op":"sched_validate_policy","policy":{}}')"
-  echo "$SCHED_OUT" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.ok !== true || d.result?.ok !== false || !Array.isArray(d.result?.errors) || d.result.errors.length === 0) process.exit(1);'
+    -d '{"op":"sched_validate_policy","policy":{}}'
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (d.ok !== true || d.result?.ok !== false || !Array.isArray(d.result?.errors) || d.result.errors.length === 0) process.exit(1);' "$TMP_CLEAN/r_sched.json"
 fi
 
 echo "CLEAN_BEAMC_OK bin=$OUT_DIR/monoid_server_bin org=$ORG_ID extracted_mode=${DIR_MODE}/${BIN_MODE}"
