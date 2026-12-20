@@ -144,6 +144,7 @@ cp -R "$1" "$2"
 EOF
 cat > "$T/bin/swift" <<'EOF'
 #!/bin/sh
+echo swift >> "$STATE/events"
 printf 'png\n' > "$2"; printf 'png2\n' > "$3"
 EOF
 cat > "$T/bin/tiffutil" <<'EOF'
@@ -186,6 +187,19 @@ ok() {  # NAME: exited 0, a DMG made, nothing left attached
   [ ! -e "$T/$1/state/violations" ] || fail "$1: $(cat "$T/$1/state/violations")"
 }
 mkdir -p "$T/sync"
+
+# Warm once without touching hdiutil, then consume the TIFF from another output directory.
+export SF_MAC_DMG_BG_CACHE_DIR="$T/shared background"
+unset SF_MAC_DMG_SKIP_PRE_VERIFY
+PATH="$T/bin:$PATH" STATE="$T" bash "$T/scripts/mac-dmg.sh" --render-bg "$SF_MAC_DMG_BG_CACHE_DIR"
+PATH="$T/bin:$PATH" STATE="$T" bash "$T/scripts/mac-dmg.sh" --render-bg
+[ "$(cat "$T/events")" = swift ] || fail "render: expected just one Swift invocation"
+run cached CHECK_LOCK=1 SF_MAC_DMG_SKIP_PRE_VERIFY=1
+ok cached
+[ "$(cat "$T/cached/out/Test.dmg")" = ulmo ] || fail "cached: wrong format"
+grep -Eq '^swift$|^x verify ' "$T/cached/state/events" && fail "cached: repeated render or verify"
+grep -q '^x codesign --verify' "$T/cached/state/events" || fail "cached: no signature check"
+unset SF_MAC_DMG_BG_CACHE_DIR
 
 # An eject failing after the unmount: the device detached again, never the mount point it no longer has.
 run flaky DETACH_FLAKY=1 CHECK_LOCK=1

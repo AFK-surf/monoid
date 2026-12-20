@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,19 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.match(desktop, /\/\.github\/release-desktop-both\.sh\n/, "desktop's sparse checkout has the pair's script");
   assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.monoid-hand\.outputs\.key \}\}/);
   assert.equal(desktop.includes("name: mac-beta-${{ github.sha }}"), false, "desktop no longer uploads redundant signed mac-beta artifact");
+
+  assert.ok(desktop.includes('echo "SF_MAC_DMG_BG_CACHE_DIR=$RUNNER_TEMP/dmg-bg-cache" >> "$GITHUB_ENV"'));
+  const restore = stepOf(desktop, /- uses: actions\/cache\/restore@v6/);
+  const save = stepOf(desktop, /- uses: actions\/cache\/save@v6/);
+  for (const step of [restore, save]) {
+    assert.ok(step.includes("path: ${{ runner.temp }}/dmg-bg-cache"));
+    assert.ok(step.includes("key: app-mac-dmg-bg-v1-${{ hashFiles('pion/app/scripts/mac-dmg-bg.swift') }}"));
+  }
+  assert.match(restore, /id: dmg-bg/);
+  assert.ok(save.includes("continue-on-error: true"));
+  assert.ok(save.includes("if: github.event_name != 'merge_group' && steps.dmg-bg.outputs.cache-hit != 'true'"));
+  assert.ok(desktop.lastIndexOf("actions/checkout@") < desktop.indexOf(restore));
+  assert.ok(desktop.indexOf(restore) < desktop.indexOf("mac_signing.py run") && desktop.indexOf(save) > desktop.indexOf("sh scripts/release.sh --beta desktop"));
 
   // One keychain opened once around both, with the signing secrets alone: no Cloudflare token.
   const sign = stepOf(desktop, /- name: Sign and notarize the beta Mac app \(and monoid's beside it\)/);
@@ -125,6 +138,13 @@ test("release-desktop-both.sh signs both in one keychain, isolates monoid's file
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of [".github", "scripts", "bin"]) mkdirSync(join(dir, name));
   for (const name of [".github/release-desktop.sh", ".github/release-desktop-both.sh"]) copyFileSync(join(source, name), join(dir, name));
+  mkdirSync(join(dir, "pion/app/scripts"), { recursive: true });
+  writeFileSync(join(dir, "pion/app/scripts/mac-dmg.sh"), `set -eu
+[ "$1" = --render-bg ] && [ "$2" = "$SF_MAC_DMG_BG_CACHE_DIR" ] || exit 2
+mkdir "$2"
+echo ready > "$2/background"
+`);
+  for (const name of ["swift", "tiffutil"]) writeFileSync(join(dir, "bin", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   // (a nested mac_signing.py run would wait on the lock the outer one holds: never called inside it)
   writeFileSync(join(dir, "bin/python3"), "#!/bin/sh\necho \"python3 $*\" >> \"$CALLS\"\nexit 97\n");
   writeFileSync(join(dir, "bin/pnpm"), "#!/bin/sh\nexit 42\n");
@@ -141,7 +161,8 @@ seen="$SEEN/$product"
 mkdir -p "$seen"
 printf '%s' "\${STILLFAIL_MAC_OUT:-unset}" > "$seen/mac_out"
 printf '%s' "\${STILLFAIL_CACHE:-unset}" > "$seen/cache"
-# (the bundle, entitlements and DMG background mac-app.sh writes, where it would write them)
+[ "$(cat "$SF_MAC_DMG_BG_CACHE_DIR/background")" = ready ]
+# (the bundle and entitlements mac-app.sh writes, where it would write them)
 mac=\${STILLFAIL_MAC_OUT:-$FAKE_DEFAULT_MAC}
 mkdir -p "$mac"
 [ ! -e "$mac/entitlements.plist" ] || { echo "release.sh: $mac/entitlements.plist written by another" >&2; exit 9; }
@@ -174,7 +195,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       FAKE_DEFAULT_MAC: join(at, "pion-app-out-mac"), SEEN: join(at, "seen"), CALLS: join(at, "calls"),
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
-    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED"]) delete env[name];
+    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED", "SF_MAC_DMG_BG_CACHE_DIR", "STILLFAIL_SKIP_DMG"]) delete env[name];
     const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
       execFile("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
         { cwd: dir, encoding: "utf8", env, timeout: 30_000 },
@@ -258,6 +279,13 @@ test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-
   const beta = readFileSync(join(root, "pion/app/scripts/beta.sh"), "utf8");
   const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
   const dmg = readFileSync(join(root, "pion/app/scripts/mac-dmg.sh"), "utf8");
+  const both = readFileSync(join(root, ".github/release-desktop-both.sh"), "utf8");
+  assert.match(both, /export SF_MAC_DMG_BG_CACHE_DIR=.*\$tmp\/dmg-bg-cache[\s\S]*--render-bg "\$SF_MAC_DMG_BG_CACHE_DIR"[\s\S]*--product monoid/);
+  assert.equal(release.match(/SF_MAC_DMG_SKIP_PRE_VERIFY=/g)?.length, 1);
+  assert.match(release, /\[ -n "\$\{STILLFAIL_SKIP_DMG:-\}" \] \|\| skip_pre_verify=1\n +SF_MAC_DMG_SKIP_PRE_VERIFY=\$skip_pre_verify .*\n +bash .*beta\.sh" mac/);
+  assert.ok(release.includes('[ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] ||'));
+  assert.match(release, /hdiutil verify "\$app_dmg"[\s\S]*codesign --verify --verbose=2 "\$app_dmg"[\s\S]*TeamIdentifier[\s\S]*spctl --assess --type open/);
+  assert.match(macApp, /ditto -c .* &\n +zip_pid=\$![\s\S]*mac-dmg\.sh" .*\|\| dmg_status=\$\?[\s\S]*--no-staple \|\| dmg_status=\$\?[\s\S]*wait "\$zip_pid" \|\| zip_status=\$\?/);
   const outLines = macApp.match(/^OUT=\$\{STILLFAIL_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
   const betaLines = beta.match(/^  local macout=\$\{STILLFAIL_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
   assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read STILLFAIL_MAC_OUT");
@@ -294,6 +322,32 @@ test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-
   assert.match(dmg, /-out "\$BG_CACHE\.tmp\.\$\$"/);
   assert.match(dmg, /mv -f "\$BG_CACHE\.tmp\.\$\$" "\$BG_CACHE"/);
   assert.match(dmg, /WORK="\$\(mktemp -d /);
+});
+
+test("sign waits for ditto on either notarization path and discards a failed ZIP", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mac-zip-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const sign = script.match(/^sign\(\) \{[\s\S]*?^\}$/m)?.[0];
+  assert.ok(sign);
+  writeFileSync(join(dir, "mac-dmg.sh"), 'exit "$NOTARY"');
+  for (const [skip, notary, zip] of [["", 0, 0], ["", 13, 0], ["1", 14, 0], ["", 0, 15], ["1", 14, 15]] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-ec", `
+      D=$PWD OUT=$PWD SF_SRC=$PWD NAME=App APPDIR=App.app ZIP=$PWD/App.zip DMG=$PWD/App.dmg
+      now() { echo 0; }
+      secs() { echo 0; }
+      core_of_bundle() { :; }
+      codesign() { echo Identifier=App; }
+      spctl() { :; }
+      python3() { [ "$1" = -c ] || return "$NOTARY"; }
+      ditto() { echo data > "$ZIP"; return "$ZIP_STATUS"; }
+      ${sign}
+      sign
+    `], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, STILLFAIL_SKIP_DMG: skip,
+      MAC_SIGN_IDENTITY: "Developer ID Application: test", NOTARY: String(notary), ZIP_STATUS: String(zip) } });
+    assert.equal(result.status, zip || notary, result.stderr);
+    assert.equal(existsSync(join(dir, "App.zip")), zip === 0);
+  }
 });
 
 test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --unhand or artifact fallback", (t) => {

@@ -245,8 +245,13 @@ for platform in $platforms; do
       # (monoid's: build.monoid.desktop, .beta, its own name and links; no Electron app of its own to move over)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
       app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
-      STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
+      # Verify the signed DMG below, once, after notarization.
+      skip_pre_verify=0
+      [ -n "${STILLFAIL_SKIP_DMG:-}" ] || skip_pre_verify=1
+      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
         bash "$root/pion/app/scripts/beta.sh" mac
+      app_dmg="$out/app/mac/app-$variant.dmg"
+      [ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] || { echo "release.sh: missing $app_dmg" >&2; exit 1; }
       app_zip="$out/app/mac/app-$variant.zip"
       id=fail.still.desktop${beta:+.beta}
       [ "$product" = stillfail ] || id=build.$product.desktop${beta:+.beta}
@@ -277,7 +282,6 @@ for platform in $platforms; do
       fi
       put "$app_zip" "desktop/$zip" application/zip
       [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
-      app_dmg="$out/app/mac/app-$variant.dmg"
       dmg=""
       if [ -f "$app_dmg" ]; then
         # (in mac-dmg.sh's hdiutil lock and tried again over its waits: diskimagesiod answers EAGAIN to two images at once

@@ -3,11 +3,33 @@
 # a macOS drag-to-Applications .dmg from an already-signed .app bundle.
 # Zero AppleScript / Finder GUI dependency so headless CI runners never hang.
 #
-# Usage: mac-dmg.sh <path/to/App.app> <path/to/output.dmg> [VolumeName]
+# Usage: mac-dmg.sh --render-bg [cache_dir]
+#        mac-dmg.sh <path/to/App.app> <path/to/output.dmg> [VolumeName]
 set -euo pipefail
 
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SF_SRC="${SF_SRC:-$(cd "$D/../../.." && pwd)}"
+
+# Both brands read the same completed TIFF. Publish by rename, even on a cold cache.
+render_bg() {
+  local BG_CACHE_DIR=$1 BG_HASH
+  BG_HASH="$(shasum -a 256 "$D/mac-dmg-bg.swift" | cut -c1-12)"
+  BG_CACHE="$BG_CACHE_DIR/dmg-bg-$BG_HASH.tiff"
+  [ ! -f "$BG_CACHE" ] || return 0
+  (
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg-bg.XXXXXX")"
+    trap 'rm -rf "$WORK"; rm -f "$BG_CACHE.tmp.$$"' EXIT
+    swift "$D/mac-dmg-bg.swift" "$WORK/bg.png" "$WORK/bg@2x.png"
+    mkdir -p "$BG_CACHE_DIR"
+    tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp.$$" >/dev/null
+    mv -f "$BG_CACHE.tmp.$$" "$BG_CACHE"
+  )
+}
+
+if [ "${1:-}" = --render-bg ]; then
+  render_bg "${2:-${SF_MAC_DMG_BG_CACHE_DIR:-.}}"
+  exit 0
+fi
 
 APP_PATH="${1:?usage: mac-dmg.sh <App.app> <output.dmg> [VolumeName]}"
 DMG_OUT="${2:?usage: mac-dmg.sh <App.app> <output.dmg> [VolumeName]}"
@@ -40,6 +62,7 @@ retry_hdiutil() {
   return 1
 }
 
+render_bg "${SF_MAC_DMG_BG_CACHE_DIR:-$(dirname "$DMG_OUT")}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg.XXXXXX")"
 RW_DMG="$WORK/rw.dmg"
 
@@ -146,16 +169,6 @@ trap cleanup EXIT
 STAGE="$WORK/stage"
 mkdir -p "$STAGE/.background"
 
-# 1. Render HiDPI background TIFF (cached by mac-dmg-bg.swift hash beside DMG_OUT to avoid recompiling Swift on warm hosts).
-BG_HASH="$(shasum -a 256 "$D/mac-dmg-bg.swift" | cut -c1-12)"
-BG_CACHE="$(dirname "$DMG_OUT")/dmg-bg-$BG_HASH.tiff"
-if [ ! -f "$BG_CACHE" ]; then
-  swift "$D/mac-dmg-bg.swift" "$WORK/bg.png" "$WORK/bg@2x.png"
-  mkdir -p "$(dirname "$BG_CACHE")"
-  # (its own name until whole: two runs beside each other on one directory never write into one file)
-  tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp.$$" >/dev/null
-  mv -f "$BG_CACHE.tmp.$$" "$BG_CACHE"
-fi
 cp "$BG_CACHE" "$STAGE/.background/background.tiff"
 
 # 2. Stage signed .app bundle, /Applications symlink, and volume icon.
@@ -223,11 +236,14 @@ ATTACHED=""
 MOUNT_POINT=""
 ATTACH_DEV=""
 
-# 5. Compress the read-only image with LZMA (ULMO) and verify it before signing.
+# 5. Compress the read-only image with LZMA (ULMO) before signing.
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
 retry_hdiutil convert "$RW_DMG" -format ULMO -ov -o "$DMG_OUT" >/dev/null
-retry_hdiutil verify "$DMG_OUT" >/dev/null
+# release.sh verifies the final signed image under the same lock.
+if [ "${SF_MAC_DMG_SKIP_PRE_VERIFY:-}" != 1 ]; then
+  retry_hdiutil verify "$DMG_OUT" >/dev/null
+fi
 unlock_hdiutil
 
 # 6. Sign DMG (Developer ID + timestamp when releasing, else ad-hoc) and single-pass notarize + best-effort staple.
