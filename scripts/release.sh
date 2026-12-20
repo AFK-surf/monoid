@@ -175,8 +175,31 @@ case $product in stillfail | monoid) ;; *) echo "release.sh: --product is stillf
 [ "$product" = stillfail ] || deltas_from=${RELEASES:-https://app.$product.build/releases}
 beta=""
 if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
+# Only the two beta staging jobs split a release. Neither can publish directly.
+split=
+case "${1:-}" in
+  --station-mac|--station-merge)
+    if [ "$#" != 1 ] || [ "$beta" != yes ] || [ -z "${RELEASE_DIR:-}" ]; then
+      echo "split station jobs require --beta and RELEASE_DIR without other targets" >&2; exit 2
+    fi
+    split=$1
+    shift ;;
+esac
 platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64}
-for platform in $platforms; do
+[ "$split" != --station-mac ] || platforms=darwin-arm64
+build_platforms=$platforms
+if [ "$split" = --station-merge ]; then
+  build_platforms=${platforms#darwin-arm64 }
+  # Keep both markers for put-station. Move the signing input out of --stage's directory.
+  mac=stillfail-station-darwin-arm64.tar
+  for ext in gz xz; do
+    [ -s "$RELEASE_DIR/beta/$mac.$ext.staged" ] || { echo "missing $mac.$ext.staged" >&2; exit 1; }
+  done
+  mv "$RELEASE_DIR/beta/$mac.gz" "$out/$mac.gz"
+  [ "$(sha256sum "$out/$mac.gz" | cut -d' ' -f1)" = "${STATION_MAC_SHA256:?missing Mac archive digest}" ] ||
+    { echo "Mac archive digest mismatch" >&2; exit 1; }
+fi
+for platform in $build_platforms; do
   case "$product $platform" in
     "monoid android" | "monoid desktop" | "monoid desktop-win" | "monoid desktop-win-arm64") ;;
     monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win, desktop-win-arm64), not $platform" >&2; exit 2 ;;
@@ -186,6 +209,9 @@ for platform in $platforms; do
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
   fi
+  case "$split:$platform" in
+    --station-merge:linux-x64|--station-merge:linux-arm64|--station-merge:win32-x64|--station-merge:win32-arm64) continue ;;
+  esac
   if [ "$platform" != android ] && [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     echo "$platform releases require a Mac with Apple silicon" >&2; exit 1
   fi
@@ -208,7 +234,7 @@ released() {
 # The station's native parts for each platform asked for side by side first, so station-bundle.sh finds them in the
 # cache: one after another, a stable release's (a day old, its parts gone from the CI Mac's cache) took 8 minutes of its
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
-for platform in $platforms; do
+for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue reader station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
@@ -219,7 +245,7 @@ done
 wait
 # The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
-for platform in $platforms; do
+for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
@@ -542,8 +568,12 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
         station_files="${station_files:-} ${beta:+beta/}$file=$out/$file ${beta:+beta/}$xz_file=$out/$xz_file"
       fi
       (
-        sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
-        if [ "${platform#win32-}" != "$platform" ]; then
+        if [ "$split:$platform" != --station-merge:darwin-arm64 ]; then
+          sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
+        fi
+        if [ "$split:$platform" = --station-merge:darwin-arm64 ]; then
+          node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
+        elif [ "${platform#win32-}" != "$platform" ]; then
           rm -f "$out/$file" && (cd "$out/$platform" && zip -9qr "$out/$file" stillfail)
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
           node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
@@ -567,7 +597,9 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
           [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
         fi
-        if [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
+        # The merge job gets all five Node distributions and signs their binary hashes.
+        [ "$split" != --station-mac ] || exit 0
+        if [ "$split" = --station-merge ] || [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
           # Its Node (cached by node-dist.sh; nodejs.org's own zip on Windows): its binary's hash is in the signed words;
           # put unless the releases have that version already.
           dist=$(sh "$root/scripts/node-dist.sh" "$out/node-$platform" "$platform")
@@ -588,9 +620,13 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
   esac
 done
 for pid in ${putting:-}; do wait "$pid" || { echo "a station release was not bundled, packed or put" >&2; exit 1; }; done
+[ "$split" != --station-mac ] || exit 0
 signing=""
 if [ -n "${station:-}" ]; then
   for platform in $platforms; do
+    if [ "$split" = --station-merge ]; then
+      [ -s "$out/signing-$platform" ] || { echo "missing signing input for $platform" >&2; exit 1; }
+    fi
     [ ! -f "$out/signing-$platform" ] || signing="$signing $(cat "$out/signing-$platform")"
   done
 fi
@@ -599,6 +635,7 @@ fi
 # scripts/release-sign.ts). Not signing is an error but into RELEASE_DIR outside CI (a dev cloud's), where it warns.
 if [ -n "${station:-}" ]; then
   mkdir -p "$out/included"
+  # shellcheck disable=SC2086 # one argument per platform
   node "$root/scripts/release-sign.ts" station "$out/station.json" --build "$build" --commit "$(git -C "$root" rev-parse HEAD)" \
     --node "$(cat "$root/.node-version")" --included-dir "$out/included" --repo "$root" ${RELEASE_DIR:+--unsigned-ok} $signing
   for inc_file in "$out/included"/station/included/*.json; do
