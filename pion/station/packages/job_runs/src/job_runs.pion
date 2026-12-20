@@ -144,6 +144,7 @@ fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_t
 /// The statements the turns' runs are settled by: a store's own connection (`RunsDb::of`), or the one a turn's
 /// statements run on (sessions_actors `StoreDb`, in its transaction).
 pub struct RunsDb {
+  has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
   all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
 }
@@ -152,11 +153,20 @@ pub fn RunsDb::new(
   all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
   run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
 ) -> RunsDb {
-  RunsDb::{ all, run }
+  RunsDb::{ all, run, has_schemas: None }
+}
+
+pub fn RunsDb::with_schemas(
+  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
+  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
+  has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]],
+) -> RunsDb {
+  RunsDb::{ all, run, has_schemas }
 }
 
 pub fn RunsDb::of(db : sql_db::Db) -> RunsDb {
   RunsDb::{
+    has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
     all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(s, p) },
     run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(s, p) },
   }
@@ -369,10 +379,12 @@ fn newest_post_since(db : RunsDb, key : String, since_ms : Int64) -> Result[Opti
     Some(h) if !threads.contains(h) => threads.push(h)
     _ => ()
   }
+  if threads.length() == 0 { return Ok(None) }
+  let sql = post_query(db)?
   let mut best : Option[(Int64, String)] = None
   let mut home_seq : Option[Int64] = None
   for thread in threads {
-    match post_since(db, thread, key, since_ms)? {
+    match post_since(db, sql, thread, key, since_ms)? {
       Some((n, at, text)) => {
         if home == Some(thread) {
           home_seq = Some(n)
@@ -394,13 +406,33 @@ let THREADS_READ : Int = 64
 
 let POSTS_READ : Int = 400
 
-/// Its agent's newest post with words in `thread` at or after `since_ms`, among its newest POSTS_READ entries (a post
-/// with no words, a file alone, passed over).
-fn post_since(db : RunsDb, thread : Int64, key : String, since_ms : Int64) -> Result[Option[(Int64, Int64, String)], sql_db::SqlError] {
-  match db.first(
-    "SELECT n, at, text FROM (SELECT n, at, text, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) WHERE kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at >= ?3 AND trim(COALESCE(text, '')) != '' ORDER BY n DESC LIMIT 1",
-    [sql_db::int64_to_json(thread), base_codec::json_str(key), sql_db::int64_to_json(since_ms), base_codec::json_int(POSTS_READ)],
-  )? {
+// Probe for up to 17 agent posts. With 1 to 16, sort only those in the last POSTS_READ entries
+// by n (the clock can go back). The offset gives the oldest allowed n, or accepts every n in a
+// shorter thread. Recheck legacy times against the entry because a proposed time can be stale.
+// With more posts or no index, walk the window newest first and stop at the first match. Each
+// LIMIT skips its branch before opening the window. Fetch large text only after checking authors.
+let POST_INDEXED : String = "SELECT n, at, text FROM (SELECT c.n AS n, c.at AS at, e.text AS text FROM (SELECT e.rowid AS rid, e.n AS n, e.at AS at FROM entries e INDEXED BY entries_agent_at WHERE e.thread = ?1 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.at >= ?3 AND e.author = ?2 AND e.n >= COALESCE((SELECT n FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?4), e.n) ORDER BY e.n DESC LIMIT CASE WHEN NOT EXISTS (SELECT 1 FROM entries p INDEXED BY entries_agent_at WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'agent' AND p.at >= ?3 LIMIT 1 OFFSET 16) THEN ?5 ELSE 0 END) c CROSS JOIN entries e ON e.rowid = c.rid WHERE trim(COALESCE(e.text, '')) != '' LIMIT 1) UNION ALL SELECT n, at, text FROM (SELECT w.n AS n, e.at AS at, e.text AS text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT CASE WHEN EXISTS (SELECT 1 FROM entries p INDEXED BY entries_agent_at WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'agent' AND p.at >= ?3 LIMIT 1 OFFSET 16) THEN ?5 ELSE 0 END) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) LIMIT 1"
+let POST_LEGACY : String = "WITH probe(n) AS MATERIALIZED (SELECT n FROM (SELECT s.n AS n FROM legacy_agent_build s WHERE s.thread = ?1 AND s.at >= ?3 AND NOT EXISTS (SELECT 1 FROM legacy_agent_dirty d WHERE d.thread = s.thread AND d.n = s.n) UNION SELECT t.n AS n FROM legacy_agent_times t WHERE t.thread = ?1 AND t.at >= ?3) LIMIT 17) SELECT n, at, text FROM (SELECT c.n AS n, e.at AS at, e.text AS text FROM (SELECT e.rowid AS rid, e.n AS n FROM probe p CROSS JOIN entries e ON e.thread = ?1 AND e.n = p.n WHERE e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ?2 AND e.n >= COALESCE((SELECT n FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?4), e.n) ORDER BY e.n DESC LIMIT CASE WHEN (SELECT count(*) FROM probe) BETWEEN 1 AND 16 THEN ?5 ELSE 0 END) c CROSS JOIN entries e ON e.rowid = c.rid WHERE e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) UNION ALL SELECT n, at, text FROM (SELECT w.n AS n, e.at AS at, e.text AS text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT CASE WHEN (SELECT count(*) FROM probe) > 16 THEN ?5 ELSE 0 END) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) LIMIT 1"
+let POST_WINDOW : String = "SELECT w.n, e.at, e.text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1"
+
+fn post_query(db : RunsDb) -> Result[String, sql_db::SqlError] {
+  let has = match db.has_schemas {
+    Some(check) => check
+    None => return Ok(POST_WINDOW)
+  }
+  let found = has([("index", "entries_agent_at"), ("table", "legacy_agent_meta")])?
+  if found[0] { return Ok(POST_INDEXED) }
+  if found[1] && db.first("SELECT 1 FROM legacy_agent_meta WHERE id = 1 AND version = 1 AND scanned = 1 LIMIT 1", [])?.is_some() {
+    return Ok(POST_LEGACY)
+  }
+  Ok(POST_WINDOW)
+}
+
+fn post_since(db : RunsDb, sql : String, thread : Int64, key : String, since_ms : Int64) -> Result[Option[(Int64, Int64, String)], sql_db::SqlError] {
+  let params = [sql_db::int64_to_json(thread), base_codec::json_str(key), sql_db::int64_to_json(since_ms)]
+  if sql != POST_WINDOW { params.push(base_codec::json_int(POSTS_READ - 1)) }
+  params.push(base_codec::json_int(POSTS_READ))
+  match db.first(sql, params)? {
     Some(r) => Ok(Some((row_i64(r, "n", 0L), row_i64(r, "at", 0L), row_str(r, "text"))))
     None => Ok(None)
   }

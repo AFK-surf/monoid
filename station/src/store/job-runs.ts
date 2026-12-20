@@ -104,8 +104,25 @@ export const JOB_RUNS_TRIM =
 export const JOB_RUN_SETTLE =
   "UPDATE job_runs SET outcome = ?2, summary = ?3, message_seq = ?4, ended_at = ?5 WHERE id = ?1 AND outcome = 'running'";
 const SESSION_THREADS = "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT ?2";
-const POST_SINCE =
-  "SELECT n, at, text FROM (SELECT n, at, text, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) WHERE kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at >= ?3 AND trim(COALESCE(text, '')) != '' ORDER BY n DESC LIMIT 1";
+// Probe for up to 17 agent posts. With 1 to 16, sort only those in the last POSTS_READ entries
+// by n (the clock can go back). The offset gives the oldest allowed n, or accepts every n in a
+// shorter thread. Recheck legacy times against the entry because a proposed time can be stale.
+// With more posts or no index, walk the window newest first and stop at the first match. Each
+// LIMIT skips its branch before opening the window. Fetch large text only after checking authors.
+const POST_INDEXED =
+  "SELECT n, at, text FROM (SELECT c.n AS n, c.at AS at, e.text AS text FROM (SELECT e.rowid AS rid, e.n AS n, e.at AS at FROM entries e INDEXED BY entries_agent_at WHERE e.thread = ?1 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.at >= ?3 AND e.author = ?2 AND e.n >= COALESCE((SELECT n FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?4), e.n) ORDER BY e.n DESC LIMIT CASE WHEN NOT EXISTS (SELECT 1 FROM entries p INDEXED BY entries_agent_at WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'agent' AND p.at >= ?3 LIMIT 1 OFFSET 16) THEN ?5 ELSE 0 END) c CROSS JOIN entries e ON e.rowid = c.rid WHERE trim(COALESCE(e.text, '')) != '' LIMIT 1) UNION ALL SELECT n, at, text FROM (SELECT w.n AS n, e.at AS at, e.text AS text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT CASE WHEN EXISTS (SELECT 1 FROM entries p INDEXED BY entries_agent_at WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'agent' AND p.at >= ?3 LIMIT 1 OFFSET 16) THEN ?5 ELSE 0 END) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) LIMIT 1";
+const POST_LEGACY =
+  "WITH probe(n) AS MATERIALIZED (SELECT n FROM (SELECT s.n AS n FROM legacy_agent_build s WHERE s.thread = ?1 AND s.at >= ?3 AND NOT EXISTS (SELECT 1 FROM legacy_agent_dirty d WHERE d.thread = s.thread AND d.n = s.n) UNION SELECT t.n AS n FROM legacy_agent_times t WHERE t.thread = ?1 AND t.at >= ?3) LIMIT 17) SELECT n, at, text FROM (SELECT c.n AS n, e.at AS at, e.text AS text FROM (SELECT e.rowid AS rid, e.n AS n FROM probe p CROSS JOIN entries e ON e.thread = ?1 AND e.n = p.n WHERE e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ?2 AND e.n >= COALESCE((SELECT n FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 1 OFFSET ?4), e.n) ORDER BY e.n DESC LIMIT CASE WHEN (SELECT count(*) FROM probe) BETWEEN 1 AND 16 THEN ?5 ELSE 0 END) c CROSS JOIN entries e ON e.rowid = c.rid WHERE e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) UNION ALL SELECT n, at, text FROM (SELECT w.n AS n, e.at AS at, e.text AS text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT CASE WHEN (SELECT count(*) FROM probe) > 16 THEN ?5 ELSE 0 END) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1) LIMIT 1";
+const POST_WINDOW =
+  "SELECT w.n, e.at, e.text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1";
+
+function postQuery(db: DatabaseSync): string {
+  const names = db.prepare("SELECT name FROM sqlite_master WHERE (type = 'index' AND name = 'entries_agent_at') OR (type = 'table' AND name = 'legacy_agent_meta')").all().map((r) => r.name);
+  if (names.includes("entries_agent_at")) return POST_INDEXED;
+  if (names.includes("legacy_agent_meta") && db.prepare("SELECT 1 FROM legacy_agent_meta WHERE id = 1 AND version = 1 AND scanned = 1 LIMIT 1").get()) return POST_LEGACY;
+  return POST_WINDOW;
+}
+
 /// How many of a session's threads, newest first, its runs' posts are looked for in (its home thread besides), and how
 /// far back in each (job_runs' THREADS_READ, POSTS_READ).
 const THREADS_READ = 64;
@@ -219,11 +236,14 @@ function newestPostSince(db: DatabaseSync, key: string, since: number): { text: 
   const home = (db.prepare("SELECT id FROM threads WHERE home = ?1 LIMIT 1").get(key) as { id: number } | undefined)?.id;
   const threads = (db.prepare(SESSION_THREADS).all(key, THREADS_READ) as { thread: number }[]).map((t) => Number(t.thread));
   if (home !== undefined && !threads.includes(Number(home))) threads.push(Number(home));
-  const post = db.prepare(POST_SINCE);
+  if (threads.length === 0) return null;
+  const sql = postQuery(db);
+  const post = db.prepare(sql);
+  const limits = sql === POST_WINDOW ? [POSTS_READ] : [POSTS_READ - 1, POSTS_READ];
   let best: { at: number; text: string } | null = null;
   let seq: number | null = null;
   for (const thread of threads) {
-    const r = post.get(thread, key, since, POSTS_READ) as { n: number; at: number; text: string } | undefined;
+    const r = post.get(thread, key, since, ...limits) as { n: number; at: number; text: string } | undefined;
     if (r === undefined) continue;
     if (thread === Number(home)) seq = Number(r.n);
     if (best === null || Number(r.at) > best.at) best = { at: Number(r.at), text: r.text };
