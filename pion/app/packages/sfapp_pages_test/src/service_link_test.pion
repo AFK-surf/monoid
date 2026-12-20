@@ -372,6 +372,18 @@ test "a sized page on its canvas: the ground dragged moves it, 适应 (its sizes
 }
 
 ///|
+test "a sized page forwards a single tap inside the page to its native view" {
+  let (t, _) = link_tester(mode="service-sized")
+  t.frame()
+  let site = site_id(t)
+  let (x, y, w, h) = collections::opt_unwrap(view_rect(t, site))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if !(collections::arr_iter(t.views()).any(fn(line) { line.starts_with("finger \{site} down ") })) {
+    panic("assertion failed at service_link_test.mbt:381: tap did not reach the sized page: " + t.views().join(" | "))
+  }
+}
+
+///|
 test "redirects resolved as a browser does: dot segments out, a fragment never asked" {
   if !(sfbase::service_redirect("/a/b/c", "../d") == Ok("/a/d")) { panic("assert_eq failed at service_link_test.mbt:376") }
   if !(sfbase::service_redirect("/a/b/c", "./d?x=1#top") == Ok("/a/b/d?x=1")) { panic("assert_eq failed at service_link_test.mbt:377") }
