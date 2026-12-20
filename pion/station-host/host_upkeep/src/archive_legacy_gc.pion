@@ -60,7 +60,10 @@ fn Catalog::legacy_text(self : Catalog,id : String,budget : LegacyBudget) -> Res
   let frame = station_replica::frame_plain_max
   let overhead = station_replica::sfb1_frame_header_len+station_replica::sfb1_tag_len
   let limit = station_replica::sfb1_header_len+budget.bytes+((budget.bytes+frame-1)/frame)*overhead
-  let enc = s3_get_capped(self.client,path,limit)?
+  let enc = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,path,limit)?
+    station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,path,limit)?
+  }
   let plain = station_replica::sfb1_open(self.key,self.ctx(station_replica::cloud_manifest_logical(id)),enc)?
   budget.bytes -= plain.length()
   if budget.bytes<0 { return Err(catalog_bad) }
@@ -141,7 +144,7 @@ fn CloudArchive::prove_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog,
   let mut fatal = ""
   let mut last = ""
   let budget = LegacyBudget::{tries:if adopt { 128 } else { 16 },bytes:CLOUD_MANIFEST_MOST}
-  let result = station_replica::s3_list_prefix_pages(cat.client,cat.base+"/conv/",fn(page) {
+  let result = station_replica::sink_list_prefix_pages(cat.sink,cat.base+"/conv/",fn(page) {
     let paths : Array[String] = []
     for path in page {
       if !path.ends_with("/manifest.json.enc") { continue }

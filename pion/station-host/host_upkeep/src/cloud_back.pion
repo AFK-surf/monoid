@@ -722,10 +722,16 @@ pub fn cloud_bring_back(
 /// Object `key` of `src` read a range at a time and opened as SFB1 bound to `ctx`, each plain piece given to `take`.
 fn cloud_ranges_opened(src : CloudSource, key : String, ctx : station_replica::Sfb1Context, range_bytes : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
   let opener = station_replica::Sfb1StreamOpener::new(src.key, ctx)?
-  station_replica::s3_get_ranges(src.client, src.resolve(key)?, range_bytes, fn(enc : Bytes) -> Result[Unit, String] {
+  let path = src.resolve(key)?
+  let sink = src.eff_sink()
+  let take_enc = fn(enc : Bytes) -> Result[Unit, String] {
     for plain in opener.push(enc)? { take(plain)? }
     Ok(())
-  })?
+  }
+  match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => station_replica::sink_get_ranges(sink, path, range_bytes, take_enc)?
+    station_replica::ReplicaSinkKind::ByoS3 => station_replica::s3_get_ranges(src.client, path, range_bytes, take_enc)?
+  }
   opener.finish()
 }
 

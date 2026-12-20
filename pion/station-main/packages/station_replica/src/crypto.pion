@@ -237,6 +237,10 @@ pub fn Sfb1StreamSealer::new(
   )
 }
 
+pub fn Sfb1StreamSealer::pending_len(self : Sfb1StreamSealer) -> Int {
+  self.pending.length()
+}
+
 pub fn Sfb1StreamSealer::push(self : Sfb1StreamSealer, chunk : Bytes) -> Result[Array[Bytes], String] {
   if self.finished {
     return Err("SFB1 stream sealer already finished")

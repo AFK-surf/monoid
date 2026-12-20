@@ -9,6 +9,7 @@ let catalog_max : Int = 75497472
 
 struct Catalog {
   client : station_replica::S3Client
+  sink : station_replica::ReplicaSink
   ws : String
   origin : String
   key : Bytes
@@ -65,8 +66,34 @@ fn Catalog::ctx(self : Catalog, path : String) -> station_replica::Sfb1Context {
 
 fn Catalog::path(self : Catalog, id : String) -> String { self.base + "/idx/" + id + ".enc" }
 
+fn catalog_sink_get_capped(sink : station_replica::ReplicaSink, key : String, max_bytes : Int) -> Result[Bytes,String] {
+  let bound = max_bytes.to_int64()
+  let size = match catalog_s3((sink.head_object)(key))? {
+    Some(n) => n
+    None => return Err(s3_error_text(station_replica::S3ErrorKind::NotFound))
+  }
+  if size > bound { return Err("the cloud archive object exceeds its size bound") }
+  if size <= station_replica::s3_range_max.to_int64() {
+    let body = catalog_s3((sink.get_versioned)(key, station_replica::s3_range_max))?.body
+    if body.length() > max_bytes { return Err("the cloud archive object exceeds its size bound") }
+    return Ok(body)
+  }
+  let parts : Array[Bytes] = []
+  let mut total = 0
+  station_replica::sink_get_ranges(sink, key, station_replica::s3_range_max, fn(piece : Bytes) -> Result[Unit,String] {
+    if piece.length() > max_bytes - total { return Err("the cloud archive object exceeds its size bound") }
+    parts.push(piece)
+    total += piece.length()
+    Ok(())
+  })?
+  Ok(bytes_concat(parts, total))
+}
+
 fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[String,String],String] {
-  let blob = s3_get_capped(self.client,self.path(id),catalog_max+1024)?
+  let blob = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
+    station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,self.path(id),catalog_max+1024)?
+  }
   if crypto::sha256_hex(blob) != id { return Err(catalog_bad) }
   let wire = station_replica::sfb1_open(self.key,self.ctx("catalog/"+magic),blob)?
   let data = catalog_unpack_page(magic,wire)?
@@ -91,7 +118,12 @@ fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[S
   let hash = crypto::sha256_hex(body)
   let path = self.path(hash)
   if let Some(keys) = self.unpublished { keys.push(path) }
-  ca_s3_put(self.client,path,body)?
+  match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => {
+      let _ = catalog_s3((self.sink.put_immutable)(path,body))?
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => ca_s3_put(self.client,path,body)?
+  }
   Ok(hash)
 }
 
@@ -110,9 +142,10 @@ fn Catalog::check_members(self : Catalog, members : Array[String]) -> Result[Uni
 // `after`: an unpinned reader's reopen once its root went missing (a writer here or elsewhere committed and deleted it), the
 // revision it read and its error. Only a later revision may answer it; the same one again means the page is truly gone.
 fn Catalog::open(client : station_replica::S3Client, ws : String, origin : String, access : Option[CatalogAccess], read : Option[CatalogRead] = None,
-  after : Option[(Int64,String)] = None) -> Result[Catalog,String] {
+  after : Option[(Int64,String)] = None, sink : Option[station_replica::ReplicaSink] = None) -> Result[Catalog,String] {
   if access.is_some() && read.is_some() { return Err(catalog_bad) }
-  let fence = catalog_s3(station_replica::S3Fence::new(client,ws,origin,ca_nonce))?
+  let eff_sink = match sink { Some(s) => s; None => client.to_sink() }
+  let fence = catalog_s3(station_replica::S3Fence::from_sink(eff_sink,ws,origin,ca_nonce))?
   let pin = match access { Some(a) => a.pin; None => match read { Some(r) => r.pin; None => None } }
   let mut batch_sync : (station_replica::FencePin,CatalogPending,Bool) -> Result[Unit,String] = fn(_,_,_){ Ok(()) }
   let mut stage_pending : (CatalogPending) -> Unit = fn(_){ () }
@@ -157,8 +190,15 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     }
     None => ()
   }
+  let key_bytes = match eff_sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match crypto::hex_to_bytes(eff_sink.encryption_key) {
+      Some(b) if b.length() == 32 => b
+      _ => return Err(catalog_bad)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => ca_key_bytes(client.target)?
+  }
   let cat = Catalog::{
-    client:client, ws:ws, origin:origin, key:ca_key_bytes(client.target)?, base:fence.base, fence:fence, state:state, access:access, read:read, stage_pending:stage_pending, sync_pending:batch_sync,
+    client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, stage_pending:stage_pending, sync_pending:batch_sync,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(),
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, attachment_budget:8388608,
@@ -173,7 +213,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
         // (a read bound to the local pin reopens above it, with a pin read again: archive_read.pion)
         Err(e) if access.is_none() && read.is_none() && after.is_none() && e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
           let revision = match state { Some(s) => s.pin.revision; None => 0L }
-          return Catalog::open(client,ws,origin,None,after=Some((revision,e)))
+          return Catalog::open(client,ws,origin,None,after=Some((revision,e)),sink=sink)
         }
         Err(e) => return Err(e)
       }
@@ -411,7 +451,7 @@ fn archive_legacy_path(base : String,path : String) -> Bool {
 
 fn Catalog::valid_legacy(self : Catalog, path : String) -> Bool {
   if archive_legacy_path(self.base,path) { return true }
-  let base = station_replica::s3_known_base(self.client.target.prefix,self.key,self.ws,self.origin)
+  let base = station_replica::s3_known_base(self.sink.prefix,self.key,self.ws,self.origin)
   if !path.starts_with(base) || !path.ends_with(".enc") || path.length() < base.length()+4 { return false }
   let parts = path.slice(base.length(),path.length()-4).split("/")
   if parts.length() == 2 {
@@ -496,7 +536,7 @@ fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String
   let seen : Map[String,Bool] = Map::new()
   for dir in ["idx","objects"] {
     let mut failure = ""
-    let complete = catalog_s3(station_replica::s3_list_prefix_pages(self.client,self.base+"/"+dir+"/",fn(keys) {
+    let complete = catalog_s3(station_replica::sink_list_prefix_pages(self.sink,self.base+"/"+dir+"/",fn(keys) {
       for k in keys {
         if !self.valid_object(k) { failure = catalog_bad; return false }
         let _ = live.remove(k)
@@ -528,10 +568,35 @@ fn Catalog::changed(self : Catalog) -> Bool {
   self.root_dirty || self.dirty.length() + self.released.length() + self.retired.length() + self.allocated.length() > 0
 }
 
+fn Catalog::delete_retired(self : Catalog, state : station_replica::FenceState, keys : Array[String]) -> Result[Unit,String] {
+  if keys.length() == 0 { return Ok(()) }
+  match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => {
+      let res = catalog_s3(self.fence.delete_retired(state,keys))?
+      for err in res.errors {
+        if err.code != "NoSuchKey" {
+          return Err("S3 DeleteObjects failed for " + err.key + " (" + err.code + ": " + err.message + ")")
+        }
+      }
+      Ok(())
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => ca_delete_objects_strict(self.client,keys)
+  }
+}
+
 fn Catalog::discard_unpublished(self : Catalog) -> Result[Unit,String] {
   let keys = self.unpublished
   self.unpublished = None
-  match keys { Some(paths) => ca_delete_objects_strict(self.client,paths); None => Ok(()) }
+  match keys {
+    Some(paths) => match self.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => match self.state {
+        Some(s) => self.delete_retired(s,paths)
+        None => if paths.length() == 0 { Ok(()) } else { Err("Missing fence state for broker delete") }
+      }
+      station_replica::ReplicaSinkKind::ByoS3 => ca_delete_objects_strict(self.client,paths)
+    }
+    None => Ok(())
+  }
 }
 
 fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone], now : Int64 = -1L, before_publish : Option[() -> Result[Unit,String]] = None) -> Result[Unit,String] {
@@ -542,7 +607,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() })?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.closed = true
-  ca_delete_objects_strict(self.client,self.previous)?
+  self.delete_retired(state,self.previous)?
   let mut root = state.root
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
     for p in self.dirty.keys() {
@@ -566,7 +631,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
   (self.stage_pending)(pending)
   (a.save)(next.pin,false)?
-  ca_delete_objects_strict(self.client,self.retired.keys())?
+  self.delete_retired(next,self.retired.keys())?
   self.committed_hash = next.pin.hash
   self.release_caches()
   Ok(())

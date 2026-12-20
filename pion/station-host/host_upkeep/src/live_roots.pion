@@ -27,9 +27,9 @@ struct LiveHead {
 
 fn LiveView::new(client : station_replica::S3Client, ws : String, origin : String, cat : Catalog) -> Result[LiveView,String] {
   if !station_replica::is_workspace(ws) || !station_replica::is_station(origin) { return Err("Invalid S3 copy scope") }
-  let key = base_codec::hex_decode(client.target.encryption_key).unwrap_or(Bytes::new(0))
+  let key = base_codec::hex_decode(cat.sink.encryption_key).unwrap_or(Bytes::new(0))
   if key.length() != 32 { return Err("Invalid S3 copy key") }
-  Ok(LiveView::{client:client,ws:ws,origin:origin,cat:cat,key:key,base:station_replica::s3_known_base(client.target.prefix,key,ws,origin),tag:station_replica::s3_origin_tag(key,origin)})
+  Ok(LiveView::{client:client,ws:ws,origin:origin,cat:cat,key:key,base:station_replica::s3_known_base(cat.sink.prefix,key,ws,origin),tag:station_replica::s3_origin_tag(key,origin)})
 }
 
 fn live_key(cat : Catalog, kind : String, key : String) -> Result[String,String] {
@@ -123,12 +123,12 @@ fn LiveView::old_file(self : LiveView, hash : String) -> String {
 }
 
 fn LiveView::old_cas(self : LiveView, hash : String) -> String {
-  station_replica::cas_key(self.client.target.prefix,self.key,self.ws,self.origin,hash)
+  station_replica::cas_key(self.cat.sink.prefix,self.key,self.ws,self.origin,hash)
 }
 
-fn live_list(client : station_replica::S3Client, prefix : String) -> Result[Array[String],String] {
+fn live_list(sink : station_replica::ReplicaSink, prefix : String) -> Result[Array[String],String] {
   let keys : Array[String] = []
-  match station_replica::s3_list_prefix_pages(client,prefix,fn(page : Array[String]) -> Bool {
+  match station_replica::sink_list_prefix_pages(sink,prefix,fn(page : Array[String]) -> Bool {
     for key in page { keys.push(key) }
     true
   }) {
@@ -140,7 +140,7 @@ fn live_list(client : station_replica::S3Client, prefix : String) -> Result[Arra
 fn LiveView::generations(self : LiveView) -> Result[Map[String,String],String] {
   let heads : Map[String,String] = Map::new()
   let prefix = self.base + "head/"
-  for key in live_list(self.client,prefix)? {
+  for key in live_list(self.cat.sink,prefix)? {
     if !key.starts_with(prefix) || !key.ends_with(".enc") || key.length() <= prefix.length()+4 { return Err("Unknown S3 copy head") }
     let gen = key.slice(prefix.length(),key.length()-4)
     if !station_replica::is_gen(gen) { return Err("Unknown S3 copy head") }
@@ -157,7 +157,14 @@ fn LiveView::generations(self : LiveView) -> Result[Map[String,String],String] {
 }
 
 fn LiveView::get(self : LiveView, key : String, logical : String, head : Bool = false) -> Result[Option[Bytes],String] {
-  let sealed = match self.client.object_request("GET",key,Map::new(),Bytes::new(0)) {
+  let raw = match self.cat.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match (self.cat.sink.get_versioned)(key, station_replica::s3_range_max) {
+      Ok(r) => Ok(r.body)
+      Err(e) => Err(e)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("GET",key,Map::new(),Bytes::new(0))
+  }
+  let sealed = match raw {
     Ok(bytes) => bytes
     Err(NotFound) => return Ok(None)
     Err(Offline) => return Err("S3 request failed or timed out")
