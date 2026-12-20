@@ -11,7 +11,7 @@ import type { SessionChange } from "./accounts.ts";
 import { type Args, jsString } from "./args.ts";
 import { markNotice } from "./chat.ts";
 import { profileNamed, runs } from "./config.ts";
-import { contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
+import { CONTEXT_RUNTIMES, contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
 import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
@@ -402,8 +402,12 @@ async function applyHere(
   const afterRow = hub.store.getSession(targetKey) ?? row;
   const after = describeRow(hub, afterRow);
   const updated = change !== null || leadChanged;
+  const checkCap = change && (change.context !== undefined || change.model !== undefined || change.runtime !== undefined);
+  const contextWarning = checkCap && afterRow.context && CONTEXT_RUNTIMES.includes(afterRow.runtime)
+    ? lowContextWarning(afterRow.model ?? hub.accounts.profile(afterRow.profile)?.model ?? null, afterRow.context)
+    : undefined;
   return {
-    text: JSON.stringify({ updated, before, after, contextWarning: change?.context != null ? lowContextWarning(afterRow.model, afterRow.context) : undefined }, null, 2),
+    text: JSON.stringify({ updated, before, after, contextWarning }, null, 2),
     target: targetKey,
     title: ownTitle(afterRow),
     link: targetLink,

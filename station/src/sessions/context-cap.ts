@@ -7,18 +7,27 @@
 // by PUT /profiles/:id), none: the model's whole window. A chat keeps its whole window under a default by choosing that
 // window itself.
 import { facts } from "../accounts/catalog.ts";
-import { tr, type Lang } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
+import { Said, tr, type Lang } from "../ops/i18n.ts";
 
 /// The runtimes that take a cap.
 export const CONTEXT_RUNTIMES: readonly string[] = ["claude", "codex", "agy", "mar"];
 /// Kept for older clients' contextCaps.least and Claude Code's autoCompactWindow.
 export const CONTEXT_LEAST = 100_000;
 
-function windowOf(model?: string | null): number | undefined {
-  const n = model ? facts(model)?.context : undefined;
-  return n && n > 0 && n <= 2_147_483_647 && Number.isInteger(n) ? n : undefined;
+export function windowOf(model?: string | null): number | undefined {
+  if (!model) return undefined;
+  const n = facts(model)?.context;
+  const catalog = n && n > 0 && n <= 2_147_483_647 && Number.isInteger(n) ? n : 0;
+  const suffix = /\[(\d+)([mk])\]$/i.exec(model.trim());
+  const size = suffix ? Number(suffix[1]) * (suffix[2]!.toLowerCase() === "m" ? 1_000_000 : 1_000) : 0;
+  return Math.max(catalog, size <= 2_147_483_647 ? size : 0) || undefined;
 }
 
+// Claude Code requires autoCompactWindow >= 100K. The 67 KB MCP tool budget (~18K tokens)
+// plus instructions and memory (~6–10K) can take 24–28K before the first turn. Codex
+// compacts at 90% of 32K (28.8K). Lower limits such as 12K risk a compaction loop.
+// For windows below 128K, scale the floor to one quarter of the window.
 export function contextMinFor(runtime: string, window?: number): number {
   if (runtime === "claude") return CONTEXT_LEAST;
   return window && window > 0 ? Math.max(1, Math.min(32_000, Math.floor(window / 4))) : 32_000;
@@ -39,16 +48,20 @@ export function contextAsked(v: unknown, lang: Lang, runtime = "", model?: strin
   if (v === undefined || v === null) return v;
   const window = windowOf(model);
   const least = contextMinFor(runtime, window);
-  if (typeof v !== "number" || !Number.isInteger(v) || v < least || v > 2_147_483_647) {
-    if (model && window) throw new Error(`Invalid context ${JSON.stringify(v)} for ${model} (window ${window}, 30% is ${Math.ceil(window * 3 / 10)}, minimum ${least}). Omit context for the full window.`);
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 2_147_483_647) {
+    throw new Error(tr(lang, "station.session.badContext", { least }));
+  }
+  if (runtime && !CONTEXT_RUNTIMES.includes(runtime)) throw new Said(code("station.session.contextRuntimes"), lang);
+  if (v < least) {
+    if (model && window) throw new Said(code("station.session.contextTooSmall", {
+      context: v, model, window, suggested: Math.ceil(window * 3 / 10), least,
+    }), lang);
     throw new Error(tr(lang, "station.session.badContext", { least }));
   }
   return v;
 }
 
 export function checkContext(runtime: string, context: number | null | undefined, lang: Lang, model?: string | null): void {
-  if (context == null) return;
-  if (!CONTEXT_RUNTIMES.includes(runtime)) throw new Error(tr(lang, "station.session.contextRuntimes"));
   contextAsked(context, lang, runtime, model);
 }
 

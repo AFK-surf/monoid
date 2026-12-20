@@ -1,8 +1,12 @@
 import "base_codec"
 import "sql_db"
+import "station_common"
+import "station_ops"
 
-// Claude Code enforces autoCompactWindow. Other runtimes need space for the prompt and tools,
-// scaled down for models with small windows.
+// Claude Code requires autoCompactWindow >= 100K. The 67 KB MCP tool budget (~18K tokens)
+// plus instructions and memory (~6–10K) can take 24–28K before the first turn. Codex
+// compacts at 90% of 32K (28.8K). Lower limits such as 12K risk a compaction loop.
+// For windows below 128K, scale the floor to one quarter of the window.
 fn context_min_for(runtime : String, window : Option[Int]) -> Int {
   if runtime == "claude" { return 100000 }
   match window {
@@ -13,26 +17,65 @@ fn context_min_for(runtime : String, window : Option[Int]) -> Int {
 
 fn context_window(data : String, model : String, cap : base_codec::Json) -> Option[Int] {
   if cap is Null || model == "" { return None }
-  catalog_capacity_for(data, model).0
+  model_window(catalog_models_in(data),model)
+}
+
+// Check the multiplier bound on each digit, before the next multiplication.
+fn suffix_window(model : String) -> Int {
+  let s = station_common::ascii_lower(model.trim())
+  let unit = if s.ends_with("m]") { 1000000 } else if s.ends_with("k]") { 1000 } else { return 0 }
+  let end = s.length() - 2
+  let mut start = end
+  while start > 0 && s.code_unit_at(start - 1) != 91 { start = start - 1 }
+  if start == 0 || start == end { return 0 }
+  let mut n = 0
+  for i in start..<end {
+    let digit = s.code_unit_at(i) - 48
+    if digit < 0 || digit > 9 { return 0 }
+    n = n * 10 + digit
+    if n > 2147483647 / unit { return 0 }
+  }
+  n * unit
+}
+
+fn model_window(models : Option[base_codec::Json], model : String) -> Option[Int] {
+  let suffix = suffix_window(model)
+  if models is Some(all) {
+    if catalog_entry_for(all,model) is Some(entry) {
+      if prop(entry,"context") is Num(n,_) && n > suffix.to_double() && n <= 2147483647.0 && n == n.floor() { return Some(n.to_int()) }
+    }
+  }
+  if suffix > 0 { Some(suffix) } else { None }
+}
+
+fn context_model(cfg : base_codec::Json, id : String, model : String) -> String {
+  if model != "" { return model }
+  match profile_entry_of(cfg,id) { Some(p) => field(p,"model"); None => "" }
 }
 
 fn context_suggestion(window : Int) -> String {
   ((window.to_int64() * 3L + 9L) / 10L).to_string()
 }
 
-fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int]) -> Result[base_codec::Json,sql_db::SqlError] {
+fn context_problem(v : base_codec::Json, runtime : String, model : String, window : Option[Int], defer_floor~ : Bool = false) -> Option[OpenLocalErr] {
+  if v is Null { return None }
   let least = context_min_for(runtime,window)
-  if v is Null { return Ok(v) }
-  if context_default_of(v,least~).is_none() {
-    if window is Some(n) {
-      return Err(reject("Invalid context " + base_codec::json_stringify(v) + " for " + model + " (window " + n.to_string() + ", 30% is " + context_suggestion(n) + ", minimum " + least.to_string() + "). Omit context for the full window."))
-    }
-    return Err(reject("the most context is a whole number of tokens, " + least.to_string() + " or more, or null for the model's whole window"))
+  let bad = fn() -> OpenLocalErr { open_err_coded("station.session.badContext",args=[("least",least.to_string())]) }
+  guard context_default_of(v,least=1) is Some(n) else { return Some(bad()) }
+  if runtime != "" && !base_codec::string_in(CONTEXT_RUNTIMES,runtime) { return Some(open_err_coded("station.session.contextRuntimes")) }
+  if defer_floor || n >= least { return None }
+  guard window is Some(w) else { return Some(bad()) }
+  Some(open_err_coded("station.session.contextTooSmall",args=[
+    ("context",n.to_string()),("model",model),("window",w.to_string()),("suggested",context_suggestion(w)),("least",least.to_string()),
+  ]))
+}
+
+fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int], refusals~ : Array[OpenLocalErr] = []) -> Result[Unit,sql_db::SqlError] {
+  if context_problem(v,runtime,model,window) is Some(e) {
+    refusals.push(e)
+    return Err(reject(station_ops::tr(station_ops::Lang::En,e.key,e.args)))
   }
-  if runtime != "" && !base_codec::string_in(CONTEXT_RUNTIMES,runtime) {
-    return Err(reject("Only Claude Code, Codex, Antigravity CLI and MAR can be kept to less context"))
-  }
-  Ok(v)
+  Ok(())
 }
 
 fn low_context_warning(model : String, window : Option[Int], cap : base_codec::Json) -> Option[String] {

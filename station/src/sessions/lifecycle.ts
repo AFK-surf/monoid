@@ -384,7 +384,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const effort = options.effort ? options.effort : null;
   checkSpeed(runtime, options.speed, options.speed === "ultrafast" && hub.accounts.supportsUltrafast(profile, model), lang);
   const context = options.context ?? null;
-  checkContext(runtime, context, lang, model);
+  checkContext(runtime, context, lang, model ?? profile.model);
   if (effort !== null) {
     const allowed = hub.accounts.modelEfforts(runtime, model, wantedProfiles, (p) => here.has(p.id));
     if (!allowed.includes(effort)) throw new Error(`effort must be one of ${allowed.join(", ")}`);

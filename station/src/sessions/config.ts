@@ -288,9 +288,9 @@ export function hubConfig(
         ? p.share.poolLocal
         : null;
     const allRuntimes = profileRuntimes(base);
-    const contextRuntime = allRuntimes.includes("claude") ? "claude" : "";
-    const upstreamContextDefault = contextDefaultOf(p.contextDefault, contextRuntime);
-    const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault, contextRuntime) : null;
+    // A shared profile can keep a default usable by only some runtimes. Check it again at launch.
+    const upstreamContextDefault = contextDefaultOf(p.contextDefault);
+    const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault) : null;
     const contextDefault =
       upstreamContextDefault !== null && localContextDefault !== null
         ? Math.min(upstreamContextDefault, localContextDefault)

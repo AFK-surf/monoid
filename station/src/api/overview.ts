@@ -22,7 +22,7 @@ import { agentEnvView } from "./routes/agent-env.ts";
 import { type ManagedMcpServerView, managedMcpConfigView } from "../tools/managed-mcp-config.ts";
 import { networkView } from "../mesh/settings.ts";
 import { contextView } from "./routes/context.ts";
-import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
+import { CONTEXT_LEAST, CONTEXT_RUNTIMES, windowOf } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
 import { defaultVisibilityOf, TIERS } from "../sessions/config.ts";
@@ -360,12 +360,11 @@ export function modelMakers(profiles: { models?: unknown }[]): Record<string, { 
   return out;
 }
 
-/// Each model its profiles run (as they spell it) with its context window, as the model catalog says it; those it does
-/// not say left out.
+/// Each model's known window, including a larger window in its name.
 export function modelWindows(profiles: { models?: unknown }[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const m of profiles.flatMap((p) => (Array.isArray(p.models) ? p.models : []))) {
-    const window = typeof m === "string" && !(m in out) ? facts(m)?.context : undefined;
+    const window = typeof m === "string" && !(m in out) ? windowOf(m) : undefined;
     if (window !== undefined && window > 0) out[m as string] = window;
   }
   return out;

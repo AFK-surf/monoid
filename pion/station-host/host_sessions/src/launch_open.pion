@@ -42,7 +42,7 @@ fn session_open_fields(
   } else {
     match requested { Some(m) if runtime != "acp" => Some(profile_spelling(profile, m).unwrap_or(m)); _ => requested }
   }
-  let window = context_window(data,model.unwrap_or(""),own)
+  let window = context_window(data,model.unwrap_or(profile.model.unwrap_or("")),own)
   LaunchOpen::{
     is_root: euid == 0,
     tmp_dir: session_tmp_dir(text_column(row, "cwd"), cwd, sep=sep),

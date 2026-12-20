@@ -248,6 +248,7 @@ fn parse_open_local_options(
   asked : base_codec::Json,
   resolve_preset : (String) -> Option[base_codec::Json],
   req_model~ : Option[String] = None,
+  choosing_profile~ : Bool = false,
   data~ : String = "",
   here_station~ : String = "",
 ) -> Result[OpenLocalOptions, OpenLocalErr] {
@@ -287,14 +288,8 @@ fn parse_open_local_options(
   let cap = prop(asked,"context")
   let model = req_model.unwrap_or(field(asked,"model"))
   let window = context_window(data,model,cap)
-  let least = context_min_for(mode,window)
-  let context : Option[Int64] = match context_asked(cap,mode,model,window) {
-    Ok(Num(n,_)) => Some(n.to_int64())
-    Ok(_) => None
-    Err(_) if context_default_of(cap,least~).is_some() => return Err(open_err_coded("station.session.contextRuntimes"))
-    Err(e) if window.is_some() => return Err(open_err_raw(e.message))
-    Err(_) => return Err(open_err_coded("station.session.badContext", args=[("least", least.to_string())]))
-  }
+  if context_problem(cap,mode,model,window,defer_floor=choosing_profile && model == "") is Some(e) { return Err(e) }
+  let context = json_count(cap,1L)
   let fast : Option[Bool] = match prop(asked, "fast") {
     Bool(b) => Some(b)
     _ => None
@@ -418,6 +413,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       match presets_place { Ok(at) => preset_named(at, pid); Err(_) => None }
     },
     req_model=req.model,
+    choosing_profile=true,
     data=owner.data,
     here_station=here_station,
   ) {
@@ -487,6 +483,10 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
+  if req.model.is_none() && opts.context.is_some() {
+    let cap = prop(asked,"context")
+    if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
+  }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {

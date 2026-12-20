@@ -234,6 +234,11 @@ async function stationNamed(hub: Hub, key: string, named: string | null): Promis
   return found.id === here ? null : found.id;
 }
 
+function openedWarning(hub: Hub, child: string): string | undefined {
+  const row = hub.store.getSession(child);
+  return row?.context ? lowContextWarning(row.model ?? hub.accounts.profile(row.profile)?.model ?? null, row.context) : undefined;
+}
+
 /// What the agent is told of a chat it opened.
 function opened(made: Made, station: string | null, again: boolean, led: boolean): string {
   const where = station === null ? "this station" : `station ${station}`;
@@ -375,10 +380,12 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const before = hub.store.openedWith("", key, k, there ?? "");
   if (before !== null) {
     let thread = before.child;
+    let contextWarning: string | undefined;
     if (there === null && hub.store.getSession(before.child) !== null) {
       const chat = sessionThreadOf(hub, before.child);
       await sendHere(before.child, chat);
       thread = addressOf(chat);
+      contextWarning = openedWarning(hub, before.child);
     }
     let again = true;
     // Recorded before its first message went (a notice of its turn may come back before that message's answer does):
@@ -395,10 +402,11 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
         throw new Error(`opened ${before.link ?? before.child} on station ${there}, but whether its first message came was not learned: ${why}. Call chat_create again with the same key: it sends it once, if it has not arrived`);
       }
       if (typeof made?.thread === "string") thread = made.thread;
+      contextWarning = typeof made?.contextWarning === "string" ? made.contextWarning : undefined;
       again = made?.said === true;
       await sendThere(call, made, before.child, before.link);
     }
-    return opened({ session: before.child, link: before.link, thread }, there, again, before.led !== false);
+    return opened({ session: before.child, link: before.link, thread, contextWarning }, there, again, before.led !== false);
   }
   // Resolve the calling session's `sub`:
   // 1. Persisted `session_creators.sub` (new sessions)
@@ -445,7 +453,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
     await sendHere(child, thread);
     await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
-    return opened({ session: child, link, thread: addressOf(thread), contextWarning: lowContextWarning(chosen.model, more.context) }, null, false, led);
+    return opened({ session: child, link, thread: addressOf(thread), contextWarning: openedWarning(hub, child) }, null, false, led);
   }
 
   const call = peersOf(hub, key)!;
@@ -500,8 +508,7 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   const answer = async (child: string): Promise<Json> => {
     const thread = sessionThreadOf(hub, child);
     const said = await openerSaid(hub, thread.thread.id, `${peer}/${parent}`, false);
-    const row = hub.store.getSession(child);
-    const contextWarning = row && lowContextWarning(row.model, row.context);
+    const contextWarning = openedWarning(hub, child);
     return { ...(contextWarning ? { contextWarning } : {}), session: child, link: hub.link(child) ?? null, thread: addressOf(thread), said };
   };
   if (before !== null && hub.store.getSession(before.child) !== null && (ws === null || hub.inWorkspace(before.child, ws))) return answer(before.child);

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { modelOf } from "../../shared/preset-records.ts";
-import { contextAsked, contextMinFor, contextOfRun, lowContextWarning } from "../src/sessions/context-cap.ts";
+import { contextAsked, contextMinFor, contextOfRun, lowContextWarning, windowOf } from "../src/sessions/context-cap.ts";
+import { modelWindows } from "../src/api/overview.ts";
+import { Said, setStationLang, stationLang } from "../src/ops/i18n.ts";
 import { CHAT_CREATE } from "../src/tools/chat.ts";
 import { learn } from "../src/accounts/catalog.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -21,6 +23,8 @@ test("a stale context cap falls back to a valid profile default or the whole win
 });
 
 test("presets keep only whole context caps in range", () => {
+  assert.equal(modelOf({ model: "opus", runtime: "claude", context: 99_999 })?.context, undefined);
+  assert.equal(modelOf({ model: "opus", runtime: "claude", context: 100_000 })?.context, 100_000);
   for (const context of [12_000, 100_000.5, 2_147_483_648, "120000", true]) {
     assert.equal(modelOf({ model: "example", context })?.context, undefined);
   }
@@ -57,13 +61,15 @@ test("context bounds use the runtime and catalog window, including small models"
 });
 
 test("local and peer chat_create and chat_configure tell the caller about low caps", async () => {
+  const lang = stationLang();
+  setStationLang("en");
   const near = new Rig({ link: true });
   const far = new Rig({ link: true });
   const model = "gpt-5.4";
   learn({ [model]: { context: 200_000 } });
   try {
     for (const r of [near, far]) {
-      r.raw.profiles = [{ id: "cx", runtime: "codex", home: "homes/cx", models: [model] }];
+      r.raw.profiles = [{ id: "cx", runtime: "codex", home: "homes/cx", model, models: [model, "gpt-wide[1m]"] }];
       r.config = hubConfig(r.raw, r.dir);
     }
     near.hub.onPeer(async (_station, request) => {
@@ -75,6 +81,13 @@ test("local and peer chat_create and chat_configure tell the caller about low ca
     const tooSmall = /gpt-5\.4 .*200000, 30% is 60000, minimum 32000/;
     assert.match(await near.refused(caller, "chat_create", { for: "me", text: "hello", key: "low", runtime: "codex", model, context: 12_000 }), tooSmall);
     assert.match(await near.refused(caller, "chat_configure", { context: 12_000 }), tooSmall);
+    const byProfile = { for: "me", text: "hello", runtime: "codex", profile: "cx" };
+    assert.match(await near.refused(caller, "chat_create", { ...byProfile, key: "profile-low", context: 12_000 }), tooSmall);
+    for (const station of [undefined, "orchard"]) {
+      const args = { ...byProfile, key: `profile-${station}`, station, context: 50_000 };
+      assert.match(await near.call(caller, "chat_create", args), /25% .*<30%.*gpt-5\.4.*200000/);
+      if (station) assert.match(await near.call(caller, "chat_create", args), /25% .*<30%.*gpt-5\.4.*200000/);
+    }
     const preset = "Small budget";
     await near.hub.presets.add(null, { name: preset, dirs: [], instructions: "", model: { runtime: "codex", model, context: 50_000 } }, "local");
     for (const station of [undefined, "orchard"]) {
@@ -94,9 +107,45 @@ test("local and peer chat_create and chat_configure tell the caller about low ca
       assert.equal(result.after.context, context || null);
       assert.equal(result.contextWarning, warning);
     }
+    await near.call(caller, "chat_configure", { context: 200_000 });
+    const switched = JSON.parse(await near.call(caller, "chat_configure", { model: "gpt-wide[1m]" }));
+    assert.equal(switched.after.context, 200_000);
+    assert.match(switched.contextWarning, /20% .*<30%.*1000000/);
   } finally {
     learn({});
+    setStationLang(lang);
     await near.close();
     await far.close();
   }
+});
+
+test("model suffixes select the larger window for overview, warnings and coded errors", () => {
+  const model = "claude-opus-5-5[1m]";
+  learn({ "claude-opus-5-5": { context: 200_000 } });
+  try {
+    assert.deepEqual(modelWindows([{ models: [model, "custom-model[1m]", "other[500K]", "claude-opus-5-5[64k]"] }]), {
+      [model]: 1_000_000, "custom-model[1m]": 1_000_000, "other[500K]": 500_000, "claude-opus-5-5[64k]": 200_000,
+    });
+    assert.equal(windowOf("custom[2M]"), 2_000_000);
+    for (const suffix of ["[0m]", "[1.5m]", "[2148m]", "[99999999999999999999k]", "[1m]x"]) {
+      assert.equal(windowOf("custom" + suffix), undefined);
+    }
+    assert.match(lowContextWarning(model, 250_000)!, /25% .*<30%.*1000000/);
+    assert.equal(lowContextWarning(model, 300_000), undefined);
+    assert.throws(() => contextAsked(50_000, "en", "claude", model), (e) =>
+      e instanceof Said && e.code?.key === "station.session.contextTooSmall" && /1000000, 30% is 300000, minimum 100000/.test(e.message));
+    assert.throws(() => contextAsked(12_000, "en", "pi", model), (e) => e instanceof Said && e.code?.key === "station.session.contextRuntimes");
+    assert.throws(() => contextAsked(0, "en", "pi", model), /whole number/);
+  } finally {
+    learn({});
+  }
+});
+
+test("a mixed profile keeps a default usable by Codex alone", () => {
+  const raw = { profiles: [{ id: "mixed", home: "homes/mixed", access: { kind: "opencode-go" }, contextDefault: 50_000 }] };
+  const p = hubConfig(raw, "/data").profiles[0]!;
+  assert.ok(p.runtimes.includes("claude") && p.runtimes.includes("codex"));
+  assert.equal(p.contextDefault, 50_000);
+  assert.equal(contextOfRun("codex", null, p.contextDefault ?? null), 50_000);
+  assert.equal(contextOfRun("claude", null, p.contextDefault ?? null), undefined);
 });
