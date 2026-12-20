@@ -226,7 +226,7 @@ test "poster: held chat_post restages from the original files and drops copies w
     let path = match base_codec::json_parse(files) { Ok(Arr(xs)) => field(xs[0], "path"); _ => panic(files) }
     let jpg = poster_path_for(path, data + "/thumbs")
     debug_assert(station_sys::mkdir_p(data + "/thumbs") && station_sys::write_file_mode(jpg, "cache".to_bytes(), 420, false), "poster")
-    if hold { running.unread = true; running.unread_threads.set(1L, true) }
+    if hold { running.unread = true; running.unread_threads.set(1L, []) }
     finish_post_filed_at(db, owner, PostFiled::{
       session: job.session, send_id: job.send_id, args_json: job.args_json, expected_turn: job.expected_turn,
       staged_text: text, staged_json: files, why: "", rid: "1", done: job.done,

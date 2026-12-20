@@ -220,6 +220,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
+  let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
@@ -249,15 +250,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let cancel_frame = base_codec::json_stringify(base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("method",base_codec::json_str("session/cancel")),("params",base_codec::json_obj([("sessionId",base_codec::json_str(o.session))]))])) + "\n"
       (p.io.write)(cancel_frame)?
     }
-    if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
+    if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok || spec.runtime is Vibe) {
       match input.inbox.receive() {
         Some(raw_steer) => {
           let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
-          let sid = acp_new_id("steer")
-          if spec.runtime is Grok {
+          if spec.runtime is Vibe {
+            vibe_send_steer(p, o.session, steer_text, pending_vibe_steers)?
+          } else if spec.runtime is Grok {
+            let sid = acp_new_id("steer")
             acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
             pending_interjects.set(sid,true)
           } else {
+            let sid = acp_new_id("steer")
             let take_over = spec.runtime is Agy
             if take_over {
               match eff_skills {
@@ -362,6 +366,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             Str(id) if method == "" => {
               if pending_interjects.contains(id) {
                 let _ = pending_interjects.remove(id)
+              } else if pending_vibe_steers.contains(id) {
+                vibe_handle_steer_skipped(p, input, id, asked_stop, pending_vibe_steers)
               } else if o.expects(id) {
                 finish_chunk(idx,acked)
                 return Err("other: oversized ACP reply")
@@ -423,6 +429,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let active = o.stage == 4 && p.owner != "" && asked_stop < 0L && field(params,"sessionId") == o.session
           let options = if spec.runtime is Acp && !active { base_codec::json_null() } else { prop(params,"options") }
           (p.io.write)(base_codec::json_stringify(acp_permit(prop(frame,"id"),options,strict=spec.runtime is Acp))+"\n")?
+        } else if spec.runtime is Vibe && method == "_monoid/steered" && matches_null(prop(frame,"id")) {
+          vibe_handle_steered_notif(p, input, frame, o.session, o.stage, asked_stop, pending_vibe_steers)
         } else if !matches_null(prop(frame,"id")) {
           // (what it asks of its own, a question or a plan to approve, is answered in the chat: acp.ts)
           (p.io.write)(unsupported_rpc(prop(frame,"id"),message=method+" is not supported"))?
@@ -435,6 +443,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
             if !input.report(Request::Written(input.key,input.turn)) { finish_chunk(idx,acked); return Err("station stopped") }
             let _ = input.report(Request::Read(input.key,input.turn))
+          }
+          continue
+        }
+        Str(id) if pending_vibe_steers.contains(id) => {
+          match vibe_handle_steer_reply(p, kept, run, input, id, frame, asked_stop, pending_vibe_steers) {
+            Ok(_) => ()
+            Err(e) => { finish_chunk(idx, acked); return Err(e) }
           }
           continue
         }

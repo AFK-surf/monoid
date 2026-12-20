@@ -142,11 +142,14 @@ pub fn path_with_own_nodes(path : String, data : String) -> String {
   path_with_own_nodes_for(path, data, station_sys::os_name(), station_sys::arch_name())
 }
 
-/// Returns whether `prog` resolves on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
-pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool {
-  if prog == "" { return false }
+/// Resolves `prog` on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
+pub fn resolve_program_on_path_for_os(path : String, prog : String, os : String) -> Option[String] {
+  if prog == "" { return None }
   if prog.contains("/") || (os == "win32" && prog.contains("\\")) {
-    return station_sys::stat_raw(prog).is_some()
+    return match station_sys::stat_raw(prog) {
+      Some(_) => Some(prog)
+      None => None
+    }
   }
   if os == "win32" {
     let low = station_common::ascii_lower(prog)
@@ -158,23 +161,29 @@ pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool
       if dir == "" { continue }
       let sep = if dir.ends_with("\\") || dir.ends_with("/") { "" } else { "\\" }
       for ext in exts {
-        match station_sys::stat_raw(dir + sep + prog + ext) {
-          Some(raw) if raw.starts_with("file|") => return true
+        let on = dir + sep + prog + ext
+        match station_sys::stat_raw(on) {
+          Some(raw) if raw.starts_with("file|") => return Some(on)
           _ => ()
         }
       }
     }
-    return false
+    return None
   }
   for dir in path.split(":") {
     if dir == "" { continue }
     let on = if dir.ends_with("/") { dir + prog } else { dir + "/" + prog }
     match station_sys::stat_raw(on) {
-      Some(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return true
+      Some(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return Some(on)
       _ => ()
     }
   }
-  false
+  None
+}
+
+/// Returns whether `prog` resolves on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
+pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool {
+  resolve_program_on_path_for_os(path, prog, os).is_some()
 }
 
 /// Ensures `env` includes any installed station-owned Node bins at the end of `PATH` (behind existing PATH entries).

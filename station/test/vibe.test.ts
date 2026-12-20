@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import {
   vibeExpiryIn,
   vibeHome,
   vibeInstructionsFile,
+  vibeLauncherPython,
   vibeLeaseUntil,
   vibeLentFile,
   vibeLentTokens,
@@ -30,6 +31,7 @@ import {
 } from "../src/agents/vibe.ts";
 import { ProfileLoginOver } from "../src/accounts/console.ts";
 import { fxContext, instructionsHash } from "../src/agents/fx.ts";
+import { allLeft } from "../src/agents/runner.ts";
 import { accessKinds } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
 import { tr } from "../src/ops/i18n.ts";
@@ -64,14 +66,17 @@ function setup(env: Record<string, string> = {}, access: Profile["access"] = { k
     route: "test",
   };
   const events: RuntimeEvent[] = [];
-  const waiters: Array<() => void> = [];
+  const waiters: Array<{ turn: number; resolve: () => void }> = [];
+  let turns = 0;
   const onEvent = (e: RuntimeEvent) => {
     events.push(e);
-    if (e.type === "turnEnded") waiters.shift()?.();
+    if (e.type !== "turnEnded") return;
+    turns++;
+    while (waiters[0]?.turn === turns) waiters.shift()!.resolve();
   };
-  const nextTurnEnd = () => new Promise<void>((resolve) => {
-    if (events.filter((e) => e.type === "turnEnded").length > 0) return resolve();
-    waiters.push(resolve);
+  const nextTurnEnd = (turn = 1) => new Promise<void>((resolve) => {
+    if (turn <= turns) return resolve();
+    waiters.push({ turn, resolve });
   });
   const driver = new VibeDriver({ data });
   drivers.push(driver);
@@ -91,6 +96,167 @@ const rpc = (dump: string) => lines(`${dump}.rpc`);
 const started = (dump: string) => lines(dump);
 const sent = (dump: string, method: string) => rpc(dump).filter((m) => m.method === method).map((m) => m.params);
 const prompts = (dump: string) => sent(dump, "session/prompt").map((p) => p.prompt.map((b: { text: string }) => b.text).join(""));
+
+test("vibe launcher selects its own Python, including a copied Windows uv launcher", () => {
+  const entry = "\nfrom vibe.acp.entrypoint import main\n";
+  const posix = "/tools/vibe/bin/python";
+  assert.equal(vibeLauncherPython(`#!${posix}${entry}`, "/tools/vibe-acp", false), posix);
+  const longPath = "/my tools/vibe/bin/python";
+  assert.equal(vibeLauncherPython(`#!/bin/sh\n'''exec' '${longPath}' "$0" "$@"\n' '''\n${entry}`, "/tools/vibe-acp", false), longPath);
+  assert.equal(vibeLauncherPython(`#!/usr/bin/env python${entry}`, "/tools/vibe-acp", false), null);
+  const windows = "D:\\custom tools\\mistral-vibe\\Scripts\\python.exe";
+  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!${windows}${entry}`, "C:\\bin\\vibe-acp.exe", true), windows);
+  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!python.exe${entry}`, "D:\\vibe\\Scripts\\vibe-acp.exe", true), "D:\\vibe\\Scripts\\python.exe");
+  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!D:python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
+  assert.equal(vibeLauncherPython(`MZ\0__main__.py#!\\Scripts\\python.exe${entry}`, "C:\\bin\\vibe-acp.exe", true), null);
+  assert.equal(vibeLauncherPython(`#!${posix}\nprint('custom launcher')\n`, "/tools/vibe-acp", false), null);
+});
+
+function steerSetup() {
+  const tools = mkdtempSync(join(data, "tools-"));
+  const bin = join(tools, "bin");
+  const pathBin = join(tools, "path");
+  mkdirSync(bin);
+  mkdirSync(pathBin);
+  writeFileSync(join(tools, "pyvenv.cfg"), "");
+  writeFileSync(join(bin, "vibe-acp"), `#!${join(bin, "python")}\nfrom vibe.acp.entrypoint import main\n`, { mode: 0o755 });
+  symlinkSync(join(bin, "vibe-acp"), join(pathBin, "vibe-acp"));
+  const interpreter = join(bin, "python");
+  copyFileSync(join(fakeDir, "vibe-acp"), join(tools, "fake-python"));
+  copyFileSync(join(fakeDir, "vibe.mjs"), join(bin, "vibe.mjs"));
+  symlinkSync(join(tools, "fake-python"), interpreter);
+  return setup({ PATH: `${pathBin}${delimiter}${fakePath}`, FAKE_VIBE_STEER: "1" }, { kind: "subscription" }, "");
+}
+
+type SteerAction = { action: "end" } | { action: "accept" | "read" | "reject" | "wrong-id" | "truthy"; request: number; sessionId?: string };
+
+test("vibe keeps two accepted messages in the running prompt and confirms Read only for matching delivery IDs", { skip: process.platform === "win32" }, async () => {
+  const { options, events, onEvent, nextTurnEnd, driver, dump } = steerSetup();
+  const session = await driver.open(options, onEvent);
+  try {
+    assert.deepEqual(started(dump)[0].args.map((a: string) => a.split("/").at(-1)), ["-I", "vibe-bridge.py"]);
+    assert.equal(await session.steer("idle"), false);
+    const reads = () => events.filter((e) => e.type === "steerRead").length;
+    const act = (...actions: SteerAction[]) => session.request("fixture", "_test/vibe", { actions });
+    await session.prompt("长轮");
+    await act();
+    const owner = session.turnNow().owner;
+    const first = "请选择下一步\n- 同意";
+    const second = "已确认，请继续。";
+    const early = session.steer(first);
+    await act({ action: "read", request: 0 }, { action: "wrong-id", request: 0 });
+    assert.equal(reads(), 0);
+    await act({ action: "accept", request: 0 });
+    assert.equal(await early, true);
+    assert.equal(reads(), 1);
+
+    const late = session.steer(second);
+    await act({ action: "accept", request: 1 });
+    assert.equal(await late, true);
+    await act({ action: "read", request: 0 }, { action: "read", request: 1, sessionId: "another-session" });
+    assert.equal(reads(), 1);
+    await act({ action: "read", request: 1 }, { action: "read", request: 1 }, { action: "accept", request: 1 });
+    assert.equal(reads(), 2);
+
+    const rejected = session.steer("拒绝后交给下一轮");
+    await act({ action: "read", request: 2 }, { action: "reject", request: 2 });
+    assert.equal(await rejected, false);
+    const invalid = session.steer("布尔值以外的回执");
+    await act({ action: "read", request: 3 }, { action: "truthy", request: 3 });
+    assert.equal(await invalid, false);
+    assert.equal(reads(), 2);
+    assert.equal(ended(events).length, 0);
+    assert.equal(session.turnNow().owner, owner);
+    assert.deepEqual(session.turnNow().steering, []);
+    assert.deepEqual(prompts(dump), ["长轮"]);
+    for (const req of rpc(dump).filter((x) => x.method === "_monoid/steer")) {
+      assert.match(req.id, /^vibe:[0-9a-f-]{36}$/);
+      assert.equal(req.params.deliveryId, req.id);
+      assert.equal(req.params.sessionId, session.id());
+    }
+
+    const done = nextTurnEnd();
+    const expired = session.steer("回执晚于本轮结束");
+    await act({ action: "end" }, { action: "accept", request: 4 }, { action: "read", request: 4 });
+    assert.equal(await expired, false);
+    await done;
+    assert.equal(reads(), 2);
+    const next = nextTurnEnd(2);
+    await session.prompt("拒绝后交给下一轮");
+    await next;
+    assert.deepEqual(prompts(dump), ["长轮", "拒绝后交给下一轮"]);
+    const kept = lines(join(vibeSessions(options.profile.home), `${session.id()}.jsonl`)).filter((x) => x.type === "user");
+    assert.deepEqual(kept.map(({ text, steered }) => [text, steered]), [
+      ["长轮", undefined], [first, true], [second, true], ["拒绝后交给下一轮", undefined],
+    ]);
+  } finally {
+    await session.dispose();
+  }
+});
+
+test("a custom Vibe launcher still takes the next prompt without requesting an extension", async () => {
+  const { driver, options, onEvent, nextTurnEnd, dump } = setup({ FAKE_VIBE_STEER: "1" }, { kind: "subscription" }, "");
+  const session = await driver.open(options, onEvent);
+  try {
+    await session.prompt("长轮");
+    assert.equal(await session.steer("下一轮"), false);
+    assert.equal(sent(dump, "_monoid/steer").length, 0);
+    const done = nextTurnEnd();
+    await session.request("fixture", "_test/vibe", { actions: [{ action: "end" }] });
+    await done;
+    const next = nextTurnEnd(2);
+    await session.prompt("下一轮");
+    await next;
+    assert.deepEqual(prompts(dump), ["长轮", "下一轮"]);
+  } finally {
+    await session.dispose();
+  }
+});
+
+test("vibe restores accepted steering on handover and ignores unwritten or stopped requests", { skip: process.platform === "win32" }, async () => {
+  const { options, driver, onEvent, dump } = steerSetup();
+  let session = await driver.open(options, onEvent);
+  try {
+    await session.prompt("长轮");
+    const act = (...actions: SteerAction[]) => session.request("fixture", "_test/vibe", { actions });
+    const written = session.steer("交接前已写入，交接后读取");
+    await act({ action: "accept", request: 0 });
+    assert.equal(await written, true);
+    const owner = session.turnNow().owner;
+    const unwritten = session.steer("等待回执期间交接");
+    await act();
+    await driver.freeze();
+    const snapshot = session.snapshot();
+    session.detach();
+    assert.equal(await unwritten, false);
+    await allLeft();
+    const after = setup();
+    session = await after.driver.adopt(options, snapshot, after.onEvent);
+    assert.equal(session.turnNow().owner, owner);
+    const reads = () => after.events.filter((e) => e.type === "steerRead").length;
+    const now = session.steer("交接后送达");
+    await act({ action: "accept", request: 1 }, { action: "read", request: 1 }, { action: "accept", request: 2 }, { action: "read", request: 2 });
+    assert.equal(await now, true);
+    assert.equal(reads(), 0);
+    await act({ action: "accept", request: 0 }, { action: "read", request: 0 });
+    assert.equal(reads(), 2);
+
+    const stopped = session.steer("停止时等待回执");
+    await act();
+    const done = after.nextTurnEnd();
+    await session.abort();
+    assert.equal(await stopped, false);
+    await done;
+    await act({ action: "accept", request: 3 }, { action: "read", request: 3 });
+    assert.equal(reads(), 2);
+    assert.deepEqual(ended(after.events)[0]?.outcome, { kind: "aborted" });
+    const kept = lines(join(vibeSessions(options.profile.home), `${session.id()}.jsonl`));
+    assert.deepEqual(kept.filter((x) => x.steered).map((x) => x.text), ["交接前已写入，交接后读取", "交接后送达"]);
+    assert.deepEqual(prompts(dump), ["长轮"]);
+  } finally {
+    await session.dispose();
+  }
+});
 
 test("vibe helpers: catalog, usage (cachedReadTokens), version, scrubbed env, Mistral API provider", () => {
   const opts = [

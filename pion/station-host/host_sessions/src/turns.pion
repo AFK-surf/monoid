@@ -20,10 +20,10 @@ struct Running {
   tried : Array[String]
   profile : String
   prompt : String
-  steerable : Bool
+  mut steerable : Bool
   input : host_runtime::Mailbox[String]
   mut unread : Bool
-  unread_threads : Map[Int64,Bool]
+  unread_threads : Map[Int64,Array[InputMark]]
   held : Map[String,base_codec::Json]
   mut next_held : Int
   stop : host_runtime::CancelToken
@@ -88,7 +88,12 @@ fn Running::mark_unread_deliveries(self : Running, deliveries : Array[InputMark]
       Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
       _ => 0L
     }
-    if tid > 0L { self.unread_threads.set(tid, true) }
+    if tid > 0L {
+      match self.unread_threads.get(tid) {
+        Some(ms) => ms.push(m)
+        None => self.unread_threads.set(tid, [m])
+      }
+    }
   }
 }
 
@@ -252,7 +257,7 @@ fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : Stri
 // when cleared or when the runtime/profile changed (`starts_afresh_for`), clear `resume`
 // and strip `runtime_session_id` from the row passed to `plan(...)` so the driver opens a new session.
 fn is_steerable_runtime(rt : station_drivers::RuntimeKind, runtime_str : String, compact : Bool) -> Bool {
-  !compact && (rt is Claude || rt is Codex || rt is Agy || rt is Devin || rt is Grok || is_bridge_wire_runtime(runtime_str))
+  !compact && (rt is Claude || rt is Codex || rt is Agy || rt is Devin || rt is Grok || rt is Vibe || is_bridge_wire_runtime(runtime_str))
 }
 
 fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, compact : Bool) -> (Option[String], String, Map[String, base_codec::Json]) {
@@ -538,7 +543,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
-  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
   let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }

@@ -497,7 +497,19 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.warm.set(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), compact), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: compact })
+  let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
+  let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_unread_marks) = if kind is Vibe {
+    restore_vibe_handover_refs(said_json, turn)
+  } else {
+    (None, 0, false, [])
+  }
+  let adopted_run = Running::{ progress_post: false, progress_seq: 0L, pending: adopted_pending, tried: [profile], profile: profile, prompt: "", steerable: adopted_steerable, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: adopted_unread, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: adopted_direct_ack, compact: compact }
+  if adopted_unread_marks.length() > 0 { adopted_run.mark_unread_deliveries(adopted_unread_marks) }
+  match adopted_pending {
+    Some(pi) if pi.deliveries.length() > 0 => adopted_run.mark_unread_deliveries(pi.deliveries)
+    _ => ()
+  }
+  owner.active.set(key, adopted_run)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)

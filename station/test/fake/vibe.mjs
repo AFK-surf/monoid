@@ -64,6 +64,7 @@ let model = "devstral-2";
 let thinking = "off";
 let mode = "default";
 let running = null;
+const steerRequests = [];
 
 const currentLevels = () => MODELS.find((m) => m.value === model)?.thinking_levels ?? ["off"];
 const configOptions = () => [
@@ -212,7 +213,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       out({ id: m.id, error: { code: -32000, message: process.env.FAKE_VIBE_FAIL === "1" ? "Your Mistral sign-in has expired." : process.env.FAKE_VIBE_FAIL } });
       continue;
     }
-    if (process.env.FAKE_VIBE_HANG) {
+    if (process.env.FAKE_VIBE_HANG || (process.env.FAKE_VIBE_STEER && text === "长轮")) {
       running = { id: m.id };
       said("working");
       continue;
@@ -226,6 +227,29 @@ for await (const line of createInterface({ input: process.stdin })) {
         usage: { inputTokens: 3500, outputTokens: 420, totalTokens: 3920, cachedReadTokens: 1200 },
       },
     });
+  } else if (m.method === "_monoid/steer" && process.env.FAKE_VIBE_STEER) {
+    if (running === null || p.sessionId !== session || m.id !== p.deliveryId || !m.id.startsWith("vibe:")) {
+      out({ id: m.id, result: { accepted: false } });
+    } else {
+      steerRequests.push(m.id);
+    }
+  } else if (m.method === "_test/vibe" && process.env.FAKE_VIBE_STEER) {
+    // One write lets a test put the turn end and a steer reply in the same reader batch.
+    const frames = p.actions.map(({ action, request, sessionId }) => {
+      const id = steerRequests[request];
+      if (action === "end") {
+        const ended = { id: running.id, result: { stopReason: "end_turn" } };
+        running = null;
+        return ended;
+      }
+      if (id === undefined) throw new Error(`No fake steer request ${request}`);
+      if (action === "read") return { method: "_monoid/steered", params: { sessionId: sessionId ?? session, deliveryId: id } };
+      if (action === "reject") return { id, error: { code: -32602, message: "steer refused" }, result: { accepted: true } };
+      if (action === "wrong-id") return { id: `${id}-wrong`, result: { accepted: true } };
+      return { id, result: { accepted: action === "accept" ? true : "true" } };
+    });
+    frames.push({ id: m.id, result: {} });
+    process.stdout.write(frames.map((frame) => JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n").join(""));
   } else if (m.method === "session/cancel") {
     if (running !== null) {
       out({ id: running.id, result: { stopReason: "cancelled", usage: {} } });
