@@ -1021,6 +1021,16 @@ fn enroll_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request]
   }
 }
 
+fn enroll_err(status : Int, code : String, msg : String) -> host_http::Reply {
+  if code == "station.refused.badRequest" {
+    generic(status, msg)
+  } else if code != "" {
+    coded(status, msg, code)
+  } else {
+    said(status, msg)
+  }
+}
+
 /// Member HTTP routes: `GET /enroll/requests/:id/check` and `POST /enroll/requests/:id/decide`.
 fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
   let parts : Array[String] = []
@@ -1033,7 +1043,7 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
       }
       match enroll_check(db, owner, id, ask.viewer, clock_now_ms(w)) {
         Ok(res) => Some(reply(200, base_codec::json_stringify(res)))
-        Err((status, code, msg)) => if code != "" { Some(coded(status, msg, code)) } else { Some(said(status, msg)) }
+        Err((status, code, msg)) => Some(enroll_err(status, code, msg))
       }
     }
     ("POST", 4) if parts[0] == "enroll" && parts[1] == "requests" && parts[3] == "decide" => {
@@ -1058,7 +1068,7 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
         match base_codec::json_get(doc, "name") {
           None | Some(Null) => None
           Some(Str(s)) => Some(s)
-          Some(_) => return Some(coded(400, "name must be a string", "station.refused.badRequest"))
+          Some(_) => return Some(said(400, "name must be a string"))
         }
       } else {
         None
@@ -1075,7 +1085,7 @@ fn enroll_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::
       }
       match enroll_decide(db, owner, id, ask.viewer, allow, payload, clock_now_ms(w)) {
         Ok(res) => Some(reply(200, base_codec::json_stringify(res)))
-        Err((status, code, msg)) => if code != "" { Some(coded(status, msg, code)) } else { Some(said(status, msg)) }
+        Err((status, code, msg)) => Some(enroll_err(status, code, msg))
       }
     }
     _ => Some(no_route(ask.method, path, "this station does not serve " + ask.method + " /admin/api" + path + " yet"))

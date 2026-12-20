@@ -1,7 +1,7 @@
 // In-chat station enrollment as a part of the station (parts.ts).
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { type Answer, type Request, error, json } from "../api/request.ts";
+import { type Answer, type Request, error, genericError, json } from "../api/request.ts";
 import { code } from "../ops/notice-code.ts";
 import { wall } from "../ops/fibers.ts";
 import { Parts, Store } from "../services.ts";
@@ -67,7 +67,7 @@ export const EnrollLive = Layer.effectDiscard(
         pattern: /^\/enroll\/requests\/([^/]+)\/check$/,
         handle: async (r, [id]): Promise<Answer> => {
           const res = requests.check(id!, r.viewer.workspace, r.viewer);
-          if (!res.ok) return error(res.status, res.message, code(res.code));
+          if (!res.ok) return res.code === "station.refused.badRequest" ? genericError(res.status, res.message) : error(res.status, res.message, code(res.code));
           return json(200, JSON.stringify({
             ok: true,
             request: {
@@ -86,13 +86,13 @@ export const EnrollLive = Layer.effectDiscard(
           if (r.body.length > BODY_MAX) return error(413, "too large");
           const op = parseBody(r);
           if (op === null || typeof op.allow !== "boolean") {
-            return error(400, "allow (boolean) is required", code("station.refused.badRequest"));
+            return error(400, "allow (boolean) is required");
           }
           const allow = op.allow;
           let grantName: string | undefined;
           if (allow && op.name !== undefined && op.name !== null) {
             if (typeof op.name !== "string") {
-              return error(400, "name must be a string", code("station.refused.badRequest"));
+              return error(400, "name must be a string");
             }
             grantName = op.name;
           }
@@ -109,7 +109,7 @@ export const EnrollLive = Layer.effectDiscard(
               }
             : undefined;
           const res = requests.decide(id!, r.viewer.workspace, r.viewer, allow, grant);
-          if (!res.ok) return error(res.status, res.message, code(res.code));
+          if (!res.ok) return res.code === "station.refused.badRequest" ? genericError(res.status, res.message) : error(res.status, res.message, code(res.code));
           return json(200, JSON.stringify({
             ok: true,
             request: {

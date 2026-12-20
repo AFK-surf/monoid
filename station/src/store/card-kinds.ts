@@ -17,9 +17,9 @@ import { STILLFAIL_SURFACE } from "./rows.ts";
 export const systemCardSql = (col: string): string =>
   `(CASE WHEN ${col} IS NULL OR NOT json_valid(${col}) THEN 0 ELSE COALESCE(json_extract(${col}, '$.type') = 'login'` +
   ` OR json_type(${col}, '$.vault') = 'object' OR json_type(${col}, '$.adb') = 'object'` +
-  ` OR json_type(${col}, '$.rig') = 'object' OR json_type(${col}, '$.enroll') = 'object'` +
-  ` OR json_type(${col}, '$.signin') = 'object' OR json_type(${col}, '$.password') = 'object'` +
-  ` OR json_type(${col}, '$.plugin') = 'object', 0) END)`;
+  ` OR json_type(${col}, '$.rig') = 'object' OR json_type(${col}, '$.signin') = 'object'` +
+  ` OR json_type(${col}, '$.password') = 'object' OR json_type(${col}, '$.plugin') = 'object'` +
+  ` OR json_type(${col}, '$.enroll') = 'object', 0) END)`;
 
 const isObject = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
 
