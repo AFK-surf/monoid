@@ -49,6 +49,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
   let monitor = match monitor { Some(m) => m; None => HealthMonitor::new() }
   let writes = HealthWrites::new()
+  let requests = RequestWorker::new()
   let health_path = dir + "/health.json"
   let pid = getpid()
   let mut res : Result[Unit, String] = Ok(())
@@ -59,9 +60,11 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes))
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests))
         // (no health.json after the supervision: the next owner's is the one to stand)
         writes.stop()
+        requests.stop()
         // (however the supervision ended, a signal or the launcher gone too: the presence socket first, before the
         // drains the stop goes on with, presence_retire.pion; a launcher's handover already retired it)
         p.retire_presence(control.handover.load() == 1)
@@ -73,8 +76,10 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
     None => {
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes))
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests))
         writes.stop()
+        requests.stop()
       })
     }
   }
@@ -259,7 +264,7 @@ fn supervise_loop_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, requests : Option[RequestWorker] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
   if (signals >= 0 && !r.add(w, signals, Signal, net::EV_READ)) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -342,7 +347,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       control.read(w, data, dir, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
     },
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
-    answer_requests: fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) },
+    answer_requests: match requests {
+      Some(rw) => fn() -> Unit { let _ = rw.kick() }
+      None => fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) }
+    },
     log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
     log_slow_sql: fn(win : sql_db::SqlQueryWindow) -> Unit {
       for ev in win.slow_events {
