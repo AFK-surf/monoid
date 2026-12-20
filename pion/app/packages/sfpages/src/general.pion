@@ -75,10 +75,14 @@ pub fn general_node(
       Option::None => ()
     }
   }
+  // A covered Tape page needs the initial value before it wakes. Only a synchronous entry can reuse that read.
+  let auto_launch_just_built = signals::ref_new(true)
   v.when_active(while_covered=true, fn() {
     page_active.v = true
     if desktop_auto_launch_here() {
-      auto_launch_on.set(hostapi::auto_launch())
+      if !auto_launch_just_built.v {
+        auto_launch_on.set(hostapi::auto_launch())
+      }
       if ui::platform() == 0 && auto_launch_follow.v is Option::None {
         auto_launch_follow.v = Some(ui::on_before_frame(fn() {
           let now = hostapi::auto_launch()
@@ -95,6 +99,7 @@ pub fn general_node(
     }
   })
   |> ignore
+  auto_launch_just_built.v = false
   v.owns(close_popups) |> ignore
   v.owns(auto_launch_unfollow) |> ignore
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.general") }, on_back=on_back, frame=frame, said?=said, width?=width, fn() { [if wide() { "general:wide" } else { "general" }] }, fn(b, block) {
