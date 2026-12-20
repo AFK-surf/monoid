@@ -1351,6 +1351,22 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
     let active_is = parent.selected(fn() { active_id_c.get() })
     let place : view::ListPlace[String] = view::ListPlace::new()
+    // Rows with a spent note have two lines. Tell the virtual list about only those keys so the estimate stays
+    // aligned with the measured row without inflating every model or the sheet cap.
+    let spent_row_h = fn() {
+      let (_, ui_line) = ui::tree_theme().text_size(.Ui)
+      let (_, meta_line) = ui::tree_theme().text_size(.Meta)
+      sf::dmax(sf::theme().rows.pick, 2.0 * ui::Space::px(.S1) + ui_line + ui::Space::px(.SPx) + meta_line) + sf::lit_apart
+    }
+    let est_of = fn(k : String) -> Option[Double] {
+      guard k.starts_with("model/") else { return Option::None }
+      let id = utf16::exact_view(k, start=6)
+      if settings::text(settings::field(model_of(id), "spent"), "text") != "" {
+        Some(spent_row_h())
+      } else {
+        Option::None
+      }
+    }
     let room = sf::panel_list_node(parent, fn() { keys_c.get() }, fn(r, k) {
       if k.starts_with("series/") {
         triple_column_head_node(r, utf16::exact_view(k, start=7))
@@ -1364,7 +1380,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
       }
-    }, est=signals::untracked(row_h), est_by=row_h, most=most, place=place, bleed=false, gap=sf::lit_apart, at_once=true, loc="src/sfpages/model_triple.pion@stillfail")
+    }, est=signals::untracked(row_h), est_by=row_h, est_of=est_of, most=most, place=place, bleed=false, gap=sf::lit_apart, at_once=true, loc="src/sfpages/model_triple.pion@stillfail")
     room
     .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
