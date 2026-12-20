@@ -5056,7 +5056,7 @@ jobs:
   # monoid's beta's with it; stable.yml's android builds the stable one so.
   android:
     needs: [plan, natives-build-android]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
@@ -5064,6 +5064,7 @@ jobs:
     environment: production
     timeout-minutes: 5
     env:
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
       # (when the job began, for monoid's deadline below)
@@ -5103,7 +5104,8 @@ jobs:
           sparse-checkout: *pipeline-android-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh # versionCode counts commits
+      - run: |
+          case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "::error::invalid Android build number"; exit 1 ;; esac
       - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
       - id: sdk
@@ -6739,6 +6741,41 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node scripts/web-deltas.ts "$RUNNER_TEMP/app" --deadline 180
 
+  changelog-build:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &put-paths |
+            .github/actions/node
+            scripts
+            docs
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - run: bash scripts/git-history.sh
+      - uses: ./.github/actions/node
+      - run: sh scripts/changelog-put.sh --build "$RUNNER_TEMP/changelog"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: "changelog-${{ github.sha }}"
+          path: ${{ runner.temp }}/changelog
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   # Each client part's release goes out as soon as its own chain is done: put-android, put-mac, put-win and
   # put-win-arm64, one definition (put-steps) told its part by PART (station releases run in beta-station.yml). None
   # waits for another part: one put for all of them waited for the slowest, each part's feed out only when the last
@@ -6761,8 +6798,8 @@ jobs:
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.
   put-android:
-    needs: [plan, api, static, monoid-api, android, deltas-android]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.android.result == 'success'
+    needs: [plan, changelog-build, api, static, monoid-api, android, deltas-android]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.android.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -6779,10 +6816,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: &put-paths |
-            .github/actions/node
-            scripts
-            docs
+          sparse-checkout: *put-paths
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -6794,7 +6828,8 @@ jobs:
           sparse-checkout: *put-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh # the changelog's entries are numbered by the commits up to them
+      - uses: actions/download-artifact@v8
+        with: { name: "changelog-${{ github.sha }}", path: "${{ runner.temp }}/changelog" }
       # (Node alone: release-put.sh and changelog-put.sh go through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
       # (Windows' releases come as their jobs' run artifacts; the others' were handed through the bucket)
@@ -6823,15 +6858,19 @@ jobs:
       # changelog put there (before, its /v1/changelog was empty, the apps' 更新日志 with it, 2026-11-13). Both side by
       # side, each with its own account's token. Put before telling the clouds so stations and apps woken by
       # /v1/releases/out read the new changelog.json rather than racing the upload.
-      - name: Put changelog.json (and in monoid's bucket)
+      - &put-changelog
+        name: Put changelog.json (and in monoid's bucket)
         env:
           STILLFAIL_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MONOID_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
-          CLOUDFLARE_API_TOKEN=$STILLFAIL_TOKEN sh scripts/changelog-put.sh &
+          (unset MONOID_TOKEN; CLOUDFLARE_API_TOKEN=$STILLFAIL_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
           stillfail=$!
-          if [ "$MONOID_CI" = on ]; then CLOUDFLARE_API_TOKEN=$MONOID_TOKEN sh scripts/changelog-put.sh & monoid=$!; fi
+          if [ "$MONOID_CI" = on ]; then
+            (unset STILLFAIL_TOKEN; CLOUDFLARE_API_TOKEN=$MONOID_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
+            monoid=$!
+          fi
           status=0
           wait "$stillfail" || { echo "changelog.json not put in still.fail's bucket" >&2; status=1; }
           if [ -n "${monoid:-}" ]; then wait "$monoid" || { echo "changelog.json not put in monoid's bucket" >&2; status=1; }; fi
@@ -6842,8 +6881,8 @@ jobs:
         if: ${{ !cancelled() && steps.put-release.outcome == 'success' }}
         run: sh scripts/release-told.sh https://app.still.fail
   put-mac:
-    needs: [plan, api, static, monoid-api, desktop-build, desktop, deltas-desktop]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop.result == 'success'
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-build, desktop, deltas-desktop]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -6857,8 +6896,8 @@ jobs:
       DELTAS: deltas-desktop-${{ github.sha }}
     steps: *put-steps
   put-win:
-    needs: [plan, api, static, monoid-api, desktop-win, deltas-desktop-win]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success'
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-win, deltas-desktop-win]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -6875,8 +6914,8 @@ jobs:
   # this put, and for a whole round when one architecture fails, the changelog can say a version is out for Windows on an
   # ARM64 device whose feed does not have it yet; its installer always follows its own feed, win-arm64/…)
   put-win-arm64:
-    needs: [plan, api, static, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win-arm64.result == 'success'
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win-arm64.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -6893,8 +6932,8 @@ jobs:
   # The changelog, when nothing was released (no put-*, each of which puts it after its release, ran): a fix in still.fail
   # cloud counts as out as soon as it is listed, not before the API carrying it is deployed.
   changelog:
-    needs: [plan, api, static, put-android, put-mac, put-win, put-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && needs.put-win-arm64.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
+    needs: [plan, changelog-build, api, static, put-android, put-mac, put-win, put-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && needs.put-win-arm64.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -6914,25 +6953,16 @@ jobs:
           sparse-checkout: *put-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh # each entry's version is the commits up to it
+      - uses: actions/download-artifact@v8
+        with: { name: "changelog-${{ github.sha }}", path: "${{ runner.temp }}/changelog" }
       # (Node alone: changelog-put.sh puts through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
-      - name: Put changelog.json
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: sh scripts/changelog-put.sh
-      # monoid's cloud reads its own account's bucket, and answers for still.fail too once CLOUD_MOVED is on: the same
-      # changelog put there (before, its /v1/changelog was empty, the apps' 更新日志 with it, 2026-11-13)
-      - name: Put changelog.json in monoid's bucket
-        if: vars.MONOID_CI == 'on'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: sh scripts/changelog-put.sh
+      - *put-changelog
 
   # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, api, org-web, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && (!contains(needs.plan.outputs.parts, 'org') || needs.org-web.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, api, org-web, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && (!contains(needs.plan.outputs.parts, 'org') || needs.org-web.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
