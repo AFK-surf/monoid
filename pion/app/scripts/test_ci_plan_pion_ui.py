@@ -263,7 +263,7 @@ class PlanPionUiTest(unittest.TestCase):
             cos = checkouts(fh.read())
         # (gen-math-font.mjs --check in the test job, math-drawing.test.mjs in the contract job)
         for job in ("pion-client-core-test", "pion-client-core-contract"):
-            self.assertIn("/client/math" if job == "pion-client-core-contract" else "client/math", cos[job], job)
+            self.assertIn("/client/math" if job == "pion-client-core-contract" else "/client/math/**", cos[job], job)
         for event in ("pull_request", "merge_group"):
             self.assertEqual(
                 plan_paths([font], event=event),
@@ -1056,6 +1056,25 @@ class JobInputsTest(unittest.TestCase):
         self.assertFalse(plan_paths(["client/shell/src/net.rs"])["client_core_contract"])
 
 
+    def test_each_checkout_holds_the_inputs_of_its_steps_and_local_packages(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        entries = checkouts(text)
+        for job, parts in job_inputs(text).items():
+            paths = sorted(set().union(*(files for _, files in parts)))
+            with tempfile.TemporaryDirectory() as tmp:
+                rules = os.path.join(tmp, "rules")
+                with open(rules, "w", encoding="utf-8") as f:
+                    f.write("\n".join(entries[job]) + "\n")
+                selected = subprocess.check_output(
+                    ["git", "sparse-checkout", "check-rules", "--no-cone", "--rules-file", rules, "-z"],
+                    input="\0".join(paths) + "\0", text=True, cwd=REPO_ROOT,
+                )
+            held = set(selected.split("\0"))
+            for path in paths:
+                self.assertIn(path, held, f"{job} needs {path}")
+                self.assertTrue(visible(path, entries[job]), f"{job} must plan changes to {path}")
+
     def test_every_input_a_job_reads_plans_it_on_main(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
@@ -1648,10 +1667,12 @@ class MainPlanTest(unittest.TestCase):
     def test_plan_can_start_with_only_the_listed_sparse_files(self):
         with open(WORKFLOW_PATH, encoding="utf-8") as f:
             workflow = f.read()
-        block = re.search(r"(?m)^ +sparse-checkout: &pion-ui-plan-paths \|\n((?: +\S+\n)+)", workflow)
-        self.assertIsNotNone(block)
+        entries = checkouts(workflow)["plan"]
+        self.assertTrue(entries)
         with tempfile.TemporaryDirectory() as tmp:
-            for rel in block.group(1).split():
+            for entry in entries:
+                self.assertTrue(entry.startswith("/"), entry)
+                rel = entry.removeprefix("/")
                 dest = os.path.join(tmp, rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copyfile(os.path.join(REPO_ROOT, rel), dest)

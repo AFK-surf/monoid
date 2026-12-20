@@ -1394,6 +1394,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     sets.set(patterns, result);
     return result;
   }
+  const hashInputs = new Map<string, string[]>();
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
@@ -1602,6 +1603,36 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
                 assert.ok(selectedFiles.has(file), file);
               }
+            }
+          }
+          if (workflow === ".github/workflows/pion-ui.yml") {
+            assert.equal(cone, false, job);
+            assert.equal(typeof paths, "string", job);
+            selectedFiles = selected(String(paths));
+            // Check every tracked input to the workflow's hashFiles calls, including each lockfile
+            // under a package. A missing file silently changes the cache key on the hosted runner.
+            for (const match of JSON.stringify(steps).matchAll(/hashFiles\(([^()]*)\)/g)) {
+              const args = match[1]!;
+              let files = hashInputs.get(args);
+              if (!files) {
+                const patterns = [...args.matchAll(/'([^']+)'/g)].map(m => m[1]!);
+                const specs = patterns.map(p => p.startsWith("!") ? ":(exclude,glob)" + p.slice(1) : ":(glob)" + p);
+                files = execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: root, encoding: "utf8" })
+                  .split("\0").filter(Boolean);
+                hashInputs.set(args, files);
+              }
+              for (const file of files) assert.ok(selectedFiles.has(file), job + " cache key needs " + file);
+            }
+            if (job !== "plan") visit("pion/app/TOOLCHAIN_SEED");
+            visit("pion/app/TOOLCHAIN");
+            if (job === "pion-ui-check") {
+              visit(".github/test_win_warm.py");
+              visit("scripts/native.ts");
+              visit("shared/shapes/");
+            }
+            if (job === "pion-client-core-test" || job === "pion-client-core-contract") {
+              for (const file of ["client/math/font.json", "pion/ui/packages/sf_assets_data/src/math_glyphs.gz",
+                "pion/station/packages/sqlite_ffi/native/station_sqlite.c"]) visit(file);
             }
           }
           if (job === "station-host-portable" || job === "station-host-token" || shard.startsWith("blackbox-")) {
