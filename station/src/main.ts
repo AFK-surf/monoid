@@ -486,6 +486,7 @@ function run() {
     control.ready(version());
     takingOver((yield* Previous).gone, sayHealth);
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
+    (yield* AdminHost).markWorkloadFlushReady();
     // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
     void reportLauncherEvents(data).catch(() => {});
     // What ended the process before this one, if it was a fatal error (`recordCrash` above): said in this log, once.

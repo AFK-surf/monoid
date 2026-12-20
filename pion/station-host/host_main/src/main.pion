@@ -529,6 +529,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         tracker.leave(w, "status_roster")
       })
     }
+    let serving = AtomicInt::new(0)
     let workload = host_sessions::WorkloadSampler::new()
     let elevation : Option[host_upkeep::ElevationDoor] = if station_sys::os_name() == "win32" {
       let el = host_upkeep::ElevationDoor::new(data, app)
@@ -537,7 +538,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     } else {
       None
     }
-    spawn(owners, fn() -> Unit { tracker.enter("host_load"); host_sessions::run_host_load(w,data,plane,token,workload=Some(workload)); tracker.leave(w, "host_load") })
+    spawn(owners, fn() -> Unit { tracker.enter("host_load"); host_sessions::run_host_load(w,data,plane,token,workload=Some(workload),serving=Some(serving)); tracker.leave(w, "host_load") })
     // (where its traffic leaves, followed from the start as Host.follow follows it: api/egress.ts)
     // (never in an isolated recording, whose machine is made up: host.ts `egress` none)
     if env_get(w, "STILLFAIL_TEST_HOST") != Some("1") { spawn(owners, fn() -> Unit { tracker.enter("follow_egress"); host_upkeep::follow_egress(w,token); tracker.leave(w, "follow_egress") }) }
@@ -872,6 +873,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         if al_unix_box.is_some() && al_unix_ready.recv() != Some(true) { ok = false }
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
+          serving.store(1)
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
           match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor)) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
