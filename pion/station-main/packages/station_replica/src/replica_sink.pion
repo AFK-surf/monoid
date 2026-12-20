@@ -692,6 +692,7 @@ fn BrokerClient::broker_request(
   body : Bytes,
   limit~ : Int = 0,
   authenticated~ : Bool = true,
+  pace~ : Bool = true,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
@@ -717,7 +718,9 @@ fn BrokerClient::broker_request(
   if limit > 0 {
     hdrs.set(":response-limit", limit.to_string())
   }
-  pace_request_body(self.pace, method_name, body.length())?
+  if pace {
+    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send)?
+  }
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
@@ -963,7 +966,22 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
   if size > self.config.max_object_bytes {
     return Err(S3ErrorKind::ProtocolError("Object exceeds broker upload quota"))
   }
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  // Complete upload pacing BEFORE hashing or minting the short-lived presigned PUT
+  // so low bandwidth caps (e.g. 0.1 Mbps) cannot expire the 180s grant prior to sending.
+  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send)?
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   let sha = crypto::sha256_hex(body)
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   let req_json = base_codec::json_stringify(base_codec::json_obj([
     ("domain", base_codec::json_str(self.config.domain)),
     ("key", base_codec::json_str(key)),
@@ -980,6 +998,7 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     p_headers,
     req_json.to_bytes(),
     limit=65536,
+    pace=false,
   )?
   if p_res.status != 200 {
     return Err(s3_status_error(p_res.status, p_res.body))
@@ -1006,7 +1025,14 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     put_headers.set("content-type", "application/octet-stream")
   }
   put_headers.set("accept-encoding", "identity")
-  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false)?
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  if (self.now_ms)() >= grant.expires_at_ms {
+    return Err(S3ErrorKind::Auth)
+  }
+  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false, pace=false)?
   let tag = put_result(res)?
   Ok(S3Write::{ size: size, sha256: sha, etag: write_tag(tag) })
 }

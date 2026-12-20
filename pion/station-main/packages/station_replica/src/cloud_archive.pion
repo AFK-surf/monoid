@@ -427,18 +427,34 @@ pub fn s3_get_ranges(client : S3Client, key : String, piece : Int, take : (Bytes
   Ok(())
 }
 
-/// `key` read `piece` bytes at a time over any `ReplicaSink`, enforcing strict HTTP 206 ranges
-/// and a single ETag/size across the entire object.
-pub fn sink_get_ranges(sink : ReplicaSink, key : String, piece : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
-  if piece <= 0 {
-    return Err("Replica GET " + key + " failed: invalid range piece size")
+/// `key` read `piece` bytes at a time over any `ReplicaSink`, returning typed `S3ErrorKind`.
+/// Enforces `piece <= s3_range_max`, optional `max_bytes` bound on HEAD/Content-Range/body,
+/// required ETag for multi-range reads, and treats mid-read 404/412/ETag/size changes as protocol errors.
+pub fn sink_get_ranges_s3(
+  sink : ReplicaSink,
+  key : String,
+  piece : Int,
+  take : (Bytes) -> Result[Unit, S3ErrorKind],
+  max_bytes~ : Int64 = 0L,
+  known_size~ : Option[Int64] = None,
+) -> Result[Unit, S3ErrorKind] {
+  if piece <= 0 || piece > s3_range_max {
+    return Err(S3ErrorKind::ProtocolError("invalid range piece size"))
   }
-  let known_total = match (sink.head_object)(key) {
-    Ok(Some(n)) => n
-    Ok(None) => return Err("Replica GET " + key + " failed: " + s3_error_kind_msg(S3ErrorKind::NotFound))
-    Err(e) => return Err("Replica GET " + key + " failed: " + s3_error_kind_msg(e))
+  let known_total = match known_size {
+    Some(n) => n
+    None => match (sink.head_object)(key)? {
+      Some(n) => n
+      None => return Err(S3ErrorKind::NotFound)
+    }
   }
-  if known_total <= 0L {
+  if known_total < 0L {
+    return Err(S3ErrorKind::ProtocolError("invalid object size"))
+  }
+  if max_bytes > 0L && known_total > max_bytes {
+    return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
+  }
+  if known_total == 0L {
     return Ok(())
   }
   let mut start = 0L
@@ -450,18 +466,57 @@ pub fn sink_get_ranges(sink : ReplicaSink, key : String, piece : Int, take : (By
     let want_tag = if etag == "" { None } else { Some(etag) }
     let r = match (sink.get_range)(key, Some(start), req_len, want_tag) {
       Ok(v) => v
-      Err(e) => return Err("Replica GET " + key + " failed: " + s3_error_kind_msg(e))
+      Err(S3ErrorKind::NotFound) if start > 0L => return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+      Err(S3ErrorKind::HttpError(412, _)) if start > 0L => return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+      Err(e) => return Err(e)
     }
-    if etag == "" {
+    if start == 0L {
+      if max_bytes > 0L && r.total > max_bytes {
+        return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
+      }
       total = r.total
       etag = r.etag
+      if total > r.body.length().to_int64() && etag == "" {
+        return Err(S3ErrorKind::ProtocolError("the object " + key + " is missing an ETag for ranged read"))
+      }
     } else if r.total != total || r.etag != etag {
-      return Err("the object " + key + " changed while it was read")
+      return Err(S3ErrorKind::ProtocolError("the object " + key + " changed while it was read"))
+    }
+    if r.body.length() <= 0 {
+      return Err(S3ErrorKind::ProtocolError("empty range response"))
+    }
+    let next_start = start + r.body.length().to_int64()
+    if (max_bytes > 0L && next_start > max_bytes) || next_start > total {
+      return Err(S3ErrorKind::ProtocolError("the backup object exceeds its size bound"))
     }
     take(r.body)?
-    start = start + r.body.length().to_int64()
+    start = next_start
   }
   Ok(())
+}
+
+/// `key` read `piece` bytes at a time over any `ReplicaSink`, enforcing strict HTTP 206 ranges
+/// and a single ETag/size across the entire object.
+pub fn sink_get_ranges(sink : ReplicaSink, key : String, piece : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
+  let mut take_err : Option[String] = None
+  match sink_get_ranges_s3(sink, key, piece, fn(b : Bytes) -> Result[Unit, S3ErrorKind] {
+    match take(b) {
+      Ok(()) => Ok(())
+      Err(e) => {
+        take_err = Some(e)
+        Err(S3ErrorKind::ProtocolError(e))
+      }
+    }
+  }) {
+    Ok(()) => Ok(())
+    Err(e) => match take_err {
+      Some(msg) => Err(msg)
+      None => match e {
+        S3ErrorKind::ProtocolError(msg) if msg.contains("changed while it was read") => Err(msg)
+        _ => Err("Replica GET " + key + " failed: " + s3_error_kind_msg(e))
+      }
+    }
+  }
 }
 
 /// Bounded-memory S3/Broker streaming uploader: on BYO S3 uses single `PUT` when total sealed bytes
