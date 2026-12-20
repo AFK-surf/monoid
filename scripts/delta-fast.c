@@ -1,5 +1,5 @@
-// scripts/delta.ts's search and records in C: the suffix array (SA-IS), the 3-byte buckets and bsdiff's matching, each
-// written as delta.ts writes it (read that file for the why of every step), deflating the records in 1 MiB chunks.
+// Build the suffix array with divsufsort. Use the same 3-byte buckets and bsdiff matches as delta.ts
+// to produce identical records, then deflate the records in 1 MiB chunks.
 // delta.ts compiles it once (ensureNativeDelta) and hands it the old and made bytes and the runs it found, falling
 // back to its own search where there is no C compiler or zlib. Where zlib's header is not installed (no zlib1g-dev),
 // it compiles with -DDELTA_DLOPEN_ZLIB and loads the system's libz at run time (load_zlib). Where there is no libz at all
@@ -80,7 +80,7 @@ typedef struct z_stream_s {
 #define PREFIXES (1 << 24)
 #define PREFIXED_FROM (1 << 20)
 #define WINDOW 256
-#define BLOCK 256
+#define BLOCK 64
 #define HASH_MUL 0x01000193u
 
 static void die(const char *what) {
@@ -228,96 +228,1537 @@ static Mapped map(const char *path) {
 }
 #endif
 
-// --- the suffix array: SA-IS, as delta.ts's sais, for bytes and for the names of its recursion ---
+// --- 32-bit suffix sort from https://github.com/y-256/libdivsufsort at 5f60d6f026c30fb4ac296f696b3c8b0eb71bd428 ---
+// Keep the serial sort here so ensureNativeDelta can hash and compile one file.
+// divsufsort_private.h, sssort.c, trsort.c and divsufsort.c use the default block size and share the log table.
+/*
+ * libdivsufsort
+ * Copyright (c) 2003-2008 Yuta Mori All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use,
+ * copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following
+ * conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
 
-#define SAIS_BODY(T)                                                                                      \
-  if (n == 0) return;                                                                                     \
-  if (n == 1) { sa[0] = 0; return; }                                                                      \
-  if (n == 2) { if (s[0] < s[1]) { sa[0] = 0; sa[1] = 1; } else { sa[0] = 1; sa[1] = 0; } return; }       \
-  uint32_t *t = zalloc(((size_t)(n + 31) >> 5) * 4);                                                      \
-  for (int32_t i = n - 2, next = 0; i >= 0; i--) {                                                        \
-    T a = s[i], b = s[i + 1];                                                                             \
-    next = a < b ? 1 : a > b ? 0 : next;                                                                  \
-    if (next) t[i >> 5] |= 1u << (i & 31);                                                                \
-  }                                                                                                       \
-  int32_t *sumL = zalloc(((size_t)upper + 2) * 4), *sumS = zalloc(((size_t)upper + 2) * 4);               \
-  for (int32_t i = 0; i < n; i++) if (!SBIT(i)) sumS[s[i]]++; else sumL[(int64_t)s[i] + 1]++;              \
-  for (int32_t c = 0; c <= upper; c++) { sumS[c] += sumL[c]; if (c < upper) sumL[c + 1] += sumS[c]; }      \
-  int32_t *buf = alloc(((size_t)upper + 2) * 4);                                                          \
-  int32_t m = 0;                                                                                          \
-  for (int32_t i = 1; i < n; i++) if (ISLMS(i)) m++;                                                      \
-  int32_t *lms = alloc((size_t)m * 4);                                                                    \
-  for (int32_t i = 1, k = 0; i < n; i++) if (ISLMS(i)) lms[k++] = i;                                      \
-  INDUCE(lms, m);                                                                                         \
-  if (m == 0) { free(t); free(sumL); free(sumS); free(buf); free(lms); return; }                          \
-  int32_t *sorted = alloc((size_t)m * 4);                                                                 \
-  for (int32_t i = 0, k = 0; i < n; i++) if (ISLMS(sa[i])) sorted[k++] = sa[i];                           \
-  int32_t top = 0;                                                                                        \
-  sa[sorted[0] >> 1] = 0;                                                                                 \
-  for (int32_t i = 1; i < m; i++) {                                                                       \
-    int32_t l = sorted[i - 1], r = sorted[i];                                                             \
-    int same = 0;                                                                                         \
-    for (int32_t d = 0;; d++) {                                                                           \
-      if (l + d == n || r + d == n || s[l + d] != s[r + d]) break;                                        \
-      if (d > 0) {                                                                                        \
-        int el = ISLMS(l + d), er = ISLMS(r + d);                                                         \
-        if (el || er) { same = el && er; break; }                                                         \
-      }                                                                                                   \
-    }                                                                                                     \
-    if (!same) top++;                                                                                     \
-    sa[r >> 1] = top;                                                                                     \
-  }                                                                                                       \
-  int32_t *names = alloc((size_t)m * 4);                                                                  \
-  for (int32_t i = 0; i < m; i++) names[i] = sa[lms[i] >> 1];                                             \
-  int32_t *order = alloc((size_t)m * 4);                                                                  \
-  if (top + 1 == m) for (int32_t i = 0; i < m; i++) order[names[i]] = i;                                  \
-  else sais_i32(names, m, top, order);                                                                    \
-  free(names);                                                                                            \
-  for (int32_t i = 0; i < m; i++) sorted[i] = lms[order[i]];                                              \
-  free(order);                                                                                            \
-  INDUCE(sorted, m);                                                                                      \
-  free(sorted); free(t); free(sumL); free(sumS); free(buf); free(lms);
+/*- Constants -*/
+#define ALPHABET_SIZE (256)
+/* for divsufsort.c */
+#define BUCKET_A_SIZE (ALPHABET_SIZE)
+#define BUCKET_B_SIZE (ALPHABET_SIZE * ALPHABET_SIZE)
+/* for sssort.c */
+#define SS_INSERTIONSORT_THRESHOLD (8)
+#define SS_BLOCKSIZE (1024)
+/* minstacksize = log(SS_BLOCKSIZE) / log(3) * 2 */
+#define SS_MISORT_STACKSIZE (16)
+#define SS_SMERGE_STACKSIZE (32)
+/* for trsort.c */
+#define TR_INSERTIONSORT_THRESHOLD (8)
+#define TR_STACKSIZE (64)
 
-#define SBIT(i) ((t[(uint32_t)(i) >> 5] >> ((uint32_t)(i) & 31)) & 1u)
-#define ISLMS(i) ((i) > 0 && SBIT(i) && !SBIT((i) - 1))
-// Each pass visits suffixes in array order but reads their symbols and type bits at scattered offsets.
-// Look ahead 32 slots. A slot can still be empty (-1), and suffix zero has no preceding symbol.
-#if defined(__GNUC__) || defined(__clang__)
-#define PREFETCH_SUFFIX(slot)                                                                   \
-  do {                                                                                          \
-    int32_t ahead_ = sa[slot];                                                                  \
-    if (ahead_ > 0) {                                                                           \
-      __builtin_prefetch(s + (ahead_ - 1));                                                     \
-      __builtin_prefetch(t + ((uint32_t)(ahead_ - 1) >> 5));                                    \
-    }                                                                                           \
-  } while (0)
-#else
-#define PREFETCH_SUFFIX(slot) ((void)0)
-#endif
+/*- Macros -*/
+#define SWAP(_a,_b) do { t = (_a); (_a) = (_b); (_b) = t; } while(0)
+#define MIN(_a,_b) (((_a) < (_b)) ? (_a) : (_b))
+#define STACK_PUSH(_a, _b, _c, _d)\
+  do {\
+    stack[ssize].a = (_a), stack[ssize].b = (_b),\
+    stack[ssize].c = (_c), stack[ssize++].d = (_d);\
+  } while(0)
+#define STACK_PUSH5(_a, _b, _c, _d, _e)\
+  do {\
+    stack[ssize].a = (_a), stack[ssize].b = (_b),\
+    stack[ssize].c = (_c), stack[ssize].d = (_d), stack[ssize++].e = (_e);\
+  } while(0)
+#define STACK_POP(_a, _b, _c, _d)\
+  do {\
+    if(ssize == 0) { return; }\
+    (_a) = stack[--ssize].a, (_b) = stack[ssize].b,\
+    (_c) = stack[ssize].c, (_d) = stack[ssize].d;\
+  } while(0)
+#define STACK_POP5(_a, _b, _c, _d, _e)\
+  do {\
+    if(ssize == 0) { return; }\
+    (_a) = stack[--ssize].a, (_b) = stack[ssize].b,\
+    (_c) = stack[ssize].c, (_d) = stack[ssize].d, (_e) = stack[ssize].e;\
+  } while(0)
+/* for divsufsort.c */
+#define BUCKET_A(_c0) bucket_A[(_c0)]
+#define BUCKET_B(_c0,_c1) (bucket_B[((_c1) << 8) | (_c0)])
+#define BUCKET_BSTAR(_c0,_c1) (bucket_B[((_c0) << 8) | (_c1)])
 
-#define INDUCE(list, count)                                                                     \
-  do {                                                                                          \
-    for (int32_t i_ = 0; i_ < n; i_++) sa[i_] = -1;                                             \
-    memcpy(buf, sumS, ((size_t)upper + 2) * 4);                                                 \
-    for (int32_t i_ = 0; i_ < (count); i_++) { int32_t d_ = (list)[i_]; sa[buf[s[d_]]++] = d_; } \
-    memcpy(buf, sumL, ((size_t)upper + 2) * 4);                                                 \
-    sa[buf[s[n - 1]]++] = n - 1;                                                                \
-    for (int32_t i_ = 0; i_ < n; i_++) {                                                        \
-      if (n - i_ > 32) PREFETCH_SUFFIX(i_ + 32);                                                \
-      int32_t v_ = sa[i_];                                                                      \
-      if (v_ >= 1 && !SBIT(v_ - 1)) sa[buf[s[v_ - 1]]++] = v_ - 1;                              \
-    }                                                                                           \
-    memcpy(buf, sumL, ((size_t)upper + 2) * 4);                                                 \
-    for (int32_t i_ = n - 1; i_ >= 0; i_--) {                                                   \
-      if (i_ >= 32) PREFETCH_SUFFIX(i_ - 32);                                                   \
-      int32_t v_ = sa[i_];                                                                      \
-      if (v_ >= 1 && SBIT(v_ - 1)) sa[--buf[(int64_t)s[v_ - 1] + 1]] = v_ - 1;                  \
-    }                                                                                           \
-  } while (0)
+/*- Private Functions -*/
 
-static void sais_i32(const int32_t *s, int32_t n, int32_t upper, int32_t *sa) { SAIS_BODY(int32_t) }
-static void sais_u8(const uint8_t *s, int32_t n, int32_t upper, int32_t *sa) { SAIS_BODY(uint8_t) }
-#undef PREFETCH_SUFFIX
+static const int32_t dss_lg_table[256]= {
+ -1,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,
+  5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,
+  6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,
+  6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,
+  7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,
+  7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,
+  7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,
+  7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7
+};
+
+static inline
+int32_t
+ss_ilg(int32_t n) {
+  return (n & 0xff00) ?
+          8 + dss_lg_table[(n >> 8) & 0xff] :
+          0 + dss_lg_table[(n >> 0) & 0xff];
+}
+
+static const int32_t sqq_table[256] = {
+  0,  16,  22,  27,  32,  35,  39,  42,  45,  48,  50,  53,  55,  57,  59,  61,
+ 64,  65,  67,  69,  71,  73,  75,  76,  78,  80,  81,  83,  84,  86,  87,  89,
+ 90,  91,  93,  94,  96,  97,  98,  99, 101, 102, 103, 104, 106, 107, 108, 109,
+110, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
+128, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+143, 144, 144, 145, 146, 147, 148, 149, 150, 150, 151, 152, 153, 154, 155, 155,
+156, 157, 158, 159, 160, 160, 161, 162, 163, 163, 164, 165, 166, 167, 167, 168,
+169, 170, 170, 171, 172, 173, 173, 174, 175, 176, 176, 177, 178, 178, 179, 180,
+181, 181, 182, 183, 183, 184, 185, 185, 186, 187, 187, 188, 189, 189, 190, 191,
+192, 192, 193, 193, 194, 195, 195, 196, 197, 197, 198, 199, 199, 200, 201, 201,
+202, 203, 203, 204, 204, 205, 206, 206, 207, 208, 208, 209, 209, 210, 211, 211,
+212, 212, 213, 214, 214, 215, 215, 216, 217, 217, 218, 218, 219, 219, 220, 221,
+221, 222, 222, 223, 224, 224, 225, 225, 226, 226, 227, 227, 228, 229, 229, 230,
+230, 231, 231, 232, 232, 233, 234, 234, 235, 235, 236, 236, 237, 237, 238, 238,
+239, 240, 240, 241, 241, 242, 242, 243, 243, 244, 244, 245, 245, 246, 246, 247,
+247, 248, 248, 249, 249, 250, 250, 251, 251, 252, 252, 253, 253, 254, 254, 255
+};
+
+static inline
+int32_t
+ss_isqrt(int32_t x) {
+  int32_t y, e;
+
+  if(x >= (SS_BLOCKSIZE * SS_BLOCKSIZE)) { return SS_BLOCKSIZE; }
+  e = (x & 0xffff0000) ?
+        ((x & 0xff000000) ?
+          24 + dss_lg_table[(x >> 24) & 0xff] :
+          16 + dss_lg_table[(x >> 16) & 0xff]) :
+        ((x & 0x0000ff00) ?
+           8 + dss_lg_table[(x >>  8) & 0xff] :
+           0 + dss_lg_table[(x >>  0) & 0xff]);
+
+  if(e >= 16) {
+    y = sqq_table[x >> ((e - 6) - (e & 1))] << ((e >> 1) - 7);
+    if(e >= 24) { y = (y + 1 + x / y) >> 1; }
+    y = (y + 1 + x / y) >> 1;
+  } else if(e >= 8) {
+    y = (sqq_table[x >> ((e - 6) - (e & 1))] >> (7 - (e >> 1))) + 1;
+  } else {
+    return sqq_table[x] >> 4;
+  }
+
+  return (x < (y * y)) ? y - 1 : y;
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Compares two suffixes. */
+static inline
+int32_t
+ss_compare(const uint8_t *T,
+           const int32_t *p1, const int32_t *p2,
+           int32_t depth) {
+  const uint8_t *U1, *U2, *U1n, *U2n;
+
+  for(U1 = T + depth + *p1,
+      U2 = T + depth + *p2,
+      U1n = T + *(p1 + 1) + 2,
+      U2n = T + *(p2 + 1) + 2;
+      (U1 < U1n) && (U2 < U2n) && (*U1 == *U2);
+      ++U1, ++U2) {
+  }
+
+  return U1 < U1n ?
+        (U2 < U2n ? *U1 - *U2 : 1) :
+        (U2 < U2n ? -1 : 0);
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Insertionsort for small size groups */
+static
+void
+ss_insertionsort(const uint8_t *T, const int32_t *PA,
+                 int32_t *first, int32_t *last, int32_t depth) {
+  int32_t *i, *j;
+  int32_t t;
+  int32_t r;
+
+  for(i = last - 2; first <= i; --i) {
+    for(t = *i, j = i + 1; 0 < (r = ss_compare(T, PA + t, PA + *j, depth));) {
+      do { *(j - 1) = *j; } while((++j < last) && (*j < 0));
+      if(last <= j) { break; }
+    }
+    if(r == 0) { *j = ~*j; }
+    *(j - 1) = t;
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+static inline
+void
+ss_fixdown(const uint8_t *Td, const int32_t *PA,
+           int32_t *SA, int32_t i, int32_t size) {
+  int32_t j, k;
+  int32_t v;
+  int32_t c, d, e;
+
+  for(v = SA[i], c = Td[PA[v]]; (j = 2 * i + 1) < size; SA[i] = SA[k], i = k) {
+    d = Td[PA[SA[k = j++]]];
+    if(d < (e = Td[PA[SA[j]]])) { k = j; d = e; }
+    if(d <= c) { break; }
+  }
+  SA[i] = v;
+}
+
+/* Simple top-down heapsort. */
+static
+void
+ss_heapsort(const uint8_t *Td, const int32_t *PA, int32_t *SA, int32_t size) {
+  int32_t i, m;
+  int32_t t;
+
+  m = size;
+  if((size % 2) == 0) {
+    m--;
+    if(Td[PA[SA[m / 2]]] < Td[PA[SA[m]]]) { SWAP(SA[m], SA[m / 2]); }
+  }
+
+  for(i = m / 2 - 1; 0 <= i; --i) { ss_fixdown(Td, PA, SA, i, m); }
+  if((size % 2) == 0) { SWAP(SA[0], SA[m]); ss_fixdown(Td, PA, SA, 0, m); }
+  for(i = m - 1; 0 < i; --i) {
+    t = SA[0], SA[0] = SA[i];
+    ss_fixdown(Td, PA, SA, 0, i);
+    SA[i] = t;
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Returns the median of three elements. */
+static inline
+int32_t *
+ss_median3(const uint8_t *Td, const int32_t *PA,
+           int32_t *v1, int32_t *v2, int32_t *v3) {
+  int32_t *t;
+  if(Td[PA[*v1]] > Td[PA[*v2]]) { SWAP(v1, v2); }
+  if(Td[PA[*v2]] > Td[PA[*v3]]) {
+    if(Td[PA[*v1]] > Td[PA[*v3]]) { return v1; }
+    else { return v3; }
+  }
+  return v2;
+}
+
+/* Returns the median of five elements. */
+static inline
+int32_t *
+ss_median5(const uint8_t *Td, const int32_t *PA,
+           int32_t *v1, int32_t *v2, int32_t *v3, int32_t *v4, int32_t *v5) {
+  int32_t *t;
+  if(Td[PA[*v2]] > Td[PA[*v3]]) { SWAP(v2, v3); }
+  if(Td[PA[*v4]] > Td[PA[*v5]]) { SWAP(v4, v5); }
+  if(Td[PA[*v2]] > Td[PA[*v4]]) { SWAP(v2, v4); SWAP(v3, v5); }
+  if(Td[PA[*v1]] > Td[PA[*v3]]) { SWAP(v1, v3); }
+  if(Td[PA[*v1]] > Td[PA[*v4]]) { SWAP(v1, v4); SWAP(v3, v5); }
+  if(Td[PA[*v3]] > Td[PA[*v4]]) { return v4; }
+  return v3;
+}
+
+/* Returns the pivot element. */
+static inline
+int32_t *
+ss_pivot(const uint8_t *Td, const int32_t *PA, int32_t *first, int32_t *last) {
+  int32_t *middle;
+  int32_t t;
+
+  t = last - first;
+  middle = first + t / 2;
+
+  if(t <= 512) {
+    if(t <= 32) {
+      return ss_median3(Td, PA, first, middle, last - 1);
+    } else {
+      t >>= 2;
+      return ss_median5(Td, PA, first, first + t, middle, last - 1 - t, last - 1);
+    }
+  }
+  t >>= 3;
+  first  = ss_median3(Td, PA, first, first + t, first + (t << 1));
+  middle = ss_median3(Td, PA, middle - t, middle, middle + t);
+  last   = ss_median3(Td, PA, last - 1 - (t << 1), last - 1 - t, last - 1);
+  return ss_median3(Td, PA, first, middle, last);
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Binary partition for substrings. */
+static inline
+int32_t *
+ss_partition(const int32_t *PA,
+                    int32_t *first, int32_t *last, int32_t depth) {
+  int32_t *a, *b;
+  int32_t t;
+  for(a = first - 1, b = last;;) {
+    for(; (++a < b) && ((PA[*a] + depth) >= (PA[*a + 1] + 1));) { *a = ~*a; }
+    for(; (a < --b) && ((PA[*b] + depth) <  (PA[*b + 1] + 1));) { }
+    if(b <= a) { break; }
+    t = ~*b;
+    *b = *a;
+    *a = t;
+  }
+  if(first < a) { *first = ~*first; }
+  return a;
+}
+
+/* Multikey introsort for medium size groups. */
+static
+void
+ss_mintrosort(const uint8_t *T, const int32_t *PA,
+              int32_t *first, int32_t *last,
+              int32_t depth) {
+#define STACK_SIZE SS_MISORT_STACKSIZE
+  struct { int32_t *a, *b, c; int32_t d; } stack[STACK_SIZE];
+  const uint8_t *Td;
+  int32_t *a, *b, *c, *d, *e, *f;
+  int32_t s, t;
+  int32_t ssize;
+  int32_t limit;
+  int32_t v, x = 0;
+
+  for(ssize = 0, limit = ss_ilg(last - first);;) {
+
+    if((last - first) <= SS_INSERTIONSORT_THRESHOLD) {
+      if(1 < (last - first)) { ss_insertionsort(T, PA, first, last, depth); }
+      STACK_POP(first, last, depth, limit);
+      continue;
+    }
+
+    Td = T + depth;
+    if(limit-- == 0) { ss_heapsort(Td, PA, first, last - first); }
+    if(limit < 0) {
+      for(a = first + 1, v = Td[PA[*first]]; a < last; ++a) {
+        if((x = Td[PA[*a]]) != v) {
+          if(1 < (a - first)) { break; }
+          v = x;
+          first = a;
+        }
+      }
+      if(Td[PA[*first] - 1] < v) {
+        first = ss_partition(PA, first, a, depth);
+      }
+      if((a - first) <= (last - a)) {
+        if(1 < (a - first)) {
+          STACK_PUSH(a, last, depth, -1);
+          last = a, depth += 1, limit = ss_ilg(a - first);
+        } else {
+          first = a, limit = -1;
+        }
+      } else {
+        if(1 < (last - a)) {
+          STACK_PUSH(first, a, depth + 1, ss_ilg(a - first));
+          first = a, limit = -1;
+        } else {
+          last = a, depth += 1, limit = ss_ilg(a - first);
+        }
+      }
+      continue;
+    }
+
+    /* choose pivot */
+    a = ss_pivot(Td, PA, first, last);
+    v = Td[PA[*a]];
+    SWAP(*first, *a);
+
+    /* partition */
+    for(b = first; (++b < last) && ((x = Td[PA[*b]]) == v);) { }
+    if(((a = b) < last) && (x < v)) {
+      for(; (++b < last) && ((x = Td[PA[*b]]) <= v);) {
+        if(x == v) { SWAP(*b, *a); ++a; }
+      }
+    }
+    for(c = last; (b < --c) && ((x = Td[PA[*c]]) == v);) { }
+    if((b < (d = c)) && (x > v)) {
+      for(; (b < --c) && ((x = Td[PA[*c]]) >= v);) {
+        if(x == v) { SWAP(*c, *d); --d; }
+      }
+    }
+    for(; b < c;) {
+      SWAP(*b, *c);
+      for(; (++b < c) && ((x = Td[PA[*b]]) <= v);) {
+        if(x == v) { SWAP(*b, *a); ++a; }
+      }
+      for(; (b < --c) && ((x = Td[PA[*c]]) >= v);) {
+        if(x == v) { SWAP(*c, *d); --d; }
+      }
+    }
+
+    if(a <= d) {
+      c = b - 1;
+
+      if((s = a - first) > (t = b - a)) { s = t; }
+      for(e = first, f = b - s; 0 < s; --s, ++e, ++f) { SWAP(*e, *f); }
+      if((s = d - c) > (t = last - d - 1)) { s = t; }
+      for(e = b, f = last - s; 0 < s; --s, ++e, ++f) { SWAP(*e, *f); }
+
+      a = first + (b - a), c = last - (d - c);
+      b = (v <= Td[PA[*a] - 1]) ? a : ss_partition(PA, a, c, depth);
+
+      if((a - first) <= (last - c)) {
+        if((last - c) <= (c - b)) {
+          STACK_PUSH(b, c, depth + 1, ss_ilg(c - b));
+          STACK_PUSH(c, last, depth, limit);
+          last = a;
+        } else if((a - first) <= (c - b)) {
+          STACK_PUSH(c, last, depth, limit);
+          STACK_PUSH(b, c, depth + 1, ss_ilg(c - b));
+          last = a;
+        } else {
+          STACK_PUSH(c, last, depth, limit);
+          STACK_PUSH(first, a, depth, limit);
+          first = b, last = c, depth += 1, limit = ss_ilg(c - b);
+        }
+      } else {
+        if((a - first) <= (c - b)) {
+          STACK_PUSH(b, c, depth + 1, ss_ilg(c - b));
+          STACK_PUSH(first, a, depth, limit);
+          first = c;
+        } else if((last - c) <= (c - b)) {
+          STACK_PUSH(first, a, depth, limit);
+          STACK_PUSH(b, c, depth + 1, ss_ilg(c - b));
+          first = c;
+        } else {
+          STACK_PUSH(first, a, depth, limit);
+          STACK_PUSH(c, last, depth, limit);
+          first = b, last = c, depth += 1, limit = ss_ilg(c - b);
+        }
+      }
+    } else {
+      limit += 1;
+      if(Td[PA[*first] - 1] < v) {
+        first = ss_partition(PA, first, last, depth);
+        limit = ss_ilg(last - first);
+      }
+      depth += 1;
+    }
+  }
+#undef STACK_SIZE
+}
+
+/*---------------------------------------------------------------------------*/
+
+static inline
+void
+ss_blockswap(int32_t *a, int32_t *b, int32_t n) {
+  int32_t t;
+  for(; 0 < n; --n, ++a, ++b) {
+    t = *a, *a = *b, *b = t;
+  }
+}
+
+static inline
+void
+ss_rotate(int32_t *first, int32_t *middle, int32_t *last) {
+  int32_t *a, *b, t;
+  int32_t l, r;
+  l = middle - first, r = last - middle;
+  for(; (0 < l) && (0 < r);) {
+    if(l == r) { ss_blockswap(first, middle, l); break; }
+    if(l < r) {
+      a = last - 1, b = middle - 1;
+      t = *a;
+      do {
+        *a-- = *b, *b-- = *a;
+        if(b < first) {
+          *a = t;
+          last = a;
+          if((r -= l + 1) <= l) { break; }
+          a -= 1, b = middle - 1;
+          t = *a;
+        }
+      } while(1);
+    } else {
+      a = first, b = middle;
+      t = *a;
+      do {
+        *a++ = *b, *b++ = *a;
+        if(last <= b) {
+          *a = t;
+          first = a + 1;
+          if((l -= r + 1) <= r) { break; }
+          a += 1, b = middle;
+          t = *a;
+        }
+      } while(1);
+    }
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+static
+void
+ss_inplacemerge(const uint8_t *T, const int32_t *PA,
+                int32_t *first, int32_t *middle, int32_t *last,
+                int32_t depth) {
+  const int32_t *p;
+  int32_t *a, *b;
+  int32_t len, half;
+  int32_t q, r;
+  int32_t x;
+
+  for(;;) {
+    if(*(last - 1) < 0) { x = 1; p = PA + ~*(last - 1); }
+    else                { x = 0; p = PA +  *(last - 1); }
+    for(a = first, len = middle - first, half = len >> 1, r = -1;
+        0 < len;
+        len = half, half >>= 1) {
+      b = a + half;
+      q = ss_compare(T, PA + ((0 <= *b) ? *b : ~*b), p, depth);
+      if(q < 0) {
+        a = b + 1;
+        half -= (len & 1) ^ 1;
+      } else {
+        r = q;
+      }
+    }
+    if(a < middle) {
+      if(r == 0) { *a = ~*a; }
+      ss_rotate(a, middle, last);
+      last -= middle - a;
+      middle = a;
+      if(first == middle) { break; }
+    }
+    --last;
+    if(x != 0) { while(*--last < 0) { } }
+    if(middle == last) { break; }
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Merge-forward with internal buffer. */
+static
+void
+ss_mergeforward(const uint8_t *T, const int32_t *PA,
+                int32_t *first, int32_t *middle, int32_t *last,
+                int32_t *buf, int32_t depth) {
+  int32_t *a, *b, *c, *bufend;
+  int32_t t;
+  int32_t r;
+
+  bufend = buf + (middle - first) - 1;
+  ss_blockswap(buf, first, middle - first);
+
+  for(t = *(a = first), b = buf, c = middle;;) {
+    r = ss_compare(T, PA + *b, PA + *c, depth);
+    if(r < 0) {
+      do {
+        *a++ = *b;
+        if(bufend <= b) { *bufend = t; return; }
+        *b++ = *a;
+      } while(*b < 0);
+    } else if(r > 0) {
+      do {
+        *a++ = *c, *c++ = *a;
+        if(last <= c) {
+          while(b < bufend) { *a++ = *b, *b++ = *a; }
+          *a = *b, *b = t;
+          return;
+        }
+      } while(*c < 0);
+    } else {
+      *c = ~*c;
+      do {
+        *a++ = *b;
+        if(bufend <= b) { *bufend = t; return; }
+        *b++ = *a;
+      } while(*b < 0);
+
+      do {
+        *a++ = *c, *c++ = *a;
+        if(last <= c) {
+          while(b < bufend) { *a++ = *b, *b++ = *a; }
+          *a = *b, *b = t;
+          return;
+        }
+      } while(*c < 0);
+    }
+  }
+}
+
+/* Merge-backward with internal buffer. */
+static
+void
+ss_mergebackward(const uint8_t *T, const int32_t *PA,
+                 int32_t *first, int32_t *middle, int32_t *last,
+                 int32_t *buf, int32_t depth) {
+  const int32_t *p1, *p2;
+  int32_t *a, *b, *c, *bufend;
+  int32_t t;
+  int32_t r;
+  int32_t x;
+
+  bufend = buf + (last - middle) - 1;
+  ss_blockswap(buf, middle, last - middle);
+
+  x = 0;
+  if(*bufend < 0)       { p1 = PA + ~*bufend; x |= 1; }
+  else                  { p1 = PA +  *bufend; }
+  if(*(middle - 1) < 0) { p2 = PA + ~*(middle - 1); x |= 2; }
+  else                  { p2 = PA +  *(middle - 1); }
+  for(t = *(a = last - 1), b = bufend, c = middle - 1;;) {
+    r = ss_compare(T, p1, p2, depth);
+    if(0 < r) {
+      if(x & 1) { do { *a-- = *b, *b-- = *a; } while(*b < 0); x ^= 1; }
+      *a-- = *b;
+      if(b <= buf) { *buf = t; break; }
+      *b-- = *a;
+      if(*b < 0) { p1 = PA + ~*b; x |= 1; }
+      else       { p1 = PA +  *b; }
+    } else if(r < 0) {
+      if(x & 2) { do { *a-- = *c, *c-- = *a; } while(*c < 0); x ^= 2; }
+      *a-- = *c, *c-- = *a;
+      if(c < first) {
+        while(buf < b) { *a-- = *b, *b-- = *a; }
+        *a = *b, *b = t;
+        break;
+      }
+      if(*c < 0) { p2 = PA + ~*c; x |= 2; }
+      else       { p2 = PA +  *c; }
+    } else {
+      if(x & 1) { do { *a-- = *b, *b-- = *a; } while(*b < 0); x ^= 1; }
+      *a-- = ~*b;
+      if(b <= buf) { *buf = t; break; }
+      *b-- = *a;
+      if(x & 2) { do { *a-- = *c, *c-- = *a; } while(*c < 0); x ^= 2; }
+      *a-- = *c, *c-- = *a;
+      if(c < first) {
+        while(buf < b) { *a-- = *b, *b-- = *a; }
+        *a = *b, *b = t;
+        break;
+      }
+      if(*b < 0) { p1 = PA + ~*b; x |= 1; }
+      else       { p1 = PA +  *b; }
+      if(*c < 0) { p2 = PA + ~*c; x |= 2; }
+      else       { p2 = PA +  *c; }
+    }
+  }
+}
+
+/* D&C based merge. */
+static
+void
+ss_swapmerge(const uint8_t *T, const int32_t *PA,
+             int32_t *first, int32_t *middle, int32_t *last,
+             int32_t *buf, int32_t bufsize, int32_t depth) {
+#define STACK_SIZE SS_SMERGE_STACKSIZE
+#define GETIDX(a) ((0 <= (a)) ? (a) : (~(a)))
+#define MERGE_CHECK(a, b, c)\
+  do {\
+    if(((c) & 1) ||\
+       (((c) & 2) && (ss_compare(T, PA + GETIDX(*((a) - 1)), PA + *(a), depth) == 0))) {\
+      *(a) = ~*(a);\
+    }\
+    if(((c) & 4) && ((ss_compare(T, PA + GETIDX(*((b) - 1)), PA + *(b), depth) == 0))) {\
+      *(b) = ~*(b);\
+    }\
+  } while(0)
+  struct { int32_t *a, *b, *c; int32_t d; } stack[STACK_SIZE];
+  int32_t *l, *r, *lm, *rm;
+  int32_t m, len, half;
+  int32_t ssize;
+  int32_t check, next;
+
+  for(check = 0, ssize = 0;;) {
+    if((last - middle) <= bufsize) {
+      if((first < middle) && (middle < last)) {
+        ss_mergebackward(T, PA, first, middle, last, buf, depth);
+      }
+      MERGE_CHECK(first, last, check);
+      STACK_POP(first, middle, last, check);
+      continue;
+    }
+
+    if((middle - first) <= bufsize) {
+      if(first < middle) {
+        ss_mergeforward(T, PA, first, middle, last, buf, depth);
+      }
+      MERGE_CHECK(first, last, check);
+      STACK_POP(first, middle, last, check);
+      continue;
+    }
+
+    for(m = 0, len = MIN(middle - first, last - middle), half = len >> 1;
+        0 < len;
+        len = half, half >>= 1) {
+      if(ss_compare(T, PA + GETIDX(*(middle + m + half)),
+                       PA + GETIDX(*(middle - m - half - 1)), depth) < 0) {
+        m += half + 1;
+        half -= (len & 1) ^ 1;
+      }
+    }
+
+    if(0 < m) {
+      lm = middle - m, rm = middle + m;
+      ss_blockswap(lm, middle, m);
+      l = r = middle, next = 0;
+      if(rm < last) {
+        if(*rm < 0) {
+          *rm = ~*rm;
+          if(first < lm) { for(; *--l < 0;) { } next |= 4; }
+          next |= 1;
+        } else if(first < lm) {
+          for(; *r < 0; ++r) { }
+          next |= 2;
+        }
+      }
+
+      if((l - first) <= (last - r)) {
+        STACK_PUSH(r, rm, last, (next & 3) | (check & 4));
+        middle = lm, last = l, check = (check & 3) | (next & 4);
+      } else {
+        if((next & 2) && (r == middle)) { next ^= 6; }
+        STACK_PUSH(first, lm, l, (check & 3) | (next & 4));
+        first = r, middle = rm, check = (next & 3) | (check & 4);
+      }
+    } else {
+      if(ss_compare(T, PA + GETIDX(*(middle - 1)), PA + *middle, depth) == 0) {
+        *middle = ~*middle;
+      }
+      MERGE_CHECK(first, last, check);
+      STACK_POP(first, middle, last, check);
+    }
+  }
+#undef STACK_SIZE
+}
+
+/*---------------------------------------------------------------------------*/
+
+/*- Function -*/
+
+/* Substring sort */
+static void
+sssort(const uint8_t *T, const int32_t *PA,
+       int32_t *first, int32_t *last,
+       int32_t *buf, int32_t bufsize,
+       int32_t depth, int32_t n, int32_t lastsuffix) {
+  int32_t *a;
+  int32_t *b, *middle, *curbuf;
+  int32_t j, k, curbufsize, limit;
+  int32_t i;
+
+  if(lastsuffix != 0) { ++first; }
+
+  if((bufsize < SS_BLOCKSIZE) &&
+      (bufsize < (last - first)) &&
+      (bufsize < (limit = ss_isqrt(last - first)))) {
+    if(SS_BLOCKSIZE < limit) { limit = SS_BLOCKSIZE; }
+    buf = middle = last - limit, bufsize = limit;
+  } else {
+    middle = last, limit = 0;
+  }
+  for(a = first, i = 0; SS_BLOCKSIZE < (middle - a); a += SS_BLOCKSIZE, ++i) {
+    ss_mintrosort(T, PA, a, a + SS_BLOCKSIZE, depth);
+    curbufsize = last - (a + SS_BLOCKSIZE);
+    curbuf = a + SS_BLOCKSIZE;
+    if(curbufsize <= bufsize) { curbufsize = bufsize, curbuf = buf; }
+    for(b = a, k = SS_BLOCKSIZE, j = i; j & 1; b -= k, k <<= 1, j >>= 1) {
+      ss_swapmerge(T, PA, b - k, b, b + k, curbuf, curbufsize, depth);
+    }
+  }
+  ss_mintrosort(T, PA, a, middle, depth);
+  for(k = SS_BLOCKSIZE; i != 0; k <<= 1, i >>= 1) {
+    if(i & 1) {
+      ss_swapmerge(T, PA, a - k, a, middle, buf, bufsize, depth);
+      a -= k;
+    }
+  }
+  if(limit != 0) {
+    ss_mintrosort(T, PA, middle, last, depth);
+    ss_inplacemerge(T, PA, first, middle, last, depth);
+  }
+
+  if(lastsuffix != 0) {
+    /* Insert last type B* suffix. */
+    int32_t PAi[2]; PAi[0] = PA[*(first - 1)], PAi[1] = n - 2;
+    for(a = first, i = *(first - 1);
+        (a < last) && ((*a < 0) || (0 < ss_compare(T, &(PAi[0]), PA + *a, depth)));
+        ++a) {
+      *(a - 1) = *a;
+    }
+    *(a - 1) = i;
+  }
+}
+
+static inline
+int32_t
+tr_ilg(int32_t n) {
+  return (n & 0xffff0000) ?
+          ((n & 0xff000000) ?
+            24 + dss_lg_table[(n >> 24) & 0xff] :
+            16 + dss_lg_table[(n >> 16) & 0xff]) :
+          ((n & 0x0000ff00) ?
+             8 + dss_lg_table[(n >>  8) & 0xff] :
+             0 + dss_lg_table[(n >>  0) & 0xff]);
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Simple insertionsort for small size groups. */
+static
+void
+tr_insertionsort(const int32_t *ISAd, int32_t *first, int32_t *last) {
+  int32_t *a, *b;
+  int32_t t, r;
+
+  for(a = first + 1; a < last; ++a) {
+    for(t = *a, b = a - 1; 0 > (r = ISAd[t] - ISAd[*b]);) {
+      do { *(b + 1) = *b; } while((first <= --b) && (*b < 0));
+      if(b < first) { break; }
+    }
+    if(r == 0) { *b = ~*b; }
+    *(b + 1) = t;
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+static inline
+void
+tr_fixdown(const int32_t *ISAd, int32_t *SA, int32_t i, int32_t size) {
+  int32_t j, k;
+  int32_t v;
+  int32_t c, d, e;
+
+  for(v = SA[i], c = ISAd[v]; (j = 2 * i + 1) < size; SA[i] = SA[k], i = k) {
+    d = ISAd[SA[k = j++]];
+    if(d < (e = ISAd[SA[j]])) { k = j; d = e; }
+    if(d <= c) { break; }
+  }
+  SA[i] = v;
+}
+
+/* Simple top-down heapsort. */
+static
+void
+tr_heapsort(const int32_t *ISAd, int32_t *SA, int32_t size) {
+  int32_t i, m;
+  int32_t t;
+
+  m = size;
+  if((size % 2) == 0) {
+    m--;
+    if(ISAd[SA[m / 2]] < ISAd[SA[m]]) { SWAP(SA[m], SA[m / 2]); }
+  }
+
+  for(i = m / 2 - 1; 0 <= i; --i) { tr_fixdown(ISAd, SA, i, m); }
+  if((size % 2) == 0) { SWAP(SA[0], SA[m]); tr_fixdown(ISAd, SA, 0, m); }
+  for(i = m - 1; 0 < i; --i) {
+    t = SA[0], SA[0] = SA[i];
+    tr_fixdown(ISAd, SA, 0, i);
+    SA[i] = t;
+  }
+}
+
+/*---------------------------------------------------------------------------*/
+
+/* Returns the median of three elements. */
+static inline
+int32_t *
+tr_median3(const int32_t *ISAd, int32_t *v1, int32_t *v2, int32_t *v3) {
+  int32_t *t;
+  if(ISAd[*v1] > ISAd[*v2]) { SWAP(v1, v2); }
+  if(ISAd[*v2] > ISAd[*v3]) {
+    if(ISAd[*v1] > ISAd[*v3]) { return v1; }
+    else { return v3; }
+  }
+  return v2;
+}
+
+/* Returns the median of five elements. */
+static inline
+int32_t *
+tr_median5(const int32_t *ISAd,
+           int32_t *v1, int32_t *v2, int32_t *v3, int32_t *v4, int32_t *v5) {
+  int32_t *t;
+  if(ISAd[*v2] > ISAd[*v3]) { SWAP(v2, v3); }
+  if(ISAd[*v4] > ISAd[*v5]) { SWAP(v4, v5); }
+  if(ISAd[*v2] > ISAd[*v4]) { SWAP(v2, v4); SWAP(v3, v5); }
+  if(ISAd[*v1] > ISAd[*v3]) { SWAP(v1, v3); }
+  if(ISAd[*v1] > ISAd[*v4]) { SWAP(v1, v4); SWAP(v3, v5); }
+  if(ISAd[*v3] > ISAd[*v4]) { return v4; }
+  return v3;
+}
+
+/* Returns the pivot element. */
+static inline
+int32_t *
+tr_pivot(const int32_t *ISAd, int32_t *first, int32_t *last) {
+  int32_t *middle;
+  int32_t t;
+
+  t = last - first;
+  middle = first + t / 2;
+
+  if(t <= 512) {
+    if(t <= 32) {
+      return tr_median3(ISAd, first, middle, last - 1);
+    } else {
+      t >>= 2;
+      return tr_median5(ISAd, first, first + t, middle, last - 1 - t, last - 1);
+    }
+  }
+  t >>= 3;
+  first  = tr_median3(ISAd, first, first + t, first + (t << 1));
+  middle = tr_median3(ISAd, middle - t, middle, middle + t);
+  last   = tr_median3(ISAd, last - 1 - (t << 1), last - 1 - t, last - 1);
+  return tr_median3(ISAd, first, middle, last);
+}
+
+/*---------------------------------------------------------------------------*/
+
+typedef struct _trbudget_t trbudget_t;
+struct _trbudget_t {
+  int32_t chance;
+  int32_t remain;
+  int32_t incval;
+  int32_t count;
+};
+
+static inline
+void
+trbudget_init(trbudget_t *budget, int32_t chance, int32_t incval) {
+  budget->chance = chance;
+  budget->remain = budget->incval = incval;
+}
+
+static inline
+int32_t
+trbudget_check(trbudget_t *budget, int32_t size) {
+  if(size <= budget->remain) { budget->remain -= size; return 1; }
+  if(budget->chance == 0) { budget->count += size; return 0; }
+  budget->remain += budget->incval - size;
+  budget->chance -= 1;
+  return 1;
+}
+
+/*---------------------------------------------------------------------------*/
+
+static inline
+void
+tr_partition(const int32_t *ISAd,
+             int32_t *first, int32_t *middle, int32_t *last,
+             int32_t **pa, int32_t **pb, int32_t v) {
+  int32_t *a, *b, *c, *d, *e, *f;
+  int32_t t, s;
+  int32_t x = 0;
+
+  for(b = middle - 1; (++b < last) && ((x = ISAd[*b]) == v);) { }
+  if(((a = b) < last) && (x < v)) {
+    for(; (++b < last) && ((x = ISAd[*b]) <= v);) {
+      if(x == v) { SWAP(*b, *a); ++a; }
+    }
+  }
+  for(c = last; (b < --c) && ((x = ISAd[*c]) == v);) { }
+  if((b < (d = c)) && (x > v)) {
+    for(; (b < --c) && ((x = ISAd[*c]) >= v);) {
+      if(x == v) { SWAP(*c, *d); --d; }
+    }
+  }
+  for(; b < c;) {
+    SWAP(*b, *c);
+    for(; (++b < c) && ((x = ISAd[*b]) <= v);) {
+      if(x == v) { SWAP(*b, *a); ++a; }
+    }
+    for(; (b < --c) && ((x = ISAd[*c]) >= v);) {
+      if(x == v) { SWAP(*c, *d); --d; }
+    }
+  }
+
+  if(a <= d) {
+    c = b - 1;
+    if((s = a - first) > (t = b - a)) { s = t; }
+    for(e = first, f = b - s; 0 < s; --s, ++e, ++f) { SWAP(*e, *f); }
+    if((s = d - c) > (t = last - d - 1)) { s = t; }
+    for(e = b, f = last - s; 0 < s; --s, ++e, ++f) { SWAP(*e, *f); }
+    first += (b - a), last -= (d - c);
+  }
+  *pa = first, *pb = last;
+}
+
+static
+void
+tr_copy(int32_t *ISA, const int32_t *SA,
+        int32_t *first, int32_t *a, int32_t *b, int32_t *last,
+        int32_t depth) {
+  /* sort suffixes of middle partition
+     by using sorted order of suffixes of left and right partition. */
+  int32_t *c, *d, *e;
+  int32_t s, v;
+
+  v = b - SA - 1;
+  for(c = first, d = a - 1; c <= d; ++c) {
+    if((0 <= (s = *c - depth)) && (ISA[s] == v)) {
+      *++d = s;
+      ISA[s] = d - SA;
+    }
+  }
+  for(c = last - 1, e = d + 1, d = b; e < d; --c) {
+    if((0 <= (s = *c - depth)) && (ISA[s] == v)) {
+      *--d = s;
+      ISA[s] = d - SA;
+    }
+  }
+}
+
+static
+void
+tr_partialcopy(int32_t *ISA, const int32_t *SA,
+               int32_t *first, int32_t *a, int32_t *b, int32_t *last,
+               int32_t depth) {
+  int32_t *c, *d, *e;
+  int32_t s, v;
+  int32_t rank, lastrank, newrank = -1;
+
+  v = b - SA - 1;
+  lastrank = -1;
+  for(c = first, d = a - 1; c <= d; ++c) {
+    if((0 <= (s = *c - depth)) && (ISA[s] == v)) {
+      *++d = s;
+      rank = ISA[s + depth];
+      if(lastrank != rank) { lastrank = rank; newrank = d - SA; }
+      ISA[s] = newrank;
+    }
+  }
+
+  lastrank = -1;
+  for(e = d; first <= e; --e) {
+    rank = ISA[*e];
+    if(lastrank != rank) { lastrank = rank; newrank = e - SA; }
+    if(newrank != rank) { ISA[*e] = newrank; }
+  }
+
+  lastrank = -1;
+  for(c = last - 1, e = d + 1, d = b; e < d; --c) {
+    if((0 <= (s = *c - depth)) && (ISA[s] == v)) {
+      *--d = s;
+      rank = ISA[s + depth];
+      if(lastrank != rank) { lastrank = rank; newrank = d - SA; }
+      ISA[s] = newrank;
+    }
+  }
+}
+
+static
+void
+tr_introsort(int32_t *ISA, const int32_t *ISAd,
+             int32_t *SA, int32_t *first, int32_t *last,
+             trbudget_t *budget) {
+#define STACK_SIZE TR_STACKSIZE
+  struct { const int32_t *a; int32_t *b, *c; int32_t d, e; }stack[STACK_SIZE];
+  int32_t *a, *b, *c;
+  int32_t t;
+  int32_t v, x = 0;
+  int32_t incr = ISAd - ISA;
+  int32_t limit, next;
+  int32_t ssize, trlink = -1;
+
+  for(ssize = 0, limit = tr_ilg(last - first);;) {
+
+    if(limit < 0) {
+      if(limit == -1) {
+        /* tandem repeat partition */
+        tr_partition(ISAd - incr, first, first, last, &a, &b, last - SA - 1);
+
+        /* update ranks */
+        if(a < last) {
+          for(c = first, v = a - SA - 1; c < a; ++c) { ISA[*c] = v; }
+        }
+        if(b < last) {
+          for(c = a, v = b - SA - 1; c < b; ++c) { ISA[*c] = v; }
+        }
+
+        /* push */
+        if(1 < (b - a)) {
+          STACK_PUSH5(NULL, a, b, 0, 0);
+          STACK_PUSH5(ISAd - incr, first, last, -2, trlink);
+          trlink = ssize - 2;
+        }
+        if((a - first) <= (last - b)) {
+          if(1 < (a - first)) {
+            STACK_PUSH5(ISAd, b, last, tr_ilg(last - b), trlink);
+            last = a, limit = tr_ilg(a - first);
+          } else if(1 < (last - b)) {
+            first = b, limit = tr_ilg(last - b);
+          } else {
+            STACK_POP5(ISAd, first, last, limit, trlink);
+          }
+        } else {
+          if(1 < (last - b)) {
+            STACK_PUSH5(ISAd, first, a, tr_ilg(a - first), trlink);
+            first = b, limit = tr_ilg(last - b);
+          } else if(1 < (a - first)) {
+            last = a, limit = tr_ilg(a - first);
+          } else {
+            STACK_POP5(ISAd, first, last, limit, trlink);
+          }
+        }
+      } else if(limit == -2) {
+        /* tandem repeat copy */
+        a = stack[--ssize].b, b = stack[ssize].c;
+        if(stack[ssize].d == 0) {
+          tr_copy(ISA, SA, first, a, b, last, ISAd - ISA);
+        } else {
+          if(0 <= trlink) { stack[trlink].d = -1; }
+          tr_partialcopy(ISA, SA, first, a, b, last, ISAd - ISA);
+        }
+        STACK_POP5(ISAd, first, last, limit, trlink);
+      } else {
+        /* sorted partition */
+        if(0 <= *first) {
+          a = first;
+          do { ISA[*a] = a - SA; } while((++a < last) && (0 <= *a));
+          first = a;
+        }
+        if(first < last) {
+          a = first; do { *a = ~*a; } while(*++a < 0);
+          next = (ISA[*a] != ISAd[*a]) ? tr_ilg(a - first + 1) : -1;
+          if(++a < last) { for(b = first, v = a - SA - 1; b < a; ++b) { ISA[*b] = v; } }
+
+          /* push */
+          if(trbudget_check(budget, a - first)) {
+            if((a - first) <= (last - a)) {
+              STACK_PUSH5(ISAd, a, last, -3, trlink);
+              ISAd += incr, last = a, limit = next;
+            } else {
+              if(1 < (last - a)) {
+                STACK_PUSH5(ISAd + incr, first, a, next, trlink);
+                first = a, limit = -3;
+              } else {
+                ISAd += incr, last = a, limit = next;
+              }
+            }
+          } else {
+            if(0 <= trlink) { stack[trlink].d = -1; }
+            if(1 < (last - a)) {
+              first = a, limit = -3;
+            } else {
+              STACK_POP5(ISAd, first, last, limit, trlink);
+            }
+          }
+        } else {
+          STACK_POP5(ISAd, first, last, limit, trlink);
+        }
+      }
+      continue;
+    }
+
+    if((last - first) <= TR_INSERTIONSORT_THRESHOLD) {
+      tr_insertionsort(ISAd, first, last);
+      limit = -3;
+      continue;
+    }
+
+    if(limit-- == 0) {
+      tr_heapsort(ISAd, first, last - first);
+      for(a = last - 1; first < a; a = b) {
+        for(x = ISAd[*a], b = a - 1; (first <= b) && (ISAd[*b] == x); --b) { *b = ~*b; }
+      }
+      limit = -3;
+      continue;
+    }
+
+    /* choose pivot */
+    a = tr_pivot(ISAd, first, last);
+    SWAP(*first, *a);
+    v = ISAd[*first];
+
+    /* partition */
+    tr_partition(ISAd, first, first + 1, last, &a, &b, v);
+    if((last - first) != (b - a)) {
+      next = (ISA[*a] != v) ? tr_ilg(b - a) : -1;
+
+      /* update ranks */
+      for(c = first, v = a - SA - 1; c < a; ++c) { ISA[*c] = v; }
+      if(b < last) { for(c = a, v = b - SA - 1; c < b; ++c) { ISA[*c] = v; } }
+
+      /* push */
+      if((1 < (b - a)) && (trbudget_check(budget, b - a))) {
+        if((a - first) <= (last - b)) {
+          if((last - b) <= (b - a)) {
+            if(1 < (a - first)) {
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              STACK_PUSH5(ISAd, b, last, limit, trlink);
+              last = a;
+            } else if(1 < (last - b)) {
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              first = b;
+            } else {
+              ISAd += incr, first = a, last = b, limit = next;
+            }
+          } else if((a - first) <= (b - a)) {
+            if(1 < (a - first)) {
+              STACK_PUSH5(ISAd, b, last, limit, trlink);
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              last = a;
+            } else {
+              STACK_PUSH5(ISAd, b, last, limit, trlink);
+              ISAd += incr, first = a, last = b, limit = next;
+            }
+          } else {
+            STACK_PUSH5(ISAd, b, last, limit, trlink);
+            STACK_PUSH5(ISAd, first, a, limit, trlink);
+            ISAd += incr, first = a, last = b, limit = next;
+          }
+        } else {
+          if((a - first) <= (b - a)) {
+            if(1 < (last - b)) {
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              STACK_PUSH5(ISAd, first, a, limit, trlink);
+              first = b;
+            } else if(1 < (a - first)) {
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              last = a;
+            } else {
+              ISAd += incr, first = a, last = b, limit = next;
+            }
+          } else if((last - b) <= (b - a)) {
+            if(1 < (last - b)) {
+              STACK_PUSH5(ISAd, first, a, limit, trlink);
+              STACK_PUSH5(ISAd + incr, a, b, next, trlink);
+              first = b;
+            } else {
+              STACK_PUSH5(ISAd, first, a, limit, trlink);
+              ISAd += incr, first = a, last = b, limit = next;
+            }
+          } else {
+            STACK_PUSH5(ISAd, first, a, limit, trlink);
+            STACK_PUSH5(ISAd, b, last, limit, trlink);
+            ISAd += incr, first = a, last = b, limit = next;
+          }
+        }
+      } else {
+        if((1 < (b - a)) && (0 <= trlink)) { stack[trlink].d = -1; }
+        if((a - first) <= (last - b)) {
+          if(1 < (a - first)) {
+            STACK_PUSH5(ISAd, b, last, limit, trlink);
+            last = a;
+          } else if(1 < (last - b)) {
+            first = b;
+          } else {
+            STACK_POP5(ISAd, first, last, limit, trlink);
+          }
+        } else {
+          if(1 < (last - b)) {
+            STACK_PUSH5(ISAd, first, a, limit, trlink);
+            first = b;
+          } else if(1 < (a - first)) {
+            last = a;
+          } else {
+            STACK_POP5(ISAd, first, last, limit, trlink);
+          }
+        }
+      }
+    } else {
+      if(trbudget_check(budget, last - first)) {
+        limit = tr_ilg(last - first), ISAd += incr;
+      } else {
+        if(0 <= trlink) { stack[trlink].d = -1; }
+        STACK_POP5(ISAd, first, last, limit, trlink);
+      }
+    }
+  }
+#undef STACK_SIZE
+}
+
+/*---------------------------------------------------------------------------*/
+
+/*- Function -*/
+
+/* Tandem repeat sort */
+static void
+trsort(int32_t *ISA, int32_t *SA, int32_t n, int32_t depth) {
+  int32_t *ISAd;
+  int32_t *first, *last;
+  trbudget_t budget;
+  int32_t t, skip, unsorted;
+
+  trbudget_init(&budget, tr_ilg(n) * 2 / 3, n);
+/*  trbudget_init(&budget, tr_ilg(n) * 3 / 4, n); */
+  for(ISAd = ISA + depth; -n < *SA; ISAd += ISAd - ISA) {
+    first = SA;
+    skip = 0;
+    unsorted = 0;
+    do {
+      if((t = *first) < 0) { first -= t; skip += t; }
+      else {
+        if(skip != 0) { *(first + skip) = skip; skip = 0; }
+        last = SA + ISA[t] + 1;
+        if(1 < (last - first)) {
+          budget.count = 0;
+          tr_introsort(ISA, ISAd, SA, first, last, &budget);
+          if(budget.count != 0) { unsorted += budget.count; }
+          else { skip = first - last; }
+        } else if((last - first) == 1) {
+          skip = -1;
+        }
+        first = last;
+      }
+    } while(first < (SA + n));
+    if(skip != 0) { *(first + skip) = skip; }
+    if(unsorted == 0) { break; }
+  }
+}
+
+/*- Private Functions -*/
+
+/* Sorts suffixes of type B*. */
+static
+int32_t
+sort_typeBstar(const uint8_t *T, int32_t *SA,
+               int32_t *bucket_A, int32_t *bucket_B,
+               int32_t n) {
+  int32_t *PAb, *ISAb, *buf;
+  int32_t i, j, k, t, m, bufsize;
+  int32_t c0, c1;
+
+  /* Initialize bucket arrays. */
+  for(i = 0; i < BUCKET_A_SIZE; ++i) { bucket_A[i] = 0; }
+  for(i = 0; i < BUCKET_B_SIZE; ++i) { bucket_B[i] = 0; }
+
+  /* Count the number of occurrences of the first one or two characters of each
+     type A, B and B* suffix. Moreover, store the beginning position of all
+     type B* suffixes into the array SA. */
+  for(i = n - 1, m = n, c0 = T[n - 1]; 0 <= i;) {
+    /* type A suffix. */
+    do { ++BUCKET_A(c1 = c0); } while((0 <= --i) && ((c0 = T[i]) >= c1));
+    if(0 <= i) {
+      /* type B* suffix. */
+      ++BUCKET_BSTAR(c0, c1);
+      SA[--m] = i;
+      /* type B suffix. */
+      for(--i, c1 = c0; (0 <= i) && ((c0 = T[i]) <= c1); --i, c1 = c0) {
+        ++BUCKET_B(c0, c1);
+      }
+    }
+  }
+  m = n - m;
+/*
+note:
+  A type B* suffix is lexicographically smaller than a type B suffix that
+  begins with the same first two characters.
+*/
+
+  /* Calculate the index of start/end point of each bucket. */
+  for(c0 = 0, i = 0, j = 0; c0 < ALPHABET_SIZE; ++c0) {
+    t = i + BUCKET_A(c0);
+    BUCKET_A(c0) = i + j; /* start point */
+    i = t + BUCKET_B(c0, c0);
+    for(c1 = c0 + 1; c1 < ALPHABET_SIZE; ++c1) {
+      j += BUCKET_BSTAR(c0, c1);
+      BUCKET_BSTAR(c0, c1) = j; /* end point */
+      i += BUCKET_B(c0, c1);
+    }
+  }
+
+  if(0 < m) {
+    /* Sort the type B* suffixes by their first two characters. */
+    PAb = SA + n - m; ISAb = SA + m;
+    for(i = m - 2; 0 <= i; --i) {
+      t = PAb[i], c0 = T[t], c1 = T[t + 1];
+      SA[--BUCKET_BSTAR(c0, c1)] = i;
+    }
+    t = PAb[m - 1], c0 = T[t], c1 = T[t + 1];
+    SA[--BUCKET_BSTAR(c0, c1)] = m - 1;
+
+    /* Sort the type B* substrings using sssort. */
+    buf = SA + m, bufsize = n - (2 * m);
+    for(c0 = ALPHABET_SIZE - 2, j = m; 0 < j; --c0) {
+      for(c1 = ALPHABET_SIZE - 1; c0 < c1; j = i, --c1) {
+        i = BUCKET_BSTAR(c0, c1);
+        if(1 < (j - i)) {
+          sssort(T, PAb, SA + i, SA + j,
+                 buf, bufsize, 2, n, *(SA + i) == (m - 1));
+        }
+      }
+    }
+
+    /* Compute ranks of type B* substrings. */
+    for(i = m - 1; 0 <= i; --i) {
+      if(0 <= SA[i]) {
+        j = i;
+        do { ISAb[SA[i]] = i; } while((0 <= --i) && (0 <= SA[i]));
+        SA[i + 1] = i - j;
+        if(i <= 0) { break; }
+      }
+      j = i;
+      do { ISAb[SA[i] = ~SA[i]] = j; } while(SA[--i] < 0);
+      ISAb[SA[i]] = j;
+    }
+
+    /* Construct the inverse suffix array of type B* suffixes using trsort. */
+    trsort(ISAb, SA, m, 1);
+
+    /* Set the sorted order of tyoe B* suffixes. */
+    for(i = n - 1, j = m, c0 = T[n - 1]; 0 <= i;) {
+      for(--i, c1 = c0; (0 <= i) && ((c0 = T[i]) >= c1); --i, c1 = c0) { }
+      if(0 <= i) {
+        t = i;
+        for(--i, c1 = c0; (0 <= i) && ((c0 = T[i]) <= c1); --i, c1 = c0) { }
+        SA[ISAb[--j]] = ((t == 0) || (1 < (t - i))) ? t : ~t;
+      }
+    }
+
+    /* Calculate the index of start/end point of each bucket. */
+    BUCKET_B(ALPHABET_SIZE - 1, ALPHABET_SIZE - 1) = n; /* end point */
+    for(c0 = ALPHABET_SIZE - 2, k = m - 1; 0 <= c0; --c0) {
+      i = BUCKET_A(c0 + 1) - 1;
+      for(c1 = ALPHABET_SIZE - 1; c0 < c1; --c1) {
+        t = i - BUCKET_B(c0, c1);
+        BUCKET_B(c0, c1) = i; /* end point */
+
+        /* Move all type B* suffixes to the correct position. */
+        for(i = t, j = BUCKET_BSTAR(c0, c1);
+            j <= k;
+            --i, --k) { SA[i] = SA[k]; }
+      }
+      BUCKET_BSTAR(c0, c0 + 1) = i - BUCKET_B(c0, c0) + 1; /* start point */
+      BUCKET_B(c0, c0) = i; /* end point */
+    }
+  }
+
+  return m;
+}
+
+/* Constructs the suffix array by using the sorted order of type B* suffixes. */
+static
+void
+construct_SA(const uint8_t *T, int32_t *SA,
+             int32_t *bucket_A, int32_t *bucket_B,
+             int32_t n, int32_t m) {
+  int32_t *i, *j, *k;
+  int32_t s;
+  int32_t c0, c1, c2;
+
+  if(0 < m) {
+    /* Construct the sorted order of type B suffixes by using
+       the sorted order of type B* suffixes. */
+    for(c1 = ALPHABET_SIZE - 2; 0 <= c1; --c1) {
+      /* Scan the suffix array from right to left. */
+      for(i = SA + BUCKET_BSTAR(c1, c1 + 1),
+          j = SA + BUCKET_A(c1 + 1) - 1, k = NULL, c2 = -1;
+          i <= j;
+          --j) {
+        if(0 < (s = *j)) {
+          *j = ~s;
+          c0 = T[--s];
+          if((0 < s) && (T[s - 1] > c0)) { s = ~s; }
+          if(c0 != c2) {
+            if(0 <= c2) { BUCKET_B(c2, c1) = k - SA; }
+            k = SA + BUCKET_B(c2 = c0, c1);
+          }
+          *k-- = s;
+        } else {
+          *j = ~s;
+        }
+      }
+    }
+  }
+
+  /* Construct the suffix array by using
+     the sorted order of type B suffixes. */
+  k = SA + BUCKET_A(c2 = T[n - 1]);
+  *k++ = (T[n - 2] < c2) ? ~(n - 1) : (n - 1);
+  /* Scan the suffix array from left to right. */
+  for(i = SA, j = SA + n; i < j; ++i) {
+    if(0 < (s = *i)) {
+      c0 = T[--s];
+      if((s == 0) || (T[s - 1] < c0)) { s = ~s; }
+      if(c0 != c2) {
+        BUCKET_A(c2) = k - SA;
+        k = SA + BUCKET_A(c2 = c0);
+      }
+      *k++ = s;
+    } else {
+      *i = ~s;
+    }
+  }
+}
+
+static int32_t
+divsufsort(const uint8_t *T, int32_t *SA, int32_t n) {
+  int32_t *bucket_A, *bucket_B;
+  int32_t m;
+  int32_t err = 0;
+
+  bucket_A = (int32_t *)malloc(BUCKET_A_SIZE * sizeof(int32_t));
+  bucket_B = (int32_t *)malloc(BUCKET_B_SIZE * sizeof(int32_t));
+
+  /* Suffixsort. */
+  if((bucket_A != NULL) && (bucket_B != NULL)) {
+    m = sort_typeBstar(T, SA, bucket_A, bucket_B, n);
+    construct_SA(T, SA, bucket_A, bucket_B, n, m);
+  } else {
+    err = -2;
+  }
+
+  free(bucket_B);
+  free(bucket_A);
+
+  return err;
+}
+
+#undef ALPHABET_SIZE
+#undef BUCKET_A
+#undef BUCKET_A_SIZE
+#undef BUCKET_B
+#undef BUCKET_BSTAR
+#undef BUCKET_B_SIZE
+#undef GETIDX
+#undef MERGE_CHECK
+#undef MIN
+#undef SS_BLOCKSIZE
+#undef SS_INSERTIONSORT_THRESHOLD
+#undef SS_MISORT_STACKSIZE
+#undef SS_SMERGE_STACKSIZE
+#undef STACK_POP
+#undef STACK_POP5
+#undef STACK_PUSH
+#undef STACK_PUSH5
+#undef SWAP
+#undef TR_INSERTIONSORT_THRESHOLD
+#undef TR_STACKSIZE
+
+static void build_suffix_array(const uint8_t *s, int32_t n, int32_t *sa) {
+  if (n <= 0) return;
+  if (n == 1) { sa[0] = 0; return; }
+  if (n == 2) {
+    sa[0] = s[0] < s[1] ? 0 : 1;
+    sa[1] = 1 - sa[0];
+    return;
+  }
+  if (divsufsort(s, sa, n) != 0) die("divsufsort");
+}
 
 // --- the 3-byte buckets (delta.ts's prefixStarts) ---
 
@@ -659,14 +2100,7 @@ static int below(const Search *S, int64_t o, int64_t s) {
   return n > 0 && memcmp(S->old + o, S->made + s, (size_t)n) < 0;
 }
 
-static int64_t search(Search *S, int64_t scan, int64_t *pos) {
-  while (S->k < S->nknown && S->known[S->k].made + S->known[S->k].len <= scan) S->k++;
-  if (S->k < S->nknown && S->known[S->k].made <= scan) {
-    const Run *run = &S->known[S->k];
-    *pos = run->old + (scan - run->made);
-    int64_t n = run->made + run->len - scan;
-    return n + matchlen(S, *pos + n, scan + n);
-  }
+static int64_t search_sa(const Search *S, int64_t scan, int64_t *pos) {
   int64_t st = 0, en = S->In - 1;
   if (S->starts && scan + 3 <= S->newsize) {
     int32_t p = (S->made[scan] << 16) | (S->made[scan + 1] << 8) | S->made[scan + 2];
@@ -695,11 +2129,48 @@ static void bsdiff(Search *S, Chunker *out) {
   int64_t scan = 0, len = 0, pos = 0, lastscan = 0, lastpos = 0, lastoffset = 0;
   while (scan < newsize) {
     int64_t oldscore = 0, scsc = (scan += len);
-    for (; scan < newsize; scan++) {
-      len = search(S, scan, &pos);
-      for (; scsc < scan + len; scsc++) if (AT(scsc + lastoffset) == made[scsc]) oldscore++;
+    int64_t misses = 0;
+    for (; scan < newsize;) {
+      while (S->k < S->nknown && S->known[S->k].made + S->known[S->k].len <= scan) S->k++;
+      const Run *run = S->k < S->nknown ? &S->known[S->k] : NULL;
+      int64_t cur = scan + lastoffset;
+      if (run && run->made <= scan) {
+        pos = run->old + (scan - run->made);
+        int64_t n = run->made + run->len - scan;
+        len = n + matchlen(S, pos + n, scan + n);
+      } else {
+        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize && memcmp(old + cur, made + scan, 16) == 0) {
+          pos = cur;
+          len = 16 + matchlen(S, cur + 16, scan + 16);
+          if (scsc < scan + len) {
+            oldscore += scan + len - scsc;
+            scsc = scan + len;
+          }
+          if (len == oldscore) break;
+        }
+        len = search_sa(S, scan, &pos);
+      }
+      // oldscore counts matches at the current offset in [scan, scsc).
+      // When the match uses that offset, every new byte counts.
+      if (pos == cur && len > 0) {
+        if (scsc < scan + len) {
+          oldscore += scan + len - scsc;
+          scsc = scan + len;
+        }
+      } else {
+        for (; scsc < scan + len; scsc++) if (AT(scsc + lastoffset) == made[scsc]) oldscore++;
+      }
       if ((len == oldscore && len != 0) || len > oldscore + 8) break;
-      if (AT(scan + lastoffset) == made[scan]) oldscore--;
+      // Skip more bytes only after repeated short matches with no score at the current offset.
+      if (len <= 8 && oldscore == 0) misses++; else misses = 0;
+      int64_t step = misses >= 16 ? 8 : misses >= 4 ? 4 : 2;
+      if (run && run->made > scan && run->made - scan < step) step = run->made - scan;
+      if (scan + step > newsize) step = newsize - scan;
+      for (int i = 0; i < step; i++) {
+        if (scan < scsc && AT(scan + lastoffset) == made[scan]) oldscore--;
+        scan++;
+      }
+      if (scsc < scan) scsc = scan;
     }
     if (len == oldscore && scan != newsize) continue;
     int64_t s = 0, Sf = 0, lenf = 0;
@@ -1033,7 +2504,7 @@ int main(int argc, char **argv) {
     In = m + 1;
     I = alloc((size_t)In * 4);
     I[0] = (int32_t)oldsize;
-    sais_u8(reduced, (int32_t)m, 255, I + 1);
+    build_suffix_array(reduced, (int32_t)m, I + 1);
     for (int64_t i = 1; i <= m; i++) I[i] = at[I[i]];
     free(at);
     if (m >= PREFIXED_FROM) starts = prefix_starts(reduced, (int32_t)m);
@@ -1042,7 +2513,7 @@ int main(int argc, char **argv) {
     In = oldsize + 1;
     I = alloc((size_t)In * 4);
     I[0] = (int32_t)oldsize;
-    sais_u8(old.p, (int32_t)oldsize, 255, I + 1);
+    build_suffix_array(old.p, (int32_t)oldsize, I + 1);
     if (oldsize >= PREFIXED_FROM) starts = prefix_starts(old.p, (int32_t)oldsize);
   }
   free(taken);
