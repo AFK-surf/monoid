@@ -201,8 +201,9 @@ test "pinned wake: a short wake's check timing out tells the pinned endpoint wit
   r2way.down = true
   client.wake(away_ms=5000L, checks=true)
   net.rt.advance(woken_answer_max_ms + 100)
-  pw_must(pw_count(tap, at, main, false) == 1, "the main endpoint told: " + str_join(tap.changes, ", "))
-  pw_must(pw_count(tap, at, r2, false) == 1, "the pinned endpoint told with it: " + str_join(tap.changes, ", "))
+  // (the check unanswered: told with its relays reconnected, `woke.pion` `check_woken`)
+  pw_must(pw_count(tap, at, main, true) == 1 && pw_told(tap, at, main) == 1, "the main endpoint told: " + str_join(tap.changes, ", "))
+  pw_must(pw_count(tap, at, r2, true) == 1 && pw_told(tap, at, r2) == 1, "the pinned endpoint told with it: " + str_join(tap.changes, ", "))
   r2way.down = false
   net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
   pw_close(net, client, server)

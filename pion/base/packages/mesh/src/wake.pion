@@ -46,7 +46,7 @@ pub fn Mesh::wake(
   if checks {
     let lks = if target.length() > 0 { self.address_keys(target) } else { self.wake_order(self.links.keys(), order) }
     if stagger {
-      let st = WakeStagger::{ keys: lks, batch: batch, step_ms: step_ms, gen: gen, checks: true, head_start: 0, network: false, retry: false }
+      let st = WakeStagger::{ keys: lks, batch: batch, step_ms: step_ms, gen: gen, checks: true, head_start: 0, network: false, retry: false, away_ms: away_ms }
       let (next, _, _) = self.wake_batch(st, 0)
       if next < lks.length() {
         self.wake_stagger(st, next)
@@ -116,6 +116,9 @@ pub fn Mesh::wake(
   let none_open_away = open == 0 && away_ms >= wake_reconnect_away_ms
   let reconnect = network || retry || away_ms >= 600000L || stuck_kept || none_open_away
   self.tell_network_change(why, reconnect=reconnect, target=target)
+  if reconnect && target.length() == 0 {
+    self.woke.reconnected_gen = gen
+  }
   if target.length() > 0 {
     for i in 0..<targets.length() {
       match self.links.get(targets[i]) {
@@ -152,7 +155,7 @@ pub fn Mesh::wake(
   let mut restarted = 0
   let mut now = targets.length()
   if stagger {
-    let st = WakeStagger::{ keys: targets, batch: batch, step_ms: step_ms, gen: gen, checks: false, head_start: head_start, network: network, retry: retry }
+    let st = WakeStagger::{ keys: targets, batch: batch, step_ms: step_ms, gen: gen, checks: false, head_start: head_start, network: network, retry: retry, away_ms: away_ms }
     let (next, batch_raced, batch_restarted) = self.wake_batch(st, 0)
     now = next
     raced = batch_raced
@@ -164,7 +167,7 @@ pub fn Mesh::wake(
     for i in 0..<targets.length() {
       match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) {
-          let what = self.wake_race(targets[i], head_start, network=network, retry=retry)
+          let what = self.wake_race(targets[i], head_start, network=network, retry=retry, away_ms=away_ms)
           if what.raced() { raced += 1 }
           if what.restarted() { restarted += 1 }
         }
@@ -277,14 +280,18 @@ fn Mesh::wake_check(self : Mesh, key : String, gen : Int, target : String) -> Wa
   }
 }
 
-/// A suspecting wake's link at `key` raced (an open one) or hedged (one still opening).
+/// A suspecting wake's link at `key` raced (an open one) or hedged (one still opening). Back from `away_ms` of at least
+/// `wake_reconnect_away_ms`, a race or hedge begun before this wake (and at least `wake_restart_min_ms` ago) is begun
+/// again: what it waited on froze with the process.
 fn Mesh::wake_race(
   self : Mesh,
   key : String,
   head_start : Int,
   network : Bool = false,
   retry : Bool = false,
+  away_ms : Int64 = 0L,
 ) -> WakeDid {
+  let long_away = away_ms >= wake_reconnect_away_ms
   match self.links.get(key) {
     Some(opening) => match opening.result {
       Some(Opened::Open(link)) =>
@@ -295,7 +302,10 @@ fn Mesh::wake_race(
           WakeDid::Raced
         } else {
           match self.racing.get(pk) {
-            Some(existing) if !existing.wake || retry || (network && (!existing.by_network || self.now_ms() - existing.started_at >= wake_restart_min_ms)) => {
+            Some(existing) if !existing.wake ||
+            retry ||
+            (network && (!existing.by_network || self.now_ms() - existing.started_at >= wake_restart_min_ms)) ||
+            (long_away && existing.wake_gen < self.woke.gen && self.now_ms() - existing.started_at >= wake_restart_min_ms) => {
               self.end_race(opening.place)
               self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network)
               WakeDid::Restarted
@@ -308,7 +318,9 @@ fn Mesh::wake_race(
       }
       None =>
       if opening.hedge.is_some() {
-        if retry || (network && (!opening.hedge_by_network || self.now_ms() - opening.hedge_started_at >= wake_restart_min_ms)) {
+        if retry ||
+        (network && (!opening.hedge_by_network || self.now_ms() - opening.hedge_started_at >= wake_restart_min_ms)) ||
+        (long_away && opening.hedge_wake_gen < self.woke.gen && self.now_ms() - opening.hedge_started_at >= wake_restart_min_ms) {
           self.restart_hedge(opening.place, opening, wake=true, by_network=network)
           if opening.hedge.is_some() { WakeDid::Hedged } else { WakeDid::Nothing }
         } else {
@@ -334,6 +346,7 @@ struct WakeStagger {
   head_start : Int
   network : Bool
   retry : Bool
+  away_ms : Int64
 }
 
 /// One batch of a staggered wake: the links from `from` on until `batch` of them were asked, raced or hedged (one with
@@ -348,7 +361,7 @@ fn Mesh::wake_batch(self : Mesh, st : WakeStagger, from : Int) -> (Int, Int, Int
     let what = if st.checks {
       self.wake_check(st.keys[i], st.gen, "")
     } else {
-      self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry)
+      self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry, away_ms=st.away_ms)
     }
     if what.any() {
       did += 1
@@ -439,6 +452,7 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
   opening.hedge_gen += 1
   opening.hedge_by_network = by_network
   opening.hedge_started_at = self.now_ms()
+  opening.hedge_wake_gen = self.woke.gen
   let my_hedge = opening.hedge_gen
   opening.hedge = Some(
     self.fork_place_dial(place, "mesh hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {

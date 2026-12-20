@@ -276,7 +276,7 @@ fn wake_station(sess : RuntimeSession, st : String, wake : Wake, id : Int, count
       // (a station waiting out `OFFLINE_RETRY_MS` is dialled again only on a changed network, a retry, its own wake or
       // an absence as long, as the leaf links are: `StationMesh::wake`; the UI merely back leaves it to its time)
       let wake_offline = wake.network || wake.retry || wake.station.length() > 0 || wake.away >= sync::OFFLINE_RETRY_MS.to_int64()
-      ev.note_wake(sess.core.rt, id, counts, wake_offline=wake_offline)
+      ev.note_wake(sess.core.rt, id, counts, wake_offline=wake_offline, away=wake.away)
     }
     None => ()
   }

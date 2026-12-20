@@ -138,6 +138,8 @@ struct Race {
   wake : Bool
   by_network : Bool
   started_at : Int64
+  // the wake it was begun in (`woke.gen`)
+  wake_gen : Int
   probe_head_start_ms : Int
   span : Span
 }
@@ -209,6 +211,7 @@ fn Mesh::begin_race(
     wake: wake,
     by_network: by_network,
     started_at: self.now_ms(),
+    wake_gen: self.woke.gen,
     probe_head_start_ms: probe_head_start_ms,
     span: self.span("mesh.race", place.peer),
   }
@@ -576,6 +579,14 @@ fn Mesh::race_k(
               None => false
             }
             if still_cur {
+              // (the wake's probe unanswered within its head start: the link is gone, and so are the relays and the
+              // socket the wake trusted; reconnected once a wake before the dial, never for a link that answered)
+              if race.wake && self.woke.gen == race.wake_gen && self.woke.reconnected_gen != race.wake_gen {
+                self.woke.reconnected_gen = race.wake_gen
+                let own = race.span.own_fn
+                own("reconnect_relays", SpanValue::Flag(true))
+                self.tell_network_change("wake probe missed", reconnect=true)
+              }
               run_race()
             } else {
               finish_won(Won::Old)

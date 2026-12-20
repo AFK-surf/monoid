@@ -28,6 +28,9 @@ struct Woke {
   mut at : Option[Int64]
   // the last wake whose network change the endpoint was told of (a short wake's checks tell it once)
   mut told : Int
+  // the last wake whose relays the endpoint was told to reconnect (a whole wake's, never a single place's): a wake's
+  // probe that finds its link gone asks that once, where the wake itself did not
+  mut reconnected_gen : Int
   // the places whose link is being asked whether it still answers, by `Place::map_key`
   checking : Map[String, Bool]
   // the pinned endpoints still binding that are to be told of a network change once bound, by `Pinned.uid`
@@ -44,7 +47,7 @@ struct PinnedNotify {
 }
 
 fn Woke::new() -> Woke {
-  Woke::{ gen: 0, at: None, told: -1, checking: Map::new(), pinned_notify: Map::new() }
+  Woke::{ gen: 0, at: None, told: -1, reconnected_gen: -1, checking: Map::new(), pinned_notify: Map::new() }
 }
 
 /// How many wakes the mesh has seen.
@@ -286,7 +289,11 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
         self.relax_station(place.peer)
         if self.woke.gen == gen && self.woke.told != gen {
           self.woke.told = gen
-          self.tell_network_change("short wake check timed out", target=target)
+          // (the link had its time and did not answer: the relays and the socket are as stale as it, reconnected now)
+          if target.length() == 0 {
+            self.woke.reconnected_gen = gen
+          }
+          self.tell_network_change("short wake check timed out", reconnect=true, target=target)
         }
         // (not `missed`: it has had its time to answer, so whichever comes first is taken, with no grace for the old one)
         self.begin_race(place, opening, link, false, wake=true)

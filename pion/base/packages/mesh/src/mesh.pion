@@ -187,6 +187,8 @@ struct Opening {
   mut hedge_gen : Int
   mut hedge_by_network : Bool
   mut hedge_started_at : Int64
+  // the wake its hedge began in (`woke.gen`): one begun before a long wake is restarted by it
+  mut hedge_wake_gen : Int
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
@@ -216,6 +218,7 @@ fn Opening::new(
     hedge_gen: 0,
     hedge_by_network: false,
     hedge_started_at: 0L,
+    hedge_wake_gen: 0,
     dials: 0,
     failure: None,
     span: None,

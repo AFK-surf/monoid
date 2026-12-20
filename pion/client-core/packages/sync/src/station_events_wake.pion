@@ -163,6 +163,23 @@ struct StreamWoke {
   mut cloud_down_getter : Option[() -> Bool]
   mut sse_json_parses : Int
   mut parts : Option[StreamParts]
+  // the running stream's open while still unanswered (`PendingOpen`), and how many opens were so noted
+  mut pending_open : Option[PendingOpen]
+  mut pending_opens : Int
+}
+
+/// How long away a wake must say the app was for an open begun before it, still unanswered, to be let go of and opened
+/// again at once (`shell::STREAM_AWAY_MS`, a wake that suspects the connections).
+pub let PENDING_OPEN_AWAY_MS : Int64 = 30000L
+
+/// A stream's open with no head and nothing heard yet (`no`, of `pending_opens`), begun `at` on the runtime's clock and
+/// `wall_at` on the wall's: a wake back from longer than it has been waiting finds it waiting on what froze with the
+/// process (a credential, a dial, a Hub open), and `abort` lets it go to be opened again at once (`note_wake`).
+struct PendingOpen {
+  no : Int
+  at : Int64
+  wall_at : Int64
+  abort : () -> Unit
 }
 
 /// What a stream's chunk took on the core's thread, said to its host as it is read (`sse_fed`), its events parsed and
@@ -232,7 +249,7 @@ fn StationEvents::apply_one_sse_event(
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -471,6 +488,29 @@ fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
   self.woke.recorder_line = None
   self.woke.cloud_down_getter = None
   self.woke.span_collector.sink = None
+  self.woke.pending_open = None
+}
+
+/// The stream's open numbered `no` answered or ended: what would let it go is let go of (it holds the stream's state).
+fn StationEvents::drop_pending_open(self : StationEvents, no : Int) -> Unit {
+  match self.woke.pending_open {
+    Some(p) if p.no == no => self.woke.pending_open = None
+    _ => ()
+  }
+}
+
+/// A wake back from `away` (at least `PENDING_OPEN_AWAY_MS`): an open still unanswered that was begun before it (as
+/// long ago as the app was away, by either clock: the runtime's may not count a freeze) is let go of and opened again
+/// at once, never left to its idle wait or deadline; one begun since the app came back is left be.
+fn StationEvents::abort_open_from_before(self : StationEvents, rt : effect::Runtime, away : Int64) -> Unit {
+  match self.woke.pending_open {
+    Some(p) => if rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away {
+      self.woke.pending_open = None
+      let abort = p.abort
+      abort()
+    }
+    None => ()
+  }
 }
 
 fn StationEvents::burst_committed(self : StationEvents) -> Unit {
@@ -670,8 +710,16 @@ fn StationEvents::races(self : StationEvents) -> Bool {
 /// but one taken for offline (`OFFLINE_RETRY_MS`) only where `wake_offline`: the UI merely back (no network change, no
 /// retry, not this station's own wake, away less than `OFFLINE_RETRY_MS`) leaves it to its time or the cloud's, the
 /// Hub's or an answer's word that it is back (`wake_back_wait`), so a window's focus does not dial every offline
-/// station again.
-pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id : Int, counts : Bool, wake_offline : Bool = true) -> Unit {
+/// station again. One back from `away` of at least `PENDING_OPEN_AWAY_MS` lets go of an open from before it still
+/// unanswered and opens it again at once (`abort_open_from_before`).
+pub fn StationEvents::note_wake(
+  self : StationEvents,
+  rt : effect::Runtime,
+  id : Int,
+  counts : Bool,
+  wake_offline : Bool = true,
+  away : Int64 = 0L,
+) -> Unit {
   if counts && self.woke.last != id {
     self.woke.last = id
     self.woke.gen += 1
@@ -681,6 +729,10 @@ pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id :
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
   self.woke.auth_rotate_streak = 0
+  // (back from `away`: an open from before it still unanswered is opened again now, `abort_open_from_before`)
+  if counts && away >= PENDING_OPEN_AWAY_MS {
+    self.abort_open_from_before(rt, away)
+  }
   if self.woke.waiting_offline && !wake_offline {
     return
   }
