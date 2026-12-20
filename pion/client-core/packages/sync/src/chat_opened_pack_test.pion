@@ -527,3 +527,104 @@ test "opened pack writes a list whole again where another wrote its row since, n
   om_must(pack_show(om_core_again(rt, s, name), raw) == pack_full(rt, s, name, raw), "cold bytes")
   s.dispose()
 }
+
+fn pack_bytes(db : sql::Sql) -> Int {
+  om_int(db, "SELECT length(CAST(raw_prefix_json || asked_json || targets_json || items_json || ranks_json AS BLOB)) FROM chat_opened_pack")
+}
+
+test "opened_pack W150 stored bytes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "clean_write_450", 0, fresh_schema=true)
+  let raw = pack_children(450)
+  let mut padding = "abcdefghijkl"
+  for _ in 0..<9 { padding = padding + padding }
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<441 { rows.push(j_set_field(oi_sub(i, carry_id(i), i >= 373), "body", base_codec::json_str(padding))) }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  let _ = pack_show(c, raw)
+  let _ = dns_ok(c.opened_meta.flush(c.db))
+  let _ = dns_ok(c.db.flush_soon())
+  let _ = c.opened_pack.flush_one(c.db)
+  cw_say("W150 stored bytes " + pack_bytes(c.db).to_string())
+  s.dispose()
+}
+
+// The old writer, independent of the dictionary and item codecs.
+fn pack_write_v1(db : sql::Sql, entry : OpenedKeptEntry) -> Unit {
+  let prefix : Array[base_codec::Json] = []
+  let asked : Array[base_codec::Json] = []
+  let targets : Array[base_codec::Json] = []
+  let ranks : Array[base_codec::Json] = []
+  for sig in entry.raw_prefix {
+    prefix.push(base_codec::json_arr([base_codec::json_str(sig.0), pack_text(sig.1), base_codec::json_str(sig.2), base_codec::json_bool(sig.3)]))
+  }
+  for pair in entry.asked {
+    asked.push(base_codec::json_str(pair.1))
+    targets.push(match entry.dep_targets.get(pair.1 + "\u{1}" + pair.2) {
+      Some(Some(hit)) => base_codec::json_arr([base_codec::json_str(hit.id), base_codec::json_bool(hit.archived)])
+      _ => base_codec::json_null()
+    })
+  }
+  for r in entry.ranks_by_idx { ranks.push(base_codec::json_int(r)) }
+  let args : Array[base_codec::Json] = []
+  for a in [prefix, asked, targets, entry.items_by_idx, ranks] { args.push(base_codec::json_str(pack_array(a))) }
+  let _ = dns_ok(db.run("UPDATE chat_opened_pack SET raw_prefix_json=?,asked_json=?,targets_json=?,items_json=?,ranks_json=?", params=args))
+}
+
+test "opened_pack mixed SQLite v2 and v1 preserve ordered bytes and reject broken rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-mixed"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let db = c.db
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace().replace("\"Station A\"", "\"Station A\",\"icon\":\"rocket\""), confirmed=Some(1001L))
+  let rows : Array[base_codec::Json] = []
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<450 {
+    if i < 440 { rows.push(if i == 8 || i == 5 { projection_sub(i, "In progress") } else { oi_sub(i, "Changed " + carry_id(i), i % 3 == 0) }) }
+    let child = pack_child(if i == 1 { 0 } else { i }, title=if i % 4 == 0 { "Raw" } else { "" }, led=i % 8 == 0)
+    raw.push(if i % 11 == 10 { j_set_field(child, "station", base_codec::json_str("b")) } else { child })
+    if i == 3 { raw.push(base_codec::json_obj([])) }
+  }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  om_run(db, "UPDATE chat SET id='other-id' WHERE station='ws/a' AND id='sub-7'")
+  om_run(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/a','sub-449','gone/c')")
+  c.membership.revoked.set("gone", true)
+  let shown = pack_show(c, raw, lang="zh")
+  let entry = oi_entry(c)
+  let key = match c.opened_pack.pending.get(entry.parent_key) { Some(p) => p.key; None => panic("missing queued pack") }
+  c.flush_all_md_stores()
+  let compact = pack_bytes(db)
+  let full = pack_full(rt, s, name, raw, lang="zh")
+  om_must(shown == full && entry.asked.length() == 450 && entry.asked[449].1 == "gone/c" && !c.can_read_station("gone/c"), "mixed fixture")
+  om_must(shown.contains("stationIcon") && shown.contains("stationEmoji") && shown.contains("archived"), "station and archive fields")
+  om_must(om_int(db, "SELECT json_array_length(raw_prefix_json) FROM chat_opened_pack") == 2 && 2 < OPENED_PACK_MIN, "old reader rejects v2")
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack WHERE json_type(items_json,'$[8]')='object' AND json_extract(items_json,'$[8].since') IS NOT NULL AND json_extract(items_json,'$[8].led')=1 AND json_extract(targets_json,'$[7][0]')='other-id'") == 1, "since follows led verbatim and target differs from session")
+  let read = fn(core : ClientCore) -> Option[OpenedKeptEntry] {
+    core.read_opened_pack(CO_ST, entry.parent_key, key, raw, opened_raw_prefix_of(raw, None), 0L, 0L, 0L)
+  }
+  for version in ["v2", "v1"] {
+    if version == "v1" {
+      pack_write_v1(db, entry)
+      let old = pack_bytes(db)
+      cw_say("mixed opened pack bytes " + old.to_string() + " -> " + compact.to_string())
+      om_must(compact > 0 && compact * 100 <= old * 35, "at least 65% smaller")
+    }
+    let cold = om_core_again(rt, s, name)
+    cold.membership.revoked.set("gone", true)
+    let hit = match read(cold) { Some(v) => v; None => panic("miss " + version) }
+    om_must(pack_array(hit.items_by_idx) == pack_array(entry.items_by_idx) && !hit.dep_targets.holds("gone/c\u{1}sub-449"), "indexed bytes " + version)
+    om_must(pack_show(cold, raw, lang="zh") == full, "cold bytes " + version)
+    if version == "v2" {
+      for bad in ["raw_prefix_json=json_set(raw_prefix_json,'$[1][0][0]',-1)", "asked_json=json_set(asked_json,'$[1][0]',0.5)", "targets_json=json_set(targets_json,'$[1]',9)", "targets_json=json_set(targets_json,'$[449]',-1)", "items_json=json_set(items_json,'$[2]',json('[false,{}]'))", "items_json='['"] {
+        om_run(db, "SAVEPOINT broken_pack")
+        om_run(db, "UPDATE chat_opened_pack SET " + bad)
+        om_must(read(c).is_none(), bad)
+        om_run(db, "ROLLBACK TO broken_pack")
+        om_run(db, "RELEASE broken_pack")
+      }
+    }
+  }
+  s.dispose()
+}
