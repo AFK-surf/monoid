@@ -603,7 +603,7 @@ fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st 
 }
 
 fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : String, thread : Option[Int], c : store::ChatUnreadCleared) -> Unit {
-  // Undo can restore unread rows across stations without a changed count. Force a reload.
+  // Multi-station undo is handled separately with the restored row ids.
   if st == "" || c.writes <= 0L || c.gen_after - c.gen_before != c.writes || db.table_generation("chat") != c.gen_after { return }
   for ws in self.kept.keys() {
     guard self.kept.get(ws) is Some(h) else { continue }
@@ -619,5 +619,30 @@ fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : Str
       }
     }
     h.chat_gen = c.gen_after
+  }
+}
+
+fn ClientCore::advance_kept_over_untracked(self : ClientCore, st : String, span : (Int64, Int64), unread : Option[UnreadTold], kept : Option[UnreadTold]) -> Option[Array[RowTold]] {
+  let told = match unread { Some(_) => unread; None => kept }
+  match told {
+    Some(u) if !u.archived.all => self.inbox_memo.advance_kept_over_chat_writes(self.db, st, u.rows, u.archived, span.0, span.1, unread=u.threads)
+    _ => self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], ArchivedTold::{ touched: true, keys: [], all: true }, span.0, span.1)
+  }
+  match unread { Some(u) if !u.archived.touched => Some(u.rows); _ => None }
+}
+
+fn InboxMemo::advance_kept_over_undo(self : InboxMemo, db : sql::Sql, rows : Array[(String, String, Int)], before : Int64, after : Int64) -> Unit {
+  if after <= before || after - before != rows.length().to_int64() || opened_chat_gen(db) != after { return }
+  for ws in self.kept.keys() {
+    guard self.kept.get(ws) is Some(h) else { continue }
+    if h.db_id != db.id || h.chat_gen != before { continue }
+    let deps = h.dependencies(ws)
+    for row in rows {
+      let prefix = row.0 + "\u{1}"
+      h.dirty(deps.dep_ids.get(prefix + row.1))
+      h.dirty(deps.dep_threads.get(prefix))
+      h.dirty(deps.dep_threads.get(prefix + row.2.to_string()))
+    }
+    h.chat_gen = after
   }
 }

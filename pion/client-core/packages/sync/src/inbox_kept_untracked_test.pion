@@ -114,22 +114,22 @@ test "untracked writes naming no row read again only their station's kept chats"
   ku_must(!kio_marks(core).contains("T c1-5"), "being archived is not listed")
 }
 
-test "a station's card let go of reads again its kept chats alone, the rest held" {
+test "a card let go of and a pin read only the matching kept chat" {
   let widths : Array[Int] = []
   let core = ku_open(widths)
   let from = core.db.table_generation("chat")
-  // (its rows' records written, none told: the station's kept chats, as a cold read says them)
+  // The inbox alone knows which row was edited.
   match core.events.apply_sse_batch([wire::Event::{ id: None, name: "dismiss", data: "{\"thread\":103,\"n\":9}" }]) {
     sql::SqlResult::Err(e) => panic("inbox_kept_untracked_test: dismiss: " + e.to_string())
     _ => ()
   }
   ku_must(core.db.table_generation("chat") > from, "the records written")
-  ku_check(core, widths, [12], "a card let go of")
+  ku_check(core, widths, [1], "a card let go of")
   ku_must(kio_marks(core).contains("T w2") && kio_marks(core).contains("T c2-0"), "the others listed")
   // (pinned: the same)
   match core.events.apply_sse_batch([wire::Event::{ id: None, name: "pin", data: "{\"session\":\"s-c1-7\",\"at\":5}" }]) {
     sql::SqlResult::Err(e) => panic("inbox_kept_untracked_test: pin: " + e.to_string())
     _ => ()
   }
-  ku_check(core, widths, [12], "a pin")
+  ku_check(core, widths, [1], "a pin")
 }

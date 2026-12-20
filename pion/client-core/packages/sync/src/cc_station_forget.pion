@@ -233,6 +233,7 @@ fn ClientCore::forget_station_memory(self : ClientCore, stations : Array[String]
   self.usage_memo.drop_stations(stations)
   for st in stations {
     self.detach_station_transport(st)
+    self.workspace_marks.changed(st, [])
     self.local_outbox.clear_station(st)
     self.composers.clear_station(st)
     self.forget_drawn_chats(st, [])
