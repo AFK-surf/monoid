@@ -326,6 +326,12 @@ pub fn PeerRequest::retry_hub_event(self : PeerRequest, why : String) -> Unit {
   self.inbox.send_peer_reply(PlaneMessage::ConnectorRetry(self.token, why))
 }
 
+/// Forwards a negative-ID native shell completion from the sessions actor without blocking on a full `input`.
+pub fn PlaneInbox::complete_shell(self : PlaneInbox, id : Int64, error : String, json : String, bytes : Option[String]) -> Unit {
+  if self.input.try_send(PlaneMessage::Completion(id, error, json, bytes)) { return }
+  self.send_peer_reply(PlaneMessage::Completion(id, error, json, bytes))
+}
+
 // Who serves which methods (an entry ending in `.` is a prefix), and what `describe` says of it.
 struct Sink {
   methods : Array[String]

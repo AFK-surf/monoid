@@ -279,7 +279,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
 fn Remoting::store_told(self : Remoting, rows : Array[base_codec::Json], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle]) -> Unit {
   if rows.length() == 0 { return }
   let said = base_codec::json_stringify(base_codec::json_arr(rows))
-  let _ = admin.send(host_http::Publication::{ name: "changes", data: said })
+  let _ = admin.try_send(host_http::Publication::{ name: "changes", data: said })
   self.events.changed(rows)
   match self.xshare { Some(x) => x.store_changed(rows); None => () }
   match copies { Some(c) => c.told(said); None => () }

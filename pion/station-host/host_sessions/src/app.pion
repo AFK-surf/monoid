@@ -74,7 +74,7 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
   let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",sessions_actors::default_sql_store_db,js_json::num_text)
   (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
-      Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
+      Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.try_send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }
       _ => ()
     }
   })
