@@ -183,7 +183,7 @@ let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FRO
 let META_FIELDS : String = CARD_COLS + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
 "CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
 "SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
-"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
+"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
 "SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"
 let META_JOIN : String = "session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station=s.station AND sdm.key=s.key"
 let META_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
@@ -374,7 +374,8 @@ fn agent_projection(sm : String, listed : Bool, summary_connect : Option[String]
 fn meta_parts(meta : String, overlay : Option[String]) -> (Option[String], String, String) {
   if meta.starts_with("0") { return (None, "", "") }
   let sep = meta.index_of("\u{1e}")
-  (Some(overlay.unwrap_or("")), meta.slice(sep + 1, meta.length()), meta.slice(2, sep))
+  let jobs = match overlay { Some(ov) => ov; None => if meta.starts_with("12") { "[]" } else { "" } }
+  (Some(jobs), meta.slice(sep + 1, meta.length()), meta.slice(2, sep))
 }
 
 fn agent_full(r : sql::SqlRow, i : Int, trusted : Bool, kept : Bool) -> AgentProjection {
