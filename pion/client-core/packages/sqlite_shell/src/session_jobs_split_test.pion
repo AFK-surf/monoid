@@ -29,7 +29,9 @@ fn sj_read(db : sql::Sql) -> Array[String] {
 
 test "job changes read the jobs key and reuse the split detail metadata" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("split-jobs")
   let db = sar_ok(store::open_account_db(sh.sh, "split-jobs")).db
+  sh.seed_empty_account("snapshot-jobs")
   let old = sar_ok(store::open_account_db(sh.sh, "snapshot-jobs")).db
   old.verified_tables.set("session_detail_jobs", false)
   let pad = StringBuilder::new()
@@ -168,6 +170,7 @@ test "an installed jobs table opens without repair and seeding identical snapsho
 
 test "a stray jobs row cannot turn a non-object into an agent card" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-object")
   let db = sar_ok(store::open_account_db(sh.sh, "jobs-object")).db
   sar_session(db, "ws/a", "k", 1, Some("{}"), None, Some("[]"))
   let check = fn() -> Unit {
@@ -186,6 +189,7 @@ test "a stray jobs row cannot turn a non-object into an agent card" {
 
 test "one job changes one slot, duplicates and typed ids keep their order" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("job-slots")
   let db = sar_ok(store::open_account_db(sh.sh, "job-slots")).db
   sar_ok(db.exec("PRAGMA recursive_triggers=OFF"))
   let num = fn(q : String) -> Int { sql::col_int(sar_ok(db.all(q))[0], 0) }
@@ -215,6 +219,7 @@ test "one job changes one slot, duplicates and typed ids keep their order" {
 
 test "a snapshot restores a single changed slot without rewriting its siblings" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("job-restore")
   let db = sar_ok(store::open_account_db(sh.sh, "job-restore")).db
   let snapshot = jte_json("{\"jobs\":[{\"id\":\"a\"},{\"id\":\"b\"}]}")
   sar_must(store::session_detail_put(db, "ws/a", "k", snapshot), "seed")

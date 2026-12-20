@@ -10,6 +10,7 @@ fn gw_check(ok : Bool, what : String) -> Unit {
 
 test "a grouped prefix survives resizing but not a failed read, changed marks or a record rewrite" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("group-prefix")
   let db = cab_ok(store::open_account_db(sh.sh, "group-prefix")).db
   for i in 0..<8 {
     let id = "c" + i.to_string()
@@ -53,6 +54,7 @@ test "a grouped prefix survives resizing but not a failed read, changed marks or
 
 test "manual keys use point lookups, retain ordinals and apply the same filters as single keys" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("manual-filter")
   let db = cab_ok(store::open_account_db(sh.sh, "manual-filter")).db
   let zero = base_codec::json_int(0)
   let empty = base_codec::json_str("")
@@ -86,6 +88,7 @@ test "manual keys use point lookups, retain ordinals and apply the same filters 
 
 test "a grouped prefix survives move history only while no source row needs exclusion" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("group-moves")
   let db = cab_ok(store::open_account_db(sh.sh, "group-moves")).db
   let raw = fn(id : String) -> String {
     "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"before\",\"project\":\"alpha\",\"lastActiveAt\":100}"

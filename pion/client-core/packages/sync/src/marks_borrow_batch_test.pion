@@ -41,8 +41,9 @@ fn mbb_run(db : sql::Sql, stmt : String) -> Unit {
   }
 }
 
-fn mbb_open(name : String) -> (sql::Sql, sqlite_shell::SqliteShell) {
+fn mbb_open(name : String, seed~ : Bool = false) -> (sql::Sql, sqlite_shell::SqliteShell) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  if seed { s.seed_empty_account(name) }
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => (h.db, s)
     sql::SqlResult::Err(e) => panic("marks borrow batch: open: " + e.message)
@@ -89,7 +90,7 @@ fn mbb_chat(db : sql::Sql, st : String, k : Int, th : Int) -> Unit {
 
 /// Two workspaces of `n1` and `n2` stations, each station but the last two of each `per` chats (`mbb_chat`).
 fn mbb_marks_db(name : String, n1 : Int, n2 : Int, per : Int) -> (sql::Sql, sqlite_shell::SqliteShell) {
-  let (db, s) = mbb_open(name)
+  let (db, s) = mbb_open(name, seed=true)
   mbb_roster(db, OPS_WS, "Core", n1)
   if n2 > 0 { mbb_roster(db, MBB_WS2, "Side", n2) }
   for pair in [(OPS_WS, n1), (MBB_WS2, n2)] {

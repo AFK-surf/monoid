@@ -750,14 +750,12 @@ int main(int argc, char **argv) {
     if (argc >= 4 && strcmp(argv[1], "--bench") == 0) {
         return bench(argv[2], argv[3], argc >= 5 ? atoi(argv[4]) : 16, argc >= 6 && strcmp(argv[5], "mix") == 0);
     }
-    char dir[] = "/tmp/sqn-wal-XXXXXX";
     const char *tmp = getenv("TMPDIR");
+    struct stat info;
+    if (!tmp || !*tmp || stat(tmp, &info) != 0 || !S_ISDIR(info.st_mode)) tmp = "/tmp";
     char tdir[512];
-    if (tmp != NULL && *tmp) {
-        snprintf(tdir, sizeof tdir, "%s/sqn-wal-XXXXXX", tmp);
-    } else {
-        snprintf(tdir, sizeof tdir, "%s", dir);
-    }
+    int n = snprintf(tdir, sizeof tdir, "%s/sqn-wal-XXXXXX", tmp);
+    if (n < 0 || (size_t)n >= sizeof tdir) return 1;
     if (mkdtemp(tdir) == NULL) return 1;
     test_threshold_and_cold(tdir);
     test_inherited(tdir);

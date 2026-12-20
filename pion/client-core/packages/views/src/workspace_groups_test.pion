@@ -4,6 +4,7 @@ import "store"
 
 test "workspace groups cache only authorized totals and invalidate on station writes" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("groups")
   let db = cab_ok(store::open_account_db(sh.sh, "groups")).db
   let q = store::ChatWindowQuery::{ stations: ["w/a","w/b"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
   let f = store::chat_list_filter_none()

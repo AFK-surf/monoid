@@ -598,6 +598,7 @@ test "projects info: do not prune on an empty list or discard the legacy copy be
 test "projects info: a boundary drops the index and a failed read cannot serve the previous roster" {
   let rt = effect::Runtime::new()
   let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account(DK_ACCT)
   let db = match store::open_account_db(shell.sh,DK_ACCT) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

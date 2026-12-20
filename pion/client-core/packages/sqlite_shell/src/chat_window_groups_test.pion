@@ -234,6 +234,7 @@ fn wg_ords_apart(db : sql::Sql, s : SqliteShell, from : Int) -> Int {
 
 test "grouped windows read of their indexes alone say every row the statements before them said, to the bit" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("groups")
   let db = wg_ok(store::open_account_db(s.sh, "groups")).db
   wg_seed(db)
   let folders : Array[Option[String]] = [Some("p1"), Some("p2"), Some("p3"), Some("p4"), Some("p5"), Some("p9")]
@@ -308,6 +309,7 @@ fn wg_indexed_expressions(db : sql::Sql) -> Bool {
 
 test "grouped windows read no record of chat, but a tagged folder's for its creation time" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("plans")
   let db = wg_ok(store::open_account_db(s.sh, "plans")).db
   wg_seed(db)
   let g = base_codec::json_str("[\"p1\",null,\"\"]")
@@ -357,6 +359,7 @@ test "grouped windows read no record of chat, but a tagged folder's for its crea
 
 test "a grouped window's row whose ord its array could not say is read of its record, and one gone or misshapen fails" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("apart")
   let db = wg_ok(store::open_account_db(s.sh, "apart")).db
   wg_seed(db)
   let ord = sql::col_double(wg_ok(db.all("SELECT ord FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = 'c0004'"))[0], 0)

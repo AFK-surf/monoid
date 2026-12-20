@@ -81,6 +81,7 @@ fn uwb_check(db : sql::Sql, ran : Array[String]) -> Unit {
 test "usageWorkload reads missing documents by kind on SQLite and SimAccountDb" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("workload-batch")
   let db = uwb_ok(store::open_account_db(s.sh, "workload-batch")).db
   uwb_check(db, s.ran)
   let _ = db.close()

@@ -20,6 +20,7 @@ fn wd_keyset(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
 
 test "a list's growth reads on by key only where its first rows were not found sparse" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("window-density")
   let db = cab_ok(store::open_account_db(sh.sh, "window-density")).db
   // Six dense stations of this workspace, four thin ones (a row in 40) among other workspaces' rows.
   let _ = cab_ok(db.exec(

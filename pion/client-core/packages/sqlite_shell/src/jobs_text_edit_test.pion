@@ -192,6 +192,7 @@ fn jte_check(db : sql::Sql, key : String, edit : (String, String), what : String
 
 test "each edit of each text writes what the whole parse wrote, cold, warm and over the detail" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text")
   let db = jte_ok(store::open_account_db(sh.sh, "jobs-text")).db
   for hit in [true, false] {
     for ti in 0..<JTE_TEXTS.length() {
@@ -223,6 +224,7 @@ test "each edit of each text writes what the whole parse wrote, cold, warm and o
 
 test "a detail without a split row keeps it so through edits that change nothing, escaped key and all" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text-nohit")
   let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-nohit")).db
   let put = fn(detail : String) -> Unit {
     let _ = jte_ok(db.run("DELETE FROM session"))
@@ -252,6 +254,7 @@ test "a detail without a split row keeps it so through edits that change nothing
 
 test "jobs survive a rollback, a savepoint rolled back, a raw write, a detail put and a read-only handle" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text-kept")
   let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-kept")).db
   let start = "[{\"id\":\"a\",\"n\":1}]"
   jte_seed(db, "k", start, true)

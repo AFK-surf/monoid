@@ -13,6 +13,7 @@ fn kc_read(c : store::DbKeyedCache[Option[String]], db : sql::Sql) -> Option[Str
 
 test "keyed cache: watched writes including raw SQL invalidate, unrelated writes keep hits" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-writes")
   let db = window_ok(store::open_account_db(s.sh, "kc-writes")).db
   let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
   kc_must(kc_read(c, db).is_none(), "absent")
@@ -31,6 +32,7 @@ test "keyed cache: watched writes including raw SQL invalidate, unrelated writes
 
 test "keyed cache: a lost commit invalidates both lookups and incremental spans" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-loss")
   let db = window_ok(store::open_account_db(s.sh, "kc-loss")).db
   let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
   let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
@@ -109,6 +111,7 @@ test "keyed cache: switching and reopening handles, FIFO after removal and reins
 
 test "keyed cache: refuse stale loads and require both ends of every generation span" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-span")
   let db = window_ok(store::open_account_db(s.sh, "kc-span")).db
   let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
   let read = c.get_or_try(db, "k", fn() -> sql::SqlResult[Int] {
@@ -131,6 +134,7 @@ test "keyed cache: refuse stale loads and require both ends of every generation 
 
 test "keyed_cache hit checks the handle and watched writes before returning a value" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-hit")
   let db = window_ok(store::open_account_db(s.sh, "kc-hit")).db
   let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
   kc_must(c.hit(db, "k").is_none(), "cold")
@@ -153,6 +157,7 @@ fn kg_put(db : sql::Sql, key : String) -> Unit {
 }
 
 fn kg_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
   window_ok(store::open_account_db(s.sh, name)).db
 }
 

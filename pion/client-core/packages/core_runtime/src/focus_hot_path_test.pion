@@ -65,6 +65,7 @@ fn fhp_setup_wal_session(name : String) -> (Harness, sqlite_shell::SqliteShell, 
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account(name)
   let db = match store::open_account_db(h.sh, name) {
     sql::SqlResult::Ok(opened) => opened.db
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)

@@ -158,6 +158,7 @@ test "inbox profile alerts: alerts an earlier core kept of every copy are made a
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "ipa-migrate"
+  s.seed_empty_account(name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("inbox profile alerts: open: " + e.message)

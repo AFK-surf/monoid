@@ -147,6 +147,7 @@ fn cab_asked(s : sqlite_shell::SqliteShell, run : () -> Unit) -> (Int, Int, Int)
 
 test "a chat's agents read at once are each as read one at a time, in the thread's order, in one statement" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-batch")
   let db = cab_ok(store::open_account_db(s.sh, "agents-batch")).db
   let st = "ws/a"
   let keys = cab_cases(db, st)
@@ -197,6 +198,7 @@ fn cab_thread_json(keys : Array[String]) -> String {
 /// A chat of `n` agents opened: its agents shown, and its statements reading sessions and threads' members.
 fn cab_open(n : Int) -> (Int, Int, Int) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-open-" + n.to_string())
   let db = cab_ok(store::open_account_db(s.sh, "agents-open-" + n.to_string())).db
   let st = "ws/a"
   let keys : Array[String] = []
@@ -236,6 +238,7 @@ test "a chat of 26 agents reads their sessions in one statement and no thread's 
 
 test "unchatted and missing thread views batch eight session reads and reuse the cards" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("agents-fallback")
   let db = cab_ok(store::open_account_db(s.sh, "agents-fallback")).db
   let st = "ws/a"
   let agents : Array[base_codec::Json] = []
@@ -268,6 +271,7 @@ test "unchatted and missing thread views batch eight session reads and reuse the
 
 test "Slack classification: a recovered member row supersedes the stale thread" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("slack-classification")
   let db = cab_ok(store::open_account_db(s.sh, "slack-classification")).db
   let _ = cab_ok(db.run_typed(
     "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 7, 1, 0, 1, 1, 'slack', 'k1', ?)",

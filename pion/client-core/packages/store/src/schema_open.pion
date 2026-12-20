@@ -29,13 +29,25 @@ fn build_schema_objects_sql(groups : Array[Array[(String, String)]], spaced_defs
   }
   let spaced_names : Array[String] = []
   for pair in spaced_defs { spaced_names.push(pair.0) }
+  let indexes = chat_schema_indexes()
+  let triggers : Array[String] = []
+  for pair in chat_tag_triggers() { triggers.push(pair.0) }
+  // SQLite has a separate namespace for triggers. A trigger with an index's
+  // name cannot stand in for the index, nor can a trigger on another table.
+  let index_names = indexes.copy()
+  for n in ["pending_station", "pending_unlisted", "changing_thread"] { index_names.push(n) }
+  let kinds = " AND (type = 'index' OR name NOT IN (" + sql_names(index_names) + "))" +
+  " AND ((type = 'trigger' AND tbl_name = 'chat') OR name NOT IN (" + sql_names(triggers) + "))" +
+  " AND (type = 'table' OR name <> 'chat_counts')"
   let told = told_names.length()
   let spaced_n = spaced_names.length()
-  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'moved_listed*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'moved_listed*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN type='index' AND name IN (" + sql_names(indexes) + ") THEN 'present' WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum'" + kinds + " UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','" + CHAT_COUNTS_REMAKE + "') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
 }
 
 let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
 let SCHEMA_TOLD_CLEAN : Array[Array[(String, String)]] = build_schema_told_clean(SCHEMA_TOLD_GROUPS)
+let SCHEMA_LOG_TRIGGERS : Array[(String, String)] = log_triggers()
+let SCHEMA_TREE_TRIGGERS : Array[(String, String)] = md_kept_triggers()
 let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
 let SCHEMA_OBJECTS_SQL : String = build_schema_objects_sql(SCHEMA_TOLD_GROUPS, SCHEMA_SPACED_DEFS)
 let SCHEMA_OBJECTS_PARAMS : Array[base_codec::Json] = build_schema_objects_params(SCHEMA_TOLD_CLEAN, SCHEMA_SPACED_DEFS)
@@ -58,6 +70,9 @@ fn schema_told_groups() -> Array[Array[(String, String)]] {
 fn schema_spaced_defs() -> Array[(String, String)] {
   let out = part_triggers()
   for pair in kept_open_defs() { out.push(pair) }
+  for pair in chat_schema_match_defs(chat_tag_triggers()) { out.push(pair) }
+  for pair in SCHEMA_LOG_TRIGGERS { out.push(pair) }
+  for pair in SCHEMA_TREE_TRIGGERS { out.push(pair) }
   out
 }
 
@@ -98,8 +113,18 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let name = sql::col_text(row, 0)
         names.set(name, true)
         let stmt = sql::col_text(row, 1)
-        if stmt != "" { station_triggers.set(name, stmt) }
+        if stmt != "" || name == CHAT_COUNTS_REMAKE { station_triggers.set(name, stmt) }
       }
+    }
+  }
+  // Keep migrate_from's contract before accepting a query-only connection. A current
+  // schema needs no writes, but a missing required index must fail on a read-only
+  // database. Newer versions never enter ensure_open_schema.
+  for index in [("pending_station", sql_ensure_pending_station()), ("pending_unlisted", sql_ensure_pending_unlisted()), ("changing_thread", sql_ensure_changing_thread())] {
+    if names.contains(index.0) { continue }
+    match db.exec(index.1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => names.set(index.0, true)
     }
   }
   if station_triggers.get("") == Some("query_only") {
@@ -134,7 +159,6 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if names.contains("entry_things") {
     db.verified_tables.set(ENTRY_THINGS_SEEN, true)
   }
-  // (made by `migrate` before: the new chats' list reads it, `list_pending_for_stations`)
   if names.contains("pending_unlisted") {
     db.verified_tables.set("pending_unlisted", true)
   }
@@ -368,7 +392,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.indexes_later.set("thread_member_thread", true)
     }
   }
-  match ensure_chat_tag(db, later=true, chat_made_meta=station_triggers.get(CHAT_MADE_KEY)) {
+  match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -443,7 +467,19 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     sql::SqlResult::Ok(_) => db.verified_tables.set("pc_dirty", true)
     _ => ()
   }
-  match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done", "entry_preview"]))) {
+  // Missing or changed triggers need a fresh inventory, including the count cursors that
+  // a repair must drop. A current database has nothing to repair.
+  let tables = !missing(["log_bytes", "log_bytes_done", "entry_preview"])
+  let current = fn(defs : Array[(String, String)]) -> Bool {
+    for pair in defs {
+      if station_triggers.get(pair.0) != Some(pair.1) { return false }
+    }
+    true
+  }
+  if tables && current(SCHEMA_LOG_TRIGGERS) && (!names.contains("md_kept") || current(SCHEMA_TREE_TRIGGERS)) {
+    return sql::SqlResult::Ok(())
+  }
+  match ensure_log_bytes(db, tables_present=Some(tables)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }

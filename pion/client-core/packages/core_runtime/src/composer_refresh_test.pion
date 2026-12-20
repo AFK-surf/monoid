@@ -12,6 +12,7 @@ test "composer refresh: keep warm lists and repair only the missing draft after 
     asks=Some(fn(op, args) { base.sh.ask(op, args) }),
     calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
   let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(opened) => opened.db
     sql::SqlResult::Err(e) => panic(e.message)

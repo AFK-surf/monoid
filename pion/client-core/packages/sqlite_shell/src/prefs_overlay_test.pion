@@ -4,6 +4,7 @@ import "shell"
 import "sql"
 import "store"
 
+extern "C" fn po_getenv(key : Ptr) -> Ptr = "getenv"
 extern "C" fn po_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
 extern "C" fn po_unlink(path : Ptr) -> Int = "unlink"
 extern "C" fn po_rmdir(path : Ptr) -> Int = "rmdir"
@@ -40,6 +41,7 @@ fn po_read(db : sql::Sql, name : String) -> Option[String] { ur_ok(store::get_ac
 
 test "prefs_overlay small, explicit null, revert, compaction and foreign writes" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-func")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-func")).db
   let small = base_codec::json_obj([("appearance", ur_s("light"))])
   ur_ok(store::put_device_prefs_doc(db, small))
@@ -118,6 +120,7 @@ fn po_saved(r : Result[base_codec::Json, String]) -> base_codec::Json {
 test "prefs_overlay sorted set_device_prefs inserts first keys without writing the primary" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
+  sh.seed_empty_account("prefs-sorted")
   let db = ur_ok(store::open_account_db(po_metered(sh, meter), "prefs-sorted")).db
   let base = po_fixture()
   let raw = base_codec::json_stringify(base)
@@ -152,6 +155,7 @@ test "prefs_overlay sorted set_device_prefs inserts first keys without writing t
 
 test "prefs_overlay sorts a changed key order even with no value edits" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-order-only")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-order-only")).db
   let first = ("b", ur_s("one"))
   let second = ("a", ur_s("two"))
@@ -175,8 +179,14 @@ test "prefs_overlay sorts a changed key order even with no value edits" {
 }
 
 test "prefs_overlay real WAL ABBA across twenty independent commits" {
-  let template = "/tmp/prefs-overlay-XXXXXX\u{0}".to_bytes()
-  if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) { panic("mkdtemp") }
+  let tmp = po_getenv("TMPDIR".as_cstr())
+  let root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
+  let template = (root + "/prefs-overlay-XXXXXX\u{0}").to_bytes()
+  let template = if ptr_is_null(po_mkdtemp(bytes_data_ptr(template))) {
+    let fallback = "/tmp/prefs-overlay-XXXXXX\u{0}".to_bytes()
+    if ptr_is_null(po_mkdtemp(bytes_data_ptr(fallback))) { panic("mkdtemp") }
+    fallback
+  } else { template }
   let dir = bytes_from_ptr(bytes_data_ptr(template), template.length()-1).to_string()
   let sh = SqliteShell::new(effect::Runtime::new())
   let base = po_fixture()
@@ -240,6 +250,7 @@ test "prefs_overlay real WAL ABBA across twenty independent commits" {
 test "prefs_overlay device startup sync clears an overlay after restoring original bytes" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let base = po_fixture()
+  sh.seed_empty_account("prefs-restore")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-restore")).db
   ur_ok(store::put_device_prefs_doc(db, base))
   ur_ok(store::put_device_prefs_doc(db, po_field(base, "appearance", ur_s("dark"))))
@@ -264,6 +275,7 @@ test "prefs_overlay device startup sync clears an overlay after restoring origin
 
 test "prefs_overlay map edits, malformed overlay, ratio cap and compacting rollback" {
   let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prefs-shapes")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-shapes")).db
   let pad = StringBuilder::new()
   for _ in 0..<5000 { pad.write_string("x") }

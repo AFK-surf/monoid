@@ -13,6 +13,7 @@ fn window_ok[T](result : sql::SqlResult[T]) -> T {
 
 test "visible windows bound ties, hidden and unselected rows and keep the full SQL order" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("windows")
   let db = window_ok(store::open_account_db(s.sh, "windows")).db
   window_ok(db.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000) " +
@@ -230,6 +231,7 @@ test "visible windows skip stations without the boundary key only after a miss" 
 
 test "visible windows read the whole selection only when exact counts fit" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("direct")
   let db = window_ok(store::open_account_db(s.sh, "direct")).db
   window_ok(db.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<90) " +
@@ -269,6 +271,7 @@ test "visible windows read the whole selection only when exact counts fit" {
 
 test "window growth: per-station cursors preserve the full order across pins, ties, skew and empty stations" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("visible-growth")
   let db = window_ok(store::open_account_db(s.sh, "visible-growth")).db
   let f = store::chat_list_filter_none()
   for kind in ["mixed", "ties", "skew", "one"] {
@@ -335,6 +338,7 @@ fn same_windows(got : Array[store::ChatWindowRow], want : Array[store::ChatWindo
 
 fn window_growth_setup(name : String) -> (SqliteShell, sql::Sql) {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account(name)
   let db = window_ok(store::open_account_db(s.sh, name)).db
   // Eight stations of this workspace (`place` against their names' order), four of another and a thin one; pins, times
   // tied in threes and by the dozen, hidden rows, sub-chats and both mine values.

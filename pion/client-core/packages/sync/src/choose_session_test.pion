@@ -296,6 +296,7 @@ test "pick guards an unknown selection when effort changes before a detail or af
 
 fn pick_removal_core(rt : effect::Runtime, station : ChStation) -> ClientCore {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account("pick-removed")
   let db = match store::open_account_db(shell.sh, "pick-removed") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)
