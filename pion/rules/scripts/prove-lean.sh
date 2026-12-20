@@ -20,7 +20,7 @@ bash "$SCRIPT_DIR/prepare-lean.sh"
 CACHE=$(cd "$CACHE/$key" && pwd)
 export PATH="$CACHE/bin:$PATH"
 WORK_DIR=$(mktemp -d)
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'wait; rm -rf "$WORK_DIR"' EXIT
 cd "$WORK_DIR"
 cp "$PROOFS_DIR"/PionLean.lean "$PROOFS_DIR"/Eval.lean .
 for d in PionLean RulesProofs; do
@@ -32,19 +32,44 @@ export LEAN_PATH="$PWD:$CACHE/upstream"
 python3 "$SCRIPT_DIR/check_lean.py" extract
 compile() {
   echo "Checking $1"
-  if ! lean -o "$1.olean" "$1.lean" >build.log 2>&1 || grep -q 'declaration uses .sorry' build.log; then
-    cat build.log >&2
+  if ! lean -o "$1.olean" "$1.lean" >"$1.log" 2>&1 || grep -q 'declaration uses .sorry' "$1.log"; then
+    cat "$1.log" >&2
     exit 1
   fi
 }
 for m in PionLean/Basic PionLean/Lemmas PionLean RulesProofs/Common; do compile "$m"; done
-for m in Fork History Role Views; do
-  for f in Types FunsExternal FunsExternal_Template Funs; do compile "$m/$f"; done
+
+# Each proof imports only its own package and Common.
+compile_package() {
+  export LEAN_NUM_THREADS="${RULES_LEAN_THREADS:-1}"
+  for f in Types FunsExternal FunsExternal_Template Funs; do compile "$1/$f"; done
+  case "$1" in
+    Views) compile RulesProofs/CoreInvariantsProofs ;;
+    *) compile "RulesProofs/${1}Proofs" ;;
+  esac
+}
+workers=${RULES_LEAN_WORKERS:-$(nproc)}
+case "$workers" in
+  0|*[!0-9]*) echo "Invalid RULES_LEAN_WORKERS: $workers" >&2; exit 1 ;;
+  1|2|3) ;;
+  *) workers=4 ;;
+esac
+set --
+for m in Views Fork History Role; do
+  if [ "$#" -eq "$workers" ]; then
+    wait "$1"
+    shift
+  fi
+  compile_package "$m" &
+  set -- "$@" "$!"
 done
-for m in RulesProofs/*Proofs.lean; do compile "${m%.lean}"; done
-lean RulesProofs/CheckAxioms.lean > axioms.out
-cat axioms.out
-python3 "$SCRIPT_DIR/check_lean.py" audit
+for pid do wait "$pid"; done
+for m in RulesProofs/*Proofs.lean; do
+  case "${m##*/}" in
+    CoreInvariantsProofs.lean|ForkProofs.lean|HistoryProofs.lean|RoleProofs.lean) continue ;;
+  esac
+  compile "${m%.lean}"
+done
 
 # Reuse the views workspace and its lock, including all transitive dependencies.
 RUNNER_DIR="$WORK_DIR/native_runner"
@@ -168,9 +193,16 @@ fn main(w : World) -> Unit {
 }
 EOF
 
-"$PIONC" build -o "$WORK_DIR/native_runner_bin" "$RUNNER_DIR"
-"$WORK_DIR/native_runner_bin" > native.out
+(
+  "$PIONC" build -o "$WORK_DIR/native_runner_bin" "$RUNNER_DIR"
+  "$WORK_DIR/native_runner_bin" > native.out
+) &
+native_pid=$!
+lean RulesProofs/CheckAxioms.lean > axioms.out
+cat axioms.out
+python3 "$SCRIPT_DIR/check_lean.py" audit
 lean Eval.lean > lean.out
+wait "$native_pid"
 diff -u native.out lean.out
 test "$(cut -d= -f1 native.out | sort -u | wc -l)" -eq 40
 echo "differential: 40 cases, diff -u exit 0"
