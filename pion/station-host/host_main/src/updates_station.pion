@@ -239,11 +239,20 @@ fn windows_update_script(run_dir : String, given : Array[(String, String)], task
   sb.to_string()
 }
 
+fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String]) -> base_codec::Json {
+  let fields = [("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })]
+  match boot_id {
+    Some(b) if b != "" => fields.push(("bootId", base_codec::json_str(b)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 /// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
 fn start_installer_windows(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
   let run_dir = data + "\\run"
   let from = station_version_in(w, app)
-  let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
+  let started = update_started_json(at, from, station_sys::boot_id())
   let _ = station_sys::write_file_atomic(run_dir + "\\update.started", base_codec::json_stringify(started).to_bytes())
   let mut task = default_win_task(data)
   let mut admin = false
@@ -297,7 +306,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
-  let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
+  let started = update_started_json(at, from, station_sys::boot_id())
   if !station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(started).to_bytes()) {
     host_upkeep::station_log_warn(w, "updates", "update.started not written; a handover or restart will not say how the update went", [])
   }
@@ -353,15 +362,21 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
   }
 }
 
-/// `followStarted`: an update started before this process followed as if started here (one older than its limit let
-/// go).
-fn Updates::follow_started(self : Updates, w : World) -> Unit {
+/// A reboot ends the installer. Keep a recorded exit so look_follow can report its result.
+fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[String] = station_sys::boot_id()) -> Unit {
   let dir = self.data + "/run"
   let said_text = match fs_read(w, dir + "/update.started") { Ok(t) => t; Err(_) => return }
   let j = match base_codec::json_parse(said_text) { Ok(j) => j; Err(_) => return }
   let at = match base_codec::json_get(j, "at") { Some(Num(n, _)) => n.to_int64(); _ => return }
   let from = match base_codec::json_get(j, "from") { Some(Str(f)) => Some(f); _ => None }
-  if clock_now_ms(w) - at > STATION_LIMIT_MS {
+  let saved_boot_id = match base_codec::json_get(j, "bootId") { Some(Str(b)) if b != "" => Some(b); _ => None }
+  let has_exit = match fs_read(w, dir + "/update.exit") { Ok(c) if c.trim() != "" => true; _ => false }
+  let stale_boot = match (saved_boot_id, current_boot_id) {
+    (Some(prev), Some(cur)) => cur != "" && prev != cur && !has_exit
+    _ => false
+  }
+  if clock_now_ms(w) - at > STATION_LIMIT_MS || stale_boot {
+    if stale_boot { host_upkeep::station_log_info(w, "updates", "dropping stale update.started from a previous boot", []) }
     let _ = fs_remove(w, dir + "/update.started")
     let _ = fs_remove(w, dir + "/update.step")
     return
