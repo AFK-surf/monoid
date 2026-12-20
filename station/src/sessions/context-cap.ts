@@ -8,7 +8,7 @@
 // window itself.
 import { facts } from "../accounts/catalog.ts";
 import { code } from "../ops/notice-code.ts";
-import { Said, tr, type Lang } from "../ops/i18n.ts";
+import { Said, type Lang } from "../ops/i18n.ts";
 
 /// The runtimes that take a cap.
 export const CONTEXT_RUNTIMES: readonly string[] = ["claude", "codex", "agy", "mar"];
@@ -49,14 +49,14 @@ export function contextAsked(v: unknown, lang: Lang, runtime = "", model?: strin
   const window = windowOf(model);
   const least = contextMinFor(runtime, window);
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 2_147_483_647) {
-    throw new Error(tr(lang, "station.session.badContext", { least }));
+    throw new Said(code("station.session.badContext", { least }), lang);
   }
   if (runtime && !CONTEXT_RUNTIMES.includes(runtime)) throw new Said(code("station.session.contextRuntimes"), lang);
   if (v < least) {
     if (model && window) throw new Said(code("station.session.contextTooSmall", {
       context: v, model, window, suggested: Math.ceil(window * 3 / 10), least,
     }), lang);
-    throw new Error(tr(lang, "station.session.badContext", { least }));
+    throw new Said(code("station.session.badContext", { least }), lang);
   }
   return v;
 }

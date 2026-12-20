@@ -135,7 +135,8 @@ test("model suffixes select the larger window for overview, warnings and coded e
     assert.throws(() => contextAsked(50_000, "en", "claude", model), (e) =>
       e instanceof Said && e.code?.key === "station.session.contextTooSmall" && /1000000, 30% is 300000, minimum 100000/.test(e.message));
     assert.throws(() => contextAsked(12_000, "en", "pi", model), (e) => e instanceof Said && e.code?.key === "station.session.contextRuntimes");
-    assert.throws(() => contextAsked(0, "en", "pi", model), /whole number/);
+    assert.throws(() => contextAsked(0, "en", "pi", model), (e) =>
+      e instanceof Said && e.code?.key === "station.session.badContext" && e.code.args?.least === 32_000 && /whole number/.test(e.message));
   } finally {
     learn({});
   }
