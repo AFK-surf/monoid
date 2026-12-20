@@ -548,12 +548,12 @@ const case2 = lane(async () => {
     assert.equal((await view(homeOwner, "wh")).serves, true);
     assert.equal((await view(joinedAdmin, "wh")).serves, true);
 
-    // An Antigravity CLI subscription's directQuota and agyFastReset, and a Claude Code profile's backgroundOnMessage and
+    // An Antigravity CLI subscription's directQuota, and a Claude Code profile's backgroundOnMessage and
     // claudeArtifacts, as the two Antigravity cases and the machine-login case switch them (on a profile config.json
     // has, not one PUT makes): only the default's opposite written, kept through other edits, anything but a boolean
     // refused where Node refuses it.
     assert.equal((await view(homeOwner, "cx")).directQuota, undefined, "no other profile says it");
-    for (const flag of ["directQuota", "agyFastReset"]) {
+    for (const flag of ["directQuota"]) {
       assert.equal(profile("ag")[flag], undefined);
       assert.equal((await view(homeOwner, "ag"))[flag], false);
       assert.equal((await ask(homeOwner, "PUT", "/profiles/ag", { [flag]: true }))[0], 200);
@@ -866,9 +866,8 @@ const case3 = lane(async () => {
     assert.equal((await view("p1")).disabledModels, undefined);
 
     // "an Antigravity CLI subscription asks Google's API for its quota only when turned on; no other profile says it"
-    // "an Antigravity CLI subscription enables agyFastReset only when turned on; no other profile says it"
     assert.equal((await owner("PUT", "/profiles/ag", { runtime: "agy", access: { kind: "subscription" } }))[0], 200);
-    for (const flag of ["directQuota", "agyFastReset"]) {
+    for (const flag of ["directQuota"]) {
       assert.equal((await view("cx"))[flag], undefined);
       assert.equal(profile("ag")[flag], undefined);
       assert.equal((await view("ag"))[flag], false);
@@ -881,20 +880,19 @@ const case3 = lane(async () => {
       assert.equal((await view("ag"))[flag], false);
       assert.deepEqual(said(await owner("PUT", "/profiles/ag", { [flag]: "no" })), [400, { error: `${flag} must be a boolean` }]);
     }
-    // A machine-login agy subscription profile also allows toggling agyFastReset.
+    // Legacy settings in config and edits disappear on the next write.
     // (one config.json names, written while the station is stopped)
     await s.restart(() => {
       const raw = s.raw();
-      raw.profiles.push({ id: "ag-m", runtime: "agy", home: "homes/ag-m", machine: true, access: { kind: "subscription" } });
+      raw.profiles.push({ id: "ag-m", runtime: "agy", home: "homes/ag-m", machine: true, access: { kind: "subscription" }, agyFastReset: true });
       writeFileSync(join(s.data, "config.json"), JSON.stringify(raw));
     });
-    assert.equal((await view("ag-m")).agyFastReset, false);
-    assert.equal((await owner("PUT", "/profiles/ag-m", { agyFastReset: true }))[0], 200);
-    assert.equal(profile("ag-m").agyFastReset, true);
-    assert.equal((await view("ag-m")).agyFastReset, true);
-    await owner("PUT", "/profiles/ag-m", { agyFastReset: false });
-    assert.equal(profile("ag-m").agyFastReset, undefined);
-    assert.equal((await view("ag-m")).agyFastReset, false);
+    assert.equal((await view("ag-m")).agyFastReset, undefined);
+    for (const input of [{ directQuota: true }, { agyFastReset: true }, { agyFastReset: false }]) {
+      assert.equal((await owner("PUT", "/profiles/ag-m", input))[0], 200);
+      assert.equal(profile("ag-m").agyFastReset, undefined);
+      assert.equal((await view("ag-m")).agyFastReset, undefined);
+    }
 
     // What a chat's agent is opened with (actor.ts `openOptions`, claude.ts): its runtime's temporary files in its own
     // room beside its workspace, its requests kept together by its key, the owners' variables, and IS_SANDBOX only as root.

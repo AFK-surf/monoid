@@ -2687,10 +2687,6 @@ fn ActorsGen::start_turn_now_k(
             if kind != "model_retry" {
               a.model_unsupported_tried = []
             }
-            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 && a.net_failures == 0 {
-              a.stall_retries = 0
-              a.stall_reopens = 0
-            }
             self.start_turn_body_k(
               a,
               kind,
@@ -3403,14 +3399,7 @@ fn ActorsGen::start_turn_send_prompt_k(
                     effect::Exit::Succeeded(_) => {
                       let drained_notices = drain_notices(a, notices_taken)
                       self.bind_notice_runs_k(a, drained_notices, fn() {
-                        let prompt_args = if kind == "stall_resend" {
-                          [
-                            sessions_core::jstr(prompt),
-                            base_codec::json_obj([("resend", sessions_core::jbool(true))]),
-                          ]
-                        } else {
-                          [sessions_core::jstr(prompt)]
-                        }
+                        let prompt_args = [sessions_core::jstr(prompt)]
                         self.agent_do_k(a, agent, "prompt", prompt_args, fn(
                           ex_p : effect::Exit[base_codec::Json],
                         ) -> Unit {
@@ -3845,8 +3834,6 @@ fn ActorsGen::begin_turn_now_k(
             last_live_at: self.gen.counters.now,
             open_tools: [],
           })
-          a.turn_had_output = false
-          a.turn_stall_retries_start = a.stall_retries
           a.active_progress_checked_at = 0.0
           a.deferred_end = None
           a.warm = false
@@ -5409,14 +5396,6 @@ fn ActorsGen::on_turn_ended_body_k(
   if !model_unsupported_init {
     a.model_unsupported_tried = []
   }
-  let overloaded_init = init_kind == "failed" && reason == "overloaded" && !stop_requested
-  let stalled_init = init_kind == "failed" && reason == "network" && is_opt_json_true(sessions_core::jget(outcome, "stalled")) && !stop_requested && turn_undeclared
-  // (a model not reached, tried again by itself: as a model at capacity, it keeps a stall's count)
-  let net_init = init_kind == "failed" && reason == "network" && !stop_requested
-  if !stalled_init && !overloaded_init && !net_init {
-    a.stall_retries = 0
-    a.stall_reopens = 0
-  }
   let had_steered = a.steered.length() > 0
   let after_trailing_auth = fn(kind : String) -> Unit {
     let after_status_infer = fn(kept_wait : Option[Double]) -> Unit {
@@ -5520,8 +5499,7 @@ fn ActorsGen::on_turn_ended_body_k(
   }
   let trailing_stall = init_kind == "failed" &&
   reason == "network" &&
-  (is_opt_json_true(sessions_core::jget(outcome, "stalled")) ||
-    is_opt_json_true(sessions_core::jget(outcome, "silent")))
+  is_opt_json_true(sessions_core::jget(outcome, "silent"))
   if init_kind == "failed" && (reason == "auth" || trailing_stall) && !stop_requested && turn_declared {
     let had_agent = is_some(a.agent)
     let after_close = fn(ex_ep : effect::Exit[Unit]) -> Unit {
@@ -5739,11 +5717,7 @@ fn ActorsGen::on_turn_ended_record_k(
               None => None
             }
           }
-          let stalled_end = kind == "failed" &&
-          reason == "network" &&
-          is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
-          !stop_requested
-          if !overloaded && !stalled_end && !is_some(net_wait) {
+          if !overloaded && !is_some(net_wait) {
             a.overloads = 0
           }
           let ends = match retry {
@@ -6210,114 +6184,6 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                           too_old,
                           finish,
                         )
-                      }
-                      let stalled_outcome = kind == "failed" &&
-                      reason == "network" &&
-                      is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
-                      !stop_requested
-                      if stalled_outcome &&
-                      a.stall_retries < STALL_RETRY_MOST &&
-                      a.stall_reopens < STALL_RETRY_TOTAL_MOST {
-                        match turn {
-                          Some(t) => {
-                            if !is_some(t.declared) {
-                              self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
-                                match ex_h {
-                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                  effect::Exit::Succeeded(true) => {
-                                    a.stall_retries = 0
-                                    a.stall_reopens = 0
-                                    a.overloads = 0
-                                    continue_to_notices()
-                                  }
-                                  effect::Exit::Succeeded(false) => {
-                                    let agent = a.agent
-                                    self.set_agent(a, None)
-                                    self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
-                                      match ex_ep {
-                                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                        effect::Exit::Succeeded(_) => {
-                                          self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
-                                            match ex_rq {
-                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                              effect::Exit::Succeeded(_) => {
-                                                a.nudges = 0
-                                                a.stall_retries = a.stall_retries + 1
-                                                a.stall_reopens = a.stall_reopens + 1
-                                                self.log(
-                                                  a,
-                                                  "warn",
-                                                  "ACP turn stalled silently; reopening and continuing",
-                                                  [
-                                                    ("runtime", sessions_core::jstr(a.runtime)),
-                                                    ("attempt", sessions_core::jint(a.stall_retries)),
-                                                    ("max", sessions_core::jint(STALL_RETRY_MOST)),
-                                                    ("reopens", sessions_core::jint(a.stall_reopens)),
-                                                    ("maxReopens", sessions_core::jint(STALL_RETRY_TOTAL_MOST)),
-                                                  ],
-                                                )
-                                                let launch_retry = fn(retry_kind : String, retry_text : String) -> Unit {
-                                                  self.start_turn_k(
-                                                    a,
-                                                    retry_kind,
-                                                    retry_text,
-                                                    t.by,
-                                                    None,
-                                                    t.passive,
-                                                    0,
-                                                    false,
-                                                    fn(ex_st : effect::Exit[Unit]) -> Unit {
-                                                      match ex_st {
-                                                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                        effect::Exit::Succeeded(_) => {
-                                                          match a.turn {
-                                                            Some(nt) => {
-                                                              if t.codex_retried {
-                                                                nt.codex_retried = true
-                                                              }
-                                                            }
-                                                            None => ()
-                                                          }
-                                                          self.drain_steered_after_retry_k(a, finish)
-                                                        }
-                                                      }
-                                                    },
-                                                  )
-                                                }
-                                                if !a.turn_had_output && t.tools_count == 0 && a.turn_text.length() > 0 {
-                                                  launch_retry("stall_resend", a.turn_text)
-                                                } else {
-                                                  self.words_k(a, "GO_ON_AFTER_STALL", [], fn(ex_w : effect::Exit[String]) -> Unit {
-                                                    match ex_w {
-                                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                      effect::Exit::Succeeded(words) => launch_retry("stall_retry", words)
-                                                    }
-                                                  })
-                                                }
-                                              }
-                                            }
-                                          })
-                                        }
-                                      }
-                                    })
-                                  }
-                                }
-                              })
-                              return
-                            }
-                          }
-                          None => ()
-                        }
-                      }
-                      if stalled_outcome {
-                        a.stall_retries = 0
-                        a.stall_reopens = 0
-                        a.overloads = 0
                       }
                       continue_to_notices()
                     }

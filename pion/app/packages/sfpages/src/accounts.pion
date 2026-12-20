@@ -2576,12 +2576,6 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
             }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          // An Antigravity CLI subscription's opt-in fast recovery: local transparent proxy plus 4-minute stall watchdog and auto-reopen (only those say `agyFastReset`).
-          g.show(at_once=true, fn() { settings::has(p(), "agyFastReset") && !profile_copy(p()) }, fn(r) {
-            sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.agyFastReset") }, fn() { settings::flag(p(), "agyFastReset") }, fn(next) {
-              put(sf::t("web-pages.profiles.agyFastReset"), "agyFastReset", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { if settings::flag(p(), "agyFastReset") { sf::t("web-pages.profiles.agyFastResetOn") } else { sf::t("web-pages.profiles.agyFastResetOff") } }, busy=busy, loc="src/sfpages/accounts.pion:agy_fast_reset_row")
-          }, loc="src/sfpages/accounts.pion:agy_fast_reset")
           // The most context its chats that chose none run with (`contextDefault`, sessions/context-cap.ts)
           g.show(at_once=true, fn() { profile_context_default_shown(p()) }, fn(r) {
             let ctx_label = fn(v : String, pool_mode : Bool, pool_cap : Int) -> String {

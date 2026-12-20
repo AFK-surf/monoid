@@ -9,7 +9,7 @@ import "station_sys"
 
 // Every runtime but Codex kept warm under its session's runner (Cursor, GitHub Copilot and Pi beside DeepSeek Harness,
 // Hermes Agent and Kiro beside the other ACP runtimes), Codex's app-server under its profile's, each handed between
-// stations with the turns under way on it; Antigravity CLI's silent stalls and run-out borrowed sign-ins reopened.
+// stations with the turns under way on it; Antigravity CLI's silent timeout and renewal of borrowed sign-ins.
 
 fn arh_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
   station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), setup_json: Some("{}") }
@@ -231,31 +231,13 @@ test "the Codex app-servers a station left kept as it starts only where a turn o
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "an Antigravity CLI turn silent for four minutes on agyFastReset stalls to be reopened; elsewhere the fifteen-minute ceiling ends it" {
-  let fast = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  fast.stop.busy = true
-  let _ = fast.arm_stall(0L)
-  debug_assert(fast.tick(station_drivers::AGY_STALL_MS - 1L).is_none(), "not before four minutes")
-  let why = match fast.tick(station_drivers::AGY_STALL_MS) { Some(w) => w; None => panic("stalled") }
-  let silent = acp_stalled(fast, why, false)
-  debug_assert(silent.starts_with(ACP_STALL_RESEND) && silent.contains("4 minutes"), "nothing heard: its prompt again: " + silent)
-  let (kind, words) = stall_reopen_of(silent)
-  debug_assert(kind == "stall_resend" && words == silent.slice(ACP_STALL_RESEND.length(), silent.length()), "read back, words without the mark")
-  let heard = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  heard.stop.busy = true
-  let _ = heard.arm_stall(0L)
-  let heard_why = match heard.tick(station_drivers::AGY_STALL_MS) { Some(w) => w; None => panic("stalled") }
-  debug_assert(acp_stalled(heard, heard_why, true).starts_with(ACP_STALL_GO_ON), "something heard: told to go on")
-  let slow = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, false)
+test "Antigravity ends a silent turn after fifteen minutes without reopening" {
+  let slow = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
   slow.stop.busy = true
   let _ = slow.arm_stall(0L)
-  debug_assert(slow.tick(station_drivers::AGY_STALL_MS).is_none(), "no four-minute stall off agyFastReset")
-  let end = match slow.tick(station_drivers::ACP_STALL_MS) { Some(w) => acp_stalled(slow, w, false); None => panic("ceiling") }
-  debug_assert(stall_reopen_of(end).0 == "" && end.contains("15 minutes"), "ended, not reopened: " + end)
-  let (lent, lent_words) = stall_reopen_of(ACP_LENT_REOPEN + "x")
-  debug_assert(lent == "auth_retry" && lent_words == "x", "a borrowed sign-in run out: on one lent anew")
-  let (other, other_words) = stall_reopen_of("Codex turn failed")
-  debug_assert(other == "" && other_words == "Codex turn failed", "any other end as it is")
+  debug_assert(slow.tick(240000L).is_none(), "no four-minute timeout")
+  let end = match slow.tick(station_drivers::ACP_STALL_MS) { Some(w) => acp_stalled(slow, w); None => panic("ceiling") }
+  debug_assert(auth_reopen_message(end) == end && end.contains("15 minutes"), "ended, not reopened: " + end)
 }
 
 test "a Codex app-server's runner as the next process finds it: the one a session's snapshot or this host's handover names, else its profile's own, else the newest started beside it" {
@@ -271,23 +253,11 @@ test "a Codex app-server's runner as the next process finds it: the one a sessio
   debug_assert(codex_from_now(CodexRun::none()) == FROM_BEFORE, "a turn given before anything was read begins before what was acknowledged")
 }
 
-test "silent stalls reopen at most twice in a row and four times in all, a call's end between counting them in a row anew" {
-  let mut c = (0, 0)
-  for _ in 0..<2 { c = match stall_counts_next("stall_retry", false, c) { Some(n) => n; None => panic("reopened") } }
-  debug_assert(stall_counts_next("stall_retry", false, c).is_none(), "a third in a row: not reopened")
-  c = match stall_counts_next("stall_resend", true, c) { Some(n) => n; None => panic("progress") }
-  c = match stall_counts_next("stall_retry", false, c) { Some(n) => n; None => panic("second in a row") }
-  debug_assert(c.0 == 2 && c.1 == 4, "four in all")
-  debug_assert(stall_counts_next("stall_retry", true, c).is_none(), "a fifth: not reopened, whatever came between")
-  let mut lent = (0, 0)
-  for _ in 0..<AUTH_REOPEN_MOST { lent = match stall_counts_next("auth_retry", false, lent) { Some(n) => n; None => panic("lent") } }
-  debug_assert(stall_counts_next("auth_retry", false, lent).is_none(), "a run-out sign-in reopened at most AUTH_REOPEN_MOST times")
-  let g = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
-  g.stop.busy = true
-  let _ = g.arm_stall(0L)
-  let why = match g.tick(station_drivers::AGY_STALL_MS) { Some(w) => w; None => panic("stalled") }
-  let (kind, said, progressed) = stall_reopen_read(acp_stalled(g, why, true, tooled=true))
-  debug_assert(kind == "stall_retry" && progressed && !said.starts_with(ACP_STALL_PROGRESSED) && said.contains("4 minutes"), "its call's end read back: " + said)
+test "reopens on a fresh borrowed sign-in are bounded" {
+  debug_assert(auth_reopen_message(ACP_LENT_REOPEN + "x") == "x", "remove the marker")
+  let mut lent = 0
+  for _ in 0..<AUTH_REOPEN_MOST { lent = match next_auth_reopen(lent) { Some(n) => n; None => panic("lent") } }
+  debug_assert(next_auth_reopen(lent).is_none(), "a run-out sign-in reopened at most AUTH_REOPEN_MOST times")
 }
 
 test "handover stop: a Node warm switch follows its old process even when the new runtime is Codex" (w : World) {

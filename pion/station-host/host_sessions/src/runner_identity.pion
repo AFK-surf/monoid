@@ -67,9 +67,6 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String,
   if spec.runtime is Claude {
     match spec.opening_meta_json { Some(meta) => said.write_string(meta + "\n"); None => () }
   }
-  if spec.runtime is Agy && spec.bridge_script.is_some() {
-    said.write_string("agy_proxy=1\n")
-  }
   if spec.runtime is Codex {
     said.write_string("args=" + base_codec::json_stringify(station_common::json_str_arr(spec.args.to_array())) + "\n")
   }
@@ -134,42 +131,38 @@ fn path_basename_lower(p : String) -> String {
   if parts.length() == 0 { "" } else { station_common::ascii_lower(parts[parts.length() - 1]) }
 }
 
-// Classifies an Antigravity CLI runner's actual launched transport from the `program` and `args`
-// recorded by `stillfail-runner` in `<runners>/<id>.json`:
-// - `Some(true)`: launched behind the loopback CONNECT proxy (`agy-upstream-proxy` subcommand or legacy `.mjs`).
-// - `Some(false)`: launched directly (`agy` binary, or exact match to a direct `spec.program`).
-// - `None`: transport cannot be determined safely (missing/malformed/unrecognized `program` or `args`).
-fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLaunchSpec) -> Option[Bool] {
+// Only adopt a direct runner, including during an upgrade from the retired proxy.
+fn direct_agy_runner(doc : base_codec::Json, spec : station_drivers::DriverLaunchSpec) -> Bool {
   let program = field(doc, "program").trim()
-  if program == "" { return None }
+  if program == "" { return false }
   let raw_args = match prop(doc, "args") {
     Arr(items) => items
-    _ => return None
+    _ => return false
   }
   let args : Array[String] = []
   for item in raw_args {
     match item {
       Str(s) => args.push(s)
-      _ => return None
+      _ => return false
     }
   }
   if args.length() > 0 && args[0] == "agy-upstream-proxy" {
-    return Some(true)
+    return false
   }
   for a in args {
     if a == "--" { break }
     if path_basename_lower(a) == "agy-upstream-proxy.mjs" {
-      return Some(true)
+      return false
     }
   }
   let base = path_basename_lower(program)
   if base == "agy" || base == "agy.exe" || base == "agy.cmd" {
-    return Some(false)
+    return true
   }
-  if spec.bridge_script.is_none() && spec.program != "" && program == spec.program {
-    return Some(false)
+  if spec.program != "" && program == spec.program {
+    return true
   }
-  None
+  false
 }
 
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory, on
@@ -182,6 +175,7 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   let doc = json_under(runners, id + ".json")
   let runner = pid_of(doc, "runner")
   if runner == 0 { return false }
+  if spec.runtime is Agy && !direct_agy_runner(doc, spec) { return false }
   let who = json_under(runners,id + ".who")
   if pid_of(who,"runner") == runner {
     if !allow_stale && (prop(who, "stale") is Bool(true)) { return false }
@@ -193,13 +187,6 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   // nor Node's snapshot says: one with no digest of this host's is not taken up, its session opened again on the settings
   // asked now; a turn under way on it is followed all the same, adopt_turn.pion)
   if spec.runtime is Dsh || spec.runtime is Copilot { return false }
-  if spec.runtime is Agy {
-    let want_proxied = spec.bridge_script.is_some()
-    match agy_runner_transport(doc, spec) {
-      Some(actual) if actual == want_proxied => ()
-      _ => return false
-    }
-  }
   if spec.runtime is Codex {
     match left_agent_argv(runners, id) {
       Some(argv) => {

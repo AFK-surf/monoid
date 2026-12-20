@@ -211,9 +211,6 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         Some(_) => ()
       }
       t.last_live_at = self.gen.counters.now
-      if kind == "start" || kind == "delta" {
-        a.turn_had_output = true
-      }
       if kind == "start" &&
       opt_str_is(sessions_core::str_of(sessions_core::jget(event, "step")), "tool") {
         t.tools_count = t.tools_count + 1
@@ -247,7 +244,6 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
             }
             t.open_tools = kept
             if closed_tool {
-              a.stall_retries = 0
               if t.open_tools.length() == 0 {
                 self.maybe_active_progress(a, t)
               }
@@ -586,14 +582,12 @@ pub fn ActorsGen::on_event_k(
   }
   if ev_type == "loadReplay" {
     // Confirmed agy session/load ghost history replay: discard live output/tool progress from
-    // the replayed history and restore the pre-turn stall streak before the driver resends.
+    // the replayed history before the driver resends.
     if self.is_current(a, generation) {
       match a.turn {
         Some(t) => {
-          a.turn_had_output = false
           t.tools_count = 0
           t.open_tools = []
-          a.stall_retries = a.turn_stall_retries_start
           a.saying = None
         }
         None => ()

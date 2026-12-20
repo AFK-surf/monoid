@@ -193,8 +193,6 @@ pub struct Actor {
   pub mut nudges : Int
   pub asked_to_name : Array[String]
   pub mut overloads : Int
-  pub mut stall_retries : Int
-  pub mut stall_reopens : Int
   /// Turns in a row that could not reach the model service, each tried again by itself (`net_retry_of`).
   pub mut net_failures : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
@@ -222,8 +220,6 @@ pub struct Actor {
   pub mut saying : Option[(String, String)]
   pub mut last_said : String
   pub mut turn_text : String
-  pub mut turn_had_output : Bool
-  pub mut turn_stall_retries_start : Int
   pub mut posted : Bool
   pub mut stop_requested : Bool
   pub mut resume_lost : Bool
@@ -793,8 +789,6 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         nudges: 0,
         asked_to_name: [],
         overloads: 0,
-        stall_retries: 0,
-        stall_reopens: 0,
         net_failures: 0,
         net_waiting: false,
         net_words: "",
@@ -812,8 +806,6 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         saying: None,
         last_said: "",
         turn_text: "",
-        turn_had_output: false,
-        turn_stall_retries_start: 0,
         posted: false,
         stop_requested: false,
         resume_lost: false,

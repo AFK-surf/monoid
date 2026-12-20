@@ -5,7 +5,7 @@
 // stops taking connections and finishes the calls it has; the new one takes the next.
 import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { type IncomingMessage, type Server, type ServerResponse, STATUS_CODES, createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { log } from "../ops/log.ts";
@@ -18,6 +18,28 @@ import { wall } from "../ops/fibers.ts";
 
 /// Monotonic suffix for per-open staging Unix socket paths before atomic rename into `<data>/run/mcp.sock`.
 let unixSocketSeq = 0;
+
+/// Probe the owner-only MCP socket without following symlinks.
+export async function isUnixSocketListening(socketPath: string): Promise<boolean> {
+  if (!platform.hasUnixSockets || socketPath === "") return false;
+  const st = await lstat(socketPath).catch(() => null);
+  if (st === null || !st.isSocket()) return false;
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) return false;
+  if ((st.mode & 0o077) !== 0) return false;
+  return await new Promise<boolean>((resolveProbe) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolveProbe(ok);
+    };
+    const sock = createConnection({ path: socketPath });
+    sock.once("connect", () => finish(true));
+    sock.once("error", () => finish(false));
+  });
+}
 
 /// What /jobs/notify does with a job's words, or /jobs/screen with its command's ask: a status and a body (jobs.ts
 /// `notifyEndpoint`, `screenEndpoint`).

@@ -1,7 +1,7 @@
 // Run the launcher protocol without mesh or an agent runtime.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, watch } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { checkLauncherSignalMasks, procStatusMask, psField } from "../../../station/test/child-processes.ts";
+import { checkLauncherSignalMasks, procStatusMask } from "../../../station/test/child-processes.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 const binary = process.argv[2];
@@ -18,8 +18,8 @@ const binary = process.argv[2];
 // Everything this run starts or makes it owns, registered as it is made: each process (the leader of a process group of
 // its own, so what it starts goes with it), listener and directory. A case that fails halts the run: no process starts
 // after that (checked as one is spawned, never before an await), and at the end every process group is killed and
-// waited for, every listener closed, then every directory removed, and the first failure thrown.
-const owned = { procs: new Set(), servers: new Set(), dirs: new Set() };
+// waited for, then every directory removed, and the first failure thrown.
+const owned = { procs: new Set(), dirs: new Set() };
 let halted = false;
 let firstFailure;
 function launch(command, args, options = {}) {
@@ -94,14 +94,8 @@ async function tempDir(prefix) {
   owned.dirs.add(dir);
   return dir;
 }
-async function listening(server) {
-  owned.servers.add(server);
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  return server;
-}
 /// The end of the run: every process the run started and every process in its session killed and gone (none but
-/// zombies left in its session, its own exit waited for, at most 5 s each), every listener closed, every directory
+/// zombies left in its session, its own exit waited for, at most 5 s each), every directory
 /// removed. Whatever of it fails is said and the rest done, then thrown.
 // (once, however many ask: the end of the run and a signal both wait for the same reaping)
 let reaping;
@@ -121,7 +115,6 @@ async function reapAll() {
   for (const { child, ended } of owned.procs) {
     await step(() => Promise.race([ended, delay(5000, undefined, { ref: false }).then(() => { throw new Error(`${child.pid} not ended 5 s after its kill`); })]));
   }
-  for (const server of owned.servers) await step(() => server.close());
   for (const dir of owned.dirs) await step(() => rm(dir, { recursive: true, force: true }));
   for (const error of errors) process.stderr.write(`reaping: ${error?.stack ?? error}\n`);
   if (errors.length > 0) throw new Error(`reaping left ${errors.length} error(s), said above`);
@@ -469,231 +462,6 @@ try {
       await assert.rejects(access(join(alone, "run", name)), `${name} left behind`);
     }
   };
-  const agyProxy = async () => {
-    // Real-binary CLI E2E for `stillfail-station-pion agy-upstream-proxy`: complete stdout/stderr drain on exit,
-    // live CONNECT relay + env scrubbing + unverified fail-open, and abrupt wrapper SIGKILL recovery (child stdin EOF).
-    if (process.platform !== "win32") {
-      const proxyDir = await tempDir("host-agy-proxy-");
-      const echoSrv = createServer((sock) => sock.pipe(sock));
-      try {
-        await listening(echoSrv);
-        const echoPort = echoSrv.address().port;
-        const stateDir = join(proxyDir, "state");
-        await mkdir(stateDir, { recursive: true });
-
-        // (a) Complete drain: child writes 2 MiB stdout + 512 KiB stderr and exits 0 immediately; zero truncation.
-        const drainScript = join(proxyDir, "drain.mjs");
-        await writeFile(
-          drainScript,
-          `import { createHash } from "node:crypto";
-const out = Buffer.concat([Buffer.alloc(2 * 1024 * 1024 - 8, 0x41), Buffer.from("END_OUT!")]);
-const err = Buffer.concat([Buffer.alloc(512 * 1024 - 8, 0x45), Buffer.from("END_ERR!")]);
-process.stdout.write(out);
-process.stderr.write(err);
-process.stdout.end(() => process.stderr.end(() => process.exit(0)));
-`,
-        );
-        const fakeVerifiedAgy = join(proxyDir, "fake-agy.sh");
-        await writeFile(
-          fakeVerifiedAgy,
-          `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  printf '1.6.0\\n'
-  exit 0
-fi
-exec ${JSON.stringify(process.execPath)} "$@"
-`,
-          { mode: 0o755 },
-        );
-        const { child: drainChild } = launch(binary, ["agy-upstream-proxy", "--", fakeVerifiedAgy, drainScript], {
-          stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
-        });
-        const outChunks = [];
-        const errChunks = [];
-        drainChild.stdout.on("data", (c) => outChunks.push(c));
-        drainChild.stderr.on("data", (c) => errChunks.push(c));
-        const [drainCode] = await once(drainChild, "close");
-        assert.equal(drainCode, 0, "drain wrapper must exit 0");
-        const gotOut = Buffer.concat(outChunks);
-        const gotErr = Buffer.concat(errChunks);
-        assert.equal(gotOut.length, 2 * 1024 * 1024, "2 MiB stdout drained completely without truncation");
-        assert.equal(gotErr.length, 512 * 1024, "512 KiB stderr drained completely without truncation");
-        assert.equal(gotOut.subarray(-8).toString("utf8"), "END_OUT!");
-        assert.equal(gotErr.subarray(-8).toString("utf8"), "END_ERR!");
-        const wantOutSha = createHash("sha256").update(Buffer.concat([Buffer.alloc(2 * 1024 * 1024 - 8, 0x41), Buffer.from("END_OUT!")])).digest("hex");
-        assert.equal(createHash("sha256").update(gotOut).digest("hex"), wantOutSha, "stdout byte-for-byte SHA-256");
-
-        // (b) Live CONNECT tunnel through AGY_LLM_GATEWAY_PROXY_URL + diagnostic env scrubbing.
-        const relayScript = join(proxyDir, "relay.mjs");
-        await writeFile(
-          relayScript,
-          `import { connect } from "node:net";
-const rawUrl = process.env.AGY_LLM_GATEWAY_PROXY_URL ?? "";
-const u = new URL(rawUrl);
-const auth = Buffer.from(u.username + ":" + u.password).toString("base64");
-const sock = connect(Number(u.port), u.hostname, () => {
-  sock.write("CONNECT 127.0.0.1:${echoPort} HTTP/1.1\\r\\nHost: 127.0.0.1:${echoPort}\\r\\nProxy-Authorization: Basic " + auth + "\\r\\n\\r\\n");
-});
-let buf = Buffer.alloc(0);
-let tunneled = false;
-sock.on("data", (chunk) => {
-  buf = Buffer.concat([buf, chunk]);
-  if (!tunneled) {
-    const idx = buf.indexOf("\\r\\n\\r\\n");
-    if (idx < 0) return;
-    const head = buf.subarray(0, idx).toString("utf8");
-    if (!head.startsWith("HTTP/1.1 200 ")) process.exit(4);
-    tunneled = true;
-    buf = buf.subarray(idx + 4);
-    sock.write("PING_PURE_PION_RELAY");
-  }
-  if (tunneled && buf.toString("utf8") === "PING_PURE_PION_RELAY") {
-    process.stdout.write(JSON.stringify({
-      url: rawUrl,
-      nodeDebug: process.env.NODE_DEBUG ?? null,
-      ca: process.env.NODE_EXTRA_CA_CERTS ?? null,
-      echo: buf.toString("utf8"),
-    }) + "\\n");
-    sock.end();
-    process.exit(0);
-  }
-});
-`,
-        );
-        const relayRes = await run(
-          binary,
-          ["agy-upstream-proxy", "--", fakeVerifiedAgy, relayScript],
-          {
-            timeout: 5000,
-            env: {
-              ...process.env,
-              STILLFAIL_AGY_STATE_DIR: stateDir,
-              NODE_DEBUG: "http",
-              NODE_EXTRA_CA_CERTS: "/tmp/keep-ca.pem",
-            },
-          },
-        );
-        const relayInfo = JSON.parse(relayRes.stdout.trim());
-        assert.match(relayInfo.url, /^http:\/\/p:[0-9a-f]{48}@127\.0\.0\.1:\d+$/);
-        assert.equal(relayInfo.nodeDebug, null, "NODE_DEBUG scrubbed");
-        assert.equal(relayInfo.ca, "/tmp/keep-ca.pem", "NODE_EXTRA_CA_CERTS preserved");
-        assert.equal(relayInfo.echo, "PING_PURE_PION_RELAY");
-
-        // (c) Unverified version fails open (no AGY_LLM_GATEWAY_PROXY_URL, NODE_DEBUG preserved).
-        const fakeUnver = join(proxyDir, "fake-unver.sh");
-        await writeFile(
-          fakeUnver,
-          `#!/bin/sh
-if [ "$1" = "--version" ]; then printf '1.5.20-rc.1\\n'; exit 0; fi
-printf '%s|%s\\n' "\${AGY_LLM_GATEWAY_PROXY_URL:-NONE}" "\${NODE_DEBUG:-NONE}"
-`,
-          { mode: 0o755 },
-        );
-        const unverRes = await run(
-          binary,
-          ["agy-upstream-proxy", "--", fakeUnver, "acp"],
-          {
-            timeout: 5000,
-            env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir, NODE_DEBUG: "http" },
-          },
-        );
-        assert.equal(unverRes.stdout.trim(), "NONE|http", "unverified version fails open cleanly");
-
-        // (d) Abrupt wrapper SIGKILL: child observes immediate stdin EOF and exits (no silent hang / orphan).
-        const pidFile = join(proxyDir, "child.pid");
-        const eofChildScript = join(proxyDir, "eof-child.mjs");
-        let lifeline;
-        let killWrap;
-        let childPid = 0;
-        try {
-          // (the child holds a connection to this test as long as it lives: its end is told as the connection closes)
-          lifeline = await listening(createServer());
-          const held = once(lifeline, "connection").then(([sock]) => { sock.resume(); return once(sock, "close"); });
-          await writeFile(
-            eofChildScript,
-            `import { writeFileSync } from "node:fs";
-import { connect } from "node:net";
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-connect(${lifeline.address().port}, "127.0.0.1", () => process.stdout.write("READY\\n"));
-process.stdin.resume();
-process.stdin.on("end", () => process.exit(0));
-setTimeout(() => process.exit(99), 30000);
-`,
-          );
-          killWrap = launch(binary, ["agy-upstream-proxy", "--", fakeVerifiedAgy, eofChildScript], {
-            stdio: ["pipe", "pipe", "pipe"],
-            env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
-          }).child;
-          await new Promise((resolve, reject) => {
-            let s = "";
-            const t = setTimeout(() => reject(new Error("eof-child not ready")), 5000);
-            killWrap.stdout.on("data", (c) => {
-              s += c.toString("utf8");
-              if (s.includes("READY\n")) { clearTimeout(t); resolve(); }
-            });
-          });
-          childPid = Number((await readFile(pidFile, "utf8")).trim());
-          assert.ok(childPid > 1);
-          killWrap.kill("SIGKILL");
-          await once(killWrap, "exit");
-          // (its connection closed, and then the process itself no longer runs: gone, or a zombie not yet reaped)
-          const closed = await Promise.race([held.then(() => true), delay(1500).then(() => false)]);
-          const state = closed ? psField(childPid, "stat") : "running";
-          const childGone = state === "" || state.startsWith("Z");
-          assert.equal(childGone, true, `child must exit on stdin EOF immediately after abrupt wrapper SIGKILL (closed ${closed}, state ${JSON.stringify(state)})`);
-        } finally {
-          lifeline?.close();
-          if (killWrap && killWrap.exitCode === null && killWrap.signalCode === null) killWrap.kill("SIGKILL");
-          // (its PID is in the file before it says READY: read here when READY never came)
-          if (childPid <= 1) childPid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
-          if (childPid > 1 && !["", "Z"].includes(psField(childPid, "stat").slice(0, 1))) process.kill(childPid, "SIGKILL");
-        }
-
-        // (e) Grandchild inheriting fd 1/2 stays alive after agy exits: wrapper must exit with child's
-        //     status after bounded post-exit drain rather than hanging forever for stdout/stderr EOF.
-        const gcPidFile = join(proxyDir, "grandchild.pid");
-        const gcScript = join(proxyDir, "grandchild-holder.sh");
-        await writeFile(
-          gcScript,
-          `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  printf '1.6.0\\n'
-  exit 0
-fi
-sleep 30 &
-printf '%s\\n' "$!" > ${JSON.stringify(gcPidFile)}
-printf 'CHILD_DONE\\n'
-exit 7
-`,
-          { mode: 0o755 },
-        );
-        let gcPid = 0;
-        try {
-          const { child: gcProc } = launch(binary, ["agy-upstream-proxy", "--", gcScript], {
-            stdio: ["pipe", "pipe", "pipe"],
-            env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
-          });
-          let gcOut = "";
-          gcProc.stdout.on("data", (c) => { gcOut += c.toString("utf8"); });
-          const gcExit = await new Promise((resolve, reject) => {
-            const t = setTimeout(() => { gcProc.kill("SIGKILL"); reject(new Error("wrapper hung waiting on grandchild stdout/stderr EOF")); }, 4000);
-            gcProc.on("exit", (code, sig) => { clearTimeout(t); resolve({ code, sig }); });
-          });
-          gcPid = Number((await readFile(gcPidFile, "utf8")).trim());
-          assert.equal(gcExit.code, 7, "wrapper must return child's exact exit code without hanging on grandchild fds");
-          assert.equal(gcExit.sig, null);
-          assert.ok(gcOut.includes("CHILD_DONE\n"), "wrapper must still drain child's own stdout before exiting");
-        } finally {
-          if (gcPid > 1) {
-            try { process.kill(gcPid, "SIGKILL"); } catch {}
-          }
-        }
-      } finally {
-        echoSrv.close();
-      }
-    }
-  };
   const jsonStartup = async () => {
     // Parity(json-startup): real compiled binary `run --app ... --launcher-pipe unused` refuses unreadable
     // cloud.json and config.json with exit 1, writes matching <data>/run/handoff-error, and leaks neither SyntaxError nor contents.
@@ -745,7 +513,7 @@ exit 7
       throw error;
     }
   };
-  await Promise.allSettled([lane([handedOver, closedLauncher, launcherSignals]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
+  await Promise.allSettled([lane([handedOver, closedLauncher, launcherSignals]), lane([oldLauncher, onItsOwn, jsonStartup])]);
 } catch (error) {
   // (a failure outside the lanes)
   if (!halted) firstFailure = error;

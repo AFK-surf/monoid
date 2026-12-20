@@ -34,12 +34,6 @@ struct AcpProcess {
   mut owner : String
   // Whether a turn is opening its session or setting it up, its prompt not written yet: no next process could follow it.
   mut opening : Bool
-  // Whether this process was launched under `stillfail-station-pion agy-upstream-proxy` (never allowed to fall back to HTTP MCP).
-  mut proxied : Bool
-  // True when an adopted process's launched transport could not be confirmed from runner metadata (refuses HTTP MCP reopen).
-  mut transport_unknown : Bool
-  // Effective opt-in `agyFastReset` flag for this process (`Some(v)` from handover snapshot or first resolved launch).
-  mut fast_reset : Option[Bool]
   // Warm cross-turn and handover metadata for Devin/Grok (model families, current model/effort, live usage, windows).
   warm : AcpWarmMeta
   // Complete lines read in a prior chunk after an early turn return, not yet acknowledged to the runner.
@@ -57,12 +51,11 @@ struct AcpProcess {
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState, profile_id~ : String = "") -> AcpProcess {
-  let proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
   let rt = station_drivers::runtime_kind_to_str(spec.runtime)
   let warm = AcpWarmMeta::empty()
   warm.current_model = if spec.runtime is Devin && input.model != "" { devin_logical_model(input.model) } else { input.model }
   warm.current_effort = input.effort
-  AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
+  AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
 }
 
 // Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn
@@ -163,7 +156,6 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     p.last_said = ""
     p.said_in_msg = ""
     p.warm.silent_since_wall_ms = None
-    p.state.reset_proxy_rearms()
     p.maybe_renew_vibe_live(w, input.profile_home, before_turn=true)
   }
   let eff_skills : Option[String] = match skills_dir {
@@ -203,11 +195,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.send(p.io,o.waiting)?
   } else if prompt != "" && p.tools != "" && p.tools != input.mcp_url {
     // (the station's tools told elsewhere since it opened, a station of another port taking it up: its session opened
-    // again on this process with the tools as they are now, a new one where it will not load; never hand an HTTP URL
-    // to a proxied or unknown-transport Antigravity process)
-    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !station_drivers::acp_mcp_all_unix(spec.mcp_config_json.unwrap_or(""))) {
-      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
-    }
+    // again on this process with the tools as they are now, a new one where it will not load)
     if spec.runtime is Acp && p.generic_caps is Null { return Err("ACP MCP address changed; reopen the harness") }
     o.stage = 1
     o.session = p.session
@@ -227,35 +215,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     kept.session.turn.busy = true
     if spec.runtime is Devin { devin_seed_usage(run, p, kept)? }
   }
-  // (Antigravity CLI on a profile with `agyFastReset`: a 4-minute silent-turn watchdog whose stall reopens the process
-  // and goes on, backgrounded calls re-arming it; every other ACP turn keeps the 15-minute ceiling, agy.ts `stallMs`,
-  // `autoReopenOnStall`, `backgroundCallsRearmStall`)
-  let agy_fast_reset = if spec.runtime is Agy {
-    match p.fast_reset {
-      Some(v) => v
-      None => {
-        let resolved = match w {
-          Some(world) => {
-            let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
-            agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
-          }
-          None => p.proxied
-        }
-        p.fast_reset = Some(resolved)
-        resolved
-      }
-    }
-  } else {
-    false
-  }
-  let stall = station_drivers::AcpTurnGuard::for_fast_reset(spec.runtime, agy_fast_reset)
-  // (whether the model said anything or called a tool in this turn: a stalled one that did not is given its prompt
-  // again, sessions_actors `stall_resend`)
-  let mut heard = prompt == ""
-  // (whether a call of its ended in this turn: progress, a stall after it the first in a row again)
-  let mut tooled = false
+  let stall = station_drivers::AcpTurnGuard::new(spec.runtime)
   stall.stop.busy = true
-  if p.proxied { state.seed_proxy_reset() }
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
@@ -331,19 +292,6 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-      if p.proxied {
-        if stall.is_passive_bg_wait() {
-          state.seed_proxy_reset()
-        } else if state.check_proxy_reset() {
-          acp_sync_terminal_notice(spec, p, stall)
-          let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-          p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
-            Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
-          } else {
-            None
-          }
-        }
-      }
     }
     p.maybe_renew_vibe_live(w, input.profile_home)
     if asked_stop < 0L {
@@ -358,7 +306,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
-          return Err(acp_stalled(stall, why, heard, tooled=tooled))
+          return Err(acp_stalled(stall, why))
         }
         None => ()
       }
@@ -460,19 +408,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let pid = o.prompt_id
       let sid = o.session
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
-      if p.proxied { state.reset_proxy_rearms() }
       acp_sync_terminal_notice(spec, p, stall)
-      acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
+      acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
       p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
         Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
       } else {
         None
-      }
-      if o.stage == 4 && method == "session/update" {
-        heard = true
-        let up = prop(prop(frame,"params"),"update")
-        let call = field(up,"sessionUpdate")
-        if (call == "tool_call" || call == "tool_call_update") && (field(up,"status") == "completed" || field(up,"status") == "failed") { tooled = true }
       }
       if method != "" {
         if method == "session/update" {
@@ -628,7 +569,6 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         p.warm.aborting = false
         p.warm.asked_stop_wall_ms = 0L
         p.warm.silent_since_wall_ms = None
-        state.reset_proxy_rearms()
         p.warm.devin_usage = None
         stall.on_turn_ended()
         finish_chunk(idx,acked)
@@ -665,42 +605,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   Err("agent stopped")
 }
 
-// Resolve a profile's opt-in `agyFastReset` setting from `config.json` by its resolved `profile_home`.
-fn agy_fast_reset_for_home(cfg : base_codec::Json, data : String, profile_home : String) -> Option[Bool] {
-  if profile_home == "" { return None }
-  match prop(cfg, "profiles") {
-    Arr(xs) => {
-      for j in xs {
-        let rt = field(j, "runtime")
-        if rt != "" && rt != "agy" { continue }
-        let raw_home = field(j, "home")
-        if raw_home == "" { continue }
-        let resolved = if raw_home.starts_with("/") || data == "" { raw_home } else { data + "/" + raw_home }
-        if resolved == profile_home {
-          return Some(prop(j, "agyFastReset") is Bool(true))
-        }
-      }
-    }
-    _ => ()
-  }
-  None
-}
-
-// Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
-fn acp_content_has_text(content : base_codec::Json) -> Bool {
-  if field(content,"text") != "" { return true }
-  if field(content,"type") == "content" { return acp_content_has_text(prop(content,"content")) }
-  false
-}
-
 // Track foreground tool calls for the ACP stall guard and re-arm the deadline after updating them.
 // Mirrors Node `acp.ts` `#watch` + `parse_acp` `Live.background_open`:
 // - ignores `session/update` frames while opening or replaying `session/load` (`stage != 4`);
 // - removes single-frame completed/failed `tool_call`s and deduplicates open calls;
-// - drops backgrounded calls for a session once that session resumes non-empty thinking/text or a superseded
-//   steering prompt answers;
 // - arms `stall` after mutating `open_calls` so finishing the last foreground call re-arms the deadline.
-fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, waiting_id : String, now : Int64) -> Unit {
+fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, now : Int64) -> Unit {
   let method = field(frame,"method")
   if stage == 4 {
     if method == "session/update" {
@@ -721,35 +631,20 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
         let call = field(update,"toolCallId")
         let status = field(update,"status")
         if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
-      } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
-        stall.on_model_output(prefix, event == "agent_message_chunk")
-      }
-    } else if method == "" {
-      match prop(frame,"id") {
-        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.on_steer()
-        _ => ()
       }
     }
   }
   let _ = stall.arm_stall(now)
 }
 
-// What a turn whose process heard nothing for its stall's time ends with (acp.ts `exitOutcome`): where it reopens and
-// goes on (`autoReopenOnStall`, not while it waited on a backgrounded call), its words after `ACP_STALL_RESEND` (nothing
-// heard in it: its prompt given again) or `ACP_STALL_GO_ON`, then `ACP_STALL_PROGRESSED` where a call of its ended
-// (stall_reopen.pion `stall_reopened`).
-fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String, heard : Bool, tooled~ : Bool = false) -> String {
+fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String) -> String {
   match stall.on_exited("", why) {
-    Some(station_drivers::TurnOutcome::Failed(_, msg, true)) => (if heard { ACP_STALL_GO_ON } else { ACP_STALL_RESEND }) + (if tooled { ACP_STALL_PROGRESSED } else { "" }) + msg
-    Some(station_drivers::TurnOutcome::Failed(_, msg, _)) => msg
+    Some(station_drivers::TurnOutcome::Failed(_, msg)) => msg
     _ => why
   }
 }
 
-let ACP_STALL_GO_ON : String = "stall_retry: "
-let ACP_STALL_RESEND : String = "stall_resend: "
 let ACP_LENT_REOPEN : String = "auth_retry: "
-let ACP_STALL_PROGRESSED : String = "progressed: "
 
 fn acp_last_non_empty_line(text : String) -> String {
   let lines = text.split("\n")

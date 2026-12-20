@@ -352,7 +352,7 @@ export const AgentsLive = (control: Control) =>
       const hermes = new HermesDriver({ data });
       // (whether another station can be asked now: the mesh's, once it is made below)
       let meshAttached = () => true;
-      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
+      const agy = new AgyDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
       const fx = new FxDriver({ data });
       const vibe = new VibeDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p, rejected) => sharing!.lendVibe(p, rejected), reachable: () => meshAttached() } });

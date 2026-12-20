@@ -1769,7 +1769,7 @@ fn actor_handle_ended_with(
   let trailing_declared = if !is_compact && !user_or_suspend {
     match error {
       Some(err) => {
-        let (_, plain_err) = stall_reopen_of(err)
+        let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
         if (fail_kind is TurnFailKind::Auth) || is_stall_err {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
@@ -1817,8 +1817,8 @@ fn actor_handle_ended_with(
     on_stopping(run)
     return false
   }
-  // (a silent stall's turn goes on in a new process, stall_reopen.pion; its words people read have no mark)
-  if !is_compact && error.is_some() && stall_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
+  // A borrowed sign-in expired during a turn. Resume with fresh credentials.
+  if !is_compact && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
@@ -1828,10 +1828,9 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  let error = match error { Some(e) => { let (_, said) = stall_reopen_of(e); Some(said) }; None => None }
+  let error = match error { Some(e) => Some(auth_reopen_message(e)); None => None }
   if error.is_none() {
-    let _ = owner.failover.stalls.remove(key)
-    let _ = owner.failover.stalls.remove(AUTH_REOPENS + key)
+    let _ = owner.failover.auth_reopens.remove(key)
     // (the account the turn ran on, as its limits were marked by, and the model group of its model: `spend_profile_commit`)
     let (succeeded_acc, turn_started, group) = if owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 {
       let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => Map::new() }

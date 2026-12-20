@@ -289,7 +289,7 @@ fn tools_unreachable_switch(
   }
 }
 
-// Only a caller that resends run.prompt can carry its unwritten input in pending, as stall_reopened
+// Only a caller that resends run.prompt can carry its unwritten input in pending, as auth_reopened
 // does while run.opening. Tools retries send TOOLS_LOST with pending=None. Steers remain undelivered.
 fn start_tools_resume_turn(
   w_opt : Option[World],

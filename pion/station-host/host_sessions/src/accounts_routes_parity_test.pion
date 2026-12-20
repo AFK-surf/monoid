@@ -444,6 +444,25 @@ test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+test "older Google profiles load and edits discard the retired proxy preference" (w : World) {
+  station_sys::set_world(w)
+  let root = ar_scratch("legacy-google")
+  let cfg = "{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"enabled\":false,\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":true}],\"connects\":[]}"
+  ar_must(station_sys::write_file_mode(root + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  let (door, db) = ar_make_door(root)
+  for body in ["{\"name\":\"Google\"}", "{\"agyFastReset\":true}", "{\"agyFastReset\":false}"] {
+    let before = config_profile_local(root, "ag")
+    ar_must(before.is_some(), "load existing profile")
+    let ask = ar_ask("PUT", "/profiles/ag", body, "owner")
+    let reply = door.edit_profile_with(before, fn(f) { ar_update_config_local(root, f) }, "ag", ask, fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+    ar_must(reply.is_none(), "accept edit " + body)
+    let saved = config_profile_local(root, "ag").unwrap_or(base_codec::Json::Null)
+    ar_must(field(saved, "id") == "ag" && base_codec::json_get(saved, "agyFastReset").is_none(), "drop old preference")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
 test "parity(accounts-routes): model deltas keep 334 entries, reject overflow and merge distinct devices" (w : World) {
   station_sys::set_world(w)
   let root = ar_scratch("model-delta")

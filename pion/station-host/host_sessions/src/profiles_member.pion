@@ -763,7 +763,7 @@ fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : S
 // Every QUOTA_EVERY_MS, while someone follows the station (accounts/index.ts `refreshQuotas`; timer: provider quotas
 // have no push): each local token login's allowance asked as it is due, each copy's check and allowance asked of its host.
 // When nobody follows, recheck `borrow_failed` profiles so Slack/Feishu-only stations recover automatically (FB-98).
-fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { agy_proxy_crypto_rand_unit() }) -> Bool {
+fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { crypto_rand_unit() }) -> Bool {
   cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
   // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
   if self.tokens.next_models_round == 0L { self.tokens.next_models_round = now + QUOTA_EVERY_MS }

@@ -361,7 +361,6 @@ fn profile_view_with(
   }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))
-    out.push(("agyFastReset",base_codec::json_bool(prop(p,"agyFastReset") is Bool(true))))
   }
   for k in ["maxConcurrentSessions","priority"] { match prop(p,k) { Num(_,_) => out.push((k,prop(p,k))); _ => () } }
   // The most context its chats that chose none run with, where its runtimes take one (context-cap.ts): 0 for the
