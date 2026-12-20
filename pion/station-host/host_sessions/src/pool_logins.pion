@@ -528,18 +528,29 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let runtime = field(p, "runtime")
     if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, vibe, copilot subscriptions are signed in for the pool", None)) }
     if ask.runtime != "" && ask.runtime != runtime { return Err(pool_refused(409, "profile " + ask.profile_id + " is not a " + ask.runtime + " subscription", None)) }
-    let r = self.login_profile(ask.profile_id, words)
+    let (egress_ip, egress_dns) = match ask.egress_source_ip {
+      Some(ip) if ip != "" => (Some(ip), ask.egress_dns)
+      _ => {
+        let share_id = field(prop(p, "share"), "id")
+        match host_upkeep::pool_egress_for(None, self.data, ask.profile_id, share_id=share_id, pool_borrowed=Some(false)) {
+          host_upkeep::PoolEgressRoute::EgressBind(ip, dns, _) => (Some(ip), dns)
+          host_upkeep::PoolEgressRoute::EgressRefused(_) => return Err(pool_refused(502, host_upkeep::POOL_WORD_NOT_STARTED, None))
+          host_upkeep::PoolEgressRoute::EgressDefault => (None, None)
+        }
+      }
+    }
+    let r = self.login_profile(ask.profile_id, words, egress_source_ip=egress_ip, egress_dns=egress_dns)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
     if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING { return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, None)) }
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let (run, started, expires) = match logins.pending.get(ask.profile_id) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: egress_ip, egress_dns: egress_dns }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
   } else {
     let body = if ask.enterprise { base_codec::json_obj([("access", base_codec::json_str("agy-enterprise"))]) } else { base_codec::json_obj([("runtime", base_codec::json_str(ask.runtime))]) }
-    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words))
+    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_source_ip=ask.egress_source_ip, egress_dns=ask.egress_dns)
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }

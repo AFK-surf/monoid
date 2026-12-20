@@ -78,7 +78,7 @@ import { FollowedTree } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
 import { link } from "../ops/links.ts";
 import { joinPath, portableName } from "../ops/paths.ts";
-import { profileFetch, withProfileEgress } from "../ops/agent-env.ts";
+import { clearPendingPoolEgress, profileFetch, reconcilePendingPoolEgress, withProfileEgress } from "../ops/agent-env.ts";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
@@ -1241,6 +1241,7 @@ export class Sharing {
     this.poolListRetryStop?.();
     this.poolListRetryStop = null;
     await this.poolLogins?.close();
+    clearPendingPoolEgress();
     await this.time.close();
     await this.program.close();
     // (the links' turn, files alone, done; a pass still asking other stations is not waited for, its watches refused)
@@ -4913,6 +4914,7 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    reconcilePendingPoolEgress(this.poolEgressConfig());
     if (kept && pendingOps.length > 0) {
       const settled: string[] = [];
       for (const op of pendingOps) {

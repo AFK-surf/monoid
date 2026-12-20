@@ -271,6 +271,34 @@ pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : St
   env_put(env, "no_proxy", merged)
 }
 
+/// Injects the loopback TCP egress proxy URL into a pool login CLI child environment:
+/// binds `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (upper and lower case) and strips `NO_PROXY`/`no_proxy`
+/// down to loopback (`127.0.0.1,localhost,::1`) so OAuth loopback callbacks stay direct while no external
+/// provider domain can bypass the proxy.
+pub fn pool_egress_apply_login_proxy_env(env : Array[(String, String)], proxy_url : String) -> Unit {
+  pool_egress_apply_proxy_env(env, proxy_url, hosts=[])
+  env_put(env, "HTTP_PROXY", proxy_url)
+  env_put(env, "http_proxy", proxy_url)
+  env_put(env, "ALL_PROXY", proxy_url)
+  env_put(env, "all_proxy", proxy_url)
+}
+
+/// Applies `pool_egress_apply_login_proxy_env` in place to an array of `"KEY=VALUE"` strings.
+pub fn pool_egress_apply_login_proxy_env_strings(env : Array[String], proxy_url : String) -> Unit {
+  let pairs : Array[(String, String)] = []
+  for entry in env {
+    let eq = entry.index_of("=")
+    if eq > 0 {
+      pairs.push((entry.slice(0, eq), entry.slice(eq + 1, entry.length())))
+    }
+  }
+  pool_egress_apply_login_proxy_env(pairs, proxy_url)
+  env.clear()
+  for kv in pairs {
+    env.push(kv.0 + "=" + kv.1)
+  }
+}
+
 /// Applies an already-resolved `PoolEgressRoute` to a CLI `DriverLaunchSpec`.
 fn apply_pool_egress_route_to_launch(
   route : host_upkeep::PoolEgressRoute,

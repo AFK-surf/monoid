@@ -68,6 +68,7 @@ import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAut
 import { VIBE_MIN_VERSION, vibeHome, vibeProbeEnv, vibeScrubbed, vibeVersionOk } from "../agents/vibe.ts";
 import { AGY_LOGIN_ENV, AGY_NO_UPDATES, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
+import { applyPoolEgressLoginProxyEnv, ensurePoolEgressProxyUrl, type PoolLoginEgress } from "../ops/agent-env.ts";
 import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -185,10 +186,10 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// chose by itself before the way could be chosen).
 /// `plan`: the subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's, its harness's sign-in).
 /// `pool`: started by the pool's console (`LoginJob.pool`).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean };
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean; egress?: PoolLoginEgress };
 /// What a sign-in of the station's own (no command) is for: a profile's id and home, and whether the pool's console
 /// started it.
-type SignInProfile = { id: string; home: string; pool?: boolean };
+type SignInProfile = { id: string; home: string; pool?: boolean; egress?: PoolLoginEgress };
 const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? { pool: true } : {});
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
@@ -456,6 +457,14 @@ export class LoginManager {
 
   /// Starts a sign-in for a subscription profile, replacing any running one.
   async start(profile: LoginProfile, lang: Lang = stationLang()): Promise<LoginJob> {
+    let egressProxyUrl: string | null = null;
+    if (profile.egress !== undefined) {
+      try {
+        egressProxyUrl = await ensurePoolEgressProxyUrl(profile.egress.sourceIp, []);
+      } catch (e) {
+        throw new Refused(502, `pool egress proxy failed for ${profile.egress.sourceIp}: ${(e as Error).message}`);
+      }
+    }
     // (a pseudo-terminal where its command reads only from one: looked for first, before anything is recorded)
     const ultra = ultraOf(profile.runtime, { kind: "subscription", plan: profile.plan });
     const terminal =
@@ -626,6 +635,7 @@ export class LoginManager {
     }
     // The browser stand-ins must stay ahead of any Node bin added for the login command.
     if (foundEnv !== env) env = platform.prependPath(foundEnv, noBrowser) as Record<string, string>;
+    if (egressProxyUrl !== null) env = applyPoolEgressLoginProxyEnv(env, egressProxyUrl);
     let child: ChildProcess;
     try {
       const r = await platform.runnableSoon(command, args, env);
@@ -720,8 +730,8 @@ export class LoginManager {
   /// github.com/login/device, then the token the profile keeps for its sessions.
   startCopilot(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "copilot", lang, {
-      start: () => startCopilotDevice(),
-      ask: (code) => copilotDeviceToken(code),
+      start: () => startCopilotDevice(profile.egress),
+      ask: (code) => copilotDeviceToken(code, profile.egress),
       keep: async (token) => () => writeCopilotToken(profile.home, token.access),
     });
   }

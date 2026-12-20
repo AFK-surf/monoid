@@ -70,6 +70,7 @@ struct ProfileLogins {
   pending : Map[String, ProfileLogin]
   interactive : Map[String, InteractiveLoginState]
   vibe : Map[String, VibeLoginSteps]
+  login_egress : Map[String, (String, Option[String])]
   events : Map[Int64, String]
   mut next_event : Int64
   mut next_run_id : Int64
@@ -115,6 +116,7 @@ fn open_profile_logins(
     pending: Map::new(),
     interactive: Map::new(),
     vibe: Map::new(),
+    login_egress: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
@@ -436,7 +438,14 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   match no_keychain { Some(dir) => dir + ":" + base; None => base }
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None) -> host_http::Reply {
+fn ProfileLogins::start_login(
+  self : ProfileLogins,
+  body : String,
+  workspace : String = "",
+  words : Option[host_upkeep::Words] = None,
+  egress_source_ip : Option[String] = None,
+  egress_dns : Option[String] = None,
+) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
@@ -457,7 +466,7 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
     return self.launch_interactive_login_with(id, "", kimi_prov, home, true, curls, workspace=workspace, words=words)
   }
   if access == "agy-enterprise" {
-    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words)
+    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words, egress_source_ip=egress_source_ip, egress_dns=egress_dns)
   }
   if let Some(kmethod) = kiro_access_method(access) {
     return self.launch_login(id, "kiro", home, true, workspace=workspace, kiro_method=kmethod, words=words)
@@ -472,14 +481,35 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
     return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words)
   }
   if runtime == "copilot" {
-    return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words)
+    return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words, egress_source_ip=egress_source_ip, egress_dns=egress_dns)
   }
-  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan)
+  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan, egress_source_ip=egress_source_ip, egress_dns=egress_dns)
 }
 
-fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "") -> host_http::Reply {
+fn ProfileLogins::launch_login(
+  self : ProfileLogins,
+  id : String,
+  runtime : String,
+  home : String,
+  fresh : Bool,
+  workspace : String = "",
+  email : String = "",
+  kiro_method : String = "",
+  agy_enterprise : Bool = false,
+  words : Option[host_upkeep::Words] = None,
+  plan : String = "",
+  egress_source_ip : Option[String] = None,
+  egress_dns : Option[String] = None,
+) -> host_http::Reply {
   if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && runtime != "vibe" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
+  }
+  let egress_proxy_url : Option[String] = match egress_source_ip {
+    Some(ip) if ip != "" => match host_connects::ensure_pool_egress_tcp_proxy(ip, []) {
+      Ok(url) => Some(url)
+      Err(e) => return said(502, "pool egress proxy failed for " + ip + ": " + e)
+    }
+    _ => None
   }
   let now = host_shim::wall_ms()
   let w_lang = words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() })
@@ -531,6 +561,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     return said(500,"cannot prepare the sign-in browser")
   }
   env.push("STILLFAIL_LOGIN_OPENED="+opened)
+  match egress_proxy_url {
+    Some(proxy_url) => pool_egress_apply_login_proxy_env_strings(env, proxy_url)
+    None => ()
+  }
   let opts = station_sys::SpawnOptions::{
     program: prog, args: args, env: Some(env), cwd: cwd, new_pgid: true,
     strip_malloc_space_efficient: true, pipe_stdin: true, pipe_stdout: true, pipe_stderr: true,
@@ -566,6 +600,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       }
       self.pending.set(id, p)
       self.events.set(ev_id, id)
+      match egress_source_ip {
+        Some(ip) if ip != "" => self.login_egress.set(id, (ip, egress_dns))
+        _ => { let _ = self.login_egress.remove(id) }
+      }
       if runtime == "vibe" {
         self.vibe.set(id, VibeLoginSteps::new())
         let _ = child.write_stdin(vibe_login_init_line().to_bytes())
@@ -606,6 +644,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   }
   let _ = self.pending.remove(id)
   let _ = self.vibe.remove(id)
+  let _ = self.login_egress.remove(id)
   let _ = self.events.remove(p.event_id)
   p.state = "cancelled"
   self.close_page(p,if p.fresh { "" } else { p.home })
@@ -956,6 +995,10 @@ fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : Prof
   })
   match saved {
     Ok(_) => {
+      match self.login_egress.get(p.id) {
+        Some((ip, dns)) => host_upkeep::pool_login_egress_register(self.data, profile_id, ip, dns=dns)
+        None => ()
+      }
       p.created = Some(profile_id)
       if notify_share {
         match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(profile_id)) }; None => () }

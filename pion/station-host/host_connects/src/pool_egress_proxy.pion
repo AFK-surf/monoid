@@ -917,6 +917,9 @@ pub fn with_pool_egress_tcp_hub(w : World, body : () -> Unit) -> Unit {
 
 /// Ensures a loopback TCP CONNECT egress proxy is running for `(source_ip, hosts)` and returns its proxy URL.
 pub fn ensure_pool_egress_tcp_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {
+  if !pool_egress_is_ip(source_ip) {
+    return Err("invalid egress source_ip: " + source_ip)
+  }
   let tx_opt = POOL_EGRESS_TCP_HUB.lock()
   POOL_EGRESS_TCP_HUB.unlock()
   let tx = match tx_opt {

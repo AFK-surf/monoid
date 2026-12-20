@@ -76,6 +76,72 @@ fn pool_egress_same_hosts(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 let POOL_EGRESS_LIVE : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let POOL_LOGIN_EGRESS_FALLBACK : Mutex[Map[String, Map[String, (String, Option[String])]]] = Mutex::new(Map::new())
+
+/// Registers a provisional/fallback egress binding for a freshly signed-in (or re-signed-in) pool profile
+/// so immediate post-login checks (`after_sign_in`, `/api/oauth/profile`, `/v1/models`, quota fetch) bind to
+/// `source_ip` before Console delivers `PUT /v1/pool/config` with `account_egress`.
+pub fn pool_login_egress_register(
+  data : String,
+  profile_id : String,
+  source_ip : String,
+  dns~ : Option[String] = None,
+) -> Unit {
+  if data == "" || profile_id == "" || !pool_is_ip_literal(source_ip) { return }
+  let dns_opt = match dns {
+    Some(d) if pool_is_ip_literal(d) => Some(d)
+    _ => None
+  }
+  POOL_LOGIN_EGRESS_FALLBACK.with_lock(fn(m) {
+    let by_prof = match m.get(data) {
+      Some(existing) => existing
+      None => {
+        let fresh : Map[String, (String, Option[String])] = Map::new()
+        m.set(data, fresh)
+        fresh
+      }
+    }
+    by_prof.set(profile_id, (source_ip, dns_opt))
+  })
+}
+
+/// Clears provisional login egress entries for `data` (all when `profile_id` is empty, or one profile).
+pub fn pool_login_egress_clear(data : String, profile_id~ : String = "") -> Unit {
+  if data == "" { return }
+  POOL_LOGIN_EGRESS_FALLBACK.with_lock(fn(m) {
+    if profile_id == "" {
+      let _ = m.remove(data)
+    } else {
+      match m.get(data) {
+        Some(by_prof) => { let _ = by_prof.remove(profile_id) }
+        None => ()
+      }
+    }
+  })
+}
+
+fn pool_login_egress_reconcile(data : String, pool : base_codec::Json) -> Unit {
+  if data == "" { return }
+  if jstr(pool, "role") != "pool" {
+    pool_login_egress_clear(data)
+    return
+  }
+  match jget(pool, "account_egress") {
+    Obj(entries) => {
+      POOL_LOGIN_EGRESS_FALLBACK.with_lock(fn(m) {
+        match m.get(data) {
+          Some(by_prof) => {
+            for kv in entries {
+              let _ = by_prof.remove(kv.0)
+            }
+          }
+          None => ()
+        }
+      })
+    }
+    _ => ()
+  }
+}
 
 fn pool_egress_snapshot(pool : base_codec::Json) -> String {
   let f : Array[(String, base_codec::Json)] = [("role", jget(pool, "role"))]
@@ -94,12 +160,14 @@ pub fn pool_egress_publish(data : String, pool : base_codec::Json) -> Unit {
   if data == "" { return }
   let snap = pool_egress_snapshot(pool)
   POOL_EGRESS_LIVE.with_lock(fn(m) { m.set(data, snap) })
+  pool_login_egress_reconcile(data, pool)
 }
 
 /// Removes a `data` directory's in-memory egress snapshot (for tests / shutdown cleanup).
 pub fn pool_egress_unpublish(data : String) -> Unit {
   if data == "" { return }
   POOL_EGRESS_LIVE.with_lock(fn(m) { let _ = m.remove(data) })
+  pool_login_egress_clear(data)
 }
 
 /// Resolves outbound `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
@@ -145,6 +213,27 @@ pub fn pool_egress_for(
           return PoolEgressRoute::EgressBind(ip, dns_opt, hosts)
         }
       }
+      _ => ()
+    }
+  }
+  if role == "pool" || role == "" {
+    let fallback : Option[(String, Option[String])] = POOL_LOGIN_EGRESS_FALLBACK.with_lock(fn(m) {
+      match m.get(data) {
+        Some(by_prof) => {
+          let mut found : Option[(String, Option[String])] = None
+          for k in keys {
+            match by_prof.get(k) {
+              Some(v) => { found = Some(v); break }
+              None => ()
+            }
+          }
+          found
+        }
+        None => None
+      }
+    })
+    match fallback {
+      Some((ip, dns_opt)) if pool_is_ip_literal(ip) => return PoolEgressRoute::EgressBind(ip, dns_opt, [])
       _ => ()
     }
   }

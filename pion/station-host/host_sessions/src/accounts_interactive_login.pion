@@ -468,9 +468,15 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
 fn interactive_http_fn(
   w : World,
   stop : host_runtime::CancelToken,
+  egress_source_ip~ : String = "",
+  egress_dns~ : String = "",
 ) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
   fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    let (st, text, _) = host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
+    let (st, text, _) = if egress_source_ip != "" {
+      host_connects::http_request_cancel_bound(w, stop, method, url, hdrs, body, 20000, egress_source_ip, egress_dns)?
+    } else {
+      host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
+    }
     Ok((st, text))
   }
 }
@@ -482,11 +488,13 @@ fn run_interactive_device_start(
   stop : host_runtime::CancelToken,
   kind : InteractiveLoginKind,
   home : String,
+  egress_source_ip~ : String = "",
+  egress_dns~ : String = "",
 ) -> Result[(DeviceGrant, String, String), String] {
   if !station_sys::mkdir_p(home) {
     return Err("cannot prepare the profile's home")
   }
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, egress_source_ip=egress_source_ip, egress_dns=egress_dns)
   match kind {
     Console => {
       let g = start_console_device(console_origin(w), http_fn)?
@@ -523,8 +531,10 @@ fn run_interactive_poll(
   auth_base : String,
   cursor_uuid : String,
   cursor_verifier : String,
+  egress_source_ip~ : String = "",
+  egress_dns~ : String = "",
 ) -> InteractivePollOutcome {
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, egress_source_ip=egress_source_ip, egress_dns=egress_dns)
   match kind {
     Cursor => match poll_cursor(cursor_urls(w), cursor_uuid, cursor_verifier, http_fn) {
       Ok(None) => InteractivePollOutcome::Pending(false)

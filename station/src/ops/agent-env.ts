@@ -156,10 +156,12 @@ export type PoolEgressRoute =
   | { kind: "refused"; reason: string };
 
 export type PoolEgressTcpProxyEnsurer = (sourceIp: string, hosts: readonly string[]) => Promise<string>;
+export type PoolLoginEgress = { sourceIp: string; dnsServer?: string };
 
 let poolEgressSource: () => PoolEgressConfig | null = () => null;
 let poolEgressTcpProxyEnsurer: PoolEgressTcpProxyEnsurer | null = null;
 const profileEgressStore = new AsyncLocalStorage<string>();
+const pendingPoolEgress = new Map<string, PoolLoginEgress>();
 
 /// Registers where pool egress config is read from (wired by `Sharing`; tests set their own).
 export function readPoolEgressFrom(fn: () => PoolEgressConfig | null): void {
@@ -169,6 +171,43 @@ export function readPoolEgressFrom(fn: () => PoolEgressConfig | null): void {
 /// Registers the lazy loopback TCP CONNECT egress proxy ensurer (wired by `AgentsLive`; keeps `agent-env.ts` free of `effect`).
 export function setPoolEgressTcpProxyEnsurer(fn: PoolEgressTcpProxyEnsurer | null): void {
   poolEgressTcpProxyEnsurer = fn;
+}
+
+/// Ensures a loopback TCP CONNECT proxy bound to `sourceIp` (fail-closed if unavailable or bind fails).
+export async function ensurePoolEgressProxyUrl(sourceIp: string, hosts: readonly string[] = []): Promise<string> {
+  if (poolEgressTcpProxyEnsurer === null) {
+    throw new Error(`pool egress TCP proxy unavailable for source_ip=${sourceIp}`);
+  }
+  return poolEgressTcpProxyEnsurer(sourceIp, hosts);
+}
+
+/// Registers a provisional/fallback egress binding for a freshly signed-in (or re-signed-in) pool profile
+/// so immediate post-login checks (`afterSignIn`, `/api/oauth/profile`, `/v1/models`, quota fetch) bind to
+/// `sourceIp` before Console delivers `PUT /v1/pool/config` with `account_egress`.
+export function registerPendingPoolEgress(profileId: string, egress: PoolLoginEgress): void {
+  if (!profileId || isIP(egress.sourceIp) === 0) return;
+  const dnsServer = egress.dnsServer && isIP(egress.dnsServer) !== 0 ? egress.dnsServer : undefined;
+  pendingPoolEgress.set(profileId, { sourceIp: egress.sourceIp, ...(dnsServer !== undefined ? { dnsServer } : {}) });
+}
+
+/// Reconciles provisional login egress entries against the latest pool config: clears all entries when leaving
+/// pool role and removes any profile now covered by explicit Console `account_egress`.
+export function reconcilePendingPoolEgress(pool: PoolEgressConfig | null): void {
+  if (pool === null || pool.role !== "pool") {
+    pendingPoolEgress.clear();
+    return;
+  }
+  const cfg = pool.account_egress;
+  if (!cfg) return;
+  for (const pid of pendingPoolEgress.keys()) {
+    if (cfg[pid] !== undefined) pendingPoolEgress.delete(pid);
+  }
+}
+
+/// Clears provisional login egress entries (all when `profileId` is omitted).
+export function clearPendingPoolEgress(profileId?: string): void {
+  if (profileId === undefined) pendingPoolEgress.clear();
+  else pendingPoolEgress.delete(profileId);
 }
 
 /// Runs `fn` with `profileId` bound as the active profile for nested `profileFetch` calls.
@@ -212,19 +251,30 @@ export function poolEgressHostMatches(rawHost: string, hosts: readonly string[])
 /// Supports all roles (`pool`, `consumer`, `none`).
 export function resolvePoolEgress(profileId: string, shareId?: string, poolBorrowed?: boolean): PoolEgressRoute {
   const pool = poolEgressSource();
-  if (pool === null) return { kind: "default" };
   const effectiveShareId = shareId && shareId !== "" ? shareId : profileShareIdFromConfig(profileId);
   const keys = [profileId];
   if (effectiveShareId && effectiveShareId !== profileId) keys.push(effectiveShareId);
-  for (const k of keys) {
-    if (!k) continue;
-    const entry = pool.account_egress?.[k];
-    if (entry !== undefined && typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
-      const dnsServer = typeof entry.dns_server === "string" && isIP(entry.dns_server) !== 0 ? entry.dns_server : undefined;
-      const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === "string" && h.length > 0) : [];
-      return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts };
+  if (pool !== null) {
+    for (const k of keys) {
+      if (!k) continue;
+      const entry = pool.account_egress?.[k];
+      if (entry !== undefined && typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
+        const dnsServer = typeof entry.dns_server === "string" && isIP(entry.dns_server) !== 0 ? entry.dns_server : undefined;
+        const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === "string" && h.length > 0) : [];
+        return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts };
+      }
     }
   }
+  if (pool === null || pool.role === "pool") {
+    for (const k of keys) {
+      if (!k) continue;
+      const pending = pendingPoolEgress.get(k);
+      if (pending !== undefined && isIP(pending.sourceIp) !== 0) {
+        return { kind: "bind", sourceIp: pending.sourceIp, ...(pending.dnsServer !== undefined ? { dnsServer: pending.dnsServer } : {}), hosts: [] };
+      }
+    }
+  }
+  if (pool === null) return { kind: "default" };
   if (pool.egress_strict === true) {
     if (pool.role === "consumer") {
       const isBorrowed =
@@ -295,6 +345,22 @@ export function applyPoolEgressProxyEnv(
   const merged = kept.join(",");
   next.NO_PROXY = merged;
   next.no_proxy = merged;
+  return next;
+}
+
+/// Applies the loopback TCP egress proxy URL to a pool login CLI child environment:
+/// binds `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (upper and lower case) and strips `NO_PROXY`/`no_proxy`
+/// down to loopback (`127.0.0.1,localhost,::1`) so OAuth loopback callbacks stay direct while no external
+/// provider domain can bypass the proxy.
+export function applyPoolEgressLoginProxyEnv(
+  env: Record<string, string>,
+  proxyUrl: string,
+): Record<string, string> {
+  const next = applyPoolEgressProxyEnv(env, proxyUrl, []);
+  next.HTTP_PROXY = proxyUrl;
+  next.http_proxy = proxyUrl;
+  next.ALL_PROXY = proxyUrl;
+  next.all_proxy = proxyUrl;
   return next;
 }
 
@@ -555,7 +621,36 @@ function nodeRequestResponse(
 /// `hosts` filter matches the target host, binds the outbound socket to `source_ip` (and optionally resolves DNS via
 /// `dns_server` over `source_ip`), failing closed under `egress_strict` without falling back to the default NIC;
 /// otherwise routes through `agentEnv` proxy when set, else `fetch`.
-export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string; poolBorrowed?: boolean } = {}): Promise<Response> {
+export async function profileFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual"; profileId?: string; shareId?: string; poolBorrowed?: boolean; egress?: PoolLoginEgress } = {}): Promise<Response> {
+  if (init.egress !== undefined) {
+    const sourceIp = init.egress.sourceIp;
+    const family = isIP(sourceIp);
+    if (family !== 4 && family !== 6) {
+      throw new Error(`invalid pool login egress source_ip: ${sourceIp}`);
+    }
+    const parsed = new URL(url);
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    const hostFamily = isIP(rawHost);
+    if (hostFamily !== 0 && hostFamily !== family) {
+      throw new Error(`target IP literal (${rawHost}) does not match source_ip (${sourceIp}) address family`);
+    }
+    const dnsServer = init.egress.dnsServer;
+    const lookup: https.RequestOptions["lookup"] =
+      dnsServer !== undefined && isIP(rawHost) === 0
+        ? (hostname, _options, callback) => {
+            resolveBoundDns(hostname, sourceIp, dnsServer).then(
+              (r) => (callback as any)(null, r.address, r.family),
+              (err) => (callback as any)(err),
+            );
+          }
+        : undefined;
+    return nodeRequestResponse(url, init, {
+      localAddress: sourceIp,
+      family,
+      agent: false,
+      ...(lookup !== undefined ? { lookup } : {}),
+    });
+  }
   const pid = init.profileId ?? profileEgressStore.getStore();
   if (pid !== undefined) {
     const route = resolvePoolEgress(pid, init.shareId, init.poolBorrowed);

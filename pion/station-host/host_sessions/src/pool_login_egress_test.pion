@@ -1,0 +1,270 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_ops"
+import "station_sys"
+
+fn test_env_map(env : Array[String]) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for entry in env {
+    let eq = entry.index_of("=")
+    if eq > 0 {
+      m.set(entry.slice(0, eq), entry.slice(eq + 1, entry.length()))
+    }
+  }
+  m
+}
+
+test "pool_egress_apply_login_proxy_env_strings sets all proxy vars and strips NO_PROXY to loopback" {
+  let env : Array[String] = [
+    "PATH=/usr/bin",
+    "HTTPS_PROXY=http://old:8080",
+    "HTTP_PROXY=http://old:8080",
+    "ALL_PROXY=socks5://old:1080",
+    "NO_PROXY=*,api.anthropic.com,.claude.ai",
+    "no_proxy=*",
+  ]
+  let proxy = "http://u:tok@127.0.0.1:43210"
+  pool_egress_apply_login_proxy_env_strings(env, proxy)
+  let m = test_env_map(env)
+  debug_assert(m.get("HTTPS_PROXY") == Some(proxy), "HTTPS_PROXY set")
+  debug_assert(m.get("https_proxy") == Some(proxy), "https_proxy set")
+  debug_assert(m.get("HTTP_PROXY") == Some(proxy), "HTTP_PROXY set")
+  debug_assert(m.get("http_proxy") == Some(proxy), "http_proxy set")
+  debug_assert(m.get("ALL_PROXY") == Some(proxy), "ALL_PROXY set")
+  debug_assert(m.get("all_proxy") == Some(proxy), "all_proxy set")
+  debug_assert(m.get("NO_PROXY") == Some("127.0.0.1,localhost,::1"), "NO_PROXY loopback only")
+  debug_assert(m.get("no_proxy") == Some("127.0.0.1,localhost,::1"), "no_proxy loopback only")
+  debug_assert(m.get("PATH") == Some("/usr/bin"), "PATH preserved")
+}
+
+test "launch_login fails closed on unbindable egress_source_ip without spawning CLI" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-pool-login-fc-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/homes")
+  let logins = open_profile_logins(dir)
+  // Without an active pool egress TCP hub, ensure_pool_egress_tcp_proxy returns Err -> 502 fail-closed.
+  let r = logins.launch_login(
+    "login-fc-1",
+    "claude",
+    dir + "/homes/login-fc-1",
+    true,
+    egress_source_ip=Some("127.0.0.1"),
+  )
+  debug_assert(r.status == 502, "expected 502 fail-closed, got " + r.status.to_string() + " body=" + r.body)
+  debug_assert(!logins.pending.contains("login-fc-1"), "no pending login recorded on fail-closed refusal")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "pool_begin binds fresh and re-login CLI egress and fails closed on egress_strict" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-pool-login-bind-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let _ = station_sys::mkdir_p(dir + "/homes/prof-slot")
+  let _ = station_sys::mkdir_p(dir + "/homes/prof-unmapped")
+  let cfg = "{\"profiles\":[{\"id\":\"prof-slot\",\"name\":\"Slot\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/prof-slot\"},{\"id\":\"prof-unmapped\",\"name\":\"Unmapped\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/prof-unmapped\"}]}"
+  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384)
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-slot\":{\"source_ip\":\"127.0.0.1\"}}}"
+  let _ = station_sys::write_file_atomic(dir + "/share/pool.json", pool_json.to_bytes(), mode=384)
+  let pool_obj = match base_codec::json_parse(pool_json) { Ok(j) => j; Err(_) => panic("parse pool_json") }
+  host_upkeep::pool_egress_publish(dir, pool_obj)
+
+  let door = plt_door(dir)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // 1. Re-login on unmapped profile under egress_strict without directive egress_source_ip -> 502 fail-closed.
+  let ask_unmapped = host_upkeep::PoolLoginAsk::{
+    action: "run",
+    id: "pl-unmapped",
+    runtime: "claude",
+    profile_id: "prof-unmapped",
+    enterprise: false,
+    code: None,
+    code_seq: None,
+    egress_source_ip: None,
+    egress_dns: None,
+  }
+  match door.pool_begin(words, q, 0L, ask_unmapped) {
+    Err(r) => debug_assert(r.status == 502, "expected 502 fail-closed, got " + r.status.to_string())
+    Ok(_) => panic("unmapped re-login under egress_strict must fail closed")
+  }
+
+  // 2. With pool egress TCP hub running, fresh login and slot-bound re-login record egress and fail closed on invalid IP.
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let ask_bad = host_upkeep::PoolLoginAsk::{
+      action: "run",
+      id: "pl-bad-ip",
+      runtime: "claude",
+      profile_id: "",
+      enterprise: false,
+      code: None,
+      code_seq: None,
+      egress_source_ip: Some("not-an-ip"),
+      egress_dns: None,
+    }
+    match door.pool_begin(words, q, 0L, ask_bad) {
+      Err(r) => debug_assert(r.status == 502, "expected 502 for invalid egress IP, got " + r.status.to_string())
+      Ok(_) => panic("invalid egress_source_ip must fail closed")
+    }
+
+    // Fresh login with valid loopback egress_source_ip starts and records egress on PoolLoginEntry.
+    let ask_fresh = host_upkeep::PoolLoginAsk::{
+      action: "run",
+      id: "pl-fresh",
+      runtime: "claude",
+      profile_id: "",
+      enterprise: false,
+      code: None,
+      code_seq: None,
+      egress_source_ip: Some("127.0.0.1"),
+      egress_dns: None,
+    }
+    match door.pool_begin(words, q, 0L, ask_fresh) {
+      Ok(_) => {
+        match door.logins.pool_logins.get("pl-fresh") {
+          Some(e) => {
+            debug_assert(e.egress_source_ip == Some("127.0.0.1"), "fresh entry keeps egress_source_ip")
+            let _ = door.logins.pool_cancel("pl-fresh")
+          }
+          None => panic("missing pl-fresh entry")
+        }
+      }
+      Err(r) => panic("fresh login with 127.0.0.1 should start, got " + r.status.to_string() + " " + r.body)
+    }
+
+    // Re-login without directive egress_source_ip inherits prof-slot's account_egress (127.0.0.1).
+    let ask_slot = host_upkeep::PoolLoginAsk::{
+      action: "run",
+      id: "pl-slot",
+      runtime: "claude",
+      profile_id: "prof-slot",
+      enterprise: false,
+      code: None,
+      code_seq: None,
+      egress_source_ip: None,
+      egress_dns: None,
+    }
+    match door.pool_begin(words, q, 0L, ask_slot) {
+      Ok(_) => {
+        match door.logins.pool_logins.get("pl-slot") {
+          Some(e) => {
+            debug_assert(e.egress_source_ip == Some("127.0.0.1"), "re-login inherits account_egress IP")
+            let _ = door.logins.pool_cancel("pl-slot")
+          }
+          None => panic("missing pl-slot entry")
+        }
+      }
+      Err(r) => panic("re-login with slot 127.0.0.1 should start, got " + r.status.to_string() + " " + r.body)
+    }
+  })
+
+  host_upkeep::pool_egress_unpublish(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "provisional post-login egress binds profile_http_request before PUT /v1/pool/config and yields to Console" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-hs-pool-provisional-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let pool_empty = match base_codec::json_parse("{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}") {
+    Ok(j) => j
+    Err(_) => panic("parse pool_empty")
+  }
+  host_upkeep::pool_egress_publish(dir, pool_empty)
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen failed")
+  let port = tcp_local_port(w, lfd)
+  let url = "http://127.0.0.1:" + port.to_string() + "/api/oauth/profile"
+  let hits = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+
+  // Before registration: unmapped profile fails closed under egress_strict.
+  match host_upkeep::pool_egress_for(Some(w), dir, "new-prof-1") {
+    host_upkeep::PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused before provisional registration")
+  }
+
+  // Register provisional egress right after fresh login creates new-prof-1.
+  host_upkeep::pool_login_egress_register(dir, "new-prof-1", "127.0.0.1")
+  match host_upkeep::pool_egress_for(Some(w), dir, "new-prof-1") {
+    host_upkeep::PoolEgressRoute::EgressBind(ip, dns, hosts) => {
+      debug_assert(ip == "127.0.0.1", "provisional ip mismatch: " + ip)
+      debug_assert(dns.is_none(), "provisional dns should be None")
+      debug_assert(hosts.length() == 0, "provisional hosts should be empty")
+    }
+    _ => panic("expected EgressBind from provisional registration")
+  }
+
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      let cfd = tcp_accept(w2, lfd)
+      if cfd >= 0 {
+        let _ = hits.fetch_add(1)
+        let _ = tcp_read(w2, cfd, 4096)
+        let body = "{\"ok\":true}"
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        let _ = tcp_write(w2, cfd, resp)
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+
+    // First post-login profile_http_request hits provisional 127.0.0.1 binding even under egress_strict: true.
+    match profile_http_request(w, stop, dir, "GET", url, [], "", 5000, profile_id="new-prof-1") {
+      Ok((st, body, _)) => {
+        debug_assert(st == 200, "expected 200, got " + st.to_string())
+        debug_assert(body == "{\"ok\":true}", "unexpected body: " + body)
+      }
+      Err(e) => panic("provisional profile_http_request failed: " + e)
+    }
+    debug_assert(hits.load() == 1, "expected 1 hit")
+  })
+
+  // Subsequent PUT /v1/pool/config overrides with Console account_egress and reconciles provisional entry.
+  let pool_updated = match base_codec::json_parse("{\"revision\":2,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"new-prof-1\":{\"source_ip\":\"192.0.2.55\",\"hosts\":[\"api.anthropic.com\"]}}}") {
+    Ok(j) => j
+    Err(_) => panic("parse pool_updated")
+  }
+  host_upkeep::pool_egress_publish(dir, pool_updated)
+  match host_upkeep::pool_egress_for(Some(w), dir, "new-prof-1") {
+    host_upkeep::PoolEgressRoute::EgressBind(ip, _, hosts) => {
+      debug_assert(ip == "192.0.2.55", "Console account_egress must override provisional")
+      debug_assert(hosts.length() == 1 && hosts[0] == "api.anthropic.com", "Console hosts preserved")
+    }
+    _ => panic("expected Console EgressBind")
+  }
+
+  // Once Console removes new-prof-1 from account_egress, reconciled provisional entry is gone -> EgressRefused.
+  host_upkeep::pool_egress_publish(dir, pool_empty)
+  match host_upkeep::pool_egress_for(Some(w), dir, "new-prof-1") {
+    host_upkeep::PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused after Console reconciled and removed profile")
+  }
+
+  // Leaving pool role clears all provisional entries.
+  host_upkeep::pool_login_egress_register(dir, "new-prof-2", "127.0.0.1")
+  let pool_none = match base_codec::json_parse("{\"revision\":3,\"role\":\"none\"}") {
+    Ok(j) => j
+    Err(_) => panic("parse pool_none")
+  }
+  host_upkeep::pool_egress_publish(dir, pool_none)
+  match host_upkeep::pool_egress_for(Some(w), dir, "new-prof-2") {
+    host_upkeep::PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault after leaving pool role")
+  }
+
+  // Non-CLI HTTP login (Copilot device flow) fails closed when bound to unassignable source IP.
+  let http_fn = interactive_http_fn(w, stop, egress_source_ip="192.0.2.1")
+  match http_fn("GET", url, [], "") {
+    Err(_) => ()
+    Ok(_) => panic("interactive_http_fn bound to unassignable IP must fail closed")
+  }
+
+  let _ = tcp_close(w, lfd)
+  host_upkeep::pool_egress_unpublish(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

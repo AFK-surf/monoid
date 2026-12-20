@@ -25,6 +25,7 @@ import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/log
 import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
 import type { Viewer } from "../mesh/credential.ts";
+import { type PoolLoginEgress, resolvePoolEgress } from "../ops/agent-env.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { LANGS, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -337,8 +338,8 @@ export type PoolLoginDeps = {
   isPool(): boolean;
   now(): number;
   profile(id: string): Json | undefined;
-  newLogin(input: Record<string, unknown>): Promise<{ id: string; job: LoginJob }>;
-  startLogin(profile: string): Promise<LoginJob>;
+  newLogin(input: Record<string, unknown>, egress?: PoolLoginEgress): Promise<{ id: string; job: LoginJob }>;
+  startLogin(profile: string, egress?: PoolLoginEgress): Promise<LoginJob>;
   /// Each false where the sign-in is writing what it signed in with, or its profile is being made: it ends as that does.
   dropLogin(key: string): Promise<boolean>;
   cancel(key: string): boolean;
@@ -891,10 +892,21 @@ export class PoolLogins {
       if (p.machine === true) throw new PoolLoginRefused(409, "the machine's own login is signed in on the machine");
       if (!isPoolLoginRuntime(p.runtime)) throw new PoolLoginRefused(409, `only ${POOL_LOGIN_RUNTIMES.join(", ")} subscriptions are signed in for the pool`);
       if (asked.runtime !== undefined && asked.runtime !== p.runtime) throw new PoolLoginRefused(409, `profile ${asked.profile_id} is not a ${asked.runtime} subscription`);
-      const job = await started(this.deps.startLogin(asked.profile_id));
+      let egress: PoolLoginEgress | undefined;
+      if (asked.egress_source_ip !== undefined) {
+        egress = { sourceIp: asked.egress_source_ip, ...(asked.egress_dns !== undefined ? { dnsServer: asked.egress_dns } : {}) };
+      } else {
+        const shareId = isObject(p.share) && typeof p.share.id === "string" ? p.share.id : undefined;
+        const route = resolvePoolEgress(asked.profile_id, shareId, false);
+        if (route.kind === "refused") throw new PoolLoginRefused(502, POOL_LOGIN_WORDS.notStarted);
+        if (route.kind === "bind") {
+          egress = { sourceIp: route.sourceIp, ...(route.dnsServer !== undefined ? { dnsServer: route.dnsServer } : {}) };
+        }
+      }
+      const job = await started(this.deps.startLogin(asked.profile_id, egress));
       // (another start took the profile meanwhile: its run is not this one's to follow)
       if (job.state === "cancelled" || this.deps.job(asked.profile_id)?.run !== job.run) throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
-      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
+      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(egress !== undefined ? { egressSourceIp: egress.sourceIp } : {}), ...(egress?.dnsServer !== undefined ? { egressDns: egress.dnsServer } : {}) };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
         if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) {
@@ -906,8 +918,12 @@ export class PoolLogins {
       this.#entries.set(asked.id, entry);
     } else {
       const runtime = asked.runtime!;
-      const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
-      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}) };
+      const egress: PoolLoginEgress | undefined =
+        asked.egress_source_ip !== undefined
+          ? { sourceIp: asked.egress_source_ip, ...(asked.egress_dns !== undefined ? { dnsServer: asked.egress_dns } : {}) }
+          : undefined;
+      const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }, egress));
+      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(egress !== undefined ? { egressSourceIp: egress.sourceIp } : {}), ...(egress?.dnsServer !== undefined ? { egressDns: egress.dnsServer } : {}) };
       if (this.#leftMeanwhile(gen)) {
         if (!(await this.deps.dropLogin(key))) {
           this.#entries.set(asked.id, entry);

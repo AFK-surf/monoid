@@ -868,6 +868,10 @@ fn ProfileDoor::apply_interactive_login_finished_with(
   self.logins.sync_update_hold()
   match settled_opt {
     Some((pid, notify_share)) => {
+      match self.logins.login_egress.get(id) {
+        Some((ip, dns)) => host_upkeep::pool_login_egress_register(self.data, pid, ip, dns=dns)
+        None => ()
+      }
       self.login_cooldown.clear(pid)
       let _ = self.kimi_backoff.remove(pid)
       self.tokens.clear_quota_backoff(pid)
@@ -1027,6 +1031,10 @@ fn ProfileDoor::signed_in_here(self : ProfileDoor, w : World, p : ProfileLogin) 
   if p.state != "done" { return }
   let id = match (if p.fresh { p.created } else { Some(p.id) }) { Some(x) => x; None => return }
   if !p.fresh {
+    match self.logins.login_egress.get(p.id) {
+      Some((ip, dns)) => host_upkeep::pool_login_egress_register(self.data, id, ip, dns=dns)
+      None => ()
+    }
     self.tokens.signed_in_at.set(id, p.started_at)
     match login_ultra(p) { Some(h) => { let _ = ultra_note_account(h, p.home, None, Some(clock_now_ms(w))) }; None => () }
   }
