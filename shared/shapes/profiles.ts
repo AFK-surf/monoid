@@ -739,6 +739,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["maker", opt("Maker")],
     ["accountText", "String", { said: true }],
     ["accountNote", "String", { said: true }],
+    ["effortNote", opt("String"), { said: true, skipNone: true, doc: "Why reasoning effort levels are unavailable for the picked model and account(s), when `efforts` is empty." }],
     ["accountWarn", "bool"],
     ["saveText", "String"],
     ["borrow", opt("PickBorrow"), { default: true, doc: "The picked model is another station's: borrowed first (`pick.borrow`), confirmed; saving waits for it." }],

@@ -1140,7 +1140,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let pick_context = fn(k : String) {
     pick_save(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(pairs) }))
   }
-  let has_params = fn() { !all_efforts().is_empty() || has_speed() || !all_contexts().is_empty() }
+  let effort_note = fn() { settings::text(v(), "effortNote") }
+  let has_effort = fn() { !all_efforts().is_empty() || effort_note() != "" }
+  let show_note = fn() { all_efforts().is_empty() && effort_note() != "" }
+  let note_node = fn(parent : view::View) {
+    sf::words_node(parent, effort_note, fn() { triple_note.then(ui::text_style(w=.Full, wrap=true)) }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+  }
+  let has_params = fn() { has_effort() || has_speed() || !all_contexts().is_empty() }
   let pick_model = fn(id : String, oo : Option[codec::Json]) {
     let vv = signals::untracked(v)
     let raw_model = settings::text(oo, "model")
@@ -1688,7 +1694,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // way back over them to the first level where there is one; in a sheet the makers, a maker's models a step past them
   let param_min_h = fn() {
     guard !sheet && has_params() else { return None }
-    let mut rows = all_efforts().length()
+    let mut rows = if show_note() { 3 } else { all_efforts().length() }
     if has_speed() {
       rows += all_speeds().length() + (if rows > 0 { 1 } else { 0 })
     }
@@ -1888,7 +1894,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let padding = 2.0 * ui::Space::px(.S4)
     let check_room = ui::Space::px(.S1_5) + ui::Space::px(.S3_5)
     let mut w = 0.0
-    if !all_efforts().is_empty() {
+    if has_effort() {
+      if show_note() { w = sf::dmin(240.0, 12.0 * size + padding) }
       w = sf::dmax(w, sf::node_words_w(h_effort, size, weight=600) + padding)
       for e in all_efforts() {
         w = sf::dmax(w, sf::node_words_w(e.1, size, weight=500) + padding + check_room)
@@ -1958,14 +1965,20 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         models(body)
         // its name and a stop for each level on one row across the sheet, the one it is at said in the thumb (stops):
         // as many levels as a model has on one line in any language, nothing opened over the sheet to pick one
-        body.show(fn() { all_efforts().length() > 0 }, fn(row) {
+        body.show(has_effort, fn(row) {
           row.box(fn(d) {
             sf::style_node(d, fn() { ui::css("w=Full py=S0_5") }, loc="src/sfpages/model_triple.pion@stillfail")
             triple_across(d, sheet, has_params)
             d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
           }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
-          row.box(fn(er) {
+          row.pick(at_once=true, show_note, fn(er, explain) {
+            if explain {
+              sf::style_node(er, fn() { ui::css("w=Full px=S2_5 py=S1 gap=S1") }, loc="src/sfpages/model_triple.pion@stillfail")
+              sf::words_node(er, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              note_node(er)
+              return
+            }
             sf::style_node(er, fn() { triple_effort_block() }, loc="src/sfpages/model_triple.pion@stillfail")
             sf::words_node(er, fn() { h_effort }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
             let stops = match collections::ordered_map_get_mapkey(contents.effort_stops, at) {
@@ -1993,7 +2006,6 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             }, unset=fn() { sf::t("web-main.model.defaultEffort") }, loc="src/sfpages/model_triple.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/model_triple.pion@stillfail")
-          |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
       } else {
         // (the models and model parameters side by side, each titled alike over it, the line between them up to the
@@ -2062,22 +2074,30 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             let param_cap = fn() {
               let scale = col.words_scale()
               let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + all_contexts().length()
-              let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
+              let sections = (if has_effort() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
               let line = sf::theme().t.ui_line
               let row_pad = 2.0 * ui::Space::px(.S1)
               let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
               let head_grow = sf::dmax(0.0, scale - 1.0) * line
               let gap_extra = sf::dmax(0.0, sf::lit_apart - 1.0) * (rows + sections).to_double()
-              triple_list_h + 44.0 + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
+              let note_h = if show_note() { 4.0 * line * scale } else { 0.0 }
+              triple_list_h + 44.0 + note_h + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
             }
             sf::capped_node(col, param_cap, bleed=false, fn(sc) {
-              sc.show(at_once=true, fn() { !all_efforts().is_empty() }, fn(sec) {
+              sc.show(at_once=true, has_effort, fn(sec) {
                 param_section(sec, h_effort, fn() { true }, fn(sec) {
-                  triple_choices_node(sec, h_effort, all_efforts, effort_now, pick_effort)
+                  sec.pick(at_once=true, show_note, fn(content, explain) {
+                    if explain {
+                      sf::style_node(content, fn() { ui::css("w=Full px=S2_5 pb=S1_5") }, loc="src/sfpages/model_triple.pion@stillfail")
+                      note_node(content)
+                    } else {
+                      triple_choices_node(content, h_effort, all_efforts, effort_now, pick_effort)
+                    }
+                  }, loc="src/sfpages/model_triple.pion@stillfail")
                 })
               }, loc="src/sfpages/model_triple.pion@stillfail")
               sc.show(at_once=true, has_speed, fn(sec) {
-                param_section(sec, h_speed, fn() { all_efforts().is_empty() }, fn(sec) {
+                param_section(sec, h_speed, fn() { !has_effort() }, fn(sec) {
                   triple_choices_node(sec, h_speed, all_speeds, speed_now, pick_speed, icon_of=fn(w) { if w == "Fast" || w == "Ultrafast" { "zap" } else { "" } }, tip_of=fn(w) {
                     match w {
                       "Fast" => sf::t("web-main.model.fastNote")
@@ -2088,7 +2108,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                 })
               }, loc="src/sfpages/model_triple.pion@stillfail")
               sc.show(at_once=true, fn() { !all_contexts().is_empty() }, fn(sec) {
-                param_section(sec, h_context, fn() { all_efforts().is_empty() && !has_speed() }, fn(sec) {
+                param_section(sec, h_context, fn() { !has_effort() && !has_speed() }, fn(sec) {
                   triple_choices_node(sec, h_context, all_contexts, context_now, pick_context)
                 })
               }, loc="src/sfpages/model_triple.pion@stillfail")

@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
 import "signals"
+import "sf"
+import "sfbase"
+import "ui"
 import "view"
 
 ///|
@@ -45,4 +48,50 @@ test "model name width reserves the unselected hint when borrowing and follows f
   t.set_font_scale(1.0)
   t.draw()
   if width("a", false) != local { panic("width did not return to the original size") }
+}
+
+test "pick effort note wraps in the parameter column and phone sheet at both font sizes" {
+  for phone in [false, true] {
+    for scale in [1.0, 1.3] {
+      for lang in ["zh", "en"] {
+        let note = if lang == "zh" { "该账号尚未读到思考深度目录，请刷新账号体检" } else { "No selected account has reported effort levels yet; refresh account checks" }
+        for levels in [false, true] {
+          sf::presenters_reset()
+          sfbase::reset()
+          triple_reset()
+          let raw = #|{"option":"gemini-4-neon","options":[{"model":"gemini-4-neon","name":"Gemini 4 Neon","runtimes":["agy"]}],"draft":{"model":"gemini-4-neon","runtime":"agy","effort":"high"},"accounts":[{"id":"a","name":"Example"}],"efforts":[]}
+          let pick = match codec::parse_json(raw) {
+            Ok(codec::Json::Object(o)) => {
+              o.set("effortNote", codec::Json::String(note))
+              if levels { o.set("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high")])) }
+              Some(codec::Json::Object(o))
+            }
+            _ => panic("invalid pick")
+          }
+          let src = sfbase::made_source(topic=fn(topic, _) { if topic == "pick" { pick } else { None } })
+          let t = ui::Tester::new(fn(_) { }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 })
+          sf::set_words(sfbase::fill)
+          sf::set_language(Some(lang))
+          sf::set_dark(Some(scale > 1.0))
+          t.set_font_scale(scale)
+          ui::set_tree_theme(sf::ui_theme_now)
+          ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+          t.draw()
+          open_triple_panel(src, "ws/s1", "new", .At(120.0, 500.0, 120.0, 36.0))
+          t.run_for(ui::move_most_ms)
+          let title = if lang == "zh" { "思考深度" } else { "Effort" }
+          if t.find(title).is_none() { panic("missing title " + title) }
+          if t.find(note).is_some() == levels { panic("wrong visibility for " + note) }
+          if levels && t.find("High").is_none() { panic("missing effort choices") }
+          if t.audit() != [] { panic("effort section: " + t.audit().join("; ")) }
+          sf::close_all_presented()
+          t.run_for(ui::move_most_ms)
+        }
+      }
+    }
+  }
+  sf::set_language(None)
+  sf::set_dark(None)
+  sfbase::reset()
+  triple_reset()
 }

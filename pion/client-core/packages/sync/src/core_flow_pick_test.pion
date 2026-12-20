@@ -649,3 +649,55 @@ test "core-flows: the picker and composer recompute speed when the account or mo
       "both summaries reflect the same saved speed: " + session + " composer " + base_codec::json_stringify(base_codec::json_arr(agents)) + " picker " + ch_s(pick, "fastText"))
   }
 }
+
+test "pick effort note follows the selected accounts and stays out of the account shape" {
+  let account = fn(id : String, levels : String) {
+    let report = if levels == "" { "" } else { ",\"modelEfforts\":{\"agy\":{\"gemini-4-neon\":" + levels + "}}" }
+    "{\"id\":\"" + id + "\",\"name\":\"Example " + id + "\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"" + report + "}}"
+  }
+  let check = fn(rows : Array[String], fields : String, expected : String) {
+    let core = ch_core(effect::Runtime::new(), ChStation::new())
+    ch_overview(core, "st1", "{\"profiles\":[" + rows.join(",") + "]}")
+    let _ = ch_ok(core, 1, "pick.set", flow_pick_params("new", ",\"model\":\"gemini-4-neon\",\"runtime\":\"agy\"" + fields))
+    let pick = ch_pick(core, 2, ch_st("st1"), "new")
+    ch_must(ch_s(pick, "effortNote") == expected, fields + " expected " + expected + " in " + base_codec::json_stringify(pick))
+    ch_must(present::conforms_shape("PickView", pick), "pick must conform")
+    for a in present::cj_arr(pick, "accounts") {
+      ch_must(!present::cj_in(a, "efforts") && present::conforms_shape("PickProfile", a), "internal levels escaped")
+    }
+    ch_s(pick, "efforts")
+  }
+  let a = account("a", "")
+  let b = account("b", "")
+  let empty = account("c", "[]")
+  let high = account("d", "[\"high\"]")
+  let low = account("e", "[\"low\"]")
+  let lang = ch_core(effect::Runtime::new(), ChStation::new()).lang
+  let one = i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_one")
+  let all = i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_all")
+  let unsupported = i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported")
+  let disjoint = i18n::tr(lang, "core-logic.choose.effort_why.no_common")
+  ch_must(check([a], "", one) == "[]", "one unknown")
+  ch_must(check([a, b], "", all) == "[]", "all unknown")
+  ch_must(check([a, high], ",\"profile\":\"a\"", one) == "[]", "only the pinned account")
+  ch_must(check([a, b, high], ",\"profiles\":[\"a\",\"b\"]", all) == "[]", "only the subset")
+  ch_must(check([a, empty], "", unsupported) == "[]", "explicit empty")
+  ch_must(check([high, low], "", disjoint) == "[]", "empty intersection")
+  ch_must(check([high, low, a], ",\"profiles\":[\"d\",\"e\"]", disjoint) == "[]", "subset intersection")
+  ch_must(check([high], "", "absent") == "[\"high\"]", "levels remain available")
+  ch_must(check([a, b], ",\"profiles\":[]", "absent") == "[]", "nothing selected")
+  ch_must(check([high, empty], "", disjoint) == "[]", "explicit empty and reported levels")
+  let tool = i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported")
+  let runtime_check = fn(runtime : String, spec : String, report : String, expected : String) {
+    let core = ch_core(effect::Runtime::new(), ChStation::new())
+    let row = "{\"id\":\"custom\",\"name\":\"Example\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"example\"],\"access\":{\"kind\":\"env\"}" + spec + ",\"check\":{\"state\":\"ok\"" + report + "}}"
+    ch_overview(core, "st1", "{\"profiles\":[" + row + "]}")
+    let _ = ch_ok(core, 1, "pick.set", flow_pick_params("new", ",\"model\":\"example\",\"runtime\":\"" + runtime + "\",\"profile\":\"custom\""))
+    let pick = ch_pick(core, 2, ch_st("st1"), "new")
+    ch_must(ch_s(pick, "effortNote") == expected, runtime + ": " + base_codec::json_stringify(pick))
+  }
+  for rt in ["cursor", "hermes", "acp"] { runtime_check(rt, "", "", tool) }
+  runtime_check("acp", "", ",\"modelEfforts\":{\"acp\":{\"example\":[]}}", unsupported)
+  runtime_check("acp", ",\"acp\":{\"builtin\":\"qoder\"}", "", one)
+  ch_must(present::pick_effort_note("agy", Some("example"), [], fn(_) { true }, fn(_) { base_codec::Json::Null }, lang) == "", "no accounts")
+}
