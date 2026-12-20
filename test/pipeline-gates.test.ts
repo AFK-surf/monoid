@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
-import { inputsByGit, inputsOf } from "../scripts/native.ts";
+import { inputsByGit, inputsIn, inputsOf, tree } from "../scripts/native.ts";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const betaStation = readFileSync(new URL("../.github/workflows/beta-station.yml", import.meta.url), "utf8");
@@ -1435,11 +1435,23 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
   }
   const hashInputs = new Map<string, string[]>();
   const missing = new Set<string>();
-  const runnerInputs = inputsByGit(inputsOf("runner"));
-  const launcherInputs = inputsByGit(inputsOf("launcher"));
-  const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(part => inputsByGit(inputsOf(part)))];
-  const readerInputs = [...runnerInputs, ...["pion-reader", "mesh", "archive-rs", "cli"].flatMap(part => inputsByGit(inputsOf(part)))];
-  const shellInputs = inputsByGit(inputsOf("shell-station"));
+  // The checkout is fixed for this test. List each part once, then check it against every job's own rules.
+  const checkout = tree(root);
+  const byPart = new Map<string, ReturnType<typeof inputsByGit>>();
+  function nativeInputs(part: string) {
+    let files = byPart.get(part);
+    if (!files) {
+      const paths = inputsOf(part);
+      files = inputsIn(checkout, paths) ?? inputsByGit(paths);
+      byPart.set(part, files);
+    }
+    return files;
+  }
+  const runnerInputs = nativeInputs("runner");
+  const launcherInputs = nativeInputs("launcher");
+  const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(nativeInputs)];
+  const readerInputs = [...runnerInputs, ...["pion-reader", "mesh", "archive-rs", "cli"].flatMap(nativeInputs)];
+  const shellInputs = nativeInputs("shell-station");
   const rootFiles = allFiles.filter(path => path && !path.includes("/"));
   const manifest = "pion/station-host/e2e/blackbox-suites.json";
   const { suites } = JSON.parse(readFileSync(join(root, manifest), "utf8")) as {
@@ -1609,7 +1621,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               "scripts/acquire-shell-station.sh", "scripts/with-timeout.sh", "scripts/ci_mq_native_artifact.py",
               ".github/actions/node/action.yml", ".github/actions/pion-cas/action.yml"]) visit(file);
             for (const part of ["station-pion", "shell-station"]) {
-              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+              for (const [file] of nativeInputs(part)) visit(file);
             }
             portableX64 = true;
             paths = String(pathsFor("linux-x64"));
@@ -1677,7 +1689,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             const parts = job === "check-base" ? ["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
               : nativeBuild ? ["station-pion", "pion-reader", "shell-station"]
               : ["runner", "cli", "shell-apple-station", "station-pion"];
-            for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+            for (const part of parts) for (const [file] of nativeInputs(part)) visit(file);
             if (job === "check-base") {
               // plan-covers walks manifests and test-sleeps opens tracked test sources.
               for (const file of allFiles) if (/^pion\/(.*\/)?(pion\.toml|tests\/.+)$/.test(file)) {
@@ -1726,7 +1738,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               visit("pion/client-core/pion.lock");
               const parts = ["mesh", "shell", "iroh-relay"];
               if (job === "station-host-portable") parts.push("station-pion", "shell-station");
-              for (const part of parts) for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+              for (const part of parts) for (const [file] of nativeInputs(part)) visit(file);
             }
           }
           if (workflow === ".github/workflows/pion-station.yml" &&
@@ -1764,7 +1776,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
           if (job === "station-host-sessions") {
             for (const part of ["cli", "archive-rs", "shell-station"]) {
-              for (const [file] of inputsByGit(inputsOf(part))) visit(file);
+              for (const [file] of nativeInputs(part)) visit(file);
             }
             visit("station/assets/agents/colab-sandbox.mjs");
             visit("station/assets/screens/scrcpy-server");
