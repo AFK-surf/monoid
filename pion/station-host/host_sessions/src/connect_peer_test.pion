@@ -363,9 +363,9 @@ test "FEISHU_THREAD_GATES reclaims idle entries to zero and never evicts or spli
   // 1. Over 512 distinct threads: each reclaims on leave so table returns to 0 (no leak, no blind eviction).
   for i in 0..<600 {
     let k = "r20-idle-" + i.to_string()
-    let (g, t, cur) = feishu_thread_acquire(k)
-    debug_assert(t == 0L && cur == 0L, "fresh key gets ticket 0 immediately")
-    feishu_thread_leave(k, g, t)
+    let (t, cur) = feishu_thread_acquire(k)
+    debug_assert(t.ticket == 0L && cur == 0L, "fresh key gets ticket 0 immediately")
+    feishu_thread_leave(t)
   }
   let n0 = FEISHU_THREAD_GATES.with_lock(fn(m0) { m0.length() })
   debug_assert(n0 == 0, "idle gates must reclaim to 0, got " + n0.to_string())
@@ -373,36 +373,83 @@ test "FEISHU_THREAD_GATES reclaims idle entries to zero and never evicts or spli
   // 2. Active thread held while 600 other threads enter/leave + waiters join same active key:
   //    active key is NEVER evicted or split, and waiters share the exact same gate in FIFO ticket order.
   let hot = "r20-hot"
-  let (g0, t0, c0) = feishu_thread_acquire(hot)
-  debug_assert(t0 == 0L && c0 == 0L, "holder gets ticket 0")
+  let (t0, c0) = feishu_thread_acquire(hot)
+  debug_assert(t0.ticket == 0L && c0 == 0L, "holder gets ticket 0")
   for j in 0..<600 {
     let k = "r20-churn-" + j.to_string()
-    let (gc, tc, _) = feishu_thread_acquire(k)
-    feishu_thread_leave(k, gc, tc)
+    let (tc, _) = feishu_thread_acquire(k)
+    feishu_thread_leave(tc)
   }
-  let (g1, t1, c1) = feishu_thread_acquire(hot)
-  let (g2, t2, c2) = feishu_thread_acquire(hot)
-  let (g3, t3, c3) = feishu_thread_acquire(hot)
-  debug_assert(t1 == 1L && c1 == 0L, "waiter 1 joins existing gate with ticket 1, cur 0")
-  debug_assert(t2 == 2L && c2 == 0L, "waiter 2 joins existing gate with ticket 2, cur 0")
-  debug_assert(t3 == 3L && c3 == 0L, "waiter 3 joins existing gate with ticket 3, cur 0")
+  let (t1, c1) = feishu_thread_acquire(hot)
+  let (t2, c2) = feishu_thread_acquire(hot)
+  let (t3, c3) = feishu_thread_acquire(hot)
+  debug_assert(t1.ticket == 1L && c1 == 0L, "waiter 1 joins existing gate with ticket 1, cur 0")
+  debug_assert(t2.ticket == 2L && c2 == 0L, "waiter 2 joins existing gate with ticket 2, cur 0")
+  debug_assert(t3.ticket == 3L && c3 == 0L, "waiter 3 joins existing gate with ticket 3, cur 0")
 
   // Leaving while waiters remain advances cur without evicting the entry.
-  feishu_thread_leave(hot, g0, t0)
-  let cur_after_0 = g1.with_lock(fn(a1) { a1[1] })
+  feishu_thread_leave(t0)
+  let cur_after_0 = t1.gate.with_lock(fn(s) { s.cur })
   debug_assert(cur_after_0 == 1L, "after t0 leaves, g1 sees cur=1 (same gate, no split)")
   let n_mid = FEISHU_THREAD_GATES.with_lock(fn(m_mid) { m_mid.length() })
   debug_assert(n_mid == 1, "active gate stays in table while waiters remain, got " + n_mid.to_string())
 
-  feishu_thread_leave(hot, g1, t1)
-  feishu_thread_leave(hot, g2, t2)
-  let cur_after_2 = g3.with_lock(fn(a3) { a3[1] })
+  feishu_thread_leave(t1)
+  feishu_thread_leave(t2)
+  let cur_after_2 = t3.gate.with_lock(fn(s) { s.cur })
   debug_assert(cur_after_2 == 3L, "after t2 leaves, g3 sees cur=3")
 
-  // Final waiter leaves -> arr[1] == arr[0] -> entry immediately reclaimed to 0.
-  feishu_thread_leave(hot, g3, t3)
+  // Final waiter leaves -> cur == next -> entry immediately reclaimed to 0.
+  feishu_thread_leave(t3)
   let n1 = FEISHU_THREAD_GATES.with_lock(fn(m1) { m1.length() })
   debug_assert(n1 == 0, "table empty after last waiter leaves, got " + n1.to_string())
+}
+
+test "feishu tickets skip a cancelled waiter, release once and reclaim the gate" {
+  let key = "cancelled-work"
+  let (t0, _) = feishu_thread_acquire(key)
+  let (t1, _) = feishu_thread_acquire(key)
+  let (t2, _) = feishu_thread_acquire(key)
+  let (t3, _) = feishu_thread_acquire(key)
+  feishu_thread_cancel(t1)
+  debug_assert(t0.gate.with_lock(fn(s) { s.cur == 0L }), "future cancellation keeps the holder")
+  feishu_thread_cancel(t0)
+  debug_assert(t2.gate.with_lock(fn(s) { s.cur == t2.ticket && s.skipped.length() == 0 }), "skip cancelled waiter")
+  feishu_thread_leave(t2)
+  feishu_thread_cancel(t2)
+  debug_assert(t3.gate.with_lock(fn(s) { s.cur == t3.ticket && s.skipped.length() == 0 }), "cleanup cannot release twice")
+  feishu_thread_leave(t3)
+  debug_assert(FEISHU_THREAD_GATES.with_lock(fn(m) { m.length() == 0 }), "last release removes the gate")
+}
+
+test "feishu workers that start in reverse order enter in actor order" (w : World) {
+  let key = "reverse-work"
+  let (t0, _) = feishu_thread_acquire(key)
+  let (t1, _) = feishu_thread_acquire(key)
+  let (t2, _) = feishu_thread_acquire(key)
+  let ready : Channel[Int64] = Channel::new(1)
+  let order : Channel[Int64] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(t2.ticket)
+      feishu_thread_wait(w, t2)
+      let _ = order.send(t2.ticket)
+      feishu_thread_leave(t2)
+    })
+    debug_assert(ready.recv() == Some(2L), "last worker starts first")
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(t1.ticket)
+      feishu_thread_wait(w, t1)
+      let _ = order.send(t1.ticket)
+      feishu_thread_leave(t1)
+    })
+    debug_assert(ready.recv() == Some(1L), "both workers started")
+    feishu_thread_wait(w, t0)
+    let _ = order.send(t0.ticket)
+    feishu_thread_leave(t0)
+  })
+  order.close()
+  debug_assert(order.recv() == Some(0L) && order.recv() == Some(1L) && order.recv() == Some(2L), "FIFO entry")
 }
 
 test "connect.call on a Telegram connect: post, cardEnded and download are answered, and a person's name is the names book's" (w : World) {
