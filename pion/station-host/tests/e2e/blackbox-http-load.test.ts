@@ -274,13 +274,14 @@ test("blackbox HTTP: the load a station tells the others is measured from its ho
     assert.ok(load.disk.freeBytes > 0 && load.disk.freeBytes <= load.disk.totalBytes);
     assert.deepEqual(nvidiaOf(load.gpus), [{ name: "NVIDIA RTX 4090", memoryTotalBytes: 24 * 1024 ** 3, memoryUsedBytes: 4 * 1024 ** 3, busy: 0.05 }]);
     assert.deepEqual(load.running, { remoteTasks: 0, jobs: 0, services: 0, turns: 0 });
-    assert.equal(load.relay, null, "off any relay: none");
+    assert.deepEqual(load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
     assert.equal(typeof load.checkedAt, "number");
     // The CPUs followed a while: busy over the window, said with its span, in the line too.
     const later = await given("the CPUs' business over a window", async () => {
       const row = await list({ station: "a" });
       return row.load.cpuBusy && typeof row.load.cpuBusy.seconds === "number" ? row : null;
     }, s.station.err, 30_000);
+    assert.deepEqual(later.load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
     const busy = later.load.cpuBusy;
     assert.ok(busy.share >= 0 && busy.share <= 1 && Number.isInteger(busy.seconds) && busy.seconds > 0 && busy.seconds <= 90, JSON.stringify(busy));
     assert.equal(later.summary, nodeSummary(later.load));

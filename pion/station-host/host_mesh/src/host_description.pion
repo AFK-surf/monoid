@@ -174,8 +174,19 @@ pub fn load_pending() -> base_codec::Json {
   base_codec::json_obj([("unavailable",base_codec::json_str("first sample pending"))])
 }
 
+// The mesh can attach, change its home relay or detach between machine samples.
+fn PlaneInbox::with_live_relay(self : PlaneInbox, load : base_codec::Json) -> base_codec::Json {
+  match load {
+    Obj(fields) if base_codec::json_get(load, "unavailable").is_none() => {
+      base_codec::json_obj_set(fields, "relay", self.host_relay_load())
+      base_codec::json_obj(fields)
+    }
+    _ => load
+  }
+}
+
 pub fn PlaneInbox::host_load(self : PlaneInbox) -> base_codec::Json {
-  base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending())
+  self.with_live_relay(base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending()))
 }
 
 // How busy the machine is as the sampler last said it, for a rig to say beside how it is (`rig.describe`, `rig.hello`,
@@ -241,7 +252,7 @@ pub fn PlaneInbox::host_sandboxes(self : PlaneInbox, workspace : String) -> Arra
 
 fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,base_codec::Json)], workspace : String) -> Unit {
   let snapshot = self.host_snapshot()
-  base_codec::json_obj_set(fields,"load",base_codec::json_get(snapshot,"load").unwrap_or(load_pending()))
+  base_codec::json_obj_set(fields,"load",self.with_live_relay(base_codec::json_get(snapshot,"load").unwrap_or(load_pending())))
   base_codec::json_obj_set(fields,"acceptAutoChats",base_codec::json_bool(base_codec::json_get(snapshot,"acceptAutoChats") is Some(Bool(true))))
   if base_codec::json_get(snapshot,"diskLow") is Some(Bool(true)) { base_codec::json_obj_set(fields,"diskLow",base_codec::json_bool(true)) }
   match base_codec::json_get(snapshot,"sandboxes") {
