@@ -31,7 +31,7 @@ fn DiskLowJob::run(self : DiskLowJob) -> Unit {
 }
 
 fn Remoting::drain_place_checks(self : Remoting) -> Unit {
-  self.trees.drain()
+  if self.trees.drain() { self.note_upkeep_progress() }
   let items : Array[(Int64, String, String)] = []
   self.place_done.with_lock(fn(done) {
     for item in done { items.push(item) }
@@ -45,8 +45,10 @@ fn Remoting::drain_place_checks(self : Remoting) -> Unit {
     for item in dl { dl_items.push(item) }
     while dl.length() > 0 { let _ = dl.pop() }
   })
+  let mut dl_matched = false
   for item in dl_items {
     if let Some(cb) = self.disk_low_waiters.get(item.0) {
+      dl_matched = true
       let _ = self.disk_low_waiters.remove(item.0)
       match item.1 {
         Ok(low) => cb(Ok(base_codec::json_bool(low)))
@@ -54,6 +56,7 @@ fn Remoting::drain_place_checks(self : Remoting) -> Unit {
       }
     }
   }
+  if dl_matched && self.relieve_below.is_some() { self.note_upkeep_progress() }
 }
 
 fn Remoting::finish_place_check(self : Remoting, token : Int64, reason : String, msg : String) -> Unit {
