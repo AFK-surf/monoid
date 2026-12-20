@@ -31,7 +31,7 @@ fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
 }
 
 /// `set` (`pick.set`): picks in a control's panel. `open` starts from what it runs on now again (`open: false`
-/// drops a zero-account draft); `clear` starts over too; `otherStations` lists the models still to borrow;
+/// discards the unsaved draft); `clear` starts over too; `otherStations` lists the models still to borrow;
 /// `showUnrunnable` lists those none of whose runtimes the station has installed.
 fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let o = match present::choose_of(of_name, self.lang) {
@@ -53,27 +53,20 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   // (a Hub connect's panel opened: what it shows read at the connect's revision now)
   if present::cj_true(params, "open") || clear {
+    self.choose.drop_after_save.remove(key)
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
     self.choose.other_stations.remove(key)
     self.choose.show_unrunnable.remove(key)
-    self.choose.hand.remove(key)
-    self.choose_hand_was_drop(key)
-  } else if present::cj_false(params, "open") || ((ch_given(params, "model") || runtime_only) && !ch_given(params, "profiles") && !ch_given(params, "profile")) {
-    let is_session = match o { present::ChooseOf::Session(_) => true; _ => false }
-    let saving = match self.choose.saving.get(key) { Some(n) => n; None => 0 }
-    let cur = self.choose.drafts.get(key)
-    let runtime_held = match cur {
-      Some(c) => present::cj_in(c, "runtime") && !present::cj_in(c, "model")
-      None => false
-    }
-    if present::cj_false(params, "open") && is_session && saving == 0 && runtime_held {
+  } else if present::cj_false(params, "open") {
+    if self.choose.saving.get(key).unwrap_or(0) == 0 {
       self.choose.drafts.remove(key)
-      self.choose.hand.remove(key)
-      self.choose_hand_was_drop(key)
+      self.choose.drop_after_save.remove(key)
     } else {
-      self.choose_drop_empty_pick(key)
+      self.choose.drop_after_save.set(key, true)
     }
+  } else if runtime_only && !ch_given(params, "profiles") && !ch_given(params, "profile") {
+    self.choose_drop_empty_pick(key)
   }
   if runtime_only {
     let want = cj_string(params, "runtime")
@@ -128,6 +121,15 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
       Some(d) => d
       None => base_codec::json_obj([])
     }
+    if ch_given(params, "model") {
+      let was_acp_draft = cj_string(draft, "runtime") == Some("acp")
+      if was_acp_draft && cj_string(params, "runtime") != Some("acp") && !ch_given(params, "profile") && !ch_given(params, "profiles") {
+        draft = present::cj_without(draft, "profile")
+      }
+      for field in present::CHOOSE_HOW {
+        draft = present::cj_without(draft, field)
+      }
+    }
     if ch_given(params, "profiles") && !ch_given(params, "profile") {
       draft = present::cj_without(draft, "profile")
     }
@@ -148,11 +150,6 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   self.choose_changed()
   Ok(())
-}
-
-fn ClientCore::choose_hand_was_drop(self : ClientCore, key : String) -> Unit {
-  self.choose.hand_was.remove(key)
-  self.choose.hand_was_none.remove(key)
 }
 
 /// `#lent.delete(key)`.
@@ -210,17 +207,18 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     Ok(x) => x
     Err(e) => return Err(e)
   }
+  let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
   match present::cj_get(present::cj_at(v, "draft"), "profiles") {
     Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { return Ok(ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(false))]))) }
     _ => ()
   }
   let mut next = present::cj_at(v, "next")
-  if present::cj_true(params, "tui") && !present::cj_true(v, "claudeModeAvailable") {
+  if present::cj_true(draft, "tui") && !present::cj_true(v, "claudeModeAvailable") {
     self.choose_unsaved(station, of_name)
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_claude_tui")))
   }
   let mut speed_fallback = false
-  if cj_string(next, "speed") == Some("ultrafast") && !present::cj_true(v, "ultrafastAvailable") && cj_string(params, "model").is_some() && cj_string(next, "model").is_some() {
+  if cj_string(next, "speed") == Some("ultrafast") && !present::cj_true(v, "ultrafastAvailable") && cj_string(draft, "model").is_some() && cj_string(next, "model").is_some() {
     let scope_ws = choose_scope_of(station)
     let history = match self.choose_record("ws:" + scope_ws + ":frequent") {
       Some(h) => present::cj_arr_of(h)
@@ -259,55 +257,11 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   if !present::cj_none(present::cj_at(v, "borrow")) {
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.first")))
   }
-  // How it runs set with no model: set by hand in the panel, kept for the model picked in it next (`#hand`).
-  let set : Array[String] = []
-  if !ch_given(params, "model") {
-    for i in 0..<present::CHOOSE_HOW.length() {
-      if ch_given(params, present::CHOOSE_HOW[i]) {
-        set.push(present::CHOOSE_HOW[i])
-      }
-    }
-  }
-  if set.length() > 0 {
-    let was = self.choose.hand.get(key)
-    match was {
-      Some(w) => {
-        self.choose.hand_was.set(key, w)
-        self.choose.hand_was_none.remove(key)
-      }
-      None => {
-        self.choose.hand_was.remove(key)
-        self.choose.hand_was_none.set(key, true)
-      }
-    }
-    let mut h = match was {
-      Some(w) => w
-      None => base_codec::json_obj([])
-    }
-    for i in 0..<set.length() {
-      h = present::cj_with(h, set[i], present::cj_at(params, set[i]))
-    }
-    self.choose.hand.set(key, h)
-  } else {
-    self.choose_hand_was_drop(key)
-  }
   let value = present::cj_at(v, "value")
   let is_session = match o { present::ChooseOf::Session(_) => true; _ => false }
   let is_new = match o { present::ChooseOf::New => true; _ => false }
-  // In an existing session, a runtime chosen narrows the list and holds the draft; the station is told once a model
-  // row is pressed. New chats commit at once.
-  let draft_has_model = match self.choose.drafts.get(key) {
-    Some(d) => present::cj_in(d, "model")
-    None => false
-  }
-  let holding = is_session && !ch_given(params, "model") && !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) &&
-  (cj_string(params, "runtime").is_some() || ((set.length() > 0 || ch_given(params, "profile") || ch_given(params, "profiles")) && !draft_has_model))
-  if holding {
-    self.choose_changed()
-    return Ok(ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(false))])))
-  }
   // A chat's mode alone can change without naming a model or touching its account.
-  let mode_only = is_session && present::cj_bool(params, "tui").is_some() && set.length() == 1 && !ch_given(params, "model")
+  let mode_only = is_session && present::cj_bool(draft, "tui").is_some() && !ch_any_field(draft, ["model", "runtime", "effort", "fast", "speed", "context", "profiles", "profile"])
   let explicit_new_mode = is_new && present::cj_true(v, "claudeModeAvailable") && (match self.choose.drafts.get(key) { Some(d) => present::cj_get(d, "tui").is_some(); None => false })
   let in_flight = (match self.choose.saving.get(key) { Some(n) => n; None => 0 }) > 0
   if (!in_flight && !present::cj_true(v, "changed") && !explicit_new_mode) || (present::cj_none(present::cj_at(v, "option")) && !mode_only) {
@@ -564,24 +518,14 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   Ok(saved)
 }
 
-/// `unsaved`: a pick asked of the station that failed: the panel back to what it runs on.
+/// A failed save leaves the open panel’s draft available for retry.
 fn ClientCore::choose_unsaved(self : ClientCore, station : String, of_name : String) -> Unit {
   let key = choose_pick_key(station, of_name)
   self.choose.hub_sent.remove(key)
-  if (match self.choose.saving.get(key) { Some(n) => n; None => 0 }) > 1 {
-    return
-  }
-  self.choose.drafts.remove(key)
-  // (what was set by hand as it was before what failed)
-  match self.choose.hand_was.get(key) {
-    Some(w) => {
-      self.choose.hand.set(key, w)
-      self.choose_hand_was_drop(key)
-    }
-    None => if self.choose.hand_was_none.get(key).is_some() {
-      self.choose.hand.remove(key)
-      self.choose_hand_was_drop(key)
-    }
+  // The station callback settles its outstanding save after reporting the failure.
+  if self.choose.saving.get(key) == Some(1) && self.choose.drop_after_save.get(key) == Some(true) {
+    self.choose.drafts.remove(key)
+    self.choose.drop_after_save.remove(key)
   }
   self.choose_changed()
 }
@@ -646,6 +590,7 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
     self.choose.saving.set(key, n)
   } else {
     self.choose.saving.remove(key)
+    self.choose.drop_after_save.remove(key)
   }
 }
 

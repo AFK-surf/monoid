@@ -174,7 +174,8 @@ test "core-flows: a remembered Ultrafast setting stays visible when its account 
     }
   }
   ch_must(offered, "the unavailable remembered choice remains selectable")
-  let _ = ch_call(core, 3, "pick.save", flow_pick_params(scope_name, selected))
+  let _ = ch_ok(core, 30, "pick.set", flow_pick_params(scope_name, selected))
+  let _ = ch_call(core, 3, "pick.save", flow_pick_params(scope_name))
   let _ = rt.run_ready()
   let body = station.body_of("POST", "/sessions/s-1/settings")
   ch_must(body.contains("\"fast\":false") && body.contains("\"speed\":\"standard\""), "the station receives the Standard switch")
@@ -191,9 +192,13 @@ test "core-flows: Claude TUI changes an existing chat and a preset" {
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let addr = ch_st("st1")
-  ch_session(core)
+  sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"claude","model":null}]}
+  )
   let session = "session:s-1"
-  let _ = ch_call(core, 1, "pick.save", flow_pick_params(session, ",\"tui\":true"))
+  let _ = ch_ok(core, 10, "pick.set", flow_pick_params(session, ",\"tui\":true"))
+  let draft = ch_pick(core, 11, addr, session)
+  ch_must(present::cj_none(present::cj_at(draft, "option")) && present::cj_true(draft, "claudeModeAvailable"), "mode change with no listed model")
+  let _ = ch_call(core, 1, "pick.save", flow_pick_params(session))
   let _ = rt.run_ready()
   ch_must(station.body_of("POST", "/sessions/s-1/settings").contains("\"tui\":true"), "an existing chat uses TUI")
   station.answer("POST", "/sessions/s-1/settings", 200, "{}")
@@ -441,7 +446,7 @@ fn flow_pick_option(pick : base_codec::Json, model : String) -> base_codec::Json
   panic("missing picker model " + model + " in " + base_codec::json_stringify(pick))
 }
 
-test "core-flows: a model used here keeps its own effort while an untried model follows the panel" {
+test "core-flows: a model used here keeps its own effort and an untried model has no stale effort" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
@@ -454,16 +459,17 @@ test "core-flows: a model used here keeps its own effort while an untried model 
   let before = flow_pick_option(ch_pick(core, 3, addr, "new"), unused)
   ch_must(ch_text(before, ["usual", "effort"]) == "absent", "the unused model starts with no named effort")
   let _ = ch_ok(core, 4, "pick.set", flow_pick_params("new", ",\"open\":true"))
-  let _ = ch_ok(core, 5, "pick.save", flow_pick_params("new", ",\"effort\":\"high\""))
+  let _ = ch_ok(core, 5, "pick.set", flow_pick_params("new", ",\"effort\":\"high\""))
   let tweaked = ch_pick(core, 6, addr, "new")
   let used = flow_pick_option(tweaked, "gpt-6-astra")
   ch_must(ch_text(used, ["usual", "effort"]) == "medium", "a model with history keeps its own effort")
-  ch_must(ch_text(flow_pick_option(tweaked, unused), ["usual", "effort"]) == "high", "an unused model takes the panel's effort")
-  let _ = ch_ok(core, 7, "pick.set", flow_pick_params("new", ",\"open\":true"))
+  ch_must(ch_text(flow_pick_option(tweaked, unused), ["usual", "effort"]) == "absent", "another model never inherits a draft effort")
+  let _ = ch_ok(core, 7, "pick.set", flow_pick_params("new", ",\"open\":false"))
   let reopened = flow_pick_option(ch_pick(core, 8, addr, "new"), unused)
   ch_must(ch_text(reopened, ["usual", "effort"]) == "absent", "reopening clears an unsent panel hint")
-  let _ = ch_ok(core, 9, "pick.save", flow_pick_params("new", ",\"effort\":\"high\""))
-  let _ = ch_ok(core, 10, "pick.save", flow_pick_params("new", ",\"model\":\"" + unused + "\",\"runtime\":\"claude\",\"effort\":\"high\""))
+  let _ = ch_ok(core, 9, "pick.set", flow_pick_params("new", ",\"effort\":\"high\""))
+  let _ = ch_ok(core, 10, "pick.set", flow_pick_params("new", ",\"model\":\"" + unused + "\",\"runtime\":\"claude\",\"effort\":\"high\""))
+  let _ = ch_ok(core, 12, "pick.save", flow_pick_params("new", ""))
   let next = ch_pick(core, 11, addr, "new")
   ch_must(ch_text(next, ["value","model"]) == unused && ch_text(next, ["value","effort"]) == "high", "selecting that option keeps its displayed effort")
 }
@@ -723,6 +729,58 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   let option = present::option_of(present::cj_arr(agent, "options"), present::cj_string(agent, "option"), lang, runtime=Some("acp"), profile=Some("q")).unwrap_or(base_codec::Json::Null)
   ch_must(present::cj_true(option, "acpDefault"), "Qoder default model option")
   ch_must(!present::cj_arr(agent, "accounts").is_empty() && ch_s(agent, "effortNote") == "absent" && !present::cj_in(agent, "effortDetails"), "agent chooses model: " + base_codec::json_stringify(agent))
+  let reset = i18n::tr(lang, "core-logic.choose.force.acp_reset")
+  ch_must(!ch_s(agent, "force").contains(reset), "a new chat has no running context to reset")
+  ch_session(qoder)
+  let _ = ch_ok(qoder, 3, "pick.set", flow_pick_params("session:s-1", ",\"model\":null,\"runtime\":\"acp\",\"profile\":\"q\""))
+  let switched = ch_pick(qoder, 4, ch_st("st1"), "session:s-1")
+  ch_must(ch_s(switched, "force").contains(reset), "warn before changing this chat to ACP")
   let nil = base_codec::Json::Null
   ch_must(present::pick_effort_diag([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang, "st1", []).0 == "", "no accounts")
+}
+
+test "previewing an ACP default leaves no profile on the next model draft" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let ov = ch_ov1()
+  ch_overview(core, "st1", ov.slice(0, ov.length() - 2) + ",{\"id\":\"q\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"acp\":{\"builtin\":\"qoder\"},\"check\":{\"state\":\"ok\"}}]}")
+  ch_session(core)
+  let scope_name = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", flow_pick_params(scope_name, ",\"model\":null,\"runtime\":\"acp\",\"profile\":\"q\""))
+  let _ = ch_ok(core, 2, "pick.set", flow_pick_params(scope_name, ",\"model\":\"claude-sonnet-5-5\""))
+  let draft = match core.choose.drafts.get(choose_pick_key(ch_st("st1"), scope_name)) { Some(d) => d; None => panic("missing model draft") }
+  ch_must(!present::cj_in(draft, "profile"), "the ACP preview account was cleared")
+  ch_must(present::cj_none(present::cj_at(ch_pick(core, 3, ch_st("st1"), scope_name), "force")), "Sonnet can stay on the current account")
+}
+
+test "changing effort on the current ACP account preserves context" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let addr = ch_st("st1")
+  ch_overview(core, "st1", #|{"profiles":[{"id":"a","name":"A","runtime":"acp","runtimes":["acp"],"models":["example"],"access":{"kind":"env"},"check":{"state":"ok"}},{"id":"q","runtime":"acp","runtimes":["acp"],"models":["example"],"access":{"kind":"env"},"check":{"state":"ok","modelEfforts":{"acp":{"example":["low","high"]}}}}]}
+  )
+  sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"acp","model":"example","profile":"q","effort":"low"}]}
+  )
+  let scope_name = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", flow_pick_params(scope_name, ",\"effort\":\"high\""))
+  let view = ch_pick(core, 2, addr, scope_name)
+  ch_must(present::cj_true(view, "changed") && present::cj_text(present::cj_at(view, "value"), "profile").is_none() && ch_text(view, ["draft", "profile"]) == "q", "the unpinned current account stays selected")
+  ch_must(!ch_s(view, "force").contains(i18n::tr("zh", "core-logic.choose.force.acp_reset")), "effort alone preserves ACP context")
+}
+
+test "closing the panel while a save is in flight discards its draft on failure" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  ch_session(core)
+  let of_name = "session:s-1"
+  let key = choose_pick_key(ch_st("st1"), of_name)
+  let _ = ch_ok(core, 1, "pick.set", flow_pick_params(of_name, ",\"model\":\"claude-sonnet-5-5\""))
+  let _ = ch_call(core, 2, "pick.save", flow_pick_params(of_name))
+  let _ = rt.run_ready()
+  ch_must(core.choose.saving.get(key) == Some(1), "save is in flight")
+  let _ = ch_ok(core, 3, "pick.set", flow_pick_params(of_name, ",\"open\":false"))
+  ch_must(core.choose.drafts.get(key).is_some(), "the outstanding save still owns its draft")
+  station.answer("POST", "/sessions/s-1/settings", 500, "{}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 2), "error") != "absent", "station refused the save")
+  ch_must(core.choose.drafts.get(key).is_none() && core.choose.drop_after_save.get(key).is_none(), "a closed panel leaves no draft or pending discard")
 }

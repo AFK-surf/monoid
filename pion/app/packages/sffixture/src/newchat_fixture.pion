@@ -24,6 +24,11 @@ pub struct NewFix {
   pub mut default_tui : Bool
   pub mut tui : Option[Bool]
   pub mut speed : String
+  pub mut d_speed : String
+  pub mut d_tui : Option[Bool]
+  pub mut d_context : String
+  pub mut profile : String
+  pub mut profiles : Array[String]
   pub mut d_model : String
   pub mut d_runtime : String
   pub mut d_effort : String
@@ -655,19 +660,19 @@ fn fix_combos() -> codec::Json {
       parts.push("\{context}K")
     }
     let tokens = if context > 0 { "\{context * 1000}" } else { "" }
-    codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(model)), ("runtime", codec::Json::String(runtime)), ("effort", codec::Json::String(effort)), ("fast", codec::Json::Null), ("context", if context > 0 { codec::Json::Number((context * 1000).to_double(), Option::None) } else { codec::Json::Null }), ("name", codec::Json::String(settings::text(o, "name"))), ("text", codec::Json::String(parts.join(" · "))), ("selected", (if (n.d_model == model && n.d_runtime == runtime && n.d_effort == effort && n.context == tokens) { codec::Json::True } else { codec::Json::False }))]))
+    codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(model)), ("runtime", codec::Json::String(runtime)), ("effort", codec::Json::String(effort)), ("fast", codec::Json::Null), ("context", if context > 0 { codec::Json::Number((context * 1000).to_double(), Option::None) } else { codec::Json::Null }), ("name", codec::Json::String(settings::text(o, "name"))), ("text", codec::Json::String(parts.join(" · "))), ("selected", (if (n.d_model == model && n.d_runtime == runtime && n.d_effort == effort && n.d_context == tokens) { codec::Json::True } else { codec::Json::False }))]))
   }))
 }
 
 ///|
 pub fn fix_pick() -> codec::Json {
   let n = new_fix
-  let changed = !n.d_none &&
-  (n.d_model != n.model || n.d_effort != n.effort || n.d_runtime != n.runtime || n.d_profile != "" || !n.d_profiles.is_empty())
-  let picked = fn(model : String, runtime : String, effort : String, profile : String, profiles : Array[String], none : Bool) -> codec::Json {
+  let changed = n.d_none || n.d_speed != n.speed || n.d_tui != n.tui || n.d_context != n.context || (n.d_model != n.model || n.d_effort != n.effort || n.d_runtime != n.runtime || n.d_profile != n.profile || n.d_profiles != n.profiles)
+  let picked = fn(model : String, runtime : String, effort : String, profile : String, profiles : Array[String], none : Bool, speed : String, tui : Option[Bool], context : String) -> codec::Json {
     let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String(model)), ("runtime", codec::Json::String(runtime))])
-    if n.tui.unwrap_or(n.default_tui) && runtime == "claude" { o.set("tui", codec::Json::True) }
-    if n.speed != "" { o.set("speed", codec::Json::String(n.speed)) }
+    if tui.unwrap_or(n.default_tui) && runtime == "claude" { o.set("tui", codec::Json::True) }
+    if speed != "" { o.set("speed", codec::Json::String(speed)) }
+    if context != "" { o.set("context", codec::Json::String(context)) }
     if effort != "" {
       o.set("effort", codec::Json::String(effort))
     }
@@ -707,7 +712,7 @@ pub fn fix_pick() -> codec::Json {
       codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("将账号分享至此 station")), ("lines", codec::Json::Array([codec::Json::String("此 station 当前没有可用于 Fable 5.1 的账号。确认后，会将 Maple 的 Profile「Claude Max」分享至此 station，供此 station 上的对话使用。"), codec::Json::String("这是订阅账号：此 station 每次启动 agent 都需要连接 Maple 获取登录，Maple 离线时无法使用。"), codec::Json::String("不同 station 的环境可能不同（已安装的运行时和工具、网络、文件），分享前请确认此 station 能正常使用这个账号。")])), ("action", codec::Json::String("去分享")), ("confirmAction", codec::Json::String("确认分享")), ("allowed", codec::Json::True), ("note", codec::Json::String("此 Profile 位于 Maple，尚未分享给此 station。"))]))
     } else {
       codec::Json::Null
-  }), ("value", picked(n.model, n.runtime, n.effort, "", [], false)), (// (none of this station's: the core still names the model it has, by the catalog's name and maker, as choose.ts's
+  }), ("value", picked(n.model, n.runtime, n.effort, n.profile, n.profiles, false, n.speed, n.tui, n.context)), (// (none of this station's: the core still names the model it has, by the catalog's name and maker, as choose.ts's
     // `valueOption` of a model not listed is)
     "valueOption", if n.station_empty {
       match fix_model(n.model) {
@@ -716,7 +721,7 @@ pub fn fix_pick() -> codec::Json {
       }
     } else {
       fix_model(n.model)
-  }), ("draft", picked(n.d_model, n.d_runtime, n.d_effort, n.d_profile, n.d_profiles, n.d_none)), ("option", codec::Json::String(n.d_model)), (// (all the drafted model runs on, crowded; else the one it runs on)
+  }), ("draft", picked(n.d_model, n.d_runtime, n.d_effort, n.d_profile, n.d_profiles, n.d_none, n.d_speed, n.d_tui, n.d_context)), ("option", codec::Json::String(n.d_model)), (// (all the drafted model runs on, crowded; else the one it runs on)
     "runtimes", if n.crowded {
       codec::Json::Array(settings::items(Some(fix_model(n.d_model)), "runtimes"))
     } else {
@@ -727,7 +732,7 @@ pub fn fix_pick() -> codec::Json {
     codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high"), codec::Json::String("max")])
   } else {
     codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high")])
-  }), ("defaultTui", (if n.default_tui { codec::Json::True } else { codec::Json::False })), ("claudeModeAvailable", (if (n.claude_mode && n.d_runtime == "claude") { codec::Json::True } else { codec::Json::False })), ("fastAvailable", (if (n.tall || n.ultrafast) { codec::Json::True } else { codec::Json::False })), ("ultrafastAvailable", (if (n.ultrafast && n.d_runtime == "codex" && n.d_model == "gpt-6.2-sol") { codec::Json::True } else { codec::Json::False })), ("fastText", match n.speed {
+  }), ("defaultTui", (if n.default_tui { codec::Json::True } else { codec::Json::False })), ("claudeModeAvailable", (if (n.claude_mode && n.d_runtime == "claude") { codec::Json::True } else { codec::Json::False })), ("fastAvailable", (if (n.tall || n.ultrafast) { codec::Json::True } else { codec::Json::False })), ("ultrafastAvailable", (if (n.ultrafast && n.d_runtime == "codex" && n.d_model == "gpt-6.2-sol") { codec::Json::True } else { codec::Json::False })), ("fastText", match n.d_speed {
     "fast" => codec::Json::String("Fast")
     "ultrafast" => codec::Json::String("Ultrafast")
     _ => codec::Json::Null
@@ -739,7 +744,7 @@ pub fn fix_pick() -> codec::Json {
       |> codec::Json::array
     } else {
       codec::Json::Array([])
-  }), ("contextNow", codec::Json::String(n.context)), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude 订阅")), ("runtime", codec::Json::String("claude")), ("quotaLine", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("5 小时窗口已用 32%"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("name", codec::Json::String("团队 API key")), ("runtime", codec::Json::String("claude"))]))])), ("who", if n.d_none {
+  }), ("contextNow", codec::Json::String(n.d_context)), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude 订阅")), ("runtime", codec::Json::String("claude")), ("quotaLine", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("5 小时窗口已用 32%"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("name", codec::Json::String("团队 API key")), ("runtime", codec::Json::String("claude"))]))])), ("who", if n.d_none {
     codec::Json::String("未选择")
   } else if n.d_profiles.length() >= 2 {
     codec::Json::String("\{n.d_profiles.length()} 个账号")
@@ -788,7 +793,7 @@ pub fn fix_pick() -> codec::Json {
 ///|
 /// A Comma connect's Workers' model control (`connect-worker:<id>`): the new chat's (the connect's own, Opus 5.5)
 /// while they follow it, else on `model` at medium; GPT-6.2 Sol offered beside its models.
-fn fix_worker_pick(model : String) -> codec::Json {
+fn fix_worker_pick(of : String, model : String) -> codec::Json {
   match fix_pick() {
     codec::Json::Object(o) => {
       let m = o.copy()
@@ -818,6 +823,16 @@ fn fix_worker_pick(model : String) -> codec::Json {
         m.set("contexts", codec::Json::Array([]))
         m.set("claudeModeAvailable", codec::Json::False)
         m.set("changed", codec::Json::False)
+      }
+      match (settings::fixture_pick_draft(of), m.get("value")) {
+        (Some(codec::Json::Object(patch)), Some(codec::Json::Object(value))) => {
+          let draft = value.copy()
+          for k in patch.keys() { draft.set(k, patch.get(k).unwrap_or(codec::Json::Null)) }
+          m.set("draft", codec::Json::Object(draft))
+          m.set("option", draft.get("model").unwrap_or(codec::Json::Null))
+          m.set("changed", if codec::Json::Object(draft) != codec::Json::Object(value) { codec::Json::True } else { codec::Json::False })
+        }
+        _ => ()
       }
       codec::Json::Object(m)
     }
@@ -887,7 +902,10 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
 pub fn fix_session_pick() -> codec::Json {
   match fix_pick() {
     codec::Json::Object(o) => {
-      o.set("repick", if new_fix.d_none || new_fix.d_profile != "" {
+      if new_fix.d_runtime != new_fix.runtime && new_fix.d_runtime != "" {
+        o.set("force", codec::Json::String("当前账号「Claude 订阅」无法运行 " + settings::text(Some(fix_model(new_fix.d_model)), "name") + "，将自动切换到能运行它的账号"))
+      }
+      o.set("repick", if o.get("changed") == Some(codec::Json::True) || new_fix.d_none || new_fix.d_profile != "" {
         codec::Json::Null
       } else {
         codec::Json::String("重新分配")
@@ -1256,35 +1274,46 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
-    "pick.set" => {
+    "pick.set" | "pick.save" => {
       if settings::field(p, "clear") is Some(codec::Json::True) && settings::text(p, "of") == "connect-new:preset" {
         preset_model_cleared.v = true
       }
       match settings::field(p, "open") {
-        Some(codec::Json::True) => {
+        Some(codec::Json::True) | Some(codec::Json::False) => {
           n.d_model = n.model
           n.d_runtime = n.runtime
           n.d_effort = n.effort
-          n.d_profile = ""
+          n.d_speed = n.speed
+          n.d_tui = n.tui
+          n.d_context = n.context
+          n.d_profile = n.profile
           n.d_profiles.clear()
+          for id in n.profiles { n.d_profiles.push(id) }
           n.d_none = false
           n.other_stations = false
-        }
-        Some(codec::Json::False) =>
-        if n.d_none {
-          n.d_none = false
         }
         _ => ()
       }
       take("model", fn(s) {
         n.d_model = s
         n.d_runtime = fix_runtime_of(s)
-        if n.d_none && settings::field(p, "profiles") is Option::None && settings::field(p, "profile") is Option::None {
-          n.d_none = false
-        }
+        n.d_speed = ""
+        n.d_effort = ""
+        n.d_context = ""
+        n.d_tui = None
       })
-      take("runtime", fn(s) { n.d_runtime = s })
+      take("runtime", fn(s) { n.d_runtime = if s == "" { fix_runtime_of(n.d_model) } else { s } })
       take("effort", fn(s) { n.d_effort = s })
+      if settings::field(p, "effort") is Some(codec::Json::Null) { n.d_effort = "" }
+      match settings::field(p, "tui") { Some(codec::Json::True) => n.d_tui = Some(true); Some(codec::Json::False) => n.d_tui = Some(false); Some(codec::Json::Null) => n.d_tui = None; _ => () }
+      match settings::field(p, "fast") { Some(codec::Json::True) => n.d_speed = "fast"; Some(codec::Json::False) => n.d_speed = "standard"; _ => () }
+      take("speed", fn(s) { n.d_speed = s })
+      match settings::field(p, "context") {
+        Some(codec::Json::String(s)) => n.d_context = s
+        Some(codec::Json::Number(k, _)) => n.d_context = k.to_int64().to_string()
+        Some(codec::Json::Null) => n.d_context = ""
+        _ => ()
+      }
       match settings::field(p, "otherStations") {
         Some(codec::Json::True) => n.other_stations = true
         Some(codec::Json::False) => n.other_stations = false
@@ -1330,6 +1359,22 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           _ => ()
         }
       }
+      if name == "pick.save" {
+        let changed = !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of") == "connect-new:preset" && preset_model_cleared.v && n.d_model != ""))
+        if changed {
+          if settings::text(p, "of") == "connect-new:preset" { preset_model_cleared.v = false }
+          n.model = n.d_model
+          n.runtime = n.d_runtime
+          n.effort = n.d_effort
+          n.speed = n.d_speed
+          n.context = n.d_context
+          n.tui = n.d_tui
+          n.profile = n.d_profile
+          n.profiles = n.d_profiles.copy()
+        }
+        f.changed()
+        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })]))))
+      }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
@@ -1358,93 +1403,6 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
     }
     "pick.defaultTui" => {
       n.default_tui = settings::field(p, "tui") is Some(codec::Json::True)
-      f.changed()
-      Some(Ok(codec::Json::Object(collections::ordered_map_new())))
-    }
-    "pick.save" => {
-      if settings::field(p, "tui") is Some(b) { n.tui = Some(b is codec::Json::True) }
-      take("speed", fn(s) { n.speed = s })
-      match settings::field(p, "fast") {
-        Some(codec::Json::True) => n.speed = "fast"
-        Some(codec::Json::False) => n.speed = "standard"
-        _ => ()
-      }
-      if settings::text(p, "of") == "connect-new:preset" {
-        preset_model_cleared.v = false
-      }
-      // (with picks of its own, a model's as it last ran or a change in the panel: those picked first)
-      take("model", fn(s) {
-        n.d_model = s
-        n.d_runtime = fix_runtime_of(s)
-        n.d_none = false
-      })
-      take("runtime", fn(s) {
-        n.d_runtime = s
-        n.d_none = false
-      })
-      take("effort", fn(s) {
-        n.d_effort = s
-        n.d_none = false
-      })
-      match settings::field(p, "profiles") {
-        Some(codec::Json::Null) => {
-          n.d_none = false
-          n.d_profile = ""
-          n.d_profiles.clear()
-        }
-        Some(codec::Json::Array(xs)) => {
-          n.d_profiles.clear()
-          for x in xs {
-            if x is codec::Json::String(s) && s != "" && !n.d_profiles.contains(s) {
-              n.d_profiles.push(s)
-            }
-          }
-          if n.d_profiles.is_empty() {
-            n.d_none = true
-            n.d_profile = ""
-          } else if n.d_profiles.length() == 1 {
-            n.d_none = false
-            n.d_profile = n.d_profiles[0]
-            n.d_profiles.clear()
-          } else {
-            n.d_none = false
-            n.d_profile = ""
-          }
-        }
-        _ =>
-        match settings::field(p, "profile") {
-          Some(codec::Json::Null) => {
-            n.d_none = false
-            n.d_profile = ""
-            n.d_profiles.clear()
-          }
-          Some(codec::Json::String(s)) => {
-            n.d_none = false
-            n.d_profile = s
-            n.d_profiles.clear()
-          }
-          _ => ()
-        }
-      }
-      // (in tokens, as a configuration used most has it, or its digits, as the panel's context says it)
-      match settings::field(p, "context") {
-        Some(codec::Json::Number(k, _)) => {
-          n.context = k.to_int64().to_string()
-          n.d_none = false
-        }
-        _ =>
-        take("context", fn(s) {
-          n.context = s
-          n.d_none = false
-        })
-      }
-      if n.d_none {
-        f.changed()
-        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::False)]))))
-      }
-      n.model = n.d_model
-      n.runtime = n.d_runtime
-      n.effort = n.d_effort
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }

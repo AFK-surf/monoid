@@ -375,6 +375,11 @@ fn fx_colab_first_machine() -> codec::Json {
 ///|
 /// The model the Comma connect's Workers run on of their own, "" while they follow the connect's (its `connect-worker:`
 /// pick, sffixture's).
+pub fn fixture_pick_draft(of : String) -> Option[codec::Json] { fx_pick_drafts.get(of) }
+pub fn fixture_tier_model(of : String, fallback : String) -> String {
+  match field(fx_tier_picks.get(of), "model") { Some(codec::Json::String(id)) => id; _ => fallback }
+}
+
 pub fn fixture_worker_model() -> String {
   fx_worker_model.v
 }
@@ -446,6 +451,8 @@ fn fixture_reset() -> Unit {
   fx_hub_revision.v = 3.0
   fx_hub_new.v = ""
   fx_worker_model.v = ""
+  fx_pick_drafts.clear()
+  fx_tier_picks.clear()
   fx_auto_run.v = ""
   fx_visibility.v = ""
   fx_runs_none.v = false
@@ -5338,19 +5345,27 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
     }
-    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
-    // connect's Opus 5.5, following it again)
-    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
-    // connect's Opus 5.5, following it again)
-    "pick.save" if text(p, "of").starts_with("connect-worker:") => {
-      let model = text(p, "model")
-      if model != "" {
-        { let res = fx_worker_model; res.v = (if model == "claude-opus-5-5" { "" } else { model }) }
+    "pick.set" | "pick.save" if text(p, "of").starts_with("connect-worker:") || text(p, "of").starts_with("connect-tier:") || text(p, "of").starts_with("connect-worker-tier:") => {
+      let of = text(p, "of")
+      if has(p, "open") { fx_pick_drafts.remove(of) }
+      let old = fx_pick_drafts.get(of)
+      let patch = match old { Some(codec::Json::Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+      for key in ["model", "runtime", "effort", "speed", "fast", "context", "tui"] {
+        match field(p, key) { Some(x) => patch.set(key, x); None => () }
+      }
+      if !patch.keys().is_empty() { fx_pick_drafts.set(of, codec::Json::Object(patch)) }
+      if name == "pick.save" {
+        if of.starts_with("connect-worker:") {
+          let model = text(Some(codec::Json::Object(patch)), "model")
+          if model != "" { fx_worker_model.v = if model == "claude-opus-5-5" { "" } else { model } }
+        } else {
+          fx_tier_picks.set(of, codec::Json::Object(patch))
+        }
+        fx_pick_drafts.remove(of)
       }
       fx_changed()
-      Some(Ok(obj([("saved", codec::Json::True)])))
+      Some(Ok(obj([("saved", if name == "pick.save" { codec::Json::True } else { codec::Json::False })])))
     }
-    "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
     // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
     // connect k1's new conversations' visibility, as the station saves it
     // the Hub's answers to a new connect's steps (hub_connect_create.pion): Slack's workspaces and apps of its
@@ -5390,7 +5405,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
-    "pick.save" | "pick.set" if text(p, "of").starts_with("connect-tier:") => Some(Ok(obj([])))
     // its × (`workerBind: null`): back on the Router's
     // its × (`workerBind: null`): back on the Router's
     "connect.put" if field(field(p, "input"), "workerBind") is Some(codec::Json::Null) => {

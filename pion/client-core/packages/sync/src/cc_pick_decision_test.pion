@@ -131,7 +131,7 @@ test "stable pick identity matches serialized comparisons including order and nu
   }
 }
 
-test "usual widths with hand settings and alternating runtimes match uncached output" {
+test "usual widths with draft settings and alternating runtimes match uncached output" {
   let core = cf_small(true)
   let st = ch_st("st1")
   core.attach_station_transport(ch_st("st2"), ChStation::new().transport(), workspace=CH_WS)
@@ -140,7 +140,7 @@ test "usual widths with hand settings and alternating runtimes match uncached ou
   let key = choose_pick_key(st, "new")
   core.choose.other_stations.set(key, true)
   check_pick_decision(core, "new")
-  core.choose.hand.set(key, pk_json("{\"effort\":\"high\",\"speed\":\"ultrafast\",\"tui\":true}"))
+  core.choose.drafts.set(key, pk_json("{\"effort\":\"high\",\"speed\":\"ultrafast\",\"tui\":true}"))
   check_pick_decision(core, "new")
 }
 
