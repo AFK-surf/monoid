@@ -26,6 +26,9 @@ let HUB_FEISHU_FRAME_HARD_BYTES : Int = 250000
 let HUB_FEISHU_PAGE_ENTRIES : Int = 500
 let HUB_ROUTES_PAGE_LIMIT : Int = 500
 let HUB_ROUTES_BATCH_SIZE : Int = 250
+// Below hub_wire.pion's HUB_CONNECTOR_MS (30000 ms) with 12 s headroom so the Hub
+// completes its final write and releases the migrating lease before the WS RPC times out.
+let HUB_ROUTES_BATCH_TIMEOUT_MS : Int = 18000
 
 fn hub_utf8_cmp(a : String, b : String) -> Int {
   let ab = a.to_bytes()
@@ -375,7 +378,7 @@ fn hub_move_write_routes(mv : HubMoveIn, index : Int) -> Unit {
     ("connectId", base_codec::json_str(mv.id)),
     ("action", base_codec::json_str("importRoutes")),
     ("params", params),
-    ("timeoutMs", base_codec::json_int(30000)),
+    ("timeoutMs", base_codec::json_int(HUB_ROUTES_BATCH_TIMEOUT_MS)),
   ], fn(imported : Result[base_codec::Json, HubConnectFault]) -> Unit {
     match imported {
       Ok(_) => hub_move_write_routes(mv, end)
@@ -419,9 +422,12 @@ fn hub_move_route_one(mv : HubMoveIn, index : Int) -> Unit {
 }
 
 fn hub_move_abort(mv : HubMoveIn, failure : HubConnectFault) -> Unit {
+  hub_move_abort_step(mv, failure, true)
+}
+
+fn hub_move_abort_step(mv : HubMoveIn, failure : HubConnectFault, can_wait_lease : Bool) -> Unit {
   (mv.io.station)(mv.local_id, "abort", base_codec::json_obj([("token", mv.token)]), fn(aborted : Result[base_codec::Json, HubConnectFault]) -> Unit {
     match aborted {
-      Err(e) => (mv.done)(Err(e))
       Ok(_) => {
         if mv.revision > 0L {
           (mv.io.hub)("connect.delete", [
@@ -430,6 +436,19 @@ fn hub_move_abort(mv : HubMoveIn, failure : HubConnectFault) -> Unit {
           ], fn(_) { (mv.done)(Err(failure)) })
         } else {
           (mv.done)(Err(failure))
+        }
+      }
+      Err(abort_err) => {
+        if can_wait_lease && mv.revision > 0L {
+          hub_wait_stopped(mv.io, mv.id, mv.revision, 0, false, fn(stopped : Result[Option[Int64], HubConnectFault]) -> Unit {
+            match stopped {
+              Ok(Some(next_rev)) if next_rev == mv.revision => hub_move_abort_step(mv, failure, false)
+              Err(e) if e.error.code == "hub_connector_changed" => (mv.done)(Err(e))
+              _ => (mv.done)(Err(abort_err))
+            }
+          }, max_attempts=64)
+        } else {
+          (mv.done)(Err(abort_err))
         }
       }
     }
@@ -493,7 +512,7 @@ fn hub_move_wait_export(io : HubConnectIo, id : String, revision : Int64, done :
   })
 }
 
-fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : Int, deleting : Bool, done : (Result[Option[Int64], HubConnectFault]) -> Unit) -> Unit {
+fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : Int, deleting : Bool, done : (Result[Option[Int64], HubConnectFault]) -> Unit, max_attempts : Int = 23) -> Unit {
   hub_move_lookup(io, id, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
     let row = match r { Ok(j) => j; Err(e) => { done(Err(e)); return } }
     if deleting && row is base_codec::Json::Null {
@@ -506,11 +525,11 @@ fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : 
       done(Err(hub_connect_fault(io.lang, "hub_connector_changed")))
     } else if hub_move_stopped(row) {
       done(Ok(Some(next)))
-    } else if attempt < 23 {
+    } else if attempt < max_attempts {
       // timer: bounded retry while the runner releases its lease.
       effect::sleep_k(250, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => hub_wait_stopped(io, id, next, attempt + 1, deleting, done)
+          effect::Exit::Succeeded(_) => hub_wait_stopped(io, id, next, attempt + 1, deleting, done, max_attempts=max_attempts)
           _ => done(Err(hub_connect_fault(io.lang, "hub_connector_stopping")))
         }
       })

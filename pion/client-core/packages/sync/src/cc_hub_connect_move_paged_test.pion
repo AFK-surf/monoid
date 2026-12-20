@@ -51,7 +51,7 @@ test "Paged Station transfer streams feishu-threads and batches 250 routes per i
             feishu_pages_imported.push(n)
             reply(Ok(base_codec::Json::Null))
           } else if action == "importRoutes" {
-            hub_must(j_int(json, "timeoutMs") == 30000, "importRoutes sets timeoutMs=30000")
+            hub_must(j_int(json, "timeoutMs") == 18000, "importRoutes sets timeoutMs=18000")
             let routes = present::cj_arr(params, "routes")
             route_batch_sizes.push(routes.length())
             route_source_stations.push(j_str(params, "sourceStation"))
