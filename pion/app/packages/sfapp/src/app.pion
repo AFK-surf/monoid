@@ -3364,7 +3364,7 @@ fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
       host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
         s.owns(fn() { launch_intro_finish_leave() }) |> ignore
         let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
-        s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
+        s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })).modal(.By(fn() { !s.leaving() })) |> ignore
         splash_of_tree(s, fn() {
           match mode() {
             RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting)
