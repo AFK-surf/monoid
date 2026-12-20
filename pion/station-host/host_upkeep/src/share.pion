@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_native"
 import "station_cloud"
 import "station_common"
@@ -46,8 +47,8 @@ pub enum ShareMsg {
   Status(String,Bool,String,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
-  // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
-  Statuses(Channel[String])
+  // Where the sessions actor takes the copies placed anew (local id and host status), woken as `Sessions` says.
+  Statuses(host_runtime::BoundedChan[PlacedStatus])
   // Where the sessions actor takes async share events (not_lent, host recovery, incoming host share.status).
   Events(ShareEventQueue)
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
@@ -209,7 +210,7 @@ struct Sharing {
   auto_peers_gen : Map[String,Int64]
   auto_describing : Map[String,Array[host_mesh::PeerRequest]]
   seen : Mutex[Map[String,String]]
-  mut statuses : Option[Channel[String]]
+  mut statuses : Option[host_runtime::BoundedChan[PlacedStatus]]
   copilot_leases : CopilotLeases
   copilot_exchanger : CopilotExchanger
   borrowed_copilot : BorrowedCopilotLeases
@@ -1010,12 +1011,37 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   let given = match jget(got,"profile") { Obj(f) => base_codec::json_obj(f); _ => { self.fetch_failed(w,id,host,"the host sent no profile"); return } }
   let had_obj = base_codec::json_obj(had)
   let homes : Array[String] = []
+  let written = AtomicInt::new(0)
+  let mut full = false
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     let (out,home) = copy_into(list,id,host,given,got,self.rosters.of.get(host).unwrap_or([]),data=self.data,pool_had=if jtrue(had_obj,"pool") { Some(had_obj) } else { None })?
+    // Reserve a place before the rename. Never wait for sessions with the config lock held.
+    match self.statuses {
+      Some(queue) => {
+        let status = match jget(got,"status") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
+        for p in out {
+          if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) {
+            let item = PlacedStatus::{ id: jstr(p,"id"), status, fresh: out.length() > list.length(), written }
+            if !queue.try_send(item) { full = true; return Err("the profile status queue is full") }
+            break
+          }
+        }
+      }
+      None => ()
+    }
     homes.push(home)
     Ok(out)
   })
-  match result { Err(e) => { self.fetch_failed(w,id,host,e); return }; Ok(_) => () }
+  match result {
+    Err(e) => {
+      written.store(-1)
+      // Wake the consumer of the earlier placements. The share pass retries this copy.
+      if full { self.wake_sessions() }
+      self.fetch_failed(w,id,host,e)
+      return
+    }
+    Ok(_) => written.store(1)
+  }
   for home in homes { let _ = sh_mkdir_p(w,if home.starts_with("/") { home } else { self.data + "/" + home }) }
   // (its home's transcripts linked to the shared place by the sessions actor)
   if homes.length() > 0 { self.homes_made(w) }
@@ -1030,7 +1056,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   self.sync_borrowed_view(id)
   if opened { self.wake_slot_freed() }
   self.checked.set(id,true)
-  self.copy_placed(w,id)
+  self.wake_sessions()
 }
 
 // A copy taken away (index.ts `drop`): its profile out of config.json and its lent login out of its home, then

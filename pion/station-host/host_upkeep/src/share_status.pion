@@ -286,15 +286,19 @@ fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) 
   }
 }
 
-// A copy placed anew from its host: the sessions actor asks the host what it knows of the account again.
-fn Sharing::copy_placed(self : Sharing, w : Option[World], share : String) -> Unit {
-  let id = match profile_by_share(w,self.data,share,true) { Some(p) => jstr(p,"id"); None => return }
-  match (self.statuses,self.sessions) {
-    (Some(queue),Some((_,_,wake))) => { if queue.send(id) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }
-    _ => ()
-  }
-}
-
 fn status_told(reply : Channel[Result[String,String]], result : Result[host_mesh::PeerAnswer,String]) -> Unit {
   let _ = reply.send(match result { Ok(a) => Ok(base_codec::json_stringify(a.json())); Err(e) => Err(e) })
+}
+
+// A request can take the snapshot between the config rename and the wake. While the write is
+// pending, only a new copy that is already visible on disk proves the rename succeeded.
+pub struct PlacedStatus {
+  pub id : String
+  pub status : String
+  pub fresh : Bool
+  pub written : AtomicInt
+}
+
+pub fn PlacedStatus::ready(id : String, status : String) -> PlacedStatus {
+  PlacedStatus::{ id, status, fresh: false, written: AtomicInt::new(1) }
 }

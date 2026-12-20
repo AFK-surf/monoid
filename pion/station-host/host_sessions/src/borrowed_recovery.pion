@@ -306,6 +306,38 @@ fn ProfileDoor::apply_host_said_core(
     return Err((502, why))
   }
   let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  self.keep_host_status(db, id, said, as_check, explicit, unrestrict, now_ms, prev_check, prev_quota, deferred, now_mono)
+}
+
+// A placement has no RPC token. It cannot complete or release a concurrent host ask.
+fn ProfileDoor::apply_placed_status(self : ProfileDoor, db : sql_db::Db, id : String, text : String, now_ms : Int64) -> Bool {
+  if text == "" { return false }
+  let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return false }
+  let has_check = prop(said, "check") is Obj(_)
+  let has_quota = prop(said, "quota") is Obj(_)
+  if !has_check && !has_quota { return false }
+  self.flush_pending_profile(db, id)
+  // A failed flush keeps the old row for retry. Do not let it overwrite a newer snapshot.
+  if self.tokens.status_writes.rows.contains(id) { return false }
+  let (prev_check, prev_quota) = status_of(db, id)
+  let saved = self.keep_host_status(db, id, said, true, false, false, now_ms, prev_check, prev_quota, false, 0L)
+  saved.is_ok() && has_check && has_quota
+}
+
+fn ProfileDoor::keep_host_status(
+  self : ProfileDoor,
+  db : sql_db::Db,
+  id : String,
+  said : base_codec::Json,
+  as_check : Bool,
+  explicit : Bool,
+  unrestrict : Bool,
+  now_ms : Int64,
+  prev_check : Option[base_codec::Json],
+  prev_quota : Option[base_codec::Json],
+  deferred : Bool,
+  now_mono : Int64,
+) -> Result[(Bool, base_codec::Json), (Int, String)] {
   let raw_check = match prop(said, "check") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
   let raw_quota = match prop(said, "quota") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
   let _ = self.tokens.borrowed.borrow_failed.remove(id)

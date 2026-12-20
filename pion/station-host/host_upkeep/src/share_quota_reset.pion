@@ -25,7 +25,7 @@ fn Sharing::apply_hosted_quota_reset(self : Sharing, id : String, profile_id : S
       let ver = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
       base_codec::json_obj_set(hosted, "version", base_codec::json_int(ver + 1))
       match self.statuses {
-        Some(q) => { let _ = q.send(profile_id); self.wake_sessions() }
+        Some(q) => { let _ = q.send(PlacedStatus::ready(profile_id, "")); self.wake_sessions() }
         None => ()
       }
       true

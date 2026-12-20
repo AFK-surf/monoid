@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "station_sys"
 
@@ -151,9 +152,12 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
 
   // Simulate share.get answer -> places `pool-sh-aaaaaaaaaaaa-2` with origin:"pool", env:{}, workspaces:["cust-ws"].
   let get_body = share_json("{\"version\":1,\"profile\":{\"id\":\"p1\",\"name\":\"Claude Pool #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"SECRET\":\"nope\"}},\"email\":\"lin@example.com\",\"allow\":null,\"workspaces\":[\"cust-ws\"],\"quotaRevision\":1,\"otherActive\":0,\"hostCap\":2,\"slotEpoch\":\"ep-1\"}")
+  let placements : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(4)
+  sharing.statuses = Some(placements)
   let asked = sharing.asks[pg_tok]
   let _ = sharing.asks.remove(pg_tok)
   sharing.answered(None, asked, Ok(host_mesh::PeerAnswer::of(get_body, None)), false)
+  debug_assert(match placements.try_recv() { Ok(Some(item)) => item.id == "pool-sh-aaaaaaaaaaaa-2" && item.status == "" && item.written.load() == 1; _ => false }, "old host requests a refresh for the local id")
   match spc_take_ans(c_ok) {
     Some(Ok(ans)) => debug_assert(jtrue(ans.json(), "heard"), "waiter answered heard:true after placement")
     _ => panic("expected waiter heard:true")

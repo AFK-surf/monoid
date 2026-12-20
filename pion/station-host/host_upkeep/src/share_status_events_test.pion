@@ -6,6 +6,8 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
+import "sql_db"
 import "station_sys"
 
 test "share_status_events: serve share.status routes HostStatusAsk async, not_lent emits BorrowUnavailable, recovery emits HostRecovered, and full queue fails open" (w : World) {
@@ -177,4 +179,38 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     }
     _ => panic("expected outside non-restricted HostStatusAsk")
   }
+}
+
+test "share.get carries the current check and quota to the local copy only" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-snapshot-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "host")
+  let host = sp_sharing(root)
+  let config = "{\"profiles\":[{\"id\":\"sub\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1234567890\",\"allow\":[\"st-mate\"],\"workspaces\":[\"pool-ws\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes(), mode=384), "host config")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "table")
+  let status = share_json(br_host_status())
+  debug_assert(db.run("INSERT INTO profile_status VALUES ('sub', ?1, ?2)", [base_codec::json_str(base_codec::json_stringify(jget(status, "check"))), base_codec::json_str(base_codec::json_stringify(jget(status, "quota")))]).is_ok(), "status")
+  db.close()
+  let inbox = host_mesh::PlaneInbox::new()
+  host.serve(None, host_mesh::PeerRequest::local("pool-ws", "st-mate", "{\"method\":\"share.get\",\"id\":\"sh-1234567890\"}", inbox))
+  let got = match spc_take_ans(inbox) { Some(Ok(a)) => a.json(); Some(Err(e)) => panic(e); None => panic("no share.get answer") }
+  debug_assert(base_codec::json_stringify(jget(got, "status")) == br_host_status(), "host snapshot")
+  let borrower = sp_sharing(root + "/borrower")
+  debug_assert(station_sys::mkdir_p(borrower.data), "borrower")
+  let queue : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(1)
+  borrower.statuses = Some(queue)
+  borrower.state.borrowed.set("sh-1234567890", [("host", base_codec::json_str("st-pool"))])
+  debug_assert(queue.try_send(PlacedStatus::ready("other", "")), "fill the queue")
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(borrower.pending && profile_by_id_disk(borrower.data, "sh-1234567890").is_none(), "retry without exposing a copy")
+  let _ = queue.try_recv()
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(match queue.try_recv() { Ok(Some(item)) => item.id == "sh-1234567890" && item.status == br_host_status() && item.written.load() == 1; _ => false }, "local id and status")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+fn br_host_status() -> String {
+  "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-4-1\"]},\"quota\":{\"state\":\"ok\",\"windows\":[]}}"
 }

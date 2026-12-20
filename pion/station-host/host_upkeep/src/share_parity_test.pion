@@ -162,12 +162,12 @@ test "share parity: quotaReset deduplication and host local refresh trigger" (w 
     ("allow", base_codec::json_null()),
     ("told", base_codec::json_obj([])),
   ])
-  let statuses : Channel[String] = Channel::new(4)
+  let statuses : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(4)
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
   let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(4), state: st, rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-peer\"]}]}")), rosters_unreadable: false, asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: Some(statuses), copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(),sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
   // 1. quotaReset: first key triggers host quota refresh via statuses channel; duplicate key is ignored
   debug_assert(sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "first quotaReset accepted")
-  debug_assert(statuses.try_recv() == Ok(Some("sub-1")), "host quota refresh triggered on first key")
+  debug_assert(match statuses.try_recv() { Ok(Some(item)) => item.id == "sub-1" && item.status == "" && item.written.load() == 1; _ => false }, "host quota refresh triggered on first key")
   debug_assert(!sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "duplicate quotaReset deduplicated")
   debug_assert(statuses.try_recv().is_err(), "duplicate key did not re-trigger refresh")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)

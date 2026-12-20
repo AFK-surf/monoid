@@ -1,6 +1,7 @@
 import "host_native"
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 
 // A profile another station shares runs here on the login its host lends for each process started on it
@@ -31,8 +32,11 @@ struct Borrowing {
   renewals : Channel[String]
   // Word from the share actor that it made a profile home here (its transcripts are linked to the shared place).
   homes : Channel[Bool]
-  // Copies the share actor placed anew (their ids): what their host knows of the account is asked again.
-  statuses : Channel[String]
+  // A host without a status snapshot sends an empty string.
+  statuses : host_runtime::BoundedChan[host_upkeep::PlacedStatus]
+  mut pending_status : Option[host_upkeep::PlacedStatus]
+  mut profile_door : Option[ProfileDoor]
+  mut publish_placed : Bool
   // Async share events from Sharing actor (BorrowUnavailable, HostRecovered, HostStatusAsk), non-blocking.
   share_events : host_upkeep::ShareEventQueue
   // Borrowed Copilot leases in flight, by lend_key(profile, ws).
@@ -60,7 +64,7 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -680,16 +684,44 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
 
 // Profile homes the share actor made here: every home's transcripts linked to the shared place again
 // (agenthome/module.ts, at each change of the config).
-fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Unit {
+fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Bool {
   let mut any = false
   while true { match self.homes.try_recv() { Ok(Some(_)) => any = true; _ => break } }
   if any { link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
+  any
 }
 
-// The copies placed anew since asked, each once.
-fn Borrowing::placed(self : Borrowing) -> Array[String] {
-  let out : Array[String] = []
-  while true { match self.statuses.try_recv() { Ok(Some(id)) => { if !out.contains(id) { out.push(id) } }; _ => break } }
+// A refresh without a snapshot must not erase one that arrived in the same batch.
+fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  while true {
+    let next = match self.pending_status {
+      Some(held) => { self.pending_status = None; Ok(Some(held)) }
+      None => self.statuses.try_recv()
+    }
+    match next {
+      Ok(Some(entry)) => {
+        let state = entry.written.load()
+        if state < 0 { continue }
+        if state == 0 && !(entry.fresh && is_borrowed(profile_entry_json(w, data, entry.id))) {
+          // The share actor is the only producer. Its commit wake will take this entry again.
+          self.pending_status = Some(entry)
+          break
+        }
+        let item = (entry.id, entry.status)
+        let mut found = false
+        for i in 0..<out.length() {
+          if out[i].0 == item.0 {
+            if item.1 != "" { out[i] = item }
+            found = true
+            break
+          }
+        }
+        if !found { out.push(item) }
+      }
+      _ => break
+    }
+  }
   out
 }
 

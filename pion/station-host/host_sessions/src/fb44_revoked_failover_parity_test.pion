@@ -109,6 +109,8 @@ test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upg
   debug_assert(fb44_check_state(db, "sh-1") == "ok", "sh-1 starts ok")
   let (st1, _) = door.apply_borrowed_recheck_said(db, "sh-1", false, 1000L, old_said, Some(lent_prof("sh-1", "Host A")), Some(cloud), words, 1500L)
   debug_assert(st1 == "login" && fb44_check_state(db, "sh-1") == "login", "old-host stale ok revokes to login")
+  let _ = door.apply_placed_status(db, "sh-1", old_said, 1550L)
+  debug_assert(fb44_check_state(db, "sh-1") == "login", "a stale placement cannot undo a revoked login")
   let lost1 = fb44_drain_login_notice_stations(pool)
   debug_assert(lost1.length() == 1 && lost1[0] == "Host A", "managers notified once with Host A")
   for _ in 0..<3 {
