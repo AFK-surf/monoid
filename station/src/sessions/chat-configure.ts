@@ -11,7 +11,7 @@ import type { SessionChange } from "./accounts.ts";
 import { type Args, jsString } from "./args.ts";
 import { markNotice } from "./chat.ts";
 import { profileNamed, runs } from "./config.ts";
-import { contextAsked, contextDefaultOf } from "./context-cap.ts";
+import { contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
 import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
@@ -230,7 +230,7 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
     change.fast = args.fast;
   }
   if (args.context !== undefined) {
-    change.context = args.context === null || args.context === 0 ? null : (contextAsked(args.context, "en") ?? null);
+    change.context = args.context === null || args.context === 0 ? null : (contextInput(args.context, "en") ?? null);
   }
   if (args.repick !== undefined) {
     if (typeof args.repick !== "boolean") throw new Error("repick must be true or false");
@@ -265,7 +265,7 @@ function parsePeerChange(raw: Json): SessionChange | null {
     change.fast = raw.fast;
   }
   if ("context" in raw) {
-    change.context = raw.context === null || raw.context === 0 ? null : (contextAsked(raw.context, "en") ?? null);
+    change.context = raw.context === null || raw.context === 0 ? null : (contextInput(raw.context, "en") ?? null);
   }
   if ("profile" in raw) {
     if (raw.profile !== null && typeof raw.profile !== "string") throw new Error("profile must be a string or null");
@@ -403,7 +403,7 @@ async function applyHere(
   const after = describeRow(hub, afterRow);
   const updated = change !== null || leadChanged;
   return {
-    text: JSON.stringify({ updated, before, after }, null, 2),
+    text: JSON.stringify({ updated, before, after, contextWarning: change?.context != null ? lowContextWarning(afterRow.model, afterRow.context) : undefined }, null, 2),
     target: targetKey,
     title: ownTitle(afterRow),
     link: targetLink,

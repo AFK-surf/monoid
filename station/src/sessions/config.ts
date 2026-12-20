@@ -287,8 +287,10 @@ export function hubConfig(
       isPoolSub && p.share.poolLocal !== null && typeof p.share.poolLocal === "object" && !Array.isArray(p.share.poolLocal)
         ? p.share.poolLocal
         : null;
-    const upstreamContextDefault = contextDefaultOf(p.contextDefault);
-    const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault) : null;
+    const allRuntimes = profileRuntimes(base);
+    const contextRuntime = allRuntimes.includes("claude") ? "claude" : "";
+    const upstreamContextDefault = contextDefaultOf(p.contextDefault, contextRuntime);
+    const localContextDefault = poolLocal !== null ? contextDefaultOf(poolLocal.contextDefault, contextRuntime) : null;
     const contextDefault =
       upstreamContextDefault !== null && localContextDefault !== null
         ? Math.min(upstreamContextDefault, localContextDefault)
@@ -312,7 +314,6 @@ export function hubConfig(
       typeof p.priority === "number" && Number.isInteger(p.priority) && p.priority >= 0
         ? p.priority
         : undefined;
-    const allRuntimes = profileRuntimes(base);
     const runtimes = allRuntimes.filter((r) => !disabledSet.has(r));
     const service = profileService(base);
     if (allRuntimes[0] === undefined) delete base.runtime;

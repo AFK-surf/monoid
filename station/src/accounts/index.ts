@@ -1278,17 +1278,6 @@ export class Accounts {
       } else {
         throw new Refusal(400, "maxConcurrentSessions must be a positive integer or null");
       }
-      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
-      const givenMost = get("contextDefault");
-      let contextDefault: number | undefined;
-      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault) ?? undefined;
-      else if (givenMost !== null) {
-        try {
-          contextDefault = contextAsked(givenMost, lang) ?? undefined;
-        } catch (e) {
-          throw new Refusal(400, e instanceof Error ? e.message : String(e));
-        }
-      }
       const givenProtection = get("newAccountProtection");
       let newAccountProtection: boolean | undefined;
       if (givenMaxSessions !== undefined || givenProtection === false) {
@@ -1392,6 +1381,18 @@ export class Accounts {
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
+      const contextRuntime = runtimesFor(next.access, next.runtime).includes("claude") ? "claude" : "";
+      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
+      const givenMost = get("contextDefault");
+      let contextDefault: number | undefined;
+      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault, contextRuntime) ?? undefined;
+      else if (givenMost !== null) {
+        try {
+          contextDefault = contextAsked(givenMost, lang, contextRuntime) ?? undefined;
+        } catch (e) {
+          throw new Refusal(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       if (contextDefault !== undefined) next.contextDefault = contextDefault;
       if (fast === true) next.fast = true;
       if (!enabled) next.enabled = false;
@@ -1541,9 +1542,10 @@ export class Accounts {
         }
         if (given.contextDefault === null) delete nextLocal.contextDefault;
         else {
-          const asked = contextDefaultOf(given.contextDefault);
+          const contextRuntime = upstreamProfile.runtimes.includes("claude") ? "claude" : "";
+          const asked = contextDefaultOf(given.contextDefault, contextRuntime);
           if (asked === null) throw invalidSettings();
-          const upstreamMax = contextDefaultOf(existing.contextDefault);
+          const upstreamMax = contextDefaultOf(existing.contextDefault, contextRuntime);
           if (upstreamMax !== null && asked > upstreamMax) {
             throw saidRefusal(lang, 400, "station.refused.profile.poolContextLimit", { max: upstreamMax });
           }
@@ -4152,7 +4154,7 @@ export class Accounts {
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
         // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts):
         // 0 for the model's whole window, so a client knows this station takes it.
-        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault) ?? 0 } : {}),
+        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault, p.runtimes.includes("claude") ? "claude" : "") ?? 0 } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).

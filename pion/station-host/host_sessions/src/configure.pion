@@ -124,10 +124,6 @@ fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array
   Err(last.unwrap_or(reject("no " + runtime + " profile available in this workspace")))
 }
 
-// The most context a chat may be capped at, and the least (context-cap.ts).
-let CONTEXT_LEAST : Int64 = 100000L
-let CONTEXT_MOST : Int64 = 10000000L
-
 fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let row = match db.first("SELECT s.*,o.led,o.parent,o.parent_station FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key WHERE s.key=?",[key])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   let fields : Array[(String,base_codec::Json)] = [("session",key)]
@@ -173,15 +169,7 @@ fn speed_of(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
 
 fn context_of(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   match v { Num(n,_) if n == 0.0 => return Ok(base_codec::json_null()); _ => () }
-  context_asked(v)
-}
-
-fn context_asked(v : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  match v {
-    Null => Ok(v)
-    _ if context_default_of(v).is_some() => Ok(v)
-    _ => Err(reject("the most context is a whole number of tokens, " + CONTEXT_LEAST.to_string() + " or more, or null for the model's whole window"))
-  }
+  Ok(v)
 }
 
 fn runtime_of(v : base_codec::Json) -> Result[String,sql_db::SqlError] {
@@ -293,7 +281,7 @@ fn settings_flag(v : base_codec::Json) -> base_codec::Json {
 // `pick` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile).
 // `infer`: a model asked with no runtime that the chat's runtime does not run moves it to the one runtime the workspace
 // runs it on (chat-configure.ts `applyHere`, the agents' chat_configure; not the app's settings).
-fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json, now : Int64, pick : Picker, infer~ : Bool = false, preferred_account~ : String = "") -> Result[Unit,sql_db::SqlError] {
+fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json, now : Int64, pick : Picker, infer~ : Bool = false, preferred_account~ : String = "", data~ : String = "") -> Result[Option[String],sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let row = match t.first("SELECT runtime,profile,profile_pinned,profiles,model,effort,runtime_session_id,context FROM sessions WHERE key=?1",[k])? { Some(r) => r; None => return Err(reject("unknown session " + key)) }
   let was = text_column(row,"runtime")
@@ -342,6 +330,10 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   let effort = match base_codec::json_get(change,"effort") { Some(v) => v; None if acp_switch => base_codec::json_null(); None => sql_db::row_val(row,"effort") }
   let model_text = match model { Str(m) => optional(m); _ => None }
+  let cap = prop(change,"context")
+  let window = context_window(data,jtext(model),cap)
+  let _ = context_asked(cap,runtime,jtext(model),window)?
+  let warning = low_context_warning(jtext(model),window,cap)
   let moved = runtime != was
   // (accounts.ts `change`: another model on the same runtime is taken only where a login of it may run here offers it)
   match base_codec::json_get(change,"model") {
@@ -411,7 +403,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     if runtime == "claude" {
       match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     }
-    return Ok(())
+    return Ok(warning)
   }
   if preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
     let profile = choose(!repick)?
@@ -460,7 +452,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   if runtime == "claude" {
     match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
   }
-  Ok(())
+  Ok(warning)
 }
 
 // Ownership asked of chat `target` (`for`, chat-configure.ts `applyHere`'s lead): whether it changed.
@@ -530,7 +522,7 @@ fn has_non_afresh_change(change : Option[base_codec::Json]) -> Bool {
 
 // chat_configure on this station (chat-configure.ts `chatConfigure` where the chat is here).
 // Says the chat it configured, what it answers, where its leader changed (`lead_changed`), and the `ConfigureEffect`.
-fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker, cfg~ : base_codec::Json = base_codec::json_obj([])) -> Result[(String,base_codec::Json,Option[Option[LeadWas]],ConfigureEffect),sql_db::SqlError] {
+fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker, data~ : String = "", cfg~ : base_codec::Json = base_codec::json_obj([])) -> Result[(String,base_codec::Json,Option[Option[LeadWas]],ConfigureEffect),sql_db::SqlError] {
   let ws = workspace.unwrap_or(field(cloud,"workspace"))
   let mode = match base_codec::json_get(args,"for") {
     None => ""
@@ -547,12 +539,12 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
   let (out,led,eff) = db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,Bool,ConfigureEffect),sql_db::SqlError] {
     let before = describe(t,key)?
     let before_run = run_shown_from_db(t,target,cfg)?
-    match change { Some(c) => apply_session_change(t,target,c,now,picker(ws),infer=true)?; None => () }
+    let warning = match change { Some(c) => apply_session_change(t,target,c,now,picker(ws),infer=true,data~)?; None => None }
     let led = if mode == "" { false } else { lead_here(t,target,caller,mode,now)? }
     let after = describe(t,key)?
     let after_run = run_shown_from_db(t,target,cfg)?
     Ok((
-      base_codec::json_obj([("updated",base_codec::json_bool(change.is_some() || led)),("before",before),("after",after)]),
+      configured_answer(change.is_some() || led,before,after,warning),
       led,
       ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh, by: "agent:" + caller, afresh: match change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
@@ -589,7 +581,7 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)
   let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let (target,out,led,eff) = configure_here_with_effect(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now),cfg=cfg)?
+  let (target,out,led,eff) = configure_here_with_effect(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now),data=owner.data,cfg=cfg)?
   match led {
     Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
     None => ()
@@ -623,7 +615,7 @@ fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
   db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
     let before = describe(t,k)?
     let before_run = run_shown_from_db(t,key,cfg)?
-    match change { Some(c) => apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws),infer~,preferred_account~)?; None => () }
+    match change { Some(c) => { let _ = apply_session_change(t,key,c,now_ms,profile_picker_at(w_opt,t,owner,home,now_ms)(ws),infer~,preferred_account~,data=owner.data)? }; None => () }
     let after = describe(t,k)?
     let after_run = run_shown_from_db(t,key,cfg)?
     let out = base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)])

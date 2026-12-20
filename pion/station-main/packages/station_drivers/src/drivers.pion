@@ -533,7 +533,7 @@ pub fn codex_thread_start_params_json(
   match opts.context {
     Some(c) => {
       config_entries.push(("model_context_window", base_codec::json_int(c)))
-      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c * 9 / 10)))
+      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int64(c.to_int64() * 9L / 10L)))
     }
     None => ()
   }

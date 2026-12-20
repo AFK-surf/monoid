@@ -1024,7 +1024,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
-    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault))),
+    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault), model)),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).

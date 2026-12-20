@@ -158,8 +158,11 @@ fn create_peer_chat_with(
   let model = prop(copy,"model")
   let choose = runtime!="acp" && field(args,"profile")=="" && field(args,"model")==""
   let requested = optional(runtime).unwrap_or(text_column(row,"runtime"))
-  let target = if choose && model is Null && runtime == "" { None } else { Some(optional(field(model,"runtime")).unwrap_or(requested)) }
-  match created_context(args,model,target) { Err(e) => return Err(e.message); Ok(_) => () }
+  // The target knows its model window. Only enforce runtime restrictions here when specified.
+  let target = optional(field(model,"runtime")).unwrap_or(runtime)
+  if target == "claude" || (target != "" && !base_codec::string_in(CONTEXT_RUNTIMES,target)) {
+    match created_context(args,model,Some(target),data=call.data) { Err(e) => return Err(e.message); Ok(_) => () }
+  }
   let from = peer_sender_book(row,call.session,cloud,ws)
   let settings : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),
@@ -197,7 +200,7 @@ fn create_peer_chat_with(
       Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")
     }
   }
-  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+".")
+  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning"))))
 }
 
 fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Array[base_codec::Json],String] {

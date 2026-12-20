@@ -121,7 +121,7 @@ export function modelOf(v: unknown): RecordModel | undefined {
   if (o.tui === true) out.tui = true;
   const speed = modelSpeed(o.speed);
   if (speed !== null) out.speed = speed;
-  if (typeof o.context === "number" && Number.isInteger(o.context) && o.context >= 100_000 && o.context <= 10_000_000) out.context = o.context;
+  if (typeof o.context === "number" && Number.isInteger(o.context) && o.context >= 32_000 && o.context <= 2_147_483_647) out.context = o.context;
   const prof = (str(o.profile) ?? "").trim();
   if (prof !== "") out.profile = prof;
   if (Array.isArray(o.profiles)) {

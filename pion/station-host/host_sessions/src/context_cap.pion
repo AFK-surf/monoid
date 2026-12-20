@@ -1,0 +1,54 @@
+import "base_codec"
+import "sql_db"
+
+// Claude Code enforces autoCompactWindow. Other runtimes need space for the prompt and tools,
+// scaled down for models with small windows.
+fn context_min_for(runtime : String, window : Option[Int]) -> Int {
+  if runtime == "claude" { return 100000 }
+  match window {
+    Some(n) if n > 0 && n < 128000 => if n < 4 { 1 } else { n / 4 }
+    _ => 32000
+  }
+}
+
+fn context_window(data : String, model : String, cap : base_codec::Json) -> Option[Int] {
+  if cap is Null || model == "" { return None }
+  catalog_capacity_for(data, model).0
+}
+
+fn context_suggestion(window : Int) -> String {
+  ((window.to_int64() * 3L + 9L) / 10L).to_string()
+}
+
+fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int]) -> Result[base_codec::Json,sql_db::SqlError] {
+  let least = context_min_for(runtime,window)
+  if v is Null { return Ok(v) }
+  if context_default_of(v,least~).is_none() {
+    if window is Some(n) {
+      return Err(reject("Invalid context " + base_codec::json_stringify(v) + " for " + model + " (window " + n.to_string() + ", 30% is " + context_suggestion(n) + ", minimum " + least.to_string() + "). Omit context for the full window."))
+    }
+    return Err(reject("the most context is a whole number of tokens, " + least.to_string() + " or more, or null for the model's whole window"))
+  }
+  if runtime != "" && !base_codec::string_in(CONTEXT_RUNTIMES,runtime) {
+    return Err(reject("Only Claude Code, Codex, Antigravity CLI and MAR can be kept to less context"))
+  }
+  Ok(v)
+}
+
+fn low_context_warning(model : String, window : Option[Int], cap : base_codec::Json) -> Option[String] {
+  guard window is Some(n) else { return None }
+  guard context_default_of(cap,least=1) is Some(c) else { return None }
+  if model == "" || n <= 0 || c.to_int64() * 10L >= n.to_int64() * 3L { return None }
+  let percent = c.to_int64() * 100L / n.to_int64()
+  Some("Warning: context " + c.to_string() + " is " + percent.to_string() + "% (<30%) of " + model + "'s " + n.to_string() + "-token window (30% is " + context_suggestion(n) + "). Frequent compactions are possible. Verify the limit or update it with chat_configure.")
+}
+
+fn warning_line(warning : Option[String]) -> String {
+  match warning { Some(s) if s != "" => "\n" + s; _ => "" }
+}
+
+fn configured_answer(updated : Bool, before : base_codec::Json, after : base_codec::Json, warning : Option[String]) -> base_codec::Json {
+  let fields = [("updated",base_codec::json_bool(updated)),("before",before),("after",after)]
+  if warning is Some(s) { fields.push(("contextWarning",base_codec::json_str(s))) }
+  base_codec::json_obj(fields)
+}

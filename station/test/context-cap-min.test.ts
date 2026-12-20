@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { modelOf } from "../../shared/preset-records.ts";
-import { contextOfRun } from "../src/sessions/context-cap.ts";
+import { contextAsked, contextMinFor, contextOfRun, lowContextWarning } from "../src/sessions/context-cap.ts";
 import { CHAT_CREATE } from "../src/tools/chat.ts";
+import { learn } from "../src/accounts/catalog.ts";
+import { hubConfig } from "../src/sessions/config.ts";
+import { newSession } from "../src/sessions/lifecycle.ts";
+import { CREATE, CREATE_PRESET, createForPeer } from "../src/sessions/opened.ts";
+import { fromPeer } from "../src/sessions/messages.ts";
+import { Rig } from "./hub-fakes.ts";
 
 test("a stale context cap falls back to a valid profile default or the whole window", () => {
-  for (const bad of [12_000, 0, -1, 100_000.5, 10_000_001]) {
+  for (const bad of [12_000, 0, -1, 100_000.5, 2_147_483_648]) {
     assert.equal(contextOfRun("codex", bad, 120_000), 120_000);
     assert.equal(contextOfRun("codex", bad, null), undefined);
     assert.equal(contextOfRun("codex", null, bad), undefined);
@@ -15,14 +21,82 @@ test("a stale context cap falls back to a valid profile default or the whole win
 });
 
 test("presets keep only whole context caps in range", () => {
-  for (const context of [12_000, 100_000.5, 10_000_001, "120000", true]) {
+  for (const context of [12_000, 100_000.5, 2_147_483_648, "120000", true]) {
     assert.equal(modelOf({ model: "example", context })?.context, undefined);
   }
-  for (const context of [100_000, 120_000, 10_000_000]) {
+  for (const context of [50_000, 100_000, 20_000_000, 2_147_483_647]) {
     assert.equal(modelOf({ model: "example", context })?.context, context);
   }
 });
 
-test("chat_create advertises the minimum context cap", () => {
-  assert.equal(CHAT_CREATE.inputSchema.properties.context.minimum, 100_000);
+test("chat_create requires positive tokens and leaves the minimum to the model", () => {
+  assert.equal(CHAT_CREATE.inputSchema.properties.context.minimum, 1);
+});
+
+test("context bounds use the runtime and catalog window, including small models", () => {
+  learn({ example: { context: 200_000 }, small: { context: 64_000 } });
+  try {
+    assert.equal(contextOfRun("codex", 99_999, null), 99_999);
+    assert.equal(contextOfRun("claude", 99_999, null), undefined);
+    assert.equal(contextOfRun("codex", 20_000_000, null), 20_000_000);
+    assert.equal(contextOfRun("codex", 16_000, null, "small"), 16_000);
+    assert.equal(contextOfRun("claude", 50_000, 120_000), 120_000);
+    for (const runtime of ["agy", "codex", "mar"]) {
+      assert.equal(contextMinFor(runtime), 32_000);
+      assert.equal(contextAsked(50_000, "en", runtime, "example"), 50_000);
+      assert.throws(() => contextAsked(12_000, "en", runtime, "example"), /example .*200000, 30% is 60000, minimum 32000/);
+    }
+    assert.throws(() => contextAsked(50_000, "en", "claude", "example"), /example .*200000, 30% is 60000, minimum 100000/);
+    assert.match(lowContextWarning("example", 59_999)!, /29% .*<30%/);
+    assert.equal(lowContextWarning("example", 60_000), undefined);
+    assert.equal(lowContextWarning("missing", 50_000), undefined);
+    assert.equal(lowContextWarning("example", 2_147_483_647, 2_147_483_647), undefined);
+  } finally {
+    learn({});
+  }
+});
+
+test("local and peer chat_create and chat_configure tell the caller about low caps", async () => {
+  const near = new Rig({ link: true });
+  const far = new Rig({ link: true });
+  const model = "gpt-5.4";
+  learn({ [model]: { context: 200_000 } });
+  try {
+    for (const r of [near, far]) {
+      r.raw.profiles = [{ id: "cx", runtime: "codex", home: "homes/cx", models: [model] }];
+      r.config = hubConfig(r.raw, r.dir);
+    }
+    near.hub.onPeer(async (_station, request) => {
+      if (request.method === "peers") return { workspace: "ws", stations: [{ id: "st", name: "cedar" }, { id: "far", name: "orchard" }], current: true };
+      if (request.method === CREATE || request.method === CREATE_PRESET) return createForPeer(far.hub, "near", request);
+      return fromPeer(far.hub, "near", request);
+    });
+    const [caller] = await newSession(near.hub, { runtime: "codex", model, createdBy: "lin@example.com" });
+    const tooSmall = /gpt-5\.4 .*200000, 30% is 60000, minimum 32000/;
+    assert.match(await near.refused(caller, "chat_create", { for: "me", text: "hello", key: "low", runtime: "codex", model, context: 12_000 }), tooSmall);
+    assert.match(await near.refused(caller, "chat_configure", { context: 12_000 }), tooSmall);
+    const preset = "Small budget";
+    await near.hub.presets.add(null, { name: preset, dirs: [], instructions: "", model: { runtime: "codex", model, context: 50_000 } }, "local");
+    for (const station of [undefined, "orchard"]) {
+      const created = await near.call(caller, "chat_create", { for: "me", text: "hello", key: `preset-${station}`, preset, station });
+      assert.match(created, /25% .*<30%.*gpt-5\.4.*200000/);
+    }
+    assert.match(JSON.parse(await near.call(caller, "chat_configure", { preset })).contextWarning, /25% .*<30%/);
+    for (const context of [50_000, 60_000, 20_000_000, 0]) {
+      const warning = lowContextWarning(model, context);
+      if (context !== 0) for (const station of [undefined, "orchard"]) {
+        const reply = await near.call(caller, "chat_create", { for: "me", key: `cap-${station}-${context}`, text: "hello", station, runtime: "codex", model, context });
+        assert.match(reply, /^Opened /);
+        if (warning) assert.ok(reply.endsWith(warning), reply);
+        else assert.doesNotMatch(reply, /Warning:/);
+      }
+      const result = JSON.parse(await near.call(caller, "chat_configure", { context }));
+      assert.equal(result.after.context, context || null);
+      assert.equal(result.contextWarning, warning);
+    }
+  } finally {
+    learn({});
+    await near.close();
+    await far.close();
+  }
 });

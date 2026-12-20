@@ -6,11 +6,14 @@ import "station_drivers"
 import "station_sys"
 
 test "context cap: stale sessions use a valid profile default or the whole window" {
-  for n in [12000, 10000001] {
+  for n in [12000, -1] {
     ds_must(context_of_run("codex", Some(n), Some(120000)) == Some(120000), "fallback")
     ds_must(context_of_run("codex", Some(n), None) is None, "whole window")
     ds_must(context_of_run("codex", None, Some(n)) is None, "bad default")
   }
+  ds_must(context_of_run("codex", Some(20000000), None) == Some(20000000), "no artificial ceiling")
+  ds_must(context_of_run("claude", Some(50000), Some(120000)) == Some(120000), "CLI minimum")
+  ds_must(context_of_run("codex", Some(16000), None, window=Some(64000)) == Some(16000), "small window")
   for v in [base_codec::json_int(12000), base_codec::json_num(100000.5)] {
     let row = lo_row([("key", base_codec::json_str("chat:k")), ("context", v)])
     let p = lo_profile("cx", "codex", [])
@@ -19,7 +22,7 @@ test "context cap: stale sessions use a valid profile default or the whole windo
 }
 
 test "context cap: preset read and configure discard stale values" {
-  for n in [12000, 10000001, 100000, 120000, 10000000] {
+  for n in [12000, 50000, 100000, 20000000, 2147483647] {
     let model = base_codec::json_obj([("model", base_codec::json_str("example")), ("context", base_codec::json_int(n))])
     let preset = base_codec::json_obj([("id", base_codec::json_str("p")), ("model", model)])
     let parsed = preset_model_of(model).unwrap_or(base_codec::json_null())
@@ -28,11 +31,11 @@ test "context cap: preset read and configure discard stale values" {
       _ => panic("preset change missing")
     }
     let created = match created_context(base_codec::json_null(), model, Some("codex")) {
-      Ok(v) => base_codec::json_obj([("context", v)])
+      Ok((v,_)) => base_codec::json_obj([("context", v)])
       Err(e) => panic(e.message)
     }
     for m in [parsed, change, created] {
-      let expected = if n < 100000 || n > 10000000 { "null" } else { n.to_string() }
+      let expected = if n < 32000 { "null" } else { n.to_string() }
       ds_must(base_codec::json_stringify(prop(m, "context")) == expected, "preset " + n.to_string())
     }
   }
@@ -73,8 +76,11 @@ test "context cap: reject before local creation, peer creation and RPC" (w : Wor
     xshare: None,
   }
   ds_write(harness.b.data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"homes/cc\",\"runtime\":\"claude\",\"models\":[\"opus\"]},{\"id\":\"cx\",\"home\":\"homes/cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}")
+  for path in [dir,harness.b.data] {
+    ds_write(path + "/model-catalog.json", "{\"models\":{\"gpt-6-astra\":{\"context\":200000},\"opus\":{\"context\":200000}}}")
+  }
   let no_preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
-  let invalid = [base_codec::json_int(12000), base_codec::json_int(0), base_codec::json_int(-1), base_codec::json_num(100000.5), base_codec::json_str("120000"), base_codec::json_bool(true), base_codec::json_int(10000001), base_codec::json_int(200000)]
+  let invalid = [base_codec::json_int(12000), base_codec::json_int(0), base_codec::json_int(-1), base_codec::json_num(100000.5), base_codec::json_str("120000"), base_codec::json_bool(true), base_codec::json_num(2147483648.0), base_codec::json_int(200000)]
   let mut i = 0
   for v in invalid {
     let rt = if i == invalid.length() - 1 { "pi" } else { "claude" }
@@ -104,7 +110,12 @@ test "context cap: reject before local creation, peer creation and RPC" (w : Wor
     ds_must(store.first("SELECT child FROM opened_chats LIMIT 1", []) is Ok(None), "no chat created")
   }
   for rt in ["codex", "claude"] {
-    for cap in [Some(base_codec::json_int(120000)), Some(base_codec::json_null()), None] {
+    let small = cap_create_args("small",rt,Some(base_codec::json_int(if rt == "codex" { 12000 } else { 50000 })))
+    match created_context(small,base_codec::json_null(),Some(rt),data=dir) {
+      Err(e) => ds_must(e.message.contains(field(small,"model")) && e.message.contains("200000") && e.message.contains("30% is 60000") && e.message.contains(if rt == "codex" { "32000" } else { "100000" }),e.message)
+      Ok(_) => panic("low context")
+    }
+    for cap in [Some(base_codec::json_int(20000000)), Some(base_codec::json_int(120000)), Some(base_codec::json_null()), None] {
       let key = i.to_string()
       let args = cap_create_args(key, rt, cap)
       match create_chat_in_db(db, dir, "s-opener", args, now, parity_words(), cloud, no_preset, pick_prof, mk) {
@@ -122,6 +133,31 @@ test "context cap: reject before local creation, peer creation and RPC" (w : Wor
       i = i + 1
     }
   }
+  let config_db = configure_store()
+  for n in [50000,60000,20000000] {
+    let args = cap_create_args("warn-" + n.to_string(),"codex",Some(base_codec::json_int(n)))
+    let local = match create_chat_in_db(db,dir,"s-opener",args,now,parity_words(),cloud,no_preset,pick_prof,mk) { Ok(s) => s; Err(e) => panic(e.message) }
+    let remote = match peer_create(w,harness.b.remoting,cloud,"ws1","station-A",args) { Ok(v) => v; Err(e) => panic(e.message) }
+    let sent = create_peer_chat_with(
+      call, cloud, "ws1", args,
+      fn(_n : String) -> Result[String, String] { Ok("station-B") },
+      fn(_n : String) -> Option[base_codec::Json] { None },
+      fn(_s : String, _body : base_codec::Json) -> Result[base_codec::Json, String] { Ok(remote) },
+      fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+      now,
+    )
+    let reply = match sent { Ok(s) => s; Err(e) => panic(e) }
+    let configured = match configure_here_with_effect(config_db,test_cloud(),Some("ws1"),"me",base_codec::json_obj([("runtime",prop(args,"runtime")),("model",prop(args,"model")),("context",prop(args,"context"))]),now,no_presets,test_picker([]),data=dir) {
+      Ok((_,out,_,_)) => out
+      Err(e) => panic(e.message)
+    }
+    ds_must(context_default_of(prop(prop(configured,"after"),"context")) == Some(n),"configured")
+    for s in [local,field(remote,"contextWarning"),reply,field(configured,"contextWarning")] {
+      ds_must(s.contains("25% (<30%) of gpt-6-astra's 200000-token window") == (n == 50000),s)
+      if n >= 60000 { ds_must(!s.contains("Warning:"),s) }
+    }
+  }
+  config_db.close()
   // The opener's runtime is only a hint when the peer will choose.
   ds_must(db.exec("UPDATE sessions SET runtime='pi' WHERE key='s-opener'").is_ok(), "opener runtime")
   let auto = base_codec::json_obj([
