@@ -168,7 +168,7 @@ fn hang_window_ms(now : Double, start : signals::Ref[Double]) -> Double {
 }
 
 ///|
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0) -> codec::Json {
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -199,6 +199,9 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   if stations != "" {
     attrs.set("stations_bucket", codec::Json::String(stations))
     attrs.set("chats_bucket", codec::Json::String(chats_band(scale.1)))
+  }
+  if mem_mb > 0.0 && mem_mb <= 1048576.0 {
+    attrs.set("mem_mb", codec::Json::Number(bar_round2(mem_mb), Option::None))
   }
   if peak_ms >= 0.0 && peak_ms <= hang_outlier_ms {
     attrs.set("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None))
@@ -277,6 +280,11 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
         Some(wg) => hang_summary_worst_glyphs_params(attrs, wg)
         Option::None => ()
       }
+      match s.worst_frame_stages() {
+        Some(ws) => hang_summary_worst_stages_params(attrs, ws)
+        Option::None => ()
+      }
+      hang_summary_worst_run_delay_params(attrs, s.worst_frame_run_delay_ms())
     }
     _ => ()
   }
@@ -339,6 +347,12 @@ fn hang_summary_damage_whole_params(attrs : collections::OrderedMap[String, code
   if capture > 0 {
     attrs.set("dmg_whole_capture", codec::Json::Number(capture.to_double(), Option::None))
   }
+}
+
+///|
+fn hang_summary_mem_mb() -> Double {
+  let b = hostapi::mem_bytes()
+  if b > 0.0 { b / 1048576.0 } else { -1.0 }
 }
 
 ///|
@@ -511,6 +525,21 @@ fn hang_summary_rate_diag_params(attrs : collections::OrderedMap[String, codec::
   if r.surface_rate_calls >= 0 {
     attrs.set("surface_rate_calls", codec::Json::Number(r.surface_rate_calls.to_double(), Option::None))
   }
+  if r.active_hz_90 >= 0 {
+    attrs.set("active_hz_90", codec::Json::Number(r.active_hz_90.to_double(), Option::None))
+  }
+  if r.active_hz_mid >= 0 {
+    attrs.set("active_hz_mid", codec::Json::Number(r.active_hz_mid.to_double(), Option::None))
+  }
+  if r.active_period_min_ms > 0.0 && r.active_period_min_ms <= hang_outlier_ms {
+    attrs.set("active_period_min_ms", codec::Json::Number(bar_round2(r.active_period_min_ms), Option::None))
+  }
+  if r.active_period_max_ms > 0.0 && r.active_period_max_ms <= hang_outlier_ms {
+    attrs.set("active_period_max_ms", codec::Json::Number(bar_round2(r.active_period_max_ms), Option::None))
+  }
+  if r.active_mode_mismatch >= 0 {
+    attrs.set("active_mode_mismatch", codec::Json::Number(r.active_mode_mismatch.to_double(), Option::None))
+  }
 }
 
 ///|
@@ -622,6 +651,25 @@ fn hang_summary_worst_glyphs_params(attrs : collections::OrderedMap[String, code
   }
   if wg.glyphs_drawn >= 0 {
     attrs.set("worst_glyphs_drawn", codec::Json::Number(wg.glyphs_drawn.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_worst_stages_params(attrs : collections::OrderedMap[String, codec::Json], ws : ui::WorstFrameStages) -> Unit {
+  let ms = fn(key : String, v : Double) {
+    if v >= 0.0 && v <= hang_outlier_ms {
+      attrs.set(key, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  ms("worst_build_ms", ws.build_ms)
+  ms("worst_layout_ms", ws.layout_ms)
+  ms("worst_fx_ms", ws.fx_ms)
+}
+
+///|
+fn hang_summary_worst_run_delay_params(attrs : collections::OrderedMap[String, codec::Json], rd : Double) -> Unit {
+  if rd >= 0.0 && rd <= hang_outlier_ms {
+    attrs.set("worst_run_delay_ms", codec::Json::Number(bar_round2(rd), Option::None))
   }
 }
 
@@ -1151,7 +1199,7 @@ fn reports_start() -> Unit {
     // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
     let drag_sampled = hang_drag_window_sampled(s)
     if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal()))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb()))
     }
   }))
   // (each chat subscription by id, at most 32: asked at, its first value at and whether that waited for the frame)
