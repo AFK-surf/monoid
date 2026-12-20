@@ -351,6 +351,7 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
   let id = jstr(request,"id")
   if !valid_handover_id(id) { return Ok(()) }
   let platform_kinds = platform_kinds_of_described(jget(request,"described"))
+  let described_identities = described_identities_of(jget(request,"described"))
   let stopped_for = normalize_stopped_for(request)
   match read_meta(w,self.data,id) {
     Some(m) if jstr(m,"step") != "coming" => Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
@@ -359,6 +360,7 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
     || base_codec::json_stringify(jget(m,"keys")) != base_codec::json_stringify(jget(request,"keys"))
     || !json_obj_map_eq(jget(m,"connects"),jget(request,"connects"))
     || !str_set_eq(strs(jget(m,"platformKinds")),platform_kinds)
+    || !str_set_eq(strs(jget(m,"describedIdentities")),described_identities)
     || base_codec::json_stringify(jget(m,"stoppedFor")) != base_codec::json_stringify(stopped_for) => Err(why_in(self.lang,"badRequest",[("detail","another hand-over of that id")]))
     _ => Ok(())
   }
@@ -367,6 +369,7 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
 fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   self.check_begin_repeat(w,req.peer,req.workspace,request)?
   let platform_kinds = platform_kinds_of_described(jget(request,"described"))
+  let described_identities = described_identities_of(jget(request,"described"))
   let stopped_for = normalize_stopped_for(request)
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
@@ -413,7 +416,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
-    ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("profiles",base_codec::json_obj(mapped)),
+    ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("describedIdentities",station_common::json_str_arr(described_identities)),("profiles",base_codec::json_obj(mapped)),
     ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
     ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),
   ])

@@ -23,6 +23,28 @@ fn platform_kinds_of_described(described : base_codec::Json) -> Array[String] {
   out
 }
 
+fn described_identities_of(described : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match described {
+    Arr(xs) => {
+      for entry in xs {
+        let station = jstr(entry, "station")
+        let known = jget(entry, "known")
+        let origin = jstr(known, "origin")
+        let id = jstr(known, "id")
+        let hub_id = jstr(entry, "hubConnectId")
+        let kind = jstr(jget(entry, "described"), "kind")
+        let ident = station + "|" + origin + "|" + id + "|" + hub_id + "|" + kind
+        if !out.contains(ident) {
+          out.push(ident)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 fn is_native_surface(surface : String) -> Bool {
   surface == station_store::STILLFAIL_SURFACE || surface == "stillfail" || surface == "ember"
 }
