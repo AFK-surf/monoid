@@ -3,7 +3,7 @@
 import { ArchiveWriter } from "./archive-write.ts";
 import { Catalog } from "./catalog.ts";
 import { archiveManifest } from "./catalog-bundles.ts";
-import { assertDeleteTarget, assertReceiptTarget, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
+import { assertDeleteTarget, assertReceiptTarget, CATALOG_BUSY, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
 import { deleteChain, markArchives } from "./archive-gc.ts";
 import { ArchiveRead, archiveBase, checkLegacyPaths } from "./archive-read.ts";
 import { type FileMeta, STATION } from "./format.ts";
@@ -326,11 +326,12 @@ export class CloudArchive {
       log.warn("copies", "draining cloud archive delete queue failed", { error: (error as Error).message });
       return 0;
     });
-    await this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message }));
+    const compact = () => this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message }));
     // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
     const targets = this.#targets(true);
     if (targets.length === 0) {
       await this.#derivedOnly(now);
+      if (!this.#stopping) await compact();
       return done;
     }
     await this.#leftovers();
@@ -392,12 +393,18 @@ export class CloudArchive {
         await yieldLoop();
       }
     }
-    // Finish verified evictions before a seal can wait on a writer or upload.
+    // Finish verified evictions before compaction or a seal can start an upload.
     if (!evictHeld && days > 0 && readyEvict.length) {
       done.evicted = await this.#evictRound(readyEvict, before, now, days, evictMost);
     }
     if (this.#stopping) return done;
-    if (sealAnchors.length) done.sealed = await this.#sealGroups(sealAnchors);
+    await compact();
+    if (sealAnchors.length && !this.#stopping) {
+      const { sealed, busyOnly } = await this.#sealGroups(sealAnchors);
+      done.sealed = sealed;
+      // With no progress the drain stops. Retry this page on the next wake.
+      if (!done.evicted && !sealed && busyOnly) this.#cursor = before.get(sealAnchors[0]!) ?? null;
+    }
     if (!done.evicted && !evictHeld && !this.#stopping && days > 0 && done.sealed > 0) {
       done.evicted = await this.#evictRound(sealAnchors, before, now, days, evictMost);
     }
@@ -543,8 +550,8 @@ export class CloudArchive {
   }
 
   /// `fn` alone writes the fence of (`target`, `ws`, `origin`) in this process while it runs (live-publish.ts too).
-  #writing<T>(target: Target, ws: string, origin: string, fn: () => Promise<T>): Promise<T> {
-    return withCatalogWriteLock(target.t, ws, origin, fn, this.#stop.signal);
+  #writing<T>(target: Target, ws: string, origin: string, fn: () => Promise<T>, tryOnly = false): Promise<T> {
+    return withCatalogWriteLock(target.t, ws, origin, fn, this.#stop.signal, { tryOnly });
   }
 
   async #catalog(target: Target, ws: string, origin: string, write = false) {
@@ -567,7 +574,7 @@ export class CloudArchive {
   }
 
   /// `took.n`: how many of `anchors` the batch went through (all, or up to the one that filled it).
-  async #batch(target: Target, ws: string, anchors: string[], took?: { n: number }) {
+  async #batch(target: Target, ws: string, anchors: string[], took?: { n: number }, tryOnly = false) {
     let cancelled = false;
     const cancel = () => { cancelled = true; };
     for (const a of anchors) {
@@ -584,7 +591,7 @@ export class CloudArchive {
         } finally {
           await cat?.discardUnpublished().catch(() => {});
         }
-      });
+      }, tryOnly);
     } finally {
       for (const a of anchors) {
         const jobs = this.#active.get(a)!;
@@ -638,6 +645,8 @@ export class CloudArchive {
   }
 
   async #sealGroups(anchors: string[]) {
+    let busy = false;
+    let failed = false;
     const sealed = new Set<string>();
     for (const target of this.#targets(true)) {
       const groups = new Map<string, string[]>();
@@ -655,8 +664,10 @@ export class CloudArchive {
         for (let rest = group; rest.length > 0 && !this.#stopping;) {
           const took = { n: rest.length };
           try {
-            for (const r of await this.#batch(target, ws, rest, took)) sealed.add(r.conversationKey);
+            for (const r of await this.#batch(target, ws, rest, took, true)) sealed.add(r.conversationKey);
           } catch (error) {
+            if (error instanceof Error && error.message === CATALOG_BUSY) busy = true;
+            else failed = true;
             if (this.#isCancelled(error)) log.info("copies", "archive batch cancelled", { target: target.t.id });
             else log.warn("copies", "archive batch deferred", { target: target.t.id, error: (error as Error).message });
             break;
@@ -666,7 +677,7 @@ export class CloudArchive {
         }
       }
     }
-    return sealed.size;
+    return { sealed: sealed.size, busyOnly: busy && !failed };
   }
 
   /// The transcripts and files that go with conversation `conv` alone: under the data directory, of its sessions, and
@@ -1690,7 +1701,7 @@ export class CloudArchive {
             const hash = cat.committedHash ?? cat.revisionHash;
             if (!remains) this.#legacyCursor.delete(key);
             if (hash && sweep) saveCatalogUpkeep(db, binding, ws, origin, target.t.id, hash, { sweptAt: now });
-          });
+          }, !force);
         } catch (error) {
           // An unavailable bucket must not postpone another bucket's deadline.
           failure ??= error;

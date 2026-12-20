@@ -34,14 +34,16 @@ export function deleteTargetScope(t: NormalizedS3Target): string {
 // previous revision named, so a second writer opened before it would read a deleted page (404) or lose the CAS (412).
 // FIFO; a writer that would wait while its signal is aborted (a stop) leaves the queue at once, so no stop or handover
 // waits on another's upload. One that finds the fence free goes on, as a deletion drained while stopping does.
+export const CATALOG_BUSY = "Backup catalog busy";
 const catalogWriters = new Map<string, Array<() => void>>();
 
 export async function withCatalogWriteLock<T>(target: NormalizedS3Target, ws: string, origin: string,
-    fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    fn: () => Promise<T>, signal?: AbortSignal, opts?: { tryOnly?: boolean }): Promise<T> {
   const key = deleteTargetScope(target) + "\n" + ws + "\n" + origin;
   const queue = catalogWriters.get(key);
   if (!queue) catalogWriters.set(key, []);
   else {
+    if (opts?.tryOnly === true) throw new Error(CATALOG_BUSY);
     if (signal?.aborted) throw new Error("Backup catalog wait cancelled");
     await new Promise<void>((resolve, reject) => {
       const abort = () => {
