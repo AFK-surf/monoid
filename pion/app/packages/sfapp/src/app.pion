@@ -92,15 +92,12 @@ pub fn reset() -> Unit {
   splash_waited.set(false)
   splash_from.v = -1.0
   splash_owner.v = Option::None
-  launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
-  launch_intro_active.set(false)
-  launch_intro_spent.v = false
+  launch_intro_reset()
   first_shown.set(false)
   first_shown_at.v = -1.0
   first_waiting.v = false
   first_was_hidden.set(false)
   sfbase::first_page_waits.set(false)
-  sfbase::first_splash_leaving.set(false)
   first_has.v = 0
   first_expired.set(false)
   first_late.set(false)
@@ -660,7 +657,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
     }
     if first_page_done() {
       first_shown.set(true)
-      launch_intro_spent.v = true
+      launch_intro_note_first_shown()
       first_waiting.v = false
     }
   }
@@ -1465,8 +1462,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
       AppIs::Starting | AppIs::Failed => {
         if state is .Failed {
-          launch_intro_active.set(false)
-          launch_intro_spent.v = true
+          launch_intro_spend()
         }
         splash_tree(v, src, state)
       }
@@ -1476,9 +1472,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // (a first page come after signing in waited for the person too: not told, first_page_timing)
         first_page_timing.v = Option::None
         first_was_hidden.set(false)
-        launch_intro_active.set(false)
-        launch_intro_spent.v = true
-        sfbase::first_splash_leaving.set(false)
+        launch_intro_spend()
         first_shown_at.v = -1.0
         sfbase::note_workspace_pref("")
         sfbase::note_list_query_pref("", "", "")
@@ -1612,14 +1606,12 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
         first_splash_node(s)
       }
       ShellIs::Landing => {
-        launch_intro_active.set(false)
-        launch_intro_spent.v = true
+        launch_intro_spend()
         landing_tree(s, src)
       }
       .Reading => reading_tree(s, src)
       .Lone => {
-        launch_intro_active.set(false)
-        launch_intro_spent.v = true
+        launch_intro_spend()
         lone_tree(s, src)
       }
       // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
@@ -2164,10 +2156,88 @@ fn launch_rest_scale_for(vh : Double) -> Double {
 // moved to 00_init_order.pion: launch_intro
 
 ///|
-/// Whether the current splash run started with `launch_intro` active (`true` on Android cold start, `false` on
-/// `Failed` at `t = 0` and non-Android platforms). Stored as a signal so `splash_of_tree`'s frame-0 bindings subscribe
-/// immediately when `splash_begin` fires during `Starting`. Reset in `reset()`.
-// moved to 00_init_order.pion: launch_intro_active
+/// Monotonic cold-start launch intro lifecycle (`Pending -> Active -> Leaving -> Spent`).
+#derive(Eq)
+enum LaunchIntroPhase {
+  Pending
+  Active
+  Leaving
+  Spent
+}
+
+///|
+/// Stored in `00_init_order.pion` so `splash_of_tree`'s frame-0 bindings subscribe immediately when `splash_begin`
+/// fires during `Starting`. Reset only in `reset()`.
+// moved to 00_init_order.pion: launch_intro_phase
+
+///|
+fn launch_intro_is_active() -> Bool {
+  launch_intro_phase.get() == LaunchIntroPhase::Active
+}
+
+///|
+fn launch_intro_is_spent() -> Bool {
+  launch_intro_phase.get() == LaunchIntroPhase::Spent
+}
+
+///|
+fn launch_intro_reset() -> Unit {
+  launch_intro_phase.set(LaunchIntroPhase::Pending)
+  launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
+  sfbase::first_splash_leaving.set(false)
+}
+
+///|
+fn launch_intro_start(at : Double, animate_intro : Bool) -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Pending {
+    return
+  }
+  if animate_intro && ui::platform() == 2 && !signals::untracked(fn() { first_shown.get() }) {
+    launch_intro_phase.set(LaunchIntroPhase::Active)
+    launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
+    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
+  } else {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+    launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+fn launch_intro_begin_leave() -> Bool {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Active {
+    return false
+  }
+  launch_intro_phase.set(LaunchIntroPhase::Leaving)
+  sfbase::first_splash_leaving.set(true)
+  true
+}
+
+///|
+fn launch_intro_finish_leave() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Leaving {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+  if signals::untracked(fn() { sfbase::first_splash_leaving.get() }) {
+    sfbase::first_splash_leaving.set(false)
+  }
+}
+
+///|
+fn launch_intro_spend() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Spent {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+  if signals::untracked(fn() { sfbase::first_splash_leaving.get() }) {
+    sfbase::first_splash_leaving.set(false)
+  }
+}
+
+///|
+fn launch_intro_note_first_shown() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Pending {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+}
 
 ///|
 fn launch_smoothstep(t : Double) -> Double {
@@ -2702,9 +2772,8 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
     o.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
   }, loc="src/sfapp/app.pion@stillfail")
-  if (launch_intro_spent.v || signals::untracked(fn() { first_shown.get() })) &&
-  signals::untracked(fn() { launch_intro_active.get() }) {
-    launch_intro_active.set(false)
+  if signals::untracked(fn() { first_shown.get() }) && signals::untracked(launch_intro_is_active) {
+    launch_intro_spend()
   }
   match splash_owner.v {
     Some(owner) if owner.alive() =>
@@ -2718,7 +2787,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
   let android = ui::platform() == 2
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
   let show_mark = fn() {
-    ((android && !launch_intro_spent.v && !first_shown.get()) || show_detail()) && !is_leaving()
+    ((android && !launch_intro_is_spent() && !first_shown.get()) || show_detail()) && !is_leaving()
   }
   let mark = fn() { if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   let mark_h = fn() { sf::drawable_height(mark(), 56.0) }
@@ -2757,20 +2826,20 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
     .width(.Is(Some(56.0)), loc="src/sfapp/app.pion@stillfail")
     .height(.By(fn() { Some(mark_h()) }), loc="src/sfapp/app.pion@stillfail")
     .scale(.By(fn() {
-      if android && launch_intro_active.get() {
+      if android && launch_intro_is_active() {
         launch_mark_scale(launch_intro.shown_on(k), vh=k.window_h())
       } else {
         1.0
       }
     }), about=view::Pivot::At(0.5, 0.5), loc="src/sfapp/app.pion@stillfail")
     .rects(.By(fn() {
-      if !android || !launch_intro_active.get() {
+      if !android || !launch_intro_is_active() {
         return []
       }
       splash_mascot_rects(56.0, mark(), sf::theme().dark)
     }), loc="src/sfapp/app.pion@stillfail")
     .picture(.By(fn() {
-      if android && launch_intro_active.get() {
+      if android && launch_intro_is_active() {
         return Option::None
       }
       sf::drawable_vector(mark())
@@ -2784,7 +2853,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
     s.box(fn(anchor) {
       anchor.height(.By(fn() {
         let base_h = mark_h()
-        let mult = if android && launch_intro_active.get() {
+        let mult = if android && launch_intro_is_active() {
           launch_rest_scale_for(s.window_h())
         } else {
           1.0
@@ -2845,14 +2914,7 @@ fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit 
     return
   }
   splash_from.v = at
-  if animate_intro && ui::platform() == 2 && !launch_intro_spent.v && !signals::untracked(fn() { first_shown.get() }) {
-    launch_intro_active.set(true)
-    launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
-    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
-  } else {
-    launch_intro_active.set(false)
-    launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
-  }
+  launch_intro_start(at, animate_intro)
   if first_due.v >= 0.0 && first_due.v <= at + splash_label_ms + first_splash_grace_ms {
     first_splash_suppressed.set(true)
   }
@@ -3106,7 +3168,11 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() { !first_shown.get() && first_from.v >= 0.0 && first_page_done() }, fn(done) {
     if done {
       first_shown.set(true)
-      launch_intro_spent.v = true
+      if signals::untracked(fn() { sfbase::workspace_in_view(src).0 is None }) {
+        launch_intro_spend()
+      } else {
+        launch_intro_note_first_shown()
+      }
       first_waiting.v = false
       first_hide(false)
     }
@@ -3222,30 +3288,27 @@ fn first_splash_node(v : view::View) -> Unit {
   let android = ui::platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
   v.box(fn(host) {
-    if signals::untracked(fn() { first_shown.get() }) && signals::untracked(fn() { launch_intro_active.get() }) {
-      launch_intro_active.set(false)
+    if signals::untracked(fn() { first_shown.get() }) && signals::untracked(launch_intro_is_active) {
+      launch_intro_spend()
     }
     host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
     let want = fn() {
       (sfbase::first_page_waits.get() &&
-        ((android && !launch_intro_spent.v && first_was_hidden.get()) ||
+        ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
           (splash_waited.get() && !first_splash_suppressed.get()))) ||
-      (android && launch_intro_active.get() && !first_shown.get())
+      (android && launch_intro_is_active() && !first_shown.get())
     }
     let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
     let leave_start_scale = signals::ref_new(1.0)
     host.reacts(want, fn(on) {
-      let had_intro = signals::untracked(fn() { launch_intro_active.get() })
-      if android && !on && signals::untracked(fn() { shown.get() }) && had_intro {
+      if android && !on && signals::untracked(fn() { shown.get() }) &&
+      signals::untracked(launch_intro_is_active) {
         leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
-        launch_intro_active.set(false)
-        launch_intro_spent.v = true
-        sfbase::first_splash_leaving.set(true)
+        launch_intro_begin_leave() |> ignore
         view::transition(within=host, fn() { shown.set(false) })
       } else {
-        if !on && had_intro {
-          launch_intro_active.set(false)
-          launch_intro_spent.v = true
+        if !on && signals::untracked(launch_intro_is_active) {
+          launch_intro_spend()
         }
         if on {
           sfbase::first_splash_leaving.set(false)
@@ -3254,7 +3317,7 @@ fn first_splash_node(v : view::View) -> Unit {
       }
     }, at_start=false)
     host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
-      s.owns(fn() { sfbase::first_splash_leaving.set(false) }) |> ignore
+      s.owns(fn() { launch_intro_finish_leave() }) |> ignore
       let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
       s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
       splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false }, show_details=fn() {
