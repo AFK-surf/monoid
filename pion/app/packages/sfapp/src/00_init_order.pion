@@ -33,7 +33,7 @@ pub let toast_ms : Double = sf::toast_ms
 pub let toast_action_ms : Double = sf::toast_action_ms
 
 // origin: app.mbt:1472:5:36:36
-pub let launch_intro_ms : Double = 900.0
+pub let launch_intro_ms : Double = 650.0
 
 // origin: app.mbt:1476:5:38:38
 pub let launch_rest_scale : Double = 5.0
@@ -93,11 +93,12 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: app.mbt:2606:5:36:36
-pub let splash_leave_ms : Double = 220.0
+pub let splash_leave_ms : Double = 260.0
 
-// Minimum duration (ms) Android cold-start launch splash holds solid ground + scaling brand mark
-// before starting the hollow-eye exit, so Android's SplashScreenView finishes lifting and GPU
-// shaders prewarm ahead of the visible zoom-through.
+// Minimum duration (ms) Android cold-start launch splash holds motionless at exact 56dp (1.0x)
+// on solid ground before exiting (or beginning slow-load grow), so Android's SplashScreenView
+// lifts onto a pixel-identical centered mark (0px handoff jump) and background GLES shader
+// pre-linking finishes core shaders uncontested (`animating == 0`) ahead of the zoom-through.
 pub let splash_min_ms : Double = 300.0
 
 // origin: app.mbt:2684:1:32:44

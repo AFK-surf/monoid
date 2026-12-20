@@ -697,8 +697,12 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   .last())
 
   let mark_id = mark0.id
-  // Gather peak (~10% of launch_intro_ms): crisp tactile pull-in (<50pt)
-  t.run_for(launch_intro_ms * 0.10)
+  // During 0..splash_min_ms: brand mark stays motionless at exact 56x56 (0px Android system-splash handoff)
+  t.run_for(splash_min_ms * 0.5)
+  let mark_hold = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
+  if !((mark_hold.w - 56.0).abs() < 0.01 && (mark_hold.h - 56.0).abs() < 0.01) { panic("assertion failed at first_page_moment_wbtest.mbt:744: brand mark must stay motionless 56x56 during splash_min_ms: w=\{dmath::format_double_shortest(mark_hold.w)}") }
+  // Gather peak (~10% of launch_intro_ms after splash_min_ms): crisp tactile pull-in (<50pt)
+  t.run_for(splash_min_ms * 0.5 + launch_intro_ms * 0.10)
   let mark_gather = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == mark_id }))
   if !(mark_gather.w < 50.0) { panic("assertion failed at first_page_moment_wbtest.mbt:746: brand mark must gather cleanly before scaling up (<50pt): w=\{dmath::format_double_shortest(mark_gather.w)}") }
   // Mid scale-up (~40% total): whole icon has grown continuously (>160pt)
@@ -788,8 +792,8 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
       }
     }
     if !(heavy_frames <= 2) { panic("assertion failed at first_page_moment_wbtest.mbt:854: body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{dmath::format_double_shortest(start_scale)}, got \{heavy_frames})") }
-    if !(splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858: hollow-eye exit must return 0 shapes at lp=1.0") }
-    if !(splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863: hollow-eye exit must return 0 bg rects at lp=1.0") }
+    if !(splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:858: hollow-eye exit must return 0 shapes at lp=1.0") }
+    if !(splash_hollow_eye_outer_frame(vw, vh, start_scale, 1.0) is Option::None) { panic("assert_eq failed at first_page_moment_wbtest.mbt:863: hollow-eye exit must return None outer frame at lp=1.0") }
     if !(splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length() == 0) { panic("assert_eq failed at first_page_moment_wbtest.mbt:868: hollow-eye exit must return 0 cheek rects at lp=1.0") }
   }
 }
@@ -1071,30 +1075,63 @@ test "Android warm-DB splash holds solid SDF mark for splash_min_ms before start
   if sfbase::first_splash_leaving.get() {
     panic("expected splash exit held before splash_min_ms at 20ms")
   }
-  if t.drawn_shapes().length() != 0 {
-    panic("expected solid SDF splash with 0 path shapes while holding at 20ms: \{t.drawn_shapes().length()}")
+  // During splash_min_ms hold, Home warms invisibly behind the opaque full-viewport root_splash_node
+  // (alpha=1.0 so layout/glyphs/icons build before exit frame 0, visually occluded by opaque splash above it).
+  let row_20 = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
+  if row_20.alpha != 1.0 {
+    panic("expected Home warmed at alpha=1.0 behind opaque splash at 20ms: \{dmath::format_double_shortest(row_20.alpha)}")
   }
-  let has_row_20 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.words == "整理发布清单" && d.alpha > 0.0 })
-  if has_row_20 {
-    panic("expected Home hidden behind splash_solid at 20ms")
+  let splash_20 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  match splash_20 {
+    Some(sp) =>
+    if sp.shapes.length() != 0 {
+      panic("expected solid SDF splash node with 0 path shapes while holding at 20ms: \{sp.shapes.length()}")
+    }
+    None => panic("expected opaque full-viewport splash covering Home at 20ms")
+  }
+  let src_20 = t.sources_at(195.0, 200.0)
+  if !src_20.contains("app.pion") {
+    panic("expected opaque splash topmost over Home at 20ms: \{src_20}")
   }
   t.run_for(t0 + splash_min_ms - 20.0 - t.time())
   if sfbase::first_splash_leaving.get() {
     panic("expected splash exit still held at 280ms")
   }
-  if t.drawn_shapes().length() != 0 {
-    panic("expected 0 path shapes while holding at 280ms: \{t.drawn_shapes().length()}")
+  let splash_280 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  match splash_280 {
+    Some(sp) =>
+    if sp.shapes.length() != 0 {
+      panic("expected 0 path shapes on splash node while holding at 280ms: \{sp.shapes.length()}")
+    }
+    None => panic("expected opaque full-viewport splash covering Home at 280ms")
   }
-  let has_mark_280 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.alpha > 0.0 && d.w >= 45.0 && d.w <= 200.0 && (d.w - d.h).abs() < 1.0 && (d.x + d.w / 2.0 - 195.0).abs() < 1.0 })
-  if !has_mark_280 {
-    panic("expected centered brand mark visible while holding at 280ms")
+  let src_280 = t.sources_at(195.0, 200.0)
+  if !src_280.contains("app.pion") {
+    panic("expected opaque splash topmost over Home at 280ms: \{src_280}")
+  }
+  let mark_280 = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.alpha > 0.0 && d.w >= 45.0 && d.w <= 200.0 && (d.w - d.h).abs() < 1.0 && (d.x + d.w / 2.0 - 195.0).abs() < 1.0 }))
+  if (mark_280.w - 56.0).abs() >= 0.01 || (mark_280.h - 56.0).abs() >= 0.01 {
+    panic("expected motionless 56x56 brand mark while holding at 280ms: got \{dmath::format_double_shortest(mark_280.w)}x\{dmath::format_double_shortest(mark_280.h)}")
   }
   t.run_for(20.0 + first_short_ms)
   if !sfbase::first_splash_leaving.get() {
     panic("expected hollow-eye exit started once splash_min_ms elapsed")
   }
-  if t.drawn_shapes().length() == 0 {
-    panic("expected hollow-eye exit shapes once splash_min_ms elapsed")
+  let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let has_exit_mask = collections::arr_iter(exit_drawn).any(fn(d) {
+    d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if !has_exit_mask {
+    panic("expected hollow-eye exit shapes on full-viewport splash node once splash_min_ms elapsed")
+  }
+  let has_outer_sdf_frame = collections::arr_iter(exit_drawn).any(fn(d) { d.edge.0 > 0.0 })
+  let src_exit = t.sources_at(195.0, 800.0)
+  if !has_outer_sdf_frame && !src_exit.contains("app.pion") {
+    panic("expected analytic SDF outer frame or app.pion splash overlay during exit: \{src_exit}")
   }
   let row_exit = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
   if row_exit.alpha != 1.0 {
@@ -1171,15 +1208,18 @@ test "splash_arc_segs uses sub-pixel tessellation for large zooming mascot arcs"
 }
 
 ///|
-test "splash_hollow_eye_shapes stays strictly on GPU kind 18 with zero CPU tile fallback across all viewports and progress" {
+test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash_hollow_eye_shapes uses 4-vertex outer contour strictly on GPU kind 18" {
   for dims in [(411.0, 914.0), (380.0, 872.0), (856.0, 945.0), (1280.0, 820.0)] {
     let (vw, vh) = dims
     for sc in [1.0, 2.0, 4.0] {
       for step in 0..=200 {
         let lp = step.to_double() / 200.0
-        let shapes = splash_hollow_eye_shapes(vw, vh, sc, lp, 0xFFFFFFFFL, "stillfail_mark", false)
+        let shapes = splash_hollow_eye_shapes(vw, vh, sc, lp, "stillfail_mark", false)
         for si in 0..<shapes.length() {
           let sh = shapes[si]
+          if sh.outlines.length() < 1 || sh.outlines[0].0.length() != 8 {
+            panic("expected 4-vertex outer contour in splash_hollow_eye_shapes, got \{sh.outlines[0].0.length() / 2}")
+          }
           let mut verts = 0
           for ci in 0..<sh.outlines.length() {
             verts += sh.outlines[ci].0.length() / 2
@@ -1187,6 +1227,23 @@ test "splash_hollow_eye_shapes stays strictly on GPU kind 18 with zero CPU tile 
           if verts > 244 {
             panic("shape exceeds GPU fill budget: \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} sc=\{dmath::format_double_shortest(sc)} lp=\{dmath::format_double_shortest(lp)} si=\{si} verts=\{verts}")
           }
+        }
+        // Verify analytic SDF outer frame algebra: half_size - radius == side/2 - br and border covers all 4 screen corners.
+        let (side, body_x, body_y, _, _, _, _, _) = splash_hollow_eye_geom(vw, vh, sc, lp)
+        let br = 7.2 * (side / 32.0)
+        match splash_hollow_eye_outer_frame(vw, vh, sc, lp) {
+          Some((left, top, sz, bw, r)) => {
+            if ((sz * 0.5 - r) - (side * 0.5 - br)).abs() > 1.0e-6 {
+              panic("outer SDF frame inner corner algebra mismatch")
+            }
+            if (left + bw - body_x).abs() > 1.0e-6 || (top + bw - body_y).abs() > 1.0e-6 {
+              panic("outer SDF frame inner edge alignment mismatch")
+            }
+            if left > -16.0 || top > -16.0 || left + sz < vw + 16.0 || top + sz < vh + 16.0 {
+              panic("outer SDF frame must strictly cover viewport with margin")
+            }
+          }
+          Option::None => ()
         }
       }
     }
@@ -1199,7 +1256,7 @@ test "splash_hollow_eye_shapes stays strictly on GPU kind 18 with zero CPU tile 
         b
         .over(.Is(true), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
         .shapes(.By(fn() {
-          splash_hollow_eye_shapes(vw, vh, 1.8, lp_sig.get(), 0xFFFFFFFFL, "stillfail_mark", false)
+          splash_hollow_eye_shapes(vw, vh, 1.8, lp_sig.get(), "stillfail_mark", false)
         }), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
@@ -1208,7 +1265,7 @@ test "splash_hollow_eye_shapes stays strictly on GPU kind 18 with zero CPU tile 
     let mut saw_gpu_fill = false
     for step in 0..=100 {
       let lp = step.to_double() / 100.0
-      let has_shapes = splash_hollow_eye_shapes(vw, vh, 1.8, lp, 0xFFFFFFFFL, "stillfail_mark", false).length() > 0
+      let has_shapes = splash_hollow_eye_shapes(vw, vh, 1.8, lp, "stillfail_mark", false).length() > 0
       lp_sig.set(lp)
       t.frame()
       let mut frame_gpu_fill = false
