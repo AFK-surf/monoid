@@ -634,23 +634,27 @@ test "move: move_rest skips MoveHost/share.take on consoleOnly or peer_accounts_
   let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
   let share_ch : Channel[host_upkeep::ShareMsg] = Channel::new(4)
-  let mut move_host_calls = 0
-  let send_fn = fn(m : host_upkeep::ShareMsg) -> Bool {
-    match m {
-      host_upkeep::ShareMsg::MoveHost(_, _, _, reply, _) => {
-        move_host_calls = move_host_calls + 1
-        let _ = reply.send(Err("observed-move-host"))
-        share_ch.send(move m)
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let mut move_host_calls = 0
+    let send_fn = fn(m : host_upkeep::ShareMsg) -> Bool {
+      match m {
+        host_upkeep::ShareMsg::MoveHost(_, _, _, reply, _) => {
+          move_host_calls = move_host_calls + 1
+          let _ = reply.send(Err("observed-move-host"))
+          share_ch.send(move m)
+        }
+        _ => share_ch.send(move m)
       }
-      _ => share_ch.send(move m)
     }
-  }
-  let r_console = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=Some(console_ans), peer_accounts_err="", share_send=Some(send_fn))
-  debug_assert(r_console is Null && move_host_calls == 0, "consoleOnly move_rest must emit 0 MoveHost")
-  let r_err = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=None, peer_accounts_err="peer refused", share_send=Some(send_fn))
-  debug_assert(r_err is Null && move_host_calls == 0, "peer_accounts_err move_rest must emit 0 MoveHost")
-  let r_norm = h.move_rest(w, dir, plane, box, "st-norm", "ws-1", Map::new(), [], peer_accounts=Some(normal_ans), peer_accounts_err="", share_send=Some(send_fn))
-  debug_assert(field(r_norm, "error") == "observed-move-host" && move_host_calls == 1, "normal peer control must emit MoveHost: " + base_codec::json_stringify(r_norm))
+    let r_console = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=Some(console_ans), peer_accounts_err="", share_send=Some(send_fn))
+    debug_assert(r_console is Null && move_host_calls == 0, "consoleOnly move_rest must emit 0 MoveHost")
+    let r_err = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=None, peer_accounts_err="peer refused", share_send=Some(send_fn))
+    debug_assert(r_err is Null && move_host_calls == 0, "peer_accounts_err move_rest must emit 0 MoveHost")
+    let r_norm = h.move_rest(w, dir, plane, box, "st-norm", "ws-1", Map::new(), [], peer_accounts=Some(normal_ans), peer_accounts_err="", share_send=Some(send_fn))
+    debug_assert(field(r_norm, "error") == "observed-move-host" && move_host_calls == 1, "normal peer control must emit MoveHost: " + base_codec::json_stringify(r_norm))
+    plane.input.close()
+  })
   let _ = station_sys::unlink(dir + "/stillfail.db")
   let _ = station_sys::unlink(dir + "/config.json")
 }
