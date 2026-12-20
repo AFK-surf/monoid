@@ -93,7 +93,21 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
 }
 
 test "three late crashes of a stable update select the previous stable release" (w : World) {
-  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-late-" + pid().to_string()
+  check_rotation(w, "late")
+}
+
+test "a file blocking the previous slot leaves the stable release available" (w : World) {
+  check_rotation(w, "blocked-slot")
+}
+
+test "a directory blocking previous metadata leaves the stable release available" (w : World) {
+  check_rotation(w, "blocked-meta")
+}
+
+extern "C" fn rotation_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn check_rotation(w : World, scenario : String) -> Unit {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-" + scenario + "-" + pid().to_string()
   let app = base + "/app"
   let run = base + "/run/"
   let path = app + "/station/" + pion_file
@@ -131,14 +145,30 @@ test "three late crashes of a stable update select the previous stable release" 
     version : "0.1.16354",
     key : stamp(path).split("/")[0]
   }
+  let slot = run + "pion-last-good-prev"
+  if scenario == "blocked-slot" {
+    debug_assert(put(slot, "blocked"), "block previous slot")
+  }
+  if scenario == "blocked-meta" {
+    debug_assert(fs_mkdir_p(w, prev + "meta.json"), "block previous metadata")
+  }
   save_good(w, cfg, v2)
-  debug_assert(read(w, prev + "meta.json") == raw && read(w, prev + "BUILD") == "16351\n", "v1 rotated")
-  save_good(w, cfg, v2)
-  debug_assert(read(w, main + "BUILD") == "16354\n" && read(w, kept_binary(main)) == "version two", "v2 kept")
-  debug_assert(read(w, prev + "meta.json") == raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
+  let fallback = if scenario == "late" {
+    debug_assert(read(w, prev + "meta.json") == raw && read(w, prev + "BUILD") == "16351\n", "v1 rotated")
+    save_good(w, cfg, v2)
+    debug_assert(read(w, main + "BUILD") == "16354\n" && read(w, kept_binary(main)) == "version two", "v2 kept")
+    debug_assert(read(w, prev + "meta.json") == raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
+    prev
+  } else {
+    debug_assert(read(w, main + "meta.json") == raw, "v1 metadata unchanged")
+    debug_assert(read(w, main + "BUILD") == "16351\n", "v1 BUILD unchanged")
+    debug_assert(read(w, kept_binary(main)) == "v1", "v1 binary unchanged")
+    main
+  }
 
   // Supply the probe outputs for the fixture files. The black-box test runs executable probes.
   for file in [path, kept_binary(main), kept_binary(prev)] {
+    if !fs_exists(w, file) { continue }
     let version = release_version(w, file)
     cfg.cache.push(Probe::{
       path : file,
@@ -147,7 +177,7 @@ test "three late crashes of a stable update select the previous stable release" 
       words : words("stillfail-station-pion " + version + " roles:whole commands:")
     })
   }
-  debug_assert(previous(w, cfg, "", v1.version, v1.key, "whole").program == kept_binary(prev), "pinned v1")
+  debug_assert(previous(w, cfg, "", v1.version, v1.key, "whole").program == kept_binary(fallback), "pinned v1")
   let s = fixture()
   let state = initial(cfg, s.ports, s.times, "", never)
   let a = child(101, -1, v2, never)
@@ -157,7 +187,7 @@ test "three late crashes of a stable update select the previous stable release" 
   let rec = breaker(read(w, run + "engine-circuit-breaker.json"))
   debug_assert(str(rec, "fallbackEngine") == "pion-prev" && str(rec, "fallbackPionStamp") == v1.key, "trip to v1")
   let chosen = station(w, cfg, "run")
-  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(prev) && chosen.version == v1.version, "v1 without Node")
+  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(fallback) && chosen.version == v1.version, "v1 without Node")
   for dir in [main, prev] {
     forget(dir + "meta.json")
     forget(dir + "BUILD")
@@ -168,4 +198,14 @@ test "three late crashes of a stable update select the previous stable release" 
   forget(base + "/config.json")
   forget(run + "engine-circuit-breaker.json")
   forget(run + "launcher-events.jsonl")
+  if scenario == "blocked-slot" {
+    forget(slot)
+  } else {
+    if scenario == "blocked-meta" { let _ = rotation_rmdir((prev + "meta.json").as_cstr()) }
+    let _ = rotation_rmdir((prev + "station").as_cstr())
+    let _ = rotation_rmdir(slot.as_cstr())
+  }
+  for dir in [main + "station", run + "pion-last-good", base + "/run", app + "/station", app, base] {
+    let _ = rotation_rmdir(dir.as_cstr())
+  }
 }

@@ -315,16 +315,18 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
   if str(old, "stamp") == e.key && str(old, "version") == e.version && fs_exists(w, target) && same_build { return }
   // Keep a different stable binary for crashes that start after the stable interval.
   if str(old, "version") != "" && str(old, "stamp") != "" && str(old, "stamp") != e.key && fs_exists(w, target) {
-    let prior = match fs_read(w, build) {
-      Ok(b) => Some(b)
-      Err(_) => None
+    let prior = if fs_exists(w, build) {
+      match fs_read(w, build) {
+        Ok(b) => Some(b)
+        Err(_) => return
+      }
+    } else {
+      None
     }
-    if save_release(w, target, prev_dir, prior) {
-      let _ = put(prev_dir + "meta.json", raw)
-    }
+    if !save_release(w, target, prev_dir, prior) || !put(prev_dir + "meta.json", raw) { return }
   }
   if !save_release(w, e.program, dir, wanted) || stamp(e.program).split("/")[0] != e.key { return }
-  let _ = put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n")
+  if !put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n") { return }
   if stamp(e.program).split("/")[0] != e.key {
     forget(meta)
     return
