@@ -440,27 +440,13 @@ fn hub_move_abort_step(mv : HubMoveIn, failure : HubConnectFault, can_wait_lease
       }
       Err(abort_err) => {
         if can_wait_lease && mv.revision > 0L {
-          hub_move_lookup(mv.io, mv.id, fn(found : Result[base_codec::Json, HubConnectFault]) -> Unit {
-            let row = match found { Ok(j) => j; Err(_) => { (mv.done)(Err(abort_err)); return } }
-            let rev = j_int64(row, "revision")
-            if present::cj_is_obj(row)
-            && base_codec::json_eq(hub_field(row, "enabled"), base_codec::json_bool(false))
-            && !hub_move_stopped(row)
-            && base_codec::json_eq(hub_field(row, "leaseHeld"), base_codec::json_bool(true))
-            && rev >= mv.revision {
-              hub_wait_stopped(mv.io, mv.id, rev, 0, false, fn(stopped : Result[Option[Int64], HubConnectFault]) -> Unit {
-                match stopped {
-                  Ok(Some(next_rev)) => {
-                    mv.revision = next_rev
-                    hub_move_abort_step(mv, failure, false)
-                  }
-                  _ => (mv.done)(Err(abort_err))
-                }
-              }, max_attempts=64)
-            } else {
-              (mv.done)(Err(abort_err))
+          hub_wait_stopped(mv.io, mv.id, mv.revision, 0, false, fn(stopped : Result[Option[Int64], HubConnectFault]) -> Unit {
+            match stopped {
+              Ok(Some(next_rev)) if next_rev == mv.revision => hub_move_abort_step(mv, failure, false)
+              Err(e) if e.error.code == "hub_connector_changed" => (mv.done)(Err(e))
+              _ => (mv.done)(Err(abort_err))
             }
-          })
+          }, max_attempts=64)
         } else {
           (mv.done)(Err(abort_err))
         }
