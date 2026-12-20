@@ -241,7 +241,7 @@ fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
 }
 
-fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
+fn Plane::sync_relay_endpoint(self : Plane, now : Int64) -> Unit {
   let relay = self.net.relay_sample
   if relay.endpoint != self.net.endpoint {
     relay.endpoint = self.net.endpoint
@@ -261,6 +261,11 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
     self.inbox.relay_conflict.store(0)
     self.publish_relay_load()
   }
+}
+
+fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
+  self.sync_relay_endpoint(now)
+  let relay = self.net.relay_sample
   if relay.endpoint < 0L || relay.next > now { return }
   // timer: sample this endpoint's relay and its round trip without waiting in the plane.
   relay.next = now + 60000L
