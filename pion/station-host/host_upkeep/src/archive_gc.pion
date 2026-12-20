@@ -124,7 +124,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
       self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
       Ok(cat)
-    })?
+    },on_wait=self.cfg.yield_asks)?
     let now = (self.cfg.now)()
     if !cat.compaction_due(now,false)? { return Ok(()) }
     with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
@@ -132,7 +132,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       next.compact_bundles(now,false)?
       if next.changed() { next.commit([],now)? }
       Ok(())
-    })?
+    },on_wait=self.cfg.yield_asks)?
     return Ok(())
   }
   Err("Archive target unavailable")
@@ -170,7 +170,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
         Ok(())
-      })
+      },try_only=!force,on_wait=self.cfg.yield_asks)
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }

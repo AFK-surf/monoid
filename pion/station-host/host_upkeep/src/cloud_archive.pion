@@ -867,14 +867,14 @@ fn CloudArchive::seal_batch(self : CloudArchive,db : sql_db::Db,t : station_repl
 /// A batch's receipts and how many of `anchors` it went through (all, or up to the one that filled it: cloud-archive.ts
 /// `#batch` `took`).
 fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
-  anchors : Array[String]) -> Result[(Array[station_store::CloudReceipt],Int),String] {
+  anchors : Array[String], try_only : Bool = false) -> Result[(Array[station_store::CloudReceipt],Int),String] {
   with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() },fn() {
     let cat = self.catalog(db,t,ws,self.cfg.origin)?
     cat.unpublished = Some([])
     let result = self.stage_seal_batch(cat,db,t,ws,anchors)
     if result.is_err() { let _ = cat.discard_unpublished() }
     result
-  })
+  },try_only=try_only,on_wait=self.cfg.yield_asks)
 }
 
 fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db::Db,t : station_replica::NormalizedS3Target,
