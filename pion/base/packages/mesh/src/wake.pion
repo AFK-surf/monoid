@@ -56,7 +56,7 @@ pub fn Mesh::wake(
     }
     for i in 0..<lks.length() {
       match self.links.get(lks[i]) {
-        Some(opening) => if matches(opening.place) { let _ = self.wake_check(lks[i], gen, target) }
+        Some(opening) => if matches(opening.place) { let _ = self.wake_check(lks[i], seq, target) }
         None => ()
       }
     }
@@ -263,16 +263,19 @@ fn WakeDid::restarted(self : WakeDid) -> Bool {
 }
 
 /// A short wake's link at `key` asked whether it still answers (`check_woken`), where one is open and usable and not
-/// asked or raced yet.
-fn Mesh::wake_check(self : Mesh, key : String, gen : Int, target : String) -> WakeDid {
+/// raced yet; one asked already is taken over for this wake (`join_check`).
+fn Mesh::wake_check(self : Mesh, key : String, seq : Int, target : String) -> WakeDid {
   match self.links.get(key) {
     Some(opening) => match opening.result {
       Some(Opened::Open(link)) => {
         let pk = opening.place.map_key()
-        if !link.usable() || self.racing.contains(pk) || self.woke.checking.contains(pk) {
+        if !link.usable() || self.racing.contains(pk) {
           return WakeDid::Nothing
         }
-        self.check_woken(opening.place, opening, link, gen, target=target)
+        if self.join_check(pk, target, seq) {
+          return WakeDid::Nothing
+        }
+        self.check_woken(opening.place, opening, link, seq, target=target)
         if self.woke.checking.contains(pk) { WakeDid::Asked } else { WakeDid::Nothing }
       }
       _ => WakeDid::Nothing
@@ -314,10 +317,17 @@ fn Mesh::wake_race(
               WakeDid::Restarted
             }
             Some(existing) => {
-              // (kept for this wake of its scope too: the reconnect it owes is this wake's, where this one did not
-              // reconnect, so a wake close behind another loses none)
-              if existing.wake && existing.wake_target == target && existing.wake_upgrade_seq > 0 && !self.woke.reconnected_since(target, seq) {
-                existing.wake_upgrade_seq = seq
+              // (kept for this wake too: the reconnect it owes becomes this wake's, a whole wake's taking over one of an
+              // address, so a wake close behind another loses none and none is told twice; owed none where this wake
+              // reconnected already; one of an address never narrows a whole wake's)
+              if existing.wake && existing.wake_upgrade_seq > 0 && (target.length() == 0 || existing.wake_target == target) {
+                if self.woke.reconnected_since(target, seq) {
+                  existing.wake_upgrade_seq = 0
+                  existing.stop_upgrade()
+                } else {
+                  existing.wake_target = target
+                  existing.wake_upgrade_seq = seq
+                }
               }
               WakeDid::Nothing
             }
@@ -372,7 +382,7 @@ fn Mesh::wake_batch(self : Mesh, st : WakeStagger, from : Int) -> (Int, Int, Int
   let mut i = from
   while i < st.keys.length() && did < st.batch {
     let what = if st.checks {
-      self.wake_check(st.keys[i], st.gen, "")
+      self.wake_check(st.keys[i], st.seq, "")
     } else {
       self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry, away_ms=st.away_ms, seq=st.seq)
     }

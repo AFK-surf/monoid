@@ -362,3 +362,77 @@ test "wake reconnect: a wake of one address between never takes a whole wake's r
   net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
   woke_close(net, client, server)
 }
+
+test "wake reconnect: two short wakes 100ms apart on a link gone reconnect exactly once" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let changes = wrc_tap(net)
+  let r1 = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let main_ep = pw_ep(client.endpoint)
+  let _ = woke_link(net, client, peer)
+  net.rt.advance(tick_ms * 2 + 200)
+  r1.down = true
+  let from = changes.length()
+  client.wake(away_ms=5000L, checks=true)
+  net.rt.advance(100)
+  client.wake(away_ms=5000L, checks=true)
+  net.rt.advance(woken_answer_max_ms + 200)
+  wrc_must(wrc_count(changes, from, main_ep, true) == 1, "reconnected exactly once: " + str_join(changes, ", "))
+  wrc_must(client.racing.length() == 1, "raced")
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake reconnect: a wake of another address during a short wake's check never takes its reconnect" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let changes = wrc_tap(net)
+  let r1 = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let main_ep = pw_ep(client.endpoint)
+  let _ = woke_link(net, client, peer)
+  net.rt.advance(tick_ms * 2 + 200)
+  r1.down = true
+  let from = changes.length()
+  client.wake(away_ms=5000L, checks=true)
+  net.rt.advance(50)
+  client.wake(away_ms=5000L, target="b/" + peer)
+  net.rt.advance(woken_answer_max_ms + 200)
+  wrc_must(wrc_count(changes, from, main_ep, true) == 1, "reconnected exactly once: " + str_join(changes, ", "))
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake reconnect: a wake of one address then a whole wake 50ms after reconnect each endpoint exactly once" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let changes = wrc_tap(net)
+  let r1way = net.relay(sim_r1, 20)
+  let r2way = net.relay(sim_r2, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let a = pw_must_link(net, client, peer, "a", at_scope="a", off=Some([direct_name, sim_r1]))
+  let b = pw_must_link(net, client, peer, "b", at_scope="b", off=Some([direct_name, sim_r2]))
+  wrc_must(a.pin == Some(sim_r2) && b.pin == Some(sim_r1), "pinned apart")
+  let main_ep = pw_ep(client.endpoint)
+  let r2 = pw_pinned_ep(client, sim_r2)
+  let r1 = pw_pinned_ep(client, sim_r1)
+  net.rt.advance(tick_ms * 2 + 200)
+  r1way.down = true
+  r2way.down = true
+  let from = changes.length()
+  client.wake(away_ms=60000L, target="a/" + peer)
+  net.rt.advance(50)
+  client.wake(away_ms=60000L)
+  net.rt.advance(woken_answer_max_ms + 300)
+  wrc_must(wrc_count(changes, from, main_ep, true) == 1, "the main endpoint once: " + str_join(changes, ", "))
+  wrc_must(wrc_count(changes, from, r2, true) == 1, "a's endpoint once: " + str_join(changes, ", "))
+  wrc_must(wrc_count(changes, from, r1, true) == 1, "b's endpoint once: " + str_join(changes, ", "))
+  r1way.down = false
+  r2way.down = false
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  pw_close(net, client, server)
+}

@@ -143,7 +143,7 @@ struct Race {
   // the address its wake was of (none: every place's), and that scope's wake whose relays it reconnects once its probe
   // is taken for gone (0: none, `Woke::seq`; moved on by a wake of the same scope that keeps it), by the timer that
   // waits for that (`upgrade`), let go of with the race
-  wake_target : String
+  mut wake_target : String
   mut wake_upgrade_seq : Int
   mut upgrade : Option[effect::Fiber[Unit]]
   probe_head_start_ms : Int
