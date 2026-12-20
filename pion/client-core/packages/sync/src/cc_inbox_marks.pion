@@ -906,7 +906,20 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let base : Option[InboxKeptHeld] = if keep {
     match self.inbox_memo.kept.get(ws) {
       Some(h) if h.db_id == db.id && h.lang == self.lang && h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
-      h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => Some(h)
+      inbox_opt_map_same(h.station_names, st_names) => {
+        if h.changing_gen == changing_gen {
+          Some(h)
+        } else {
+          match self.workspace_marks.archive_changing_targets(db) {
+            sql::SqlResult::Err(_) => None
+            sql::SqlResult::Ok(next) => {
+              h.archive_changes(ws, next)
+              h.changing_gen = changing_gen
+              Some(h)
+            }
+          }
+        }
+      }
       _ => None
     }
   } else {
@@ -934,7 +947,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       None => ()
     }
   }
-  let resolved = match views::marks_kept_read_items(db, self.workspace_marks, ws, entries, self.lang) {
+  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => {
       // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
@@ -943,9 +956,9 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     }
   }
   let read : Map[String, base_codec::Json] = Map::new()
-  for r in resolved { read.set(r.0, r.1) }
+  for r in resolved.items { read.set(r.0, r.1) }
   let per_key : Map[String, InboxKeptOne] = Map::new()
-  for e in entries { per_key.set(e.0, InboxKeptOne::{ moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
+  for e in entries { per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -955,8 +968,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None })
-              None => InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None })
+              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None }
             }
             per_key.set(key, o)
             o
@@ -972,9 +985,16 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   }
   let out = inbox_kept_won(found)
   if keep {
-    let h = InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+    let archive_targets = match base {
+      Some(held) => held.archive_targets
+      None => match self.workspace_marks.archive_changing_targets(db) {
+        sql::SqlResult::Err(_) => { self.inbox_memo.kept.remove(ws); return out }
+        sql::SqlResult::Ok(targets) => targets
+      }
+    }
+    let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
       dirty_keys: Map::new(), deps: None }
-    if h.remember_moves(db, ws, entries) {
+    if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
       self.inbox_memo.kept.set(ws, h)
     } else {
       self.inbox_memo.kept.remove(ws)
@@ -1000,6 +1020,10 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
   inbox_kept_won(found)
 }
 
+fn inbox_kept_eq(a : InboxKept, b : InboxKept) -> Bool {
+  a.at == b.at && a.seq == b.seq && inbox_dots_equal(a.dots, b.dots)
+}
+
 /// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.
 fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array[base_codec::Json] {
   let won : Map[String, (InboxKept, base_codec::Json)] = Map::new()
@@ -1014,7 +1038,7 @@ fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array
       }
       Some(w) => {
         let n = inbox_newer_kept(w.0, e)
-        if base_codec::json_stringify(inbox_kept_json(n)) != base_codec::json_stringify(inbox_kept_json(w.0)) { won.set(canon, (e, item)) }
+        if !inbox_kept_eq(n, w.0) { won.set(canon, (e, item)) }
       }
     }
   }

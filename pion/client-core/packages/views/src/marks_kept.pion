@@ -426,6 +426,27 @@ pub fn marks_kept_read_items(
   entries : Array[(String, Int64, Option[Int64])],
   lang : String,
 ) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
+  match marks_kept_read_items_with_meta(db, memo, ws, entries, lang) {
+    sql::SqlResult::Ok(batch) => sql::SqlResult::Ok(batch.items)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Keep the lookup even when an archive overlay hides its result.
+pub struct MarksKeptBatchMeta {
+  pub items : Array[(String, base_codec::Json)]
+  pub any_moved : Option[Bool]
+  pub resolved_moves : Map[String, Option[(String, String, Option[Int])]]
+  pub archive_deps : Map[String, (String, String, String, Option[Int])]
+}
+
+pub fn marks_kept_read_items_with_meta(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  entries : Array[(String, Int64, Option[Int64])],
+  lang : String,
+) -> sql::SqlResult[MarksKeptBatchMeta] {
   let head = "chat:" + ws + "/"
   let asks : Array[MarksKeptAsk] = []
   for e in entries {
@@ -437,8 +458,9 @@ pub fn marks_kept_read_items(
     let named = rest.slice(slash + 1, rest.length())
     asks.push(MarksKeptAsk::{ key, address: ws + "/" + rest.slice(0, slash), named, thread_of: marks_kept_thread_of(named), at: e.1, seq: e.2 })
   }
-  let out : Array[(String, base_codec::Json)] = []
-  if asks.length() == 0 { return sql::SqlResult::Ok(out) }
+  let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
+  let mut moved : Option[Bool] = None
+  if asks.length() == 0 { return sql::SqlResult::Ok(batch) }
   let found = match marks_kept_rows(db, memo, asks, lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows
@@ -456,6 +478,7 @@ pub fn marks_kept_read_items(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(b) => b
     }
+    moved = Some(any_moved)
     if any_moved {
       let destinations = match store::resolve_chats_now(db, missing) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -464,8 +487,12 @@ pub fn marks_kept_read_items(
       let targets : Array[MarksKeptAsk] = []
       let positions : Array[Int] = []
       for j, dest in destinations {
-        guard dest is Some(now) else { continue }
         let i = indices[j]
+        batch.resolved_moves.set(asks[i].key, match dest {
+          Some(d) => Some((d.station, d.session, d.thread))
+          None => None
+        })
+        guard dest is Some(now) else { continue }
         targets.push(MarksKeptAsk::{ ..asks[i], address: now.station, named: now.session, thread_of: now.thread })
         positions.push(i)
       }
@@ -483,16 +510,17 @@ pub fn marks_kept_read_items(
     match found[i] {
       Some(f) => {
         let a = asks[i]
+        batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, f.state.change_thread))
         match marks_kept_item_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(item)) => out.push((a.key, item))
+          sql::SqlResult::Ok(Some(item)) => batch.items.push((a.key, item))
           sql::SqlResult::Ok(None) => ()
         }
       }
       None => ()
     }
   }
-  sql::SqlResult::Ok(out)
+  sql::SqlResult::Ok(MarksKeptBatchMeta::{ ..batch, any_moved: moved })
 }
 
 /// A chat found for a kept key: its station, its id and what its record makes.

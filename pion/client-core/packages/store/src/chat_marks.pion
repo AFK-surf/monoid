@@ -242,13 +242,15 @@ pub fn MarksRowPending::has_pending(self : MarksRowPending) -> Bool {
 /// `drop_station_all`. Carried only where held as of `gen_before` on this database with no write lost since; an empty
 /// `station` carries nothing (its writes are not known), and `flush` checks `chat` stands at what it is carried to.
 pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
-  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false) -> Unit {
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false) -> Unit {
   if station.length() == 0 || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
   let stood = match self.db {
     Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
     None => false
   }
   if !stood { return }
+  // Archived pages never write the live rows counted here.
+  if archived_only { self.gen = gen_after; return }
   let sums : Array[(String, String, Int, String)] = []
   for s in self.sums { if s.0 != station { sums.push(s) } }
   let fills : Array[MarksRowFill] = []
