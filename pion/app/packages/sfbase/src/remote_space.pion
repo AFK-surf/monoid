@@ -169,7 +169,7 @@ pub fn remote_space_select(ws : String, id : String) -> Unit {
 ///|
 /// Tab `id` of workspace `ws` taken out, what it held let go of (`release`) or not: the one shown the next of the
 /// list in its place (the one after it, else the one before it, else the launchpad).
-fn remote_space_take(ws : String, id : String, release : Bool) -> Unit {
+fn remote_space_take(ws : String, id : String, release : Bool, ignore_self_nav? : Bool) -> Unit {
   let s = remote_space_state_now(ws)
   guard collections::arr_find_first(s.tabs, fn(t) { t.id == id }) is Some(gone) else { return }
   let seen = signals::untracked(fn() { remote_space_tabs(ws) })
@@ -191,7 +191,7 @@ fn remote_space_take(ws : String, id : String, release : Bool) -> Unit {
   // (no bookmark holds it any more: remote_folders.pion remote_item_unbind_tab)
   remote_item_unbind_tab(gone.owner, ws, id)
   if release {
-    remote_space_let_go(gone.page)
+    remote_space_let_go(gone.page, ignore_self_nav=ignore_self_nav.unwrap_or(false))
   }
 }
 
@@ -214,19 +214,109 @@ pub fn remote_space_close_screen(station : String, screen : String) -> Unit {
 }
 
 ///|
+/// Workspace `ws`'s tab bucket removed from the current shell without releasing held sessions.
+fn remote_space_drop_ws(ws : String) -> Unit {
+  let was = remote_spaces.untracked()
+  if collections::arr_any(was, fn(s : RemoteSpaceState) { s.ws == ws }) {
+    remote_spaces.set(collections::arr_filter(was, fn(s : RemoteSpaceState) { s.ws != ws }))
+  }
+}
+
+///|
+/// Merge workspace `incoming`'s tabs into the current shell, deduplicating by tab id and keeping a valid active tab.
+fn remote_space_adopt_ws(incoming : RemoteSpaceState) -> Unit {
+  let cur = remote_space_state_now(incoming.ws)
+  let tabs = cur.tabs.copy()
+  for t in incoming.tabs {
+    if !collections::arr_any(tabs, fn(x : RemoteTabItem) { x.id == t.id }) {
+      tabs.push(t)
+    }
+  }
+  let active = if cur.active != "" && collections::arr_any(tabs, fn(t) { t.id == cur.active }) {
+    cur.active
+  } else if incoming.active != "" && collections::arr_any(tabs, fn(t) { t.id == incoming.active }) {
+    incoming.active
+  } else {
+    ""
+  }
+  remote_space_put(RemoteSpaceState::{ ws: incoming.ws, tabs: tabs, active: active })
+}
+
+///|
+/// Hand off workspace `ws`'s remote tabs and bookmark bindings from shell `from_sid` to the current shell without
+/// releasing live sessions.
+fn remote_space_handoff_from_shell(from_sid : Int, ws : String) -> Unit {
+  let dst = current_shell()
+  guard from_sid != dst && (from_sid == 0 || shells_open.contains(from_sid)) else { return }
+  let moved_space : signals::Ref[Option[RemoteSpaceState]] = signals::ref_new(Option::None)
+  let moved_binds : signals::Ref[Array[(String, String, String, String)]] = signals::ref_new([])
+  in_shell(from_sid, fn() {
+    let s = remote_space_state_now(ws)
+    if !s.tabs.is_empty() || s.active != "" {
+      moved_space.v = Some(s)
+    }
+    moved_binds.v = remote_item_binds_peek_ws(ws)
+  })
+  guard moved_space.v is Some(_) || !moved_binds.v.is_empty() else { return }
+  signals::start_batch()
+  if moved_space.v is Some(s) {
+    remote_space_adopt_ws(s)
+  }
+  if !moved_binds.v.is_empty() {
+    remote_item_binds_adopt(moved_binds.v)
+  }
+  in_shell(from_sid, fn() {
+    if moved_space.v is Some(_) {
+      remote_space_drop_ws(ws)
+    }
+    if !moved_binds.v.is_empty() {
+      remote_item_binds_drop_ws(ws)
+    }
+  })
+  signals::end_batch()
+}
+
+///|
+/// Hand off workspace `ws`'s remote tabs and bookmark bindings from every other live shell to the current shell.
+fn remote_space_handoff_from_other_shells(ws : String) -> Unit {
+  let dst = current_shell()
+  if dst != 0 {
+    remote_space_handoff_from_shell(0, ws)
+  }
+  for sid in shells_open.keys() {
+    if sid != dst {
+      remote_space_handoff_from_shell(sid, ws)
+    }
+  }
+}
+
+///|
+/// Close every tab held by the current shell (releasing sessions nothing else holds) and clear shell-local state.
+fn remote_space_close_shell(dying? : Bool) -> Unit {
+  let ignore_self = dying.unwrap_or(false)
+  for s in remote_spaces.untracked() {
+    for t in s.tabs {
+      remote_space_take(s.ws, t.id, true, ignore_self_nav=ignore_self)
+    }
+  }
+  if active_strip_on.untracked() {
+    active_strip_on.set(false)
+  }
+  if remote_plan_shown.untracked() is Some(_) {
+    remote_plan_set(Option::None)
+  }
+  if !remote_item_binds.untracked().is_empty() {
+    remote_item_binds_reset()
+  }
+}
+
+///|
 /// Every tab of every shell closed, every workspace's, what each held let go of, each shell's strip and 一键整理's plan
 /// put away too (the new 远程 turned off: remote_workspace_off_reset).
 pub fn remote_space_close_all() -> Unit {
   // (in every shell: each window's own tabs, strip and plan)
   any_live_shell(fn() {
-    for s in remote_spaces.untracked() {
-      for t in s.tabs {
-        remote_space_close(s.ws, t.id)
-      }
-    }
-    active_strip_on.set(false)
-    remote_plan_set(Option::None)
-    remote_item_binds_reset()
+    remote_space_close_shell()
     false
   })
   |> ignore
@@ -306,10 +396,28 @@ fn remote_space_holds(hit : (Page) -> Bool) -> Bool {
 }
 
 ///|
+/// Whether any live shell's navigation stack (optionally excluding the current shell) holds a page matching `p` by
+/// session key (falling back to structural equality when `window_key` is None).
+fn remote_space_nav_holds(p : Page, ignore_self_nav : Bool) -> Bool {
+  let self_sid = current_shell()
+  let same = match window_key(p) {
+    Some(key) => fn(q : Page) { window_key(q) == Some(key) }
+    Option::None => fn(q : Page) { q == p }
+  }
+  any_live_shell(fn() {
+    if ignore_self_nav && current_shell() == self_sid {
+      false
+    } else {
+      collections::arr_any(app.nav.pages(), same)
+    }
+  })
+}
+
+///|
 /// What page `p` a tab held, let go of (Shell's `release`), unless the stack shows it, a window of its own or another
 /// tab holds it still.
-fn remote_space_let_go(p : Page) -> Unit {
-  if app.nav.pages().contains(p) || remote_space_has(p) {
+fn remote_space_let_go(p : Page, ignore_self_nav? : Bool) -> Unit {
+  if remote_space_nav_holds(p, ignore_self_nav.unwrap_or(false)) || remote_space_has(p) {
     return
   }
   match p {

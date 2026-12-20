@@ -823,6 +823,14 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
 }
 
 ///|
+/// Whether `id` is a workspace membership of any signed-in account (including workspaces hidden from the rail).
+pub fn workspace_is_member(src : Source, id : String) -> Bool {
+  let ws = src.topic("workspaces", collections::ordered_map_new()).get().snapshot()
+  let (memberships, _, _) = workspaces_of(ws.value)
+  collections::arr_any(memberships, fn(w) { w.id == id })
+}
+
+///|
 /// The number last put on the app's icon (-1 none yet), as a signal: what said to put it there, from what it read, is
 /// built again as it is put (else what is kept of it says it again, the number put already).
 // kept across runs: put back as a run begins (app_frame_reset)

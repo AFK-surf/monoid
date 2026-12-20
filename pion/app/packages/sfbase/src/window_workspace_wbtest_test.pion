@@ -166,3 +166,91 @@ test "preview bytes and streams follow their display while nested sends and down
   if result != [12, 22, 32, 42, 52, 62, 70, 80] { panic("lost a send or download, or revived a closed preview") }
   window_shells_reset()
 }
+
+///|
+test "remote tabs hand off across workspace window switches and window_shell_gone releases sessions by key" {
+  reset()
+  let released : Array[Page] = []
+  let track_shell = Shell::{ ..bare_shell(), release: fn(p) { released.push(p) } }
+  shell_set(track_shell)
+  account_principal_set("u1")
+  accounts_subs_sync(["u1"])
+  workspace_owner_set("ws1", "u1")
+  workspace_owner_set("ws2", "u1")
+  workspace_owner_set("ws3", "u1")
+  // Shell 0 holds ws2's tab and bookmark while showing ws3.
+  main_workspace_note("ws3")
+  let tab_ws2 = Page::Screen(ScreenAt::{ station: "ws2/st1", screen: "desktop", title: "WS2 Desktop", until_gone: false })
+  let tab_ws2_id = remote_space_open("ws2", tab_ws2)
+  if tab_ws2_id == "" { panic("setup: ws2 tab not opened in shell 0") }
+  remote_item_bind("ws2", "bm-2", tab_ws2_id)
+  // Secondary window shell 1 starts pinned to ws1 with its own tab and bookmark.
+  window_shell_begin(1)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 1)
+  let tab_ws1 = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "WS1 Desktop", until_gone: false })
+  let tab_ws1_id = remote_space_open("ws1", tab_ws1)
+  if tab_ws1_id == "" { panic("setup: ws1 tab not opened in shell 1") }
+  remote_item_bind("ws1", "bm-1", tab_ws1_id)
+  // Switching shell 1 from ws1 -> ws2 hands ws1 back to shell 0 and adopts ws2 from shell 0 with 0 releases.
+  in_shell(1, fn() {
+    if !window_workspace_to("ws2", fn(_) { }) { panic("switch ws1->ws2 failed") }
+  })
+  if !released.is_empty() { panic("unexpected release during workspace window switch: \{released.length()}") }
+  in_shell(0, fn() {
+    if remote_space_tabs("ws1").length() != 1 || remote_space_active("ws1") != tab_ws1_id || remote_item_binds_of("ws1") != [("bm-1", tab_ws1_id)] {
+      panic("shell 0 did not regain ws1 tab and bookmark binding")
+    }
+    if !remote_space_tabs("ws2").is_empty() || !remote_item_binds_of("ws2").is_empty() {
+      panic("shell 0 kept stale ws2 tab or bookmark binding after handoff")
+    }
+  })
+  in_shell(1, fn() {
+    if remote_space_tabs("ws2").length() != 1 || remote_space_active("ws2") != tab_ws2_id || remote_item_binds_of("ws2") != [("bm-2", tab_ws2_id)] {
+      panic("shell 1 did not adopt ws2 tab and bookmark binding")
+    }
+    if !remote_space_tabs("ws1").is_empty() || !remote_item_binds_of("ws1").is_empty() {
+      panic("shell 1 kept stale ws1 tab or bookmark binding after handoff")
+    }
+    // Close ws2 tab cleanly before testing direct shell close of a terminal.
+    remote_space_close("ws2", tab_ws2_id)
+  })
+  if released != [tab_ws2] { panic("expected closing tab_ws2 to release it once, got \{released.length()}") }
+  released.clear()
+  // Direct close of shell 1 releases its terminal once even when pushed onto shell 1's own nav stack.
+  let term = Page::Terminal(TerminalAt::{ station: "ws2/st1", terminal: "term-dying", watch: false, cwd: "~" })
+  in_shell(1, fn() {
+    if remote_space_open("ws2", term) == "" { panic("setup: term not opened in shell 1") }
+    app.nav.push(term)
+  })
+  window_shell_gone(1)
+  if released != [term] { panic("expected dying shell close to release term exactly once, got \{released.length()}") }
+  released.clear()
+  // Another live shell holding the same screen with different metadata blocks release on direct close.
+  let screen_tab = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "shared", title: "Tab Title", until_gone: false })
+  let screen_nav = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "shared", title: "Nav Title", until_gone: true })
+  in_shell(0, fn() { app.nav.push(screen_nav) })
+  window_shell_begin(2)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 2)
+  in_shell(2, fn() {
+    if remote_space_open("ws1", screen_tab) == "" { panic("setup: screen_tab not opened in shell 2") }
+  })
+  window_shell_gone(2)
+  if !released.is_empty() { panic("expected nav holder with different metadata to keep screen alive, got \{released.length()}") }
+  // Once shell 0 drops the nav holder, closing a fresh shell holding screen_tab releases it exactly once.
+  in_shell(0, fn() { app.nav.pop() |> ignore })
+  window_shell_begin(3)
+  shell_set(track_shell)
+  pin_window_workspace("ws1")
+  workspace_window_said("ws1", 3)
+  in_shell(3, fn() {
+    if remote_space_open("ws1", screen_tab) == "" { panic("setup: screen_tab not opened in shell 3") }
+  })
+  window_shell_gone(3)
+  if released != [screen_tab] { panic("expected screen_tab released exactly once with no remaining holder, got \{released.length()}") }
+  window_shells_reset()
+  reset()
+}
