@@ -55,11 +55,90 @@ run_all() ->
     %% Honest route mutation via external module check
     Ops = monoid_server@ops:all_ops(),
     true = length(Ops) >= 46,
+    check_openapi_contracts(),
     true.
+
+check_openapi_contracts() ->
+    Doc = json:decode(monoid_server_app:openapi_json()),
+    Paths = maps:get(<<"paths">>, Doc),
+
+    %% (a) Every {param} placeholder in every OpenAPI path has a required in:"path" parameter in order,
+    %%     and paths without placeholders have no path parameters.
+    maps:foreach(fun(OAPath, MethodsMap) ->
+        Expected = extract_braced_params(OAPath),
+        maps:foreach(fun(_Method, OpObj) ->
+            Params = maps:get(<<"parameters">>, OpObj, []),
+            case Expected of
+                [] ->
+                    [] = Params;
+                _ ->
+                    true = is_list(Params),
+                    true = length(Params) =:= length(Expected),
+                    ActualNames = lists:map(fun(P) ->
+                        <<"path">> = maps:get(<<"in">>, P),
+                        true = maps:get(<<"required">>, P),
+                        #{<<"type">> := <<"string">>} = maps:get(<<"schema">>, P),
+                        maps:get(<<"name">>, P)
+                    end, Params),
+                    Expected = ActualNames
+            end
+        end, MethodsMap)
+    end, Paths),
+
+    %% (b) Exactly 8 creation routes declare 201 and all other 40 declare 200;
+    %%     enforce_success_status fails closed on any 2xx mismatch.
+    Status201 = lists:sort(maps:fold(fun(OAPath, MethodsMap, Acc) ->
+        maps:fold(fun(M, OpObj, Acc2) ->
+            Responses = maps:get(<<"responses">>, OpObj),
+            case maps:keys(Responses) of
+                [<<"201">>] -> [{string:uppercase(M), OAPath} | Acc2];
+                [<<"200">>] -> Acc2
+            end
+        end, Acc, MethodsMap)
+    end, [], Paths)),
+    Expected201 = lists:sort([
+        {<<"POST">>, <<"/v1/admin/orgs">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/bindings">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/pools">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/roles">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/stations/enrollments">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/teams">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/workspaces">>},
+        {<<"POST">>, <<"/v1/orgs/{org}/workspaces/{ws}/access">>}
+    ]),
+    Expected201 = Status201,
+    {201, [], <<"ok">>} = monoid_server_app:enforce_success_status(<<"t">>, 201, {201, [], <<"ok">>}),
+    {200, [], <<"ok">>} = monoid_server_app:enforce_success_status(<<"t">>, 200, {200, [], <<"ok">>}),
+    {500, _, _} = monoid_server_app:enforce_success_status(<<"t">>, 201, {200, [], <<"drift">>}),
+    {500, _, _} = monoid_server_app:enforce_success_status(<<"t">>, 200, {201, [], <<"drift">>}),
+    {404, [], <<"nf">>} = monoid_server_app:enforce_success_status(<<"t">>, 201, {404, [], <<"nf">>}),
+
+    %% (c) /healthz summary truthfully describes process liveness only (no DB/Port claim).
+    HealthzGet = maps:get(<<"get">>, maps:get(<<"/healthz">>, Paths)),
+    HealthzSummary = maps:get(<<"summary">>, HealthzGet),
+    <<"Process liveness check">> = HealthzSummary,
+    nomatch = binary:match(HealthzSummary, <<"DB">>),
+    nomatch = binary:match(HealthzSummary, <<"Port">>),
+    MetaDoc = json:decode(monoid_server_app:ops_json()),
+    [HealthzMeta] = [O || O <- maps:get(<<"ops">>, MetaDoc), maps:get(<<"id">>, O) =:= <<"healthz">>],
+    <<"Process liveness check">> = maps:get(<<"summary">>, HealthzMeta),
+    ok.
+
+extract_braced_params(OAPath) ->
+    lists:filtermap(fun(Seg) ->
+        case Seg of
+            <<"{", Rest/binary>> when byte_size(Rest) >= 2 ->
+                case binary:last(Rest) of
+                    $} -> {true, binary:part(Rest, 0, byte_size(Rest) - 1)};
+                    _ -> false
+                end;
+            _ -> false
+        end
+    end, binary:split(OAPath, <<"/">>, [global])).
 
 %% Proves `actual_route_keys/0` is non-tautological: removing ANY single mounted
 %% handler from `monoid_server_app:dispatch_handlers/0` turns 3-way consistency RED,
-%% and mutating any handler's auth_mode also turns it RED.
+%% and mutating any handler's auth_mode or success_status also turns it RED.
 handler_mutation_check(Specs, OpenApiKeys) ->
     Handlers = monoid_server_app:dispatch_handlers(),
     true = length(Handlers) =:= length(Specs),
@@ -69,10 +148,13 @@ handler_mutation_check(Specs, OpenApiKeys) ->
         {error, <<"actual_ops_mismatch">>} =
             monoid_server@ops:check_consistency(monoid_server_app:actual_route_keys(Reduced), Specs, OpenApiKeys)
     end, Handlers),
-    [{OpId, M, Pat, _Auth, Perm, Scope, Fun} | Rest] = Handlers,
-    TamperedAuth = [{OpId, M, Pat, <<"tampered">>, Perm, Scope, Fun} | Rest],
+    [{OpId, M, Pat, Auth, Perm, Scope, Status, Fun} | Rest] = Handlers,
+    TamperedAuth = [{OpId, M, Pat, <<"tampered">>, Perm, Scope, Status, Fun} | Rest],
     {error, <<"actual_ops_mismatch">>} =
         monoid_server@ops:check_consistency(monoid_server_app:actual_route_keys(TamperedAuth), Specs, OpenApiKeys),
+    TamperedStatus = [{OpId, M, Pat, Auth, Perm, Scope, case Status of 200 -> 201; _ -> 200 end, Fun} | Rest],
+    {error, <<"actual_ops_mismatch">>} =
+        monoid_server@ops:check_consistency(monoid_server_app:actual_route_keys(TamperedStatus), Specs, OpenApiKeys),
     %% Also confirm unmounted op returns 404 when dispatched directly
     {404, _, _} = monoid_server_app:handle_http(undefined, <<"GET">>, <<"/__definitely_unmounted__">>, <<>>, #{}, <<>>),
     %% Confirm missing embedded helper fails explicitly (no relative "pion_helper" fallback)

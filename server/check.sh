@@ -132,7 +132,12 @@ fi
 test -x "$HELPER_BIN"
 step_done
 
-# 2. Gleam build + unit tests (incl. non-tautological dispatch_handlers 3-way consistency & mutation red)
+# 2. PBT gate verifier self-test (runs in both quick and full) + Gleam build/test
+step_start "verify_pbt_gate_test.sh"
+bash "$SERVER_DIR/test/verify_pbt_gate_test.sh"
+step_done
+
+# 3. Gleam build + unit tests (incl. non-tautological dispatch_handlers 3-way consistency & mutation red)
 step_start "gleam build & test"
 (
   cd "$SERVER_DIR"
@@ -456,9 +461,7 @@ if [[ "$MODE" == "full" ]]; then
     cd "$REPO_DIR/cloud"
     REQUIRE_GLEAM=1 GLEAM_SERVER_URL="http://127.0.0.1:${HTTP_PORT}" node test/run.ts test/org-pbt.test.ts
   ) | tee "$PBT_OUT"
-  grep -q 'fail 0' "$PBT_OUT"
-  grep -q 'skipped 0' "$PBT_OUT"
-  ! grep -q 'tests 0' "$PBT_OUT"
+  bash "$SERVER_DIR/scripts/verify_node_test_output.sh" "$PBT_OUT"
   step_done
 fi
 

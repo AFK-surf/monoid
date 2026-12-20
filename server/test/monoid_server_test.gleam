@@ -54,11 +54,37 @@ fn test_ops_three_way_consistency_and_mutation() {
   let assert Error("duplicate_actual_route") =
     ops.check_consistency([first, ..actual], specs, openapi)
 
-  // Route matching verification
+  // Route matching, path_params, success_status, and healthz summary verification
   let assert Some(m) = ops.match_route("GET", "/v1/orgs/org_1/teams")
   let assert "teams_list" = m.spec.id
   let assert [#("org", "org_1")] = m.params
   let assert None = ops.match_route("DELETE", "/healthz")
+
+  let assert [] = ops.path_params("/healthz")
+  let assert ["org"] = ops.path_params("/v1/orgs/:org")
+  let assert ["org", "team"] = ops.path_params("/v1/orgs/:org/teams/:team")
+  let assert ["org", "team", "sub"] =
+    ops.path_params("/v1/orgs/:org/teams/:team/members/:sub")
+
+  let created_ids =
+    specs
+    |> list.filter(fn(s) { s.success_status == 201 })
+    |> list.map(fn(s) { s.id })
+  let assert [
+    "admin_orgs_create",
+    "teams_create",
+    "roles_create",
+    "bindings_create",
+    "workspaces_create",
+    "ws_access_add",
+    "pools_create",
+    "stations_enroll",
+  ] = created_ids
+  let assert True =
+    list.all(specs, fn(s) { s.success_status == 200 || s.success_status == 201 })
+
+  let assert Some(hz) = ops.match_route("GET", "/healthz")
+  let assert "Process liveness check" = hz.spec.summary
 }
 
 fn handler_mutation_turns_red(
