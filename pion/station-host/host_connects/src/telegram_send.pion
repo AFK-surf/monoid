@@ -414,7 +414,7 @@ pub fn telegram_post_typed(
     card,
     words.tr("station.telegram.replyHint", []),
     multi_hint=words.tr("station.telegram.replyMultiHint", []),
-    rec_tag=words.tr("station.card.recommended", []),
+    confirm=words.tr("station.slack.confirm", []),
     login_open=words.tr("station.telegram.loginOpen", [("url", "{url}")]),
     login_code=words.tr("station.telegram.loginCode", [("code", "{code}")]),
     login_app=words.tr("station.telegram.loginInApp", []),
@@ -422,7 +422,7 @@ pub fn telegram_post_typed(
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
   if chunks.length() == 0 && files.length() == 0 { return Err(tg_post_said("nothing to post")) }
   let fallback : Array[station_connects::TgChunk] = match (formatted.keyboard, card) {
-    (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(c), station_connects::TG_MAX_CHUNK)
+    (Some(_), Some(c)) => station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(c), station_connects::TG_MAX_CHUNK, hint=tg_multi_hint(c, words.tr("station.telegram.replyMultiHint", [])))
     _ => []
   }
   let card_kind = match card { Some(c) => match base_codec::json_get(c, "type") { Some(base_codec::Json::Str(k)) => k; _ => "" }; None => "" }
@@ -536,13 +536,23 @@ pub fn telegram_answer_callback(w : World, stop : host_runtime::CancelToken, tok
   let _ = tg_api_stop(w, stop, token, "answerCallbackQuery", base_codec::json_obj(fields))
 }
 
-/// A card's keyboard taken away (best effort). A stop ends it.
-pub fn telegram_clear_keyboard(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String) -> Unit {
-  let _ = tg_api_stop(w, stop, token, "editMessageReplyMarkup", base_codec::json_obj([
+/// A card's keyboard changed to `markup` (`{"inline_keyboard": rows}`). A stop ends it.
+pub fn telegram_set_keyboard(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String, markup : base_codec::Json) -> Result[base_codec::Json, TgApiError] {
+  tg_api_stop(w, stop, token, "editMessageReplyMarkup", base_codec::json_obj([
     ("chat_id", tg_chat_json(chat)),
     ("message_id", tg_id_json(message)),
-    ("reply_markup", base_codec::json_obj([("inline_keyboard", base_codec::json_arr([]))])),
+    ("reply_markup", markup),
   ]))
+}
+
+/// A card's keyboard taken away (best effort). A stop ends it.
+pub fn telegram_clear_keyboard(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String) -> Unit {
+  let _ = telegram_set_keyboard(w, stop, token, chat, message, base_codec::json_obj([("inline_keyboard", base_codec::json_arr([]))]))
+}
+
+/// How to answer a multi-select card without its buttons (`hint`), "" for any other card.
+fn tg_multi_hint(card : base_codec::Json, hint : String) -> String {
+  if station_connects::tg_is_multiple(card) { hint } else { "" }
 }
 
 fn tg_edit_params(chat : String, message : String, text : String, v2 : Bool) -> base_codec::Json {
@@ -609,20 +619,13 @@ pub fn telegram_card_ended(
   }
   // (a stopped connect leaves its card as it is: the answered set is process-wide and would say it was ended)
   if host_runtime::cancelled(stop) { return }
-  if telegram_was_answered(connect, chat, ts) { return }
-  telegram_answered(connect, chat, ts)
+  if !telegram_claim_answered(connect, chat, ts) { return }
   // How its message was sent, which only the station knows (Telegram gives no message's text)
   let how = telegram_tail_how(data, connect, chat + ":" + ts)
-  let plan = tg_card_end_plan(text, card, kind, how, words.tr("station.telegram.replyHint", []), ended, multi_hint=words.tr("station.telegram.replyMultiHint", []), rec_tag=words.tr("station.card.recommended", []))
+  let plan = tg_card_end_plan(text, card, kind, how, words.tr("station.telegram.replyHint", []), ended, multi_hint=words.tr("station.telegram.replyMultiHint", []))
   // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified", and a
   // keyboard it will not take off does not keep the words from being said)
-  if plan.clear_keyboard {
-    let _ = tg_api_stop(w, stop, token, "editMessageReplyMarkup", base_codec::json_obj([
-      ("chat_id", tg_chat_json(chat)),
-      ("message_id", tg_id_json(ts)),
-      ("reply_markup", base_codec::json_obj([("inline_keyboard", base_codec::json_arr([]))])),
-    ]))
-  }
+  if plan.clear_keyboard { telegram_clear_keyboard(w, stop, token, chat, ts) }
   // (a stop given while the keyboard was taken off ends the card's change there)
   if host_runtime::cancelled(stop) { return }
   if plan.body != "" { telegram_edit_text_stop(w, stop, token, chat, ts, plan.body, plan.v2) }
@@ -637,12 +640,12 @@ pub struct TgCardEnd {
   pub v2 : Bool
 }
 
-pub fn tg_card_end_plan(text : String, card : base_codec::Json, kind : String, how : String, reply_hint : String, ended : String, multi_hint : String = "", rec_tag : String = "recommended") -> TgCardEnd {
+pub fn tg_card_end_plan(text : String, card : base_codec::Json, kind : String, how : String, reply_hint : String, ended : String, multi_hint : String = "") -> TgCardEnd {
   let plain = how == "plain" || how == "fallback-plain"
   let numbered = how == "fallback" || how == "fallback-plain"
-  let formatted = station_connects::tg_format_card(text, Some(card), reply_hint, multi_hint=multi_hint, rec_tag=rec_tag)
+  let formatted = station_connects::tg_format_card(text, Some(card), reply_hint, multi_hint=multi_hint)
   let chunks = station_connects::tg_markdown_chunks(formatted.text, station_connects::TG_MAX_CHUNK)
-  let shown_all = if numbered && kind == "options" { station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(card), station_connects::TG_MAX_CHUNK) } else { chunks }
+  let shown_all = if numbered && kind == "options" { station_connects::tg_fallback_chunks(chunks, station_connects::tg_numbered_options(card), station_connects::TG_MAX_CHUNK, hint=tg_multi_hint(card, multi_hint)) } else { chunks }
   let clear = kind == "options" && !numbered && formatted.keyboard.is_some()
   if shown_all.length() == 0 { return TgCardEnd::{ clear_keyboard: clear, body: "", v2: !plain } }
   let shown = shown_all[shown_all.length() - 1]

@@ -35,7 +35,14 @@ const UNDELIVERABLE_RE = /chat not found|bot was kicked|TOPIC_CLOSED|message thr
 /// Failures in a row before the status says so (the first ones are what a connection does).
 const QUIET_FAILURES = 3;
 const MAX_LABEL = 64;
+/// The most options a multi-select card gets buttons for (`sessions/args.ts` `MAX_OPTIONS`); a card with more is sent as
+/// numbered words.
+const MAX_PICKS = 6;
+const BOX_OFF = "☐ ";
+const BOX_ON = "☑ ";
+const STAR = " ⭐";
 const MAX_ANSWERED = 500;
+const notModified = (e: unknown): boolean => e instanceof TelegramApiError && e.status === 400 && /message is not modified/i.test(e.description);
 const MAX_MISSES = 5;
 export const MAX_USERS = 20;
 const FILE_SCHEME = "tg-file:";
@@ -179,7 +186,7 @@ export type Parsed =
   | { type: "ignore" }
   | { type: "pair"; code: string | null; user: { id: string; name: string }; chat: number }
   | { type: "event"; event: ChatEvent; user: { id: string; name: string }; title: string | null }
-  | { type: "callback"; id: string; user: { id: string; name: string }; admitted: boolean; chat: number; message: number; channel: string; threadTs: string; data: string; label: string | null; text: string; entities?: Json[] };
+  | { type: "callback"; id: string; user: { id: string; name: string }; admitted: boolean; chat: number; message: number; channel: string; threadTs: string; data: string; label: string | null; text: string; entities?: Json[]; multi?: Picks };
 
 export function parseUpdate(update: Json, bot: { id: string; username: string }, users: ReadonlySet<string>, forwardedFrom = "Forwarded from {name}"): Parsed {
   if (update?.callback_query) return parseCallback(update.callback_query, users);
@@ -241,11 +248,8 @@ function parseCallback(q: Json, users: ReadonlySet<string>): Parsed {
   const m = /^sf:(\d+)$/.exec(data);
   let label: string | null = null;
   for (const row of msg.reply_markup?.inline_keyboard ?? []) for (const b of row) if (b?.callback_data === data && typeof b.text === "string") label = b.text;
-  if (label !== null && m && Array.from(label).length >= MAX_LABEL && label.endsWith("…")) {
-    // (a long label is cut on its button, and whole on its numbered line)
-    const line = String(msg.text ?? "").split("\n").map((l) => new RegExp(`^${Number(m[1]) + 1}\\. (.*?)(?: — .*)?$`).exec(l)?.[1]).find((l) => l !== undefined);
-    if (line !== undefined && line.startsWith(label.slice(0, -1))) label = line;
-  }
+  if (label !== null && m) label = wholeLabel(String(msg.text ?? ""), Number(m[1]), label, false);
+  const multi = m ? null : picksOf(data, msg);
   const entities = keptEntities(msg.entities);
   return {
     type: "callback",
@@ -260,7 +264,88 @@ function parseCallback(q: Json, users: ReadonlySet<string>): Parsed {
     label: m ? label : null,
     text: typeof msg.text === "string" ? msg.text : "",
     ...(entities.length > 0 ? { entities } : {}),
+    ...(multi !== null ? { multi } : {}),
   };
+}
+
+/// An option's whole label: `shown` is what its button says (without our box and star), cut to 64 points where it is
+/// longer; the whole is on its numbered line (`<i+1>. label[ ⭐][ — detail]`) of the card's `text`. A label with ` — ` in
+/// its first 63 points is not found and stays cut.
+function wholeLabel(text: string, index: number, shown: string, star: boolean): string {
+  if (Array.from(shown).length < MAX_LABEL || !shown.endsWith("…")) return shown;
+  const line = text.split("\n").map((l) => new RegExp(`^${index + 1}\\. (.*?)(?: — .*)?$`).exec(l)?.[1]).find((l) => l !== undefined);
+  const words = line !== undefined && star && line.endsWith(STAR) ? line.slice(0, -STAR.length) : line;
+  return words !== undefined && words.startsWith(shown.slice(0, -1)) ? words : shown;
+}
+
+/// What a press on a multi-select card knows: the button pressed (`toggle`: an option, set to `on`; null: Submit), the
+/// options as the keyboard shows them checked (`mask`, bit `i` for option `i`), and every option's whole label.
+export type Picks = { toggle: { index: number; on: boolean } | null; mask: number; options: { label: string; recommended: boolean }[] };
+
+const PICK_DATA = /^sf:([mr]):([0-9]):([01])$/;
+
+/// The press of a multi-select card's button read from the card as it stands in the chat (null where `data` is not of one,
+/// or its keyboard is not a well-formed one: a press that is not understood delivers nothing).
+export function picksOf(data: string, msg: Json): Picks | null {
+  const pressed = PICK_DATA.exec(data);
+  if (!pressed && data !== "sf:ok") return null;
+  const options: { label: string; recommended: boolean }[] = [];
+  const seen = new Set<number>();
+  let mask = 0;
+  let submits = 0;
+  for (const row of msg?.reply_markup?.inline_keyboard ?? []) {
+    for (const b of Array.isArray(row) ? row : []) {
+      const d = typeof b?.callback_data === "string" ? PICK_DATA.exec(b.callback_data) : null;
+      if (d) {
+        const i = Number(d[2]);
+        if (seen.has(i) || typeof b.text !== "string" || !(b.text.startsWith(BOX_OFF) || b.text.startsWith(BOX_ON))) return null;
+        let rest = b.text.slice(BOX_OFF.length);
+        if (d[1] === "r") {
+          if (!rest.endsWith(STAR)) return null;
+          rest = rest.slice(0, -STAR.length);
+        }
+        seen.add(i);
+        options[i] = { label: wholeLabel(String(msg.text ?? ""), i, rest, d[1] === "r"), recommended: d[1] === "r" };
+        if (d[3] === "1") mask |= 1 << i;
+      } else if (b?.callback_data === "sf:ok") submits += 1;
+    }
+  }
+  const n = seen.size;
+  if (n < 1 || n > MAX_PICKS || submits !== 1 || options.length !== n) return null;
+  if (pressed && Number(pressed[2]) >= n) return null;
+  return { toggle: pressed ? { index: Number(pressed[2]), on: pressed[3] === "0" } : null, mask, options };
+}
+
+/// A multi-select card's buttons: a row for each option in the card's order (its box checked as `mask` says, a star on a
+/// recommended one; `sf:<m|r>:<i>:<checked>`), then Submit (`sf:ok`). The state is in the data, so a press needs no store.
+export function pickKeyboard(options: readonly { label: string; recommended: boolean }[], mask: number, confirm: string): Json {
+  const rows = options.map((o, i) => {
+    const on = (mask & (1 << i)) !== 0;
+    return [{ text: `${on ? BOX_ON : BOX_OFF}${clip(o.label)}${o.recommended ? STAR : ""}`, callback_data: `sf:${o.recommended ? "r" : "m"}:${i}:${on ? 1 : 0}` }];
+  });
+  return { inline_keyboard: [...rows, [{ text: confirm, callback_data: "sf:ok" }]] };
+}
+
+/// The words a picked set of options is sent as, in the card's order: one option is its label, more are `- ` lines (as
+/// Slack and the app say them).
+export const pickedAnswer = (options: readonly { label: string }[], mask: number): string => {
+  const labels = options.filter((_, i) => (mask & (1 << i)) !== 0).map((o) => o.label);
+  return labels.length === 1 ? labels[0]! : labels.map((l) => `- ${l}`).join("\n");
+};
+
+/// What a press comes to: the keyboard to show (`mask`), nothing picked yet to send (`empty`), or the answer to send.
+/// `latest`: the mask this process last set for the card, which stands where it is a valid one, as a press that came
+/// before the last edit showed has an older keyboard.
+export type PickStep = { kind: "keyboard"; mask: number } | { kind: "empty" } | { kind: "answer"; mask: number; text: string };
+
+export function pickStep(p: Picks, latest: number | null): PickStep {
+  const base = latest !== null && latest >= 0 && latest < 1 << p.options.length ? latest : p.mask;
+  if (p.toggle) {
+    const bit = 1 << p.toggle.index;
+    return { kind: "keyboard", mask: p.toggle.on ? base | bit : base & ~bit };
+  }
+  if (base === 0) return { kind: "empty" };
+  return { kind: "answer", mask: base, text: pickedAnswer(p.options, base) };
 }
 
 const clip = (label: string) => {
@@ -272,22 +357,17 @@ const optionsOf = (card: Json): Json[] => (Array.isArray(card?.options) ? card.o
 
 /// A card as the message and the keyboard it goes as. An options card: its words, a button for each option (the
 /// recommended one last, as everywhere), `sf:<i>` its answer, and a numbered line for an option with a detail or a label
-/// the button cuts. A text card: its words and what to do (a reply answers it). A login card: its page and code.
+/// the button cuts. A multi-select card: a checkbox button for each option in the card's order, Submit under them (as
+/// `pickKeyboard`), and the same numbered lines; with more options than buttons are made for, numbered words and how to
+/// reply. A text card: its words and what to do (a reply answers it). A login card: its page and code.
 export function formatCard(message: string, card: Json | null | undefined, lang: Lang): { text: string; keyboard: Json | null } {
   const body = message.trim();
   const join = (...parts: string[]) => parts.filter((p) => p !== "").join("\n\n");
   if (card?.type === "options" && optionsOf(card).length > 0) {
     if (card.multiple === true) {
-      const recTag = tr(lang, "station.card.recommended");
-      const lines = optionsOf(card)
-        .map((o, i) => {
-          const label = String(o?.label ?? "");
-          const rec = o?.recommended === true ? ` (${recTag})` : "";
-          const detail = typeof o?.detail === "string" ? o.detail.trim() : "";
-          return `${i + 1}. ${label}${rec}${detail !== "" ? ` — ${detail}` : ""}`;
-        })
-        .join("\n");
-      return { text: join(body, lines, tr(lang, "station.telegram.replyMultiHint")), keyboard: null };
+      if (optionsOf(card).length > MAX_PICKS) return { text: join(body, numberedOptions(card).map((o) => o.line).join("\n"), tr(lang, "station.telegram.replyMultiHint")), keyboard: null };
+      const picks = optionsOf(card).map((o) => ({ label: String(o?.label ?? ""), recommended: o?.recommended === true }));
+      return { text: join(body, printedLines(card)), keyboard: pickKeyboard(picks, 0, tr(lang, "station.slack.confirm")) };
     }
     const options = optionsOf(card).map((o, i) => ({ i, label: String(o?.label ?? ""), detail: typeof o?.detail === "string" ? o.detail.trim() : "", recommended: o?.recommended === true }));
     const lines = printedLines(card);
@@ -315,7 +395,8 @@ export function formatCard(message: string, card: Json | null | undefined, lang:
 const optionLine = (card: Json, i: number): string => {
   const o = optionsOf(card)[i];
   const detail = typeof o?.detail === "string" ? o.detail.trim() : "";
-  return `${i + 1}. ${String(o?.label ?? "")}${detail !== "" ? ` — ${detail}` : ""}`;
+  const star = card.multiple === true && o?.recommended === true ? STAR : "";
+  return `${i + 1}. ${String(o?.label ?? "")}${star}${detail !== "" ? ` — ${detail}` : ""}`;
 };
 const isPrinted = (o: Json): boolean => (typeof o?.detail === "string" && o.detail.trim() !== "") || Array.from(String(o?.label ?? "")).length > MAX_LABEL;
 const printedLines = (card: Json): string =>
@@ -324,6 +405,9 @@ const printedLines = (card: Json): string =>
     .filter((l) => l !== "")
     .join("\n");
 const numberedOptions = (card: Json): { line: string; printed: boolean }[] => optionsOf(card).map((o, i) => ({ line: optionLine(card, i), printed: isPrinted(o) }));
+
+/// How to answer a multi-select card without its buttons ("" for any other card).
+const multiHint = (card: Json, lang: Lang): string => (card?.multiple === true ? tr(lang, "station.telegram.replyMultiHint") : "");
 
 export type TelegramSurfaceOptions = {
   connect: string;
@@ -373,6 +457,12 @@ export class TelegramSurface implements Connection {
   private outboundAbort = new AbortController();
   /// Cards answered (`<chat>:<message>`), the oldest let go once there are many.
   private answered = new Set<string>();
+  /// The options each multi-select card (`<chat>:<message>`) was last set to and by whom, so presses quicker than Telegram's edits
+  /// build on each other; the keyboard is the state where this has none (a restart, or the other station). Dropped as the
+  /// card is answered, the oldest let go once there are many.
+  private picks = new Map<string, { mask: number; user: string }>();
+  /// Counts the starts, halts and stops of the connect: an edit that was on its way across one writes nothing to `picks`.
+  private picksGen = 0;
   /// Wrong pairing codes by Telegram user, while the connect has a code to guess.
   private misses = new Map<string, number>();
   /// What each person is called, as they last wrote, kept for the connection's lifetime (connects/surface.ts `names`):
@@ -474,6 +564,8 @@ export class TelegramSurface implements Connection {
     if (typeof me?.first_name === "string" && me.first_name !== "") this.botNameValue = me.first_name;
     this.me = this.identityOf();
     if (this.status.halted === true && !this.stopped) {
+      this.picks.clear();
+      this.picksGen++;
       this.setStatus(false, null);
       this.poll();
     }
@@ -516,6 +608,8 @@ export class TelegramSurface implements Connection {
 
   async start(handler: Handler): Promise<void> {
     this.stopped = false;
+    this.picks.clear();
+    this.picksGen++;
     this.handler = handler;
     this.outboundAbort = new AbortController();
     this.poll();
@@ -554,6 +648,8 @@ export class TelegramSurface implements Connection {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.picks.clear();
+    this.picksGen++;
     this.wakeNaps();
     this.pollAbort?.abort();
     this.pollAbort = null;
@@ -565,6 +661,8 @@ export class TelegramSurface implements Connection {
   private halt(why: "badToken" | "conflict" | "webhook", url = "") {
     const text = tr(stationLang(), `station.telegram.${why === "webhook" ? "webhookSet" : why}`, { url });
     log.warn("telegram", "polling stopped", { connect: this.connect, why });
+    this.picks.clear();
+    this.picksGen++;
     this.setStatus(false, text, true);
     this.pollAbort?.abort();
     this.wakeNaps();
@@ -693,33 +791,80 @@ export class TelegramSurface implements Connection {
   private async pressed(p: Extract<Parsed, { type: "callback" }>, handler: Handler): Promise<void> {
     const lang = stationLang();
     const answer = (text?: string) => this.client.answerCallbackQuery(p.id, text, this.outboundAbort.signal).catch(() => {});
-    if (!p.admitted || p.label === null) return answer();
+    if (!p.admitted) return answer();
     const key = `${p.chat}:${p.message}`;
+    let said = p.label;
+    if (p.multi !== undefined) {
+      if (this.answered.has(key)) return answer(tr(lang, "station.telegram.answeredBefore"));
+      // (a press builds only on what its own presser last set: what another person ticked is not on the keyboard they see,
+      // and is no choice of theirs, a toggle's or a Submit's)
+      const seen = this.picks.get(key);
+      const step = pickStep(p.multi, seen !== undefined && seen.user === p.user.id ? seen.mask : null);
+      if (step.kind === "keyboard") return this.toggled(p, p.multi, key, step.mask, lang);
+      if (step.kind === "empty") return answer(tr(lang, "station.slack.chooseFirst"));
+      said = step.text;
+    }
+    if (said === null) return answer();
     if (this.answered.has(key)) return answer(tr(lang, "station.telegram.answeredBefore"));
     if (p.user.name !== "") this.names.set(p.user.id, p.user.name);
-    const press: ChatEvent = { type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: p.label, addressed: true } };
+    const press: ChatEvent = { type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: said, addressed: true } };
     await handler(press);
     // (a press that was passed after it kept failing was not taken: its card is not marked answered, and keeps its keyboard)
     if (passedEvents.has(press)) return answer();
+    // (the card ended, or another Submit took it, while the message was on its way: its words are no more to change)
+    if (this.answered.has(key)) return answer(tr(lang, "station.telegram.answeredBefore"));
     this.wasAnswered(key);
     this.book?.person(personKey(this.connect, p.user.id), async () => ({ name: p.user.name, email: "" }));
     await answer(tr(lang, "station.telegram.sent"));
     const who = this.knownPerson(p.user.id)?.name || p.user.name;
     await this.client.editMessageReplyMarkup(p.chat, p.message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
     if (this.outboundAbort.signal.aborted) return;
-    const line = tr(lang, "station.telegram.answeredBy", { name: who, answer: p.label });
+    const line = tr(lang, "station.telegram.answeredBy", { name: who, answer: said });
     // The words keep their formatting by their entities (Telegram gives no markup), the answer's line in italics, no parse
     // mode to read it by. A refusal other than "not modified" is tried once more as plain words.
     const edit = answeredEdit(p.text, p.entities ?? [], line);
     try {
       await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: edit.text, entities: edit.entities }, this.outboundAbort.signal);
     } catch (e) {
-      if (!(e instanceof TelegramApiError) || e.status !== 400 || /message is not modified/i.test(e.description) || this.outboundAbort.signal.aborted) return;
+      if (!(e instanceof TelegramApiError) || e.status !== 400 || notModified(e) || this.outboundAbort.signal.aborted) return;
       await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: `${p.text}\n\n${line}` }, this.outboundAbort.signal).catch(() => {});
     }
   }
 
+  /// A press on a multi-select card's option: the keyboard shown again with its box set (never an answer, and never thrown:
+  /// the update's offset moves on whatever Telegram says). "Not modified" counts as done, a rate limit is told, and any
+  /// other refusal is no one's to hear (the person presses again).
+  private async toggled(p: Extract<Parsed, { type: "callback" }>, multi: Picks, key: string, mask: number, lang: Lang): Promise<void> {
+    const signal = this.outboundAbort.signal;
+    const gen = this.picksGen;
+    let kept = false;
+    let toast: string | undefined;
+    try {
+      await this.client.editMessageReplyMarkup(p.chat, p.message, pickKeyboard(multi.options, mask, tr(lang, "station.slack.confirm")), signal);
+      kept = true;
+    } catch (e) {
+      if (notModified(e)) kept = true;
+      else if (e instanceof TelegramApiError && e.status === 429) toast = tr(lang, "station.telegram.rateLimited", { seconds: Math.max(e.retryAfter ?? 1, 1) });
+    }
+    if (this.answered.has(key)) {
+      // (the card ended while the edit was on its way: the keyboard it put back is taken off again)
+      await this.client.editMessageReplyMarkup(p.chat, p.message, { inline_keyboard: [] }, signal).catch(() => {});
+    } else if (gen !== this.picksGen) {
+      // (the connect started, halted or stopped while the edit was on its way: what it set is old news)
+    } else if (kept) {
+      this.picks.delete(key);
+      this.picks.set(key, { mask, user: p.user.id });
+      if (this.picks.size > MAX_ANSWERED) this.picks.delete(this.picks.keys().next().value!);
+    } else if (toast === undefined) {
+      // (the edit's outcome is not known, as Telegram may have made it and the answer been lost: what was kept may be old,
+      // so the keyboard alone is the state from here)
+      this.picks.delete(key);
+    }
+    await this.client.answerCallbackQuery(p.id, toast, signal).catch(() => {});
+  }
+
   private wasAnswered(key: string) {
+    this.picks.delete(key);
     this.answered.add(key);
     if (this.answered.size > MAX_ANSWERED) this.answered.delete(this.answered.keys().next().value!);
   }
@@ -911,7 +1056,7 @@ export class TelegramSurface implements Connection {
     const { text, keyboard } = formatCard(message, card, lang);
     const chunks = markdownChunks(text);
     if (chunks.length === 0 && files.length === 0) throw new Error("nothing to post");
-    const fallback = keyboard !== null ? fallbackChunks(chunks, numberedOptions(card)) : null;
+    const fallback = keyboard !== null ? fallbackChunks(chunks, numberedOptions(card), multiHint(card, lang)) : null;
     const question = keyboard !== null || card?.type === "text" || card?.type === "options";
     let first: string | null = null;
     let asked: string | null = null;
@@ -971,10 +1116,11 @@ export class TelegramSurface implements Connection {
     const plain = how === "plain" || how === "fallback-plain";
     const numbered = how === "fallback" || how === "fallback-plain";
     // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified")
-    if (card.type === "options" && !numbered) await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
+    const formatted = formatCard(text, card, lang);
+    if (card.type === "options" && !numbered && formatted.keyboard !== null) await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
     if (this.outboundAbort.signal.aborted) return;
-    const chunks = markdownChunks(formatCard(text, card, lang).text);
-    const shown = (numbered && card.type === "options" ? fallbackChunks(chunks, numberedOptions(card)) : chunks).at(-1);
+    const chunks = markdownChunks(formatted.text);
+    const shown = (numbered && card.type === "options" ? fallbackChunks(chunks, numberedOptions(card), multiHint(card, lang)) : chunks).at(-1);
     if (shown === undefined) return;
     const ended = endedWords(card, end, who, lang);
     await this.client

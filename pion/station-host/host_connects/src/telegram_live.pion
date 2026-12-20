@@ -336,6 +336,7 @@ pub fn run_telegram_worker(
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let token = cfg.telegram_bot_token
+  telegram_picks_clear_connect(cfg.id)
   let bot_key = telegram_state_key(cfg.workspace, cfg.telegram_bot_id, cfg.id)
   let expected_fp = connect_worker_fingerprint(data, cfg)
   // A call of this token that Telegram refuses cancels `halt` (`telegram_halts.pion`): the poll ends and the worker stops itself.
@@ -417,15 +418,38 @@ pub fn run_telegram_worker(
       Callback(cb) => {
         // A card's button: said in its thread as the person's message, and the card shows the answer.
         let words = host_upkeep::config_lang(w, data)
-        let label = match cb.label {
+        let chat_s = cb.chat.to_string()
+        let msg_s = cb.message.to_string()
+        let mut said = cb.label
+        match cb.multi {
+          // (a multi-select card's option sets its box and is no answer; Submit answers with the checked labels, in the
+          // card's order, once there is one)
+          Some(m) if cb.admitted => {
+            if telegram_was_answered(cfg.id, chat_s, msg_s) {
+              telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
+              return Ok(())
+            }
+            match station_connects::tg_pick_step(m, telegram_picks_shown(cfg.id, chat_s, msg_s, cb.user.id)) {
+              Keyboard(mask) => {
+                telegram_toggled(w, stop, token, words, cfg.id, chat_s, msg_s, cb.id, cb.user.id, m, mask)
+                return Ok(())
+              }
+              Empty => {
+                telegram_answer_callback(w, stop, token, cb.id, words.tr("station.slack.chooseFirst", []))
+                return Ok(())
+              }
+              Answer(_, text) => said = Some(text)
+            }
+          }
+          _ => ()
+        }
+        let label = match said {
           Some(l) if cb.admitted => l
           _ => {
             telegram_answer_callback(w, stop, token, cb.id, "")
             return Ok(())
           }
         }
-        let chat_s = cb.chat.to_string()
-        let msg_s = cb.message.to_string()
         if telegram_was_answered(cfg.id, chat_s, msg_s) {
           telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
           return Ok(())
@@ -443,7 +467,11 @@ pub fn run_telegram_worker(
           telegram_answer_callback(w, stop, token, cb.id, "")
           return Ok(())
         }
-        telegram_answered(cfg.id, chat_s, msg_s)
+        // (the card ended, or another Submit took it, while the message was on its way: its words are no more to change)
+        if !telegram_claim_answered(cfg.id, chat_s, msg_s) {
+          telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
+          return Ok(())
+        }
         let who = match telegram_known_person(data, cfg.id, cb.user.id) {
           Some(n) if n != "" => n
           _ => cb.user.name
@@ -608,6 +636,7 @@ pub fn run_telegram_worker(
     }
   }
   telegram_halt_gone(token, halt_gen)
+  telegram_picks_clear_connect(cfg.id)
   if !halted && tg_binding_users(w, data, cfg, expected_fp).is_some() {
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)

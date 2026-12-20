@@ -598,8 +598,9 @@ pub struct TgOptionLine {
 /// again with every option numbered at its end. `options` are the card's numbered lines, `printed` those its text already
 /// ends with. Where the chunk ends with all of them they are said again in order, among the rest; where their cut leaves
 /// them partly in earlier chunks, only the others follow it. Only the last chunk is made again, so no earlier part is
-/// ever sent twice, whatever the cut of the words (Node's `fallbackChunks`).
-pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int) -> Array[TgChunk] {
+/// ever sent twice, whatever the cut of the words (Node's `fallbackChunks`). A multi-select card's `hint` (how to answer
+/// without buttons) ends it.
+pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int, hint~ : String = "") -> Array[TgChunk] {
   let tail = if chunks.length() > 0 { chunks[chunks.length() - 1].md } else { "" }
   let printed_lines : Array[String] = []
   for o in options {
@@ -615,7 +616,7 @@ pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine]
   for o in options {
     if whole || !o.printed { lines.push(o.line) }
   }
-  tg_markdown_chunks(tg_join([head, station_common::join_strings(lines, "\n")]), limit)
+  tg_markdown_chunks(tg_join([head, station_common::join_strings(lines, "\n"), hint]), limit)
 }
 
 fn tg_trim_end_newlines(text : String) -> String {
@@ -936,6 +937,9 @@ pub struct TgCallback {
   pub text : String
   /// The entities of the card's words (formatting) that an edit can keep (`tg_kept_entities`).
   pub entities : Array[base_codec::Json]
+  /// A multi-select card's press: the button, the checked options and every whole label (`telegram_picks.pion`); None for
+  /// any other button, or a keyboard not well formed.
+  pub multi : Option[TgPicks]
 }
 
 pub enum TgEvent {
@@ -1294,27 +1298,11 @@ fn tg_parse_callback(q : base_codec::Json, users : Array[String]) -> TgParsed {
   let text = tg_str_or(msg, "text")
   match (label, index) {
     (Some(l), Some(n)) => {
-      // (a long label is cut on its button, and whole on its numbered line)
-      let lu = js_json::utf16_units(l)
-      if js_json::points(l).length() >= TG_MAX_LABEL && lu.length() > 0 && lu[lu.length() - 1] == 0x2026 && n.to_bytes().length() <= 15 {
-        let want = match base_codec::parse_int64_str(n) {
-          Some(v) => (v + 1L).to_string() + ". "
-          None => ""
-        }
-        let cut = tg_text(tg_slice(lu, 0, lu.length() - 1))
-        if want != "" {
-          for line in str_split(text, "\n") {
-            if station_common::str_has_prefix(line, want) {
-              let lb = line.to_bytes()
-              let rest = station_common::slice_bytes_str(lb, want.to_bytes().length(), lb.length())
-              let dash = str_index_of(rest, " — ", 0)
-              let words = if dash >= 0 { station_common::slice_bytes_str(rest.to_bytes(), 0, dash) } else { rest }
-              if station_common::str_has_prefix(words, cut) { label = Some(words) }
-              break
-            }
-          }
-        }
+      let want = match base_codec::parse_int64_str(n) {
+        Some(v) if n.to_bytes().length() <= 15 => (v + 1L).to_string() + ". "
+        _ => ""
       }
+      label = Some(tg_whole_label(text, want, l, false))
     }
     _ => ()
   }
@@ -1331,7 +1319,32 @@ fn tg_parse_callback(q : base_codec::Json, users : Array[String]) -> TgParsed {
     label: if index is Some(_) { label } else { None },
     text: text,
     entities: tg_kept_entities(msg),
+    multi: if index is None { tg_picks_of(data, msg) } else { None },
   })
+}
+
+/// An option's whole label: `shown` is what its button says (without our box and star), cut to `TG_MAX_LABEL` points where it
+/// is longer; the whole is on its numbered line of the card's `text`, which starts with `want` (`"<n>. "`, "" for none).
+/// `star`: the line ends its words with a star (a recommended option of a multi-select card). A label with ` — ` in its
+/// first 63 points is not found and stays cut.
+fn tg_whole_label(text : String, want : String, shown : String, star : Bool) -> String {
+  let lu = js_json::utf16_units(shown)
+  if want == "" || js_json::points(shown).length() < TG_MAX_LABEL || lu.length() == 0 || lu[lu.length() - 1] != 0x2026 { return shown }
+  let cut = tg_text(tg_slice(lu, 0, lu.length() - 1))
+  for line in str_split(text, "\n") {
+    if station_common::str_has_prefix(line, want) {
+      let lb = line.to_bytes()
+      let rest = station_common::slice_bytes_str(lb, want.to_bytes().length(), lb.length())
+      let dash = str_index_of(rest, " — ", 0)
+      let mut words = if dash >= 0 { station_common::slice_bytes_str(rest.to_bytes(), 0, dash) } else { rest }
+      if star && station_common::str_has_suffix(words, TG_STAR) {
+        let wb = words.to_bytes()
+        words = station_common::slice_bytes_str(wb, 0, wb.length() - TG_STAR.to_bytes().length())
+      }
+      return if station_common::str_has_prefix(words, cut) { words } else { shown }
+    }
+  }
+  shown
 }
 
 /// One update as the hub (or the pairing, or a card's answer) takes it. `users`: the Telegram user ids the connect admits.
@@ -1538,6 +1551,10 @@ pub fn tg_parsed_json(p : TgParsed) -> base_codec::Json {
         ("text", base_codec::json_str(c.text)),
       ]
       if c.entities.length() > 0 { fields.push(("entities", base_codec::json_arr(c.entities))) }
+      match c.multi {
+        Some(m) => fields.push(("multi", tg_picks_json(m)))
+        None => ()
+      }
       base_codec::json_obj(fields)
     }
   }
@@ -1597,13 +1614,15 @@ pub struct TgCard {
 
 /// A card as the message and the keyboard it goes as. An options card: its words, a button for each option (the
 /// recommended one last), `sf:<i>` its answer, and a numbered line for an option with a detail or a label the button
-/// cuts. A text card: its words and what to do (a reply answers it; `reply_hint` says so). A login card: its page and code.
+/// cuts. A multi-select card: a checkbox button for each option in the card's order and Submit (`confirm`) under them
+/// (`tg_pick_keyboard`), with the same numbered lines; past `TG_MAX_PICKS` options, numbered words and `multi_hint`. A text
+/// card: its words and what to do (a reply answers it; `reply_hint` says so). A login card: its page and code.
 pub fn tg_format_card(
   message : String,
   card : Option[base_codec::Json],
   reply_hint : String,
   multi_hint : String = "",
-  rec_tag : String = "recommended",
+  confirm : String = "Submit",
   login_open : String = "Sign in: {url}",
   login_code : String = "Code: {code}",
   login_app : String = "Complete sign-in in the still.fail app.",
@@ -1614,16 +1633,10 @@ pub fn tg_format_card(
       let kind = tg_str_or(c, "type")
       let options = tg_options_of(c)
       if kind == "options" && options.length() > 0 {
-        let is_multiple = match tg_get(c, "multiple") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
-        if is_multiple {
+        let is_multiple = tg_is_multiple(c)
+        if is_multiple && options.length() > TG_MAX_PICKS {
           let all_lines : Array[String] = []
-          for o in options {
-            let rec = if o.recommended && rec_tag != "" { " (" + rec_tag + ")" } else { "" }
-            all_lines.push((o.i + 1).to_string() + ". " + o.label + rec + (if o.detail != "" { " — " + o.detail } else { "" }))
-          }
+          for o in tg_numbered_options(c) { all_lines.push(o.line) }
           let hint = if multi_hint != "" { multi_hint } else { reply_hint }
           return TgCard::{
             text: tg_join([body, station_common::join_strings(all_lines, "\n"), hint]),
@@ -1631,10 +1644,13 @@ pub fn tg_format_card(
           }
         }
         let lines : Array[String] = []
-        for o in options {
-          if o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL {
-            lines.push((o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }))
-          }
+        for o in tg_numbered_options(c) {
+          if o.printed { lines.push(o.line) }
+        }
+        if is_multiple {
+          let picks : Array[TgPickOption] = []
+          for o in options { picks.push(TgPickOption::{ label: o.label, recommended: o.recommended }) }
+          return TgCard::{ text: tg_join([body, station_common::join_strings(lines, "\n")]), keyboard: Some(tg_pick_keyboard(picks, 0, confirm)) }
         }
         let rows : Array[base_codec::Json] = []
         let button = fn(o : TgOption) -> Unit {
@@ -1685,11 +1701,14 @@ pub fn tg_format_card(
   }
 }
 
-/// A card's options as numbered lines, for where Telegram refuses its keyboard.
+/// A card's options as numbered lines (`N. label[ ⭐ if a multi-select card's recommended][ — detail]`), for where Telegram
+/// refuses its keyboard and for the ones its text prints beside the keyboard.
 pub fn tg_numbered_options(card : base_codec::Json) -> Array[TgOptionLine] {
   let out : Array[TgOptionLine] = []
+  let multiple = tg_is_multiple(card)
   for o in tg_options_of(card) {
-    out.push(TgOptionLine::{ line: (o.i + 1).to_string() + ". " + o.label + (if o.detail != "" { " — " + o.detail } else { "" }), printed: o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL })
+    let star = if multiple && o.recommended { TG_STAR } else { "" }
+    out.push(TgOptionLine::{ line: (o.i + 1).to_string() + ". " + o.label + star + (if o.detail != "" { " — " + o.detail } else { "" }), printed: o.detail != "" || js_json::points(o.label).length() > TG_MAX_LABEL })
   }
   out
 }

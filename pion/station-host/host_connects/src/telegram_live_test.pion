@@ -223,12 +223,13 @@ test "telegram names book is Node's bytes: compact, at first, a rename and a gro
 
 test "telegram cards answered or ended are kept once for the station, by connect, the oldest let go" {
   debug_assert(!telegram_was_answered("tgc", "-100", "7"), "a new card was not answered")
-  telegram_answered("tgc", "-100", "7")
+  debug_assert(telegram_claim_answered("tgc", "-100", "7"), "a card not answered is claimed")
+  debug_assert(!telegram_claim_answered("tgc", "-100", "7"), "a card claimed is claimed by no other")
   debug_assert(telegram_was_answered("tgc", "-100", "7"), "a card kept")
   debug_assert(!telegram_was_answered("other", "-100", "7"), "another connect's card is another")
   debug_assert(!telegram_was_answered("tgc", "-100", "8"), "another message is another")
   for i in 0..<(TG_ANSWERED_MOST + 1) {
-    telegram_answered("many", "1", i.to_string())
+    debug_assert(telegram_claim_answered("many", "1", i.to_string()), "each new card is claimed")
   }
   debug_assert(!telegram_was_answered("many", "1", "0"), "the oldest let go once there are many")
   debug_assert(telegram_was_answered("many", "1", TG_ANSWERED_MOST.to_string()), "the newest kept")
@@ -492,6 +493,17 @@ test "telegram card end: a card ends as its message was sent: as plain words, as
   debug_assert(tg_how_of(false, false) == "" && tg_how_of(true, false) == "plain" && tg_how_of(false, true) == "fallback" && tg_how_of(true, true) == "fallback-plain", "how a message went")
 }
 
+test "telegram card end: a multi-select card ends as it was sent: its keyboard taken off, or numbered words with the multi hint" {
+  let card = match base_codec::json_parse("{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"A\",\"recommended\":true},{\"label\":\"B\",\"detail\":\"why\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let usual = tg_card_end_plan("Pick a.b", card, "options", "", "(reply)", "No longer waiting", multi_hint="Pick several")
+  debug_assert(usual.clear_keyboard && usual.v2 && usual.body.starts_with("Pick a\\.b\n\n2\\. B — why") && !usual.body.contains("Pick several"), "its buttons come off and no hint is said: " + usual.body)
+  let numbered = tg_card_end_plan("Pick a.b", card, "options", "fallback-plain", "(reply)", "No longer waiting", multi_hint="Pick several")
+  debug_assert(!numbered.clear_keyboard && !numbered.v2 && numbered.body.contains("1. A ⭐\n2. B — why\n\nPick several\n\nNo longer waiting"), "numbered words, the star and the hint, no keyboard to take off: " + numbered.body)
+  let single = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\",\"detail\":\"why\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let plain = tg_card_end_plan("Pick", single, "options", "fallback-plain", "(reply)", "No longer waiting", multi_hint="Pick several")
+  debug_assert(!plain.body.contains("Pick several") && plain.body.contains("2. B — why\n\nNo longer waiting"), "a single-select card says no multi hint: " + plain.body)
+}
+
 test "after a rate limit, a batch that still fails says the station cannot keep messages again" {
   // (three batches failed and it was said; then Telegram rate limited the poll, and its words took the status's place)
   let said = TgTold::{ unwritable: false, not_kept: true }
@@ -701,6 +713,8 @@ test "telegram answered card: the edit keeps the entities and sets no parse mode
   )
   debug_assert(station_connects::tg_answered_retry(400, "Bad Request: can't parse entities"), "a refusal is tried as plain words")
   debug_assert(!station_connects::tg_answered_retry(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"), "not modified: nothing to try")
+  debug_assert(station_connects::tg_not_modified(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"), "a toggle Telegram says changed nothing counts as made")
+  debug_assert(!station_connects::tg_not_modified(400, "Bad Request: chat not found") && !station_connects::tg_not_modified(429, "message is not modified"), "any other refusal does not")
   debug_assert(!station_connects::tg_answered_retry(0, "stopped"), "a stop or the network: not tried again")
   debug_assert(!station_connects::tg_answered_retry(500, "Internal Server Error"), "only a refusal is")
 }

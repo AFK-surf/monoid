@@ -35,6 +35,10 @@ class FakeBot {
   /// The messages sent with a keyboard: Telegram refuses to change the keyboard of one that has none.
   #keyboards = new Set<number>();
   #conflicted: (() => void)[] = [];
+  /// How many messages were sent: the last one's id is 1000 more.
+  get sent(): number {
+    return this.#sent;
+  }
   readonly server = createServer((req, res) => void this.#handle(req, res));
   origin = "";
 
@@ -96,11 +100,13 @@ class FakeBot {
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
-    const raw = Buffer.concat(chunks).toString("latin1");
+    const body = Buffer.concat(chunks);
+    const raw = body.toString("latin1");
     const m = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(req.url ?? "");
     if (!m) return this.#answer(res, { ok: false, error_code: 404, description: "Not Found" }, 404);
     let json: Json = null;
-    try { json = JSON.parse(raw); } catch {}
+    // (a JSON body is UTF-8: a button's box and star must read as they were sent)
+    try { json = JSON.parse(body.toString("utf8")); } catch {}
     const call: Call = { method: m[2]!, token: m[1]!, json, raw };
     this.calls.push(call);
     for (const w of [...this.#waiting]) {
@@ -274,6 +280,32 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     bot.push({ update_id: 102, callback_query: { id: "cb1", from: user, data: keyboard[0].callback_data, message: { message_id: 1003, date: 3, chat } } });
     assert.equal((await answered).json.callback_query_id, "cb1");
 
+    // a multi-select card: a box is set in place (never an answer), Submit with none checked asks for a choice, and Submit
+    // then sends the checked options once, the card showing who answered
+    const multiAsk = bot.expect("sendMessage", (c) => said(c).includes("Pick any"));
+    const multiPost = await fetch(`http://127.0.0.1:${station.door}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "chat_post", arguments: { to: `${thread.channel}/${thread.thread_ts}`, text: "Pick any", card: { type: "options", multiple: true, options: [{ label: "Red", recommended: true }, { label: "Blue" }] } } } }),
+    });
+    assert.equal(multiPost.status, 200);
+    const multi = (await multiAsk).json;
+    const multiId = 1000 + bot.sent;
+    assert.deepEqual(multi.reply_markup.inline_keyboard.flat().map((b: Json) => [b.text, b.callback_data]), [["☐ Red ⭐", "sf:r:0:0"], ["☐ Blue", "sf:m:1:0"], ["Submit", "sf:ok"]]);
+    const multiPress = (id: string, data: string, markup: Json) => bot.push({ update_id: 105 + Number(id.slice(1)), callback_query: { id, from: user, data, message: { message_id: multiId, date: 3, chat, text: "Pick any", reply_markup: markup } } });
+    const toldOf = (id: string) => bot.expect("answerCallbackQuery", (c) => c.json.callback_query_id === id);
+    multiPress("m1", "sf:ok", multi.reply_markup);
+    assert.equal((await toldOf("m1")).json.text, "Choose an option first");
+    const checked = bot.expect("editMessageReplyMarkup", (c) => c.json.message_id === multiId);
+    multiPress("m2", "sf:r:0:0", multi.reply_markup);
+    assert.deepEqual((await checked).json.reply_markup.inline_keyboard[0], [{ text: "☑ Red ⭐", callback_data: "sf:r:0:1" }]);
+    assert.equal((await toldOf("m2")).json.text, undefined, "a box set is told nothing");
+    const sentCard = bot.expect("editMessageText", (c) => c.json.message_id === multiId);
+    multiPress("m3", "sf:ok", multi.reply_markup);
+    assert.equal((await toldOf("m3")).json.text, "Sent");
+    assert.ok((await sentCard).json.text.startsWith("Pick any\n\n"), "the answered card keeps its words");
+    assert.ok((await sentCard).json.text.includes("Red"), "and shows the answer");
+
     // a question with no buttons (a text card) that a message then ends: its words are changed to say why, though
     // Telegram has no keyboard of it to take off
     const key = bot.expect("sendMessage", (c) => said(c).includes("Which key"));
@@ -286,13 +318,13 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     const keyId = (await key).json;
     assert.equal(keyId.reply_markup, undefined, "a text card has no keyboard");
     const ended = bot.expect("editMessageText");
-    bot.push({ update_id: 104, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
+    bot.push({ update_id: 109, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
     assert.ok((await ended).json.text.length > 0, "the card's words were changed to say it ended");
 
     // a second reader of the bot (409) stops the worker; a reconnect starts it again
     const stopped = bot.conflicted();
     bot.conflict = true;
-    bot.push({ update_id: 105, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
+    bot.push({ update_id: 110, message: { message_id: 3, date: 4, chat, from: user, text: "wake the poll" } });
     await stopped;
     const polls = () => bot.calls.filter((c) => c.method === "getUpdates").length;
     const before = polls();
@@ -305,7 +337,7 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     await station.stop();
     const state = JSON.parse(readFileSync(join(a.data, "telegram-state.json"), "utf8"));
     const offset = Object.values(state.bots as Record<string, Json>)[0]!.offset as number;
-    assert.ok(offset >= 105, `an offset kept: ${offset}`);
+    assert.ok(offset >= 110, `an offset kept: ${offset}`);
     const resumedPoll = bot.next("getUpdates");
     station = await launch(a.data, a.app, env);
     const resumedAt = await resumedPoll;

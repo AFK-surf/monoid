@@ -312,6 +312,78 @@
      "v2": "2\\. B — yy\n\n3\\. C"
     }
    ]
+  },
+  {
+   "name": "multi hint after every option",
+   "text": "Pick any\n\n1. A ⭐ — why",
+   "options": [
+    {
+     "line": "1. A ⭐ — why",
+     "printed": true
+    },
+    {
+     "line": "2. B",
+     "printed": false
+    }
+   ],
+   "limit": 4096,
+   "hint": "Multiple choices allowed — reply to this message with the numbers or option labels",
+   "out": [
+    {
+     "md": "Pick any\n\n1. A ⭐ — why\n2. B\n\nMultiple choices allowed — reply to this message with the numbers or option labels",
+     "v2": "Pick any\n\n1\\. A ⭐ — why\n2\\. B\n\nMultiple choices allowed — reply to this message with the numbers or option labels"
+    }
+   ]
+  },
+  {
+   "name": "multi hint when the printed lines were cut over messages",
+   "text": "aaaa aaaa.\n\nbbbb bbbb.\n\n1. A ⭐ — xx\n2. B — yy",
+   "options": [
+    {
+     "line": "1. A ⭐ — xx",
+     "printed": true
+    },
+    {
+     "line": "2. B — yy",
+     "printed": true
+    },
+    {
+     "line": "3. C",
+     "printed": false
+    }
+   ],
+   "limit": 15,
+   "hint": "Multiple choices allowed — reply to this message with the numbers or option labels",
+   "out": [
+    {
+     "md": "2. B — yy",
+     "v2": "2\\. B — yy"
+    },
+    {
+     "md": "3. C\n\nMultiple ",
+     "v2": "3\\. C\n\nMultiple "
+    },
+    {
+     "md": "choices allowed",
+     "v2": "choices allowed"
+    },
+    {
+     "md": " — reply to thi",
+     "v2": " — reply to thi"
+    },
+    {
+     "md": "s message with ",
+     "v2": "s message with "
+    },
+    {
+     "md": "the numbers or ",
+     "v2": "the numbers or "
+    },
+    {
+     "md": "option labels",
+     "v2": "option labels"
+    }
+   ]
   }
  ],
  "parse": {
@@ -3556,6 +3628,1147 @@
      },
      "title": null
     }
+   },
+   {
+    "name": "multi: toggle on, a clipped label whole",
+    "update": {
+     "update_id": 130,
+     "callback_query": {
+      "id": "cbp130",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:2:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☑ Alpha ⭐",
+           "callback_data": "sf:r:0:1"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp130",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:2:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+     "multi": {
+      "toggle": {
+       "index": 2,
+       "on": true
+      },
+      "mask": 1,
+      "options": [
+       {
+        "label": "Alpha",
+        "recommended": true
+       },
+       {
+        "label": "Beta",
+        "recommended": false
+       },
+       {
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "recommended": false
+       }
+      ]
+     }
+    }
+   },
+   {
+    "name": "multi: toggle off on a starred option",
+    "update": {
+     "update_id": 131,
+     "callback_query": {
+      "id": "cbp131",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:r:0:1",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☑ Alpha ⭐",
+           "callback_data": "sf:r:0:1"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp131",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:r:0:1",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+     "multi": {
+      "toggle": {
+       "index": 0,
+       "on": false
+      },
+      "mask": 1,
+      "options": [
+       {
+        "label": "Alpha",
+        "recommended": true
+       },
+       {
+        "label": "Beta",
+        "recommended": false
+       },
+       {
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "recommended": false
+       }
+      ]
+     }
+    }
+   },
+   {
+    "name": "multi: submit",
+    "update": {
+     "update_id": 132,
+     "callback_query": {
+      "id": "cbp132",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:ok",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☑ Alpha ⭐",
+           "callback_data": "sf:r:0:1"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☑ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:1"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp132",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:ok",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+     "multi": {
+      "toggle": null,
+      "mask": 5,
+      "options": [
+       {
+        "label": "Alpha",
+        "recommended": true
+       },
+       {
+        "label": "Beta",
+        "recommended": false
+       },
+       {
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "recommended": false
+       }
+      ]
+     }
+    }
+   },
+   {
+    "name": "multi: a stranger's toggle",
+    "update": {
+     "update_id": 133,
+     "callback_query": {
+      "id": "cbp133",
+      "from": {
+       "id": 5,
+       "is_bot": false,
+       "first_name": "Eve"
+      },
+      "data": "sf:m:1:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp133",
+     "user": {
+      "id": "5",
+      "name": "Eve"
+     },
+     "admitted": false,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+     "multi": {
+      "toggle": {
+       "index": 1,
+       "on": true
+      },
+      "mask": 0,
+      "options": [
+       {
+        "label": "Alpha",
+        "recommended": true
+       },
+       {
+        "label": "Beta",
+        "recommended": false
+       },
+       {
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "recommended": false
+       }
+      ]
+     }
+    }
+   },
+   {
+    "name": "multi malformed: index past the options",
+    "update": {
+     "update_id": 134,
+     "callback_query": {
+      "id": "cbp134",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:3:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp134",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:3:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: state not 0 or 1",
+    "update": {
+     "update_id": 135,
+     "callback_query": {
+      "id": "cbp135",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:1:2",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp135",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:2",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: index with a leading zero",
+    "update": {
+     "update_id": 136,
+     "callback_query": {
+      "id": "cbp136",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:01:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp136",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:01:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: submit with a tail",
+    "update": {
+     "update_id": 137,
+     "callback_query": {
+      "id": "cbp137",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:ok:3",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp137",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:ok:3",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: no submit button",
+    "update": {
+     "update_id": 138,
+     "callback_query": {
+      "id": "cbp138",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:1:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp138",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: two buttons for one option",
+    "update": {
+     "update_id": 139,
+     "callback_query": {
+      "id": "cbp139",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:1:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Dup",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp139",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: an option text without its box",
+    "update": {
+     "update_id": 140,
+     "callback_query": {
+      "id": "cbp140",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:1:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp140",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: a starred option text without its star",
+    "update": {
+     "update_id": 141,
+     "callback_query": {
+      "id": "cbp141",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:1:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp141",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:1:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: seven options",
+    "update": {
+     "update_id": 142,
+     "callback_query": {
+      "id": "cbp142",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:0:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ o0",
+           "callback_data": "sf:m:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o1",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o2",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o3",
+           "callback_data": "sf:m:3:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o4",
+           "callback_data": "sf:m:4:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o5",
+           "callback_data": "sf:m:5:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ o6",
+           "callback_data": "sf:m:6:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp142",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:0:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: two submit buttons",
+    "update": {
+     "update_id": 143,
+     "callback_query": {
+      "id": "cbp143",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:ok",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ Alpha ⭐",
+           "callback_data": "sf:r:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ Beta",
+           "callback_data": "sf:m:1:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp143",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:ok",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "multi malformed: a gap in the indices",
+    "update": {
+     "update_id": 144,
+     "callback_query": {
+      "id": "cbp144",
+      "from": {
+       "id": 987654321,
+       "is_bot": false,
+       "first_name": "Alice",
+       "last_name": "Liddell",
+       "username": "alice"
+      },
+      "data": "sf:m:0:0",
+      "message": {
+       "message_id": 40,
+       "date": 1,
+       "chat": {
+        "id": 987654321,
+        "type": "private"
+       },
+       "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "reply_markup": {
+        "inline_keyboard": [
+         [
+          {
+           "text": "☐ A",
+           "callback_data": "sf:m:0:0"
+          }
+         ],
+         [
+          {
+           "text": "☐ C",
+           "callback_data": "sf:m:2:0"
+          }
+         ],
+         [
+          {
+           "text": "Submit",
+           "callback_data": "sf:ok"
+          }
+         ]
+        ]
+       }
+      }
+     }
+    },
+    "parsed": {
+     "type": "callback",
+     "id": "cbp144",
+     "user": {
+      "id": "987654321",
+      "name": "Alice Liddell"
+     },
+     "admitted": true,
+     "chat": 987654321,
+     "message": 40,
+     "channel": "tg_987654321",
+     "threadTs": "tg_987654321",
+     "data": "sf:m:0:0",
+     "label": null,
+     "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
    }
   ]
  },
@@ -3672,8 +4885,740 @@
     "text": "Sign in\n\nComplete sign-in in the still.fail app.",
     "keyboard": null
    }
+  },
+  {
+   "name": "multiple",
+   "message": "Pick any",
+   "card": {
+    "type": "options",
+    "multiple": true,
+    "options": [
+     {
+      "label": "Alpha",
+      "detail": "first",
+      "recommended": true
+     },
+     {
+      "label": "Beta"
+     },
+     {
+      "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+     }
+    ]
+   },
+   "lang": "en",
+   "out": {
+    "text": "Pick any\n\n1. Alpha ⭐ — first\n3. LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+    "keyboard": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☐ Alpha ⭐",
+        "callback_data": "sf:r:0:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ Beta",
+        "callback_data": "sf:m:1:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+        "callback_data": "sf:m:2:0"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "multiple, none recommended, no printed line",
+   "message": "Pick any",
+   "card": {
+    "type": "options",
+    "multiple": true,
+    "options": [
+     {
+      "label": "A"
+     },
+     {
+      "label": "B"
+     }
+    ]
+   },
+   "lang": "en",
+   "out": {
+    "text": "Pick any",
+    "keyboard": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☐ A",
+        "callback_data": "sf:m:0:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ B",
+        "callback_data": "sf:m:1:0"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "multiple over six",
+   "message": "Pick any",
+   "card": {
+    "type": "options",
+    "multiple": true,
+    "options": [
+     {
+      "label": "A",
+      "recommended": true
+     },
+     {
+      "label": "B"
+     },
+     {
+      "label": "C",
+      "detail": "d"
+     },
+     {
+      "label": "D"
+     },
+     {
+      "label": "E"
+     },
+     {
+      "label": "F"
+     },
+     {
+      "label": "G"
+     }
+    ]
+   },
+   "lang": "en",
+   "out": {
+    "text": "Pick any\n\n1. A ⭐\n2. B\n3. C — d\n4. D\n5. E\n6. F\n7. G\n\nMultiple choices allowed — reply to this message with the numbers or option labels",
+    "keyboard": null
+   }
+  },
+  {
+   "name": "multiple in Chinese",
+   "message": "选几个",
+   "card": {
+    "type": "options",
+    "multiple": true,
+    "options": [
+     {
+      "label": "A"
+     },
+     {
+      "label": "B",
+      "recommended": true
+     }
+    ]
+   },
+   "lang": "zh",
+   "out": {
+    "text": "选几个",
+    "keyboard": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☐ A",
+        "callback_data": "sf:m:0:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ B ⭐",
+        "callback_data": "sf:r:1:0"
+       }
+      ],
+      [
+       {
+        "text": "提交",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   }
   }
  ],
+ "picks": {
+  "keyboards": [
+   {
+    "name": "nothing checked",
+    "options": [
+     {
+      "label": "Alpha",
+      "recommended": true
+     },
+     {
+      "label": "Beta",
+      "recommended": false
+     },
+     {
+      "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+      "recommended": false
+     }
+    ],
+    "mask": 0,
+    "confirm": "Submit",
+    "out": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☐ Alpha ⭐",
+        "callback_data": "sf:r:0:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ Beta",
+        "callback_data": "sf:m:1:0"
+       }
+      ],
+      [
+       {
+        "text": "☐ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+        "callback_data": "sf:m:2:0"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   },
+   {
+    "name": "first and last checked",
+    "options": [
+     {
+      "label": "Alpha",
+      "recommended": true
+     },
+     {
+      "label": "Beta",
+      "recommended": false
+     },
+     {
+      "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+      "recommended": false
+     }
+    ],
+    "mask": 5,
+    "confirm": "Submit",
+    "out": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☑ Alpha ⭐",
+        "callback_data": "sf:r:0:1"
+       }
+      ],
+      [
+       {
+        "text": "☐ Beta",
+        "callback_data": "sf:m:1:0"
+       }
+      ],
+      [
+       {
+        "text": "☑ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+        "callback_data": "sf:m:2:1"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   },
+   {
+    "name": "all checked, Chinese confirm",
+    "options": [
+     {
+      "label": "Alpha",
+      "recommended": true
+     },
+     {
+      "label": "Beta",
+      "recommended": false
+     },
+     {
+      "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+      "recommended": false
+     }
+    ],
+    "mask": 7,
+    "confirm": "提交",
+    "out": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☑ Alpha ⭐",
+        "callback_data": "sf:r:0:1"
+       }
+      ],
+      [
+       {
+        "text": "☑ Beta",
+        "callback_data": "sf:m:1:1"
+       }
+      ],
+      [
+       {
+        "text": "☑ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL…",
+        "callback_data": "sf:m:2:1"
+       }
+      ],
+      [
+       {
+        "text": "提交",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   },
+   {
+    "name": "one option",
+    "options": [
+     {
+      "label": "Only",
+      "recommended": false
+     }
+    ],
+    "mask": 1,
+    "confirm": "Submit",
+    "out": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☑ Only",
+        "callback_data": "sf:m:0:1"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   },
+   {
+    "name": "six options",
+    "options": [
+     {
+      "label": "o0",
+      "recommended": false
+     },
+     {
+      "label": "o1",
+      "recommended": false
+     },
+     {
+      "label": "o2",
+      "recommended": false
+     },
+     {
+      "label": "o3",
+      "recommended": false
+     },
+     {
+      "label": "o4",
+      "recommended": false
+     },
+     {
+      "label": "o5",
+      "recommended": true
+     }
+    ],
+    "mask": 42,
+    "confirm": "Submit",
+    "out": {
+     "inline_keyboard": [
+      [
+       {
+        "text": "☐ o0",
+        "callback_data": "sf:m:0:0"
+       }
+      ],
+      [
+       {
+        "text": "☑ o1",
+        "callback_data": "sf:m:1:1"
+       }
+      ],
+      [
+       {
+        "text": "☐ o2",
+        "callback_data": "sf:m:2:0"
+       }
+      ],
+      [
+       {
+        "text": "☑ o3",
+        "callback_data": "sf:m:3:1"
+       }
+      ],
+      [
+       {
+        "text": "☐ o4",
+        "callback_data": "sf:m:4:0"
+       }
+      ],
+      [
+       {
+        "text": "☑ o5 ⭐",
+        "callback_data": "sf:r:5:1"
+       }
+      ],
+      [
+       {
+        "text": "Submit",
+        "callback_data": "sf:ok"
+       }
+      ]
+     ]
+    }
+   }
+  ],
+  "steps": [
+   {
+    "name": "toggle on with no overlay",
+    "picks": {
+     "toggle": {
+      "index": 2,
+      "on": true
+     },
+     "mask": 1,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "keyboard",
+     "mask": 5
+    }
+   },
+   {
+    "name": "the same toggle again gives the same keyboard",
+    "picks": {
+     "toggle": {
+      "index": 2,
+      "on": true
+     },
+     "mask": 5,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "keyboard",
+     "mask": 5
+    }
+   },
+   {
+    "name": "toggle off",
+    "picks": {
+     "toggle": {
+      "index": 0,
+      "on": false
+     },
+     "mask": 5,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "keyboard",
+     "mask": 4
+    }
+   },
+   {
+    "name": "the overlay stands over a stale keyboard",
+    "picks": {
+     "toggle": {
+      "index": 2,
+      "on": true
+     },
+     "mask": 0,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": 1,
+    "out": {
+     "kind": "keyboard",
+     "mask": 5
+    }
+   },
+   {
+    "name": "an overlay out of range is ignored",
+    "picks": {
+     "toggle": {
+      "index": 0,
+      "on": false
+     },
+     "mask": 1,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": 8,
+    "out": {
+     "kind": "keyboard",
+     "mask": 0
+    }
+   },
+   {
+    "name": "a negative overlay is ignored",
+    "picks": {
+     "toggle": {
+      "index": 1,
+      "on": true
+     },
+     "mask": 1,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": -1,
+    "out": {
+     "kind": "keyboard",
+     "mask": 3
+    }
+   },
+   {
+    "name": "submit one option",
+    "picks": {
+     "toggle": null,
+     "mask": 1,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "answer",
+     "mask": 1,
+     "text": "Alpha"
+    }
+   },
+   {
+    "name": "submit two options",
+    "picks": {
+     "toggle": null,
+     "mask": 5,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "answer",
+     "mask": 5,
+     "text": "- Alpha\n- LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+    }
+   },
+   {
+    "name": "submit nothing",
+    "picks": {
+     "toggle": null,
+     "mask": 0,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": null,
+    "out": {
+     "kind": "empty"
+    }
+   },
+   {
+    "name": "submit with the overlay",
+    "picks": {
+     "toggle": null,
+     "mask": 0,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": 2,
+    "out": {
+     "kind": "answer",
+     "mask": 2,
+     "text": "Beta"
+    }
+   },
+   {
+    "name": "submit with an overlay of nothing",
+    "picks": {
+     "toggle": null,
+     "mask": 5,
+     "options": [
+      {
+       "label": "Alpha",
+       "recommended": true
+      },
+      {
+       "label": "Beta",
+       "recommended": false
+      },
+      {
+       "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+       "recommended": false
+      }
+     ]
+    },
+    "latest": 0,
+    "out": {
+     "kind": "empty"
+    }
+   }
+  ]
+ },
  "pollActions": [
   {
    "status": 401,
