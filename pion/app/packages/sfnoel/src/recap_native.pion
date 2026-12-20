@@ -453,6 +453,39 @@ fn nr_words(parent : view::View, text : () -> String, size : Double, weight : In
   |> ignore
 }
 
+fn nr_words_by(
+  parent : view::View,
+  text : () -> String,
+  look : () -> view::WordsLook,
+  ink : Int64,
+  centered~ : Bool = false,
+) -> Unit {
+  parent.box(fn(lbl) {
+    lbl
+    .words(.By(text), ink~, loc=nr_loc)
+    .words_look(.By(look), loc=nr_loc)
+    .presses(.Is(false))
+    |> ignore
+    if centered {
+      lbl.words_centered(.Is(true), loc=nr_loc) |> ignore
+    }
+  }, loc=nr_loc)
+  |> ignore
+}
+
+fn nr_bottom_pad(w : Double, h : Double, sides : () -> (Double, Double)) -> (Double, Double, Double, Double) {
+  let (l, r) = sides()
+  let pad_x = sf::dmax(16.0, sf::dmin(24.0, w * 0.05))
+  let safe_b = sf::dmax(sf::dmax(20.0, ui::system_bars().bottom + 14.0), sf::dmin(36.0, h * 0.045))
+  (l + pad_x, 0.0, r + pad_x, safe_b)
+}
+
+fn nr_inner_w(w : Double, sides : () -> (Double, Double)) -> Double {
+  let (l, r) = sides()
+  let pad_x = sf::dmax(16.0, sf::dmin(24.0, w * 0.05))
+  sf::dmax(0.0, w - l - r - pad_x * 2.0)
+}
+
 fn nr_icon_button(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(
     parent,
@@ -463,8 +496,8 @@ fn nr_icon_button(parent : view::View, icon : () -> String, label : () -> String
       .width(.Is(Some(40.0)), loc=nr_loc)
       .height(.Is(Some(40.0)), loc=nr_loc)
       .radius(.Is(20.0), loc=nr_loc)
-      .ground(.Is(recap_btn_ghost_bg), loc=nr_loc)
-      .border(recap_btn_ghost_border, 1.0, loc=nr_loc)
+      .ground(.Is(recap_btn_dark_bg), loc=nr_loc)
+      .border(recap_btn_dark_border, 1.0, loc=nr_loc)
       .lines_up(.Is(Some(.Middle)), loc=nr_loc)
       .lies_along(.Is(.Middle), loc=nr_loc)
       |> ignore
@@ -608,150 +641,267 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     |> ignore
   }, loc=nr_loc)
   |> ignore
-  recap_native_caption_node(slot, nat)
-  recap_native_card_node(slot, nat)
-  recap_native_nav_node(slot, src, sess, nat, sides)
-  recap_native_credits_node(slot, nat)
+  recap_native_bottom_node(slot, nat, sides)
+  recap_native_card_node(slot, nat, sides)
   recap_native_year_node(slot, sess, nat, sides)
 }
 
-///| Captions (`Xu` / `#caption`) and the end title, as Invar words over the scene.
-fn recap_native_caption_node(slot : view::View, nat : RecapNative) -> Unit {
+///| Unified bottom stack over the scene: caption/end title, post-film action pills, and playback controls.
+///| Stacking them in one vertical flow prevents overlap across aspect ratios, locales, and font scales.
+fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
+  let state = fn() { recap_native_caption(nat.shown_t.get()) }
+  let is_end = fn() {
+    match state() {
+      Some((k, _, _)) => k == ""
+      None => false
+    }
+  }
+  let cap_shown = fn() {
+    match state() {
+      Some((k, _, _)) => k == "" || nat.cc.get()
+      None => false
+    }
+  }
+  let offer_shown = fn() {
+    let m = nat.mode.get()
+    m == "finished" || (m == "playing" || m == "paused") && nat.shown_t.get() >= nr_offer
+  }
+  let is_finished = fn() { nat.mode.get() == "finished" }
+  let nav_visible = fn() {
+    let m = nat.mode.get()
+    m == "paused" || m == "playing" && nat.nav_shown.get()
+  }
   slot.show(at_once=true, fn() {
-    if !nat.cc.get() || nat.shown_cover.get() || nat.mode.get() == "year" || nat.year_shown.get() > 0.001 {
-      return false
-    }
-    recap_native_caption(nat.shown_t.get()) is Some(_)
-  }, fn(cap) {
-    let state = fn() { recap_native_caption(nat.shown_t.get()) }
-    let is_end = fn() {
-      match state() {
-        Some((k, _, _)) => k == ""
-        None => false
-      }
-    }
-    cap
+    !nat.shown_cover.get() && nat.mode.get() != "card" && nat.mode.get() != "year" && nat.year_shown.get() <= 0.001
+  }, fn(bot) {
+    bot
     .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc=nr_loc)
     .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+    .gap(.By(fn() { if bot.window().1 < 620.0 { 12.0 } else { 18.0 } }), loc=nr_loc)
     .padding(.By(fn() {
-      let (_, h) = cap.window()
-      let (w, _) = cap.window()
-      let tk = nr_ss(1.25, 0.64, h / w.max(1.0))
-      let fade = match state() {
-        Some((_, _, d)) => d
-        None => 0.0
-      }
-      let from_bottom = if is_end() { 0.124 + 0.04 * tk - fade * 0.029 } else { 0.081 + 0.032 * tk - fade * 0.007 }
-      (24.0, 0.0, 24.0, h * from_bottom)
+      let (w, h) = bot.window()
+      nr_bottom_pad(w, h, sides)
     }), loc=nr_loc)
-    .alpha(.By(fn() {
-      match state() {
-        Some((_, a, _)) => a
-        None => 0.0
-      }
-    }), loc=nr_loc)
-    .presses(.Is(false))
     |> ignore
-    cap.pick(fn() { is_end() }, fn(c, end) {
-      c.lines_up(.Is(Some(.Middle)), loc=nr_loc).gap(.Is(6.0), loc=nr_loc) |> ignore
-      if end {
-        nr_words(c, fn() { sf::t("web-main.recap.merry") }, 56.0, 300, recap_ivory_ink)
-        nr_words(c, fn() { "monoid · 2026" }, 18.0, 400, recap_gold_ink)
-      } else {
-        nr_words(
-          c,
-          fn() {
-            match state() {
-              Some((k, _, _)) if k != "" => sf::t(k)
-              _ => ""
-            }
-          },
-          22.0,
-          300,
-          recap_ivory_ink,
-          wrap=true,
-        )
-      }
+
+    // 1. Caption or end title (`Merry Christmas` + `monoid · 2026`), faded and lifted via compositor offset.
+    bot.show(at_once=true, cap_shown, fn(cap) {
+      cap
+      .max_width(.By(fn() { Some(nr_inner_w(cap.window().0, sides)) }), loc=nr_loc)
+      .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+      .offset(.By(fn() {
+        match state() {
+          Some((k, _, d)) => {
+            let rise = if k == "" { if cap.window().1 < 620.0 { 8.0 } else { 14.0 } } else { 6.0 }
+            (0.0, d * rise)
+          }
+          None => (0.0, 0.0)
+        }
+      }), loc=nr_loc)
+      .alpha(.By(fn() {
+        match state() {
+          Some((_, a, _)) => a
+          None => 0.0
+        }
+      }), loc=nr_loc)
+      .presses(.Is(false))
+      |> ignore
+      cap.pick(is_end, fn(c, end) {
+        c.lines_up(.Is(Some(.Middle)), loc=nr_loc).gap(.Is(6.0), loc=nr_loc) |> ignore
+        if end {
+          nr_words_by(c, fn() { sf::t("web-main.recap.merry") }, fn() {
+            let (w, h) = c.window()
+            let fs = sf::dmax(1.0, ui::font_scale())
+            let sz = nr_clamp(sf::dmin(w * 0.092, h * 0.068) / fs, 22.0, sf::dmax(22.0, 54.0 / fs))
+            view::WordsLook::{ ..view::words_plain, size: sz, weight: 300, line: sz * 1.35, wrap: false }
+          }, recap_ivory_ink)
+          nr_words_by(c, fn() { "monoid · 2026" }, fn() {
+            let (w, h) = c.window()
+            let fs = sf::dmax(1.0, ui::font_scale())
+            let merry_sz = nr_clamp(sf::dmin(w * 0.092, h * 0.068) / fs, 22.0, sf::dmax(22.0, 54.0 / fs))
+            let sz = nr_clamp(merry_sz * 0.34, 12.0, sf::dmax(12.0, 18.0 / fs))
+            view::WordsLook::{ ..view::words_plain, size: sz, weight: 400, line: sz * 1.35, wrap: false }
+          }, recap_gold_ink)
+        } else {
+          nr_words_by(
+            c,
+            fn() {
+              match state() {
+                Some((k, _, _)) if k != "" => sf::t(k)
+                _ => ""
+              }
+            },
+            fn() {
+              let (w, h) = c.window()
+              let fs = sf::dmax(1.0, ui::font_scale())
+              let sz = nr_clamp(sf::dmin(w * 0.052, h * 0.032) / fs, 14.0, sf::dmax(14.0, 22.0 / fs))
+              view::WordsLook::{ ..view::words_plain, size: sz, weight: 300, line: sz * 1.35, wrap: true }
+            },
+            recap_ivory_ink,
+            centered=true,
+          )
+        }
+      }, loc=nr_loc)
+    }, loc=nr_loc)
+
+    // 2. Post-film action pills (`#credits`, `#giftStar`): single row when wide, two rows when narrow.
+    bot.show(at_once=true, offer_shown, fn(cr) {
+      cr.lines_up(.Is(Some(.Middle)), loc=nr_loc) |> ignore
+      cr.pick(fn() { cr.window().0 >= 560.0 * sf::dmax(1.0, ui::font_scale()) }, fn(box, wide) {
+        if wide {
+          box
+          .row(.Is(true), loc=nr_loc)
+          .width(.By(fn() { Some(nr_inner_w(box.window().0, sides)) }), loc=nr_loc)
+          .gap(.Is(10.0), loc=nr_loc)
+          .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+          |> ignore
+          box.box(fn(left) {
+            left
+            .grow(.Is(1.0), loc=nr_loc)
+            .basis(.Is(Some(0.0)), loc=nr_loc)
+            .row(.Is(true), loc=nr_loc)
+            .lies_along(.Is(.End), loc=nr_loc)
+            .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+            |> ignore
+            left.show(at_once=true, is_finished, fn(p_slot) {
+              recap_action_pill(
+                p_slot,
+                fn() { sf::t("web-main.recap.thisYear") },
+                Some("chevron-right"),
+                false,
+                fn() { nat.open_year() },
+                over_scene=true,
+              )
+            }, loc=nr_loc)
+          }, loc=nr_loc)
+          |> ignore
+          recap_action_pill(
+            box,
+            fn() { sf::t("web-main.recap.giftStar") },
+            Some("star"),
+            true,
+            fn() { sfbase::open_in_system("https://github.com/AFK-surf/monoid") },
+            over_scene=true,
+          )
+          box.box(fn(right) {
+            right
+            .grow(.Is(1.0), loc=nr_loc)
+            .basis(.Is(Some(0.0)), loc=nr_loc)
+            .row(.Is(true), loc=nr_loc)
+            .lies_along(.Is(.Start), loc=nr_loc)
+            .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+            |> ignore
+            right.show(at_once=true, is_finished, fn(p_slot) {
+              recap_action_pill(
+                p_slot,
+                fn() { sf::t("web-main.recap.again") },
+                Some("retry"),
+                false,
+                fn() { nat.play(0.0) },
+                over_scene=true,
+              )
+            }, loc=nr_loc)
+          }, loc=nr_loc)
+          |> ignore
+        } else {
+          box.lines_up(.Is(Some(.Middle)), loc=nr_loc).gap(.Is(10.0), loc=nr_loc) |> ignore
+          recap_action_pill(
+            box,
+            fn() { sf::t("web-main.recap.giftStar") },
+            Some("star"),
+            true,
+            fn() { sfbase::open_in_system("https://github.com/AFK-surf/monoid") },
+            over_scene=true,
+          )
+          box.box(fn(slot2) {
+            slot2
+            .min_height(.Is(Some(36.0)), loc=nr_loc)
+            .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+            .lies_along(.Is(.Middle), loc=nr_loc)
+            |> ignore
+            slot2.show(at_once=true, is_finished, fn(row) {
+              row
+              .row(.Is(true), loc=nr_loc)
+              .max_width(.By(fn() { Some(nr_inner_w(row.window().0, sides)) }), loc=nr_loc)
+              .wraps(.Is(Some(10.0)), loc=nr_loc)
+              .gap(.Is(10.0), loc=nr_loc)
+              .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+              .lies_along(.Is(.Middle), loc=nr_loc)
+              |> ignore
+              recap_action_pill(
+                row,
+                fn() { sf::t("web-main.recap.thisYear") },
+                Some("chevron-right"),
+                false,
+                fn() { nat.open_year() },
+                over_scene=true,
+              )
+              recap_action_pill(
+                row,
+                fn() { sf::t("web-main.recap.again") },
+                Some("retry"),
+                false,
+                fn() { nat.play(0.0) },
+                over_scene=true,
+              )
+            }, loc=nr_loc)
+          }, loc=nr_loc)
+          |> ignore
+        }
+      }, loc=nr_loc)
+    }, loc=nr_loc)
+
+    // 3. Playback controls (`nav`): keep a 40 pt slot while playing before the offer so toggling never jumps captions.
+    bot.show(at_once=true, fn() { !offer_shown() || nav_visible() }, fn(nav) {
+      nav
+      .height(.By(fn() { if !offer_shown() { Some(40.0) } else { Option::None } }), loc=nr_loc)
+      .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+      .lies_along(.Is(.Middle), loc=nr_loc)
+      |> ignore
+      nav.show(at_once=true, nav_visible, fn(row) {
+        row.row(.Is(true), loc=nr_loc).gap(.Is(10.0), loc=nr_loc) |> ignore
+        nr_icon_button(row, fn() { "retry" }, fn() { sf::t("web-main.recap.replayShort") }, fn() { nat.play(0.0) })
+        nr_icon_button(row, fn() { if nat.mode.get() == "paused" { "play" } else { "pause" } }, fn() {
+          if nat.mode.get() == "paused" { sf::t("web-main.recap.resume") } else { sf::t("web-main.recap.pause") }
+        }, fn() { nat.toggle() })
+        nr_icon_button(row, fn() { "captions" }, fn() { sf::t("web-main.recap.captions") }, fn() { nat.cc.toggle() })
+        nr_icon_button(row, fn() { if nat.muted.get() { "volume-x" } else { "volume" } }, fn() { sf::t("web-main.recap.sound") }, fn() {
+          nat.muted.toggle()
+        })
+      }, loc=nr_loc)
     }, loc=nr_loc)
   }, loc=nr_loc)
 }
 
 ///| The cover's invitation (`#invitation`): the year, Start and This year.
-fn recap_native_card_node(slot : view::View, nat : RecapNative) -> Unit {
+fn recap_native_card_node(slot : view::View, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
   slot.show(at_once=true, fn() { nat.mode.get() == "card" && nat.ready.get() }, fn(card) {
     card
     .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc=nr_loc)
     .lines_up(.Is(Some(.Middle)), loc=nr_loc)
     .gap(.Is(18.0), loc=nr_loc)
     .padding(.By(fn() {
-      let (_, h) = card.window()
-      (24.0, 0.0, 24.0, h * 0.12)
+      let (l, r) = sides()
+      let (w, h) = card.window()
+      let pad_x = sf::dmax(16.0, sf::dmin(24.0, w * 0.05))
+      let safe_b = sf::dmax(sf::dmax(20.0, ui::system_bars().bottom + 14.0), h * 0.08)
+      (l + pad_x, 0.0, r + pad_x, safe_b)
     }), loc=nr_loc)
     |> ignore
     nr_words(card, fn() { sf::t("web-main.recap.invitation", args=[("year", "2026")]) }, 30.0, 300, recap_ivory_ink)
     card.box(fn(row) {
-      row.row(.Is(true), loc=nr_loc).gap(.Is(10.0), loc=nr_loc).lines_up(.Is(Some(.Middle)), loc=nr_loc) |> ignore
-      recap_action_pill(row, fn() { sf::t("web-main.recap.start") }, Some("play"), true, fn() { nat.toggle() })
-      recap_action_pill(row, fn() { sf::t("web-main.recap.thisYear") }, Some("chevron-right"), false, fn() { nat.open_year() })
+      row
+      .row(.Is(true), loc=nr_loc)
+      .max_width(.By(fn() { Some(nr_inner_w(row.window().0, sides)) }), loc=nr_loc)
+      .wraps(.Is(Some(10.0)), loc=nr_loc)
+      .gap(.Is(10.0), loc=nr_loc)
+      .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+      .lies_along(.Is(.Middle), loc=nr_loc)
+      |> ignore
+      recap_action_pill(row, fn() { sf::t("web-main.recap.start") }, Some("play"), true, fn() { nat.toggle() }, over_scene=true)
+      recap_action_pill(row, fn() { sf::t("web-main.recap.thisYear") }, Some("chevron-right"), false, fn() { nat.open_year() }, over_scene=true)
     }, loc=nr_loc)
     |> ignore
-  }, loc=nr_loc)
-}
-
-///| The playback controls (`nav`): replay, pause, captions, sound; shown on pointer moves while
-///| playing and always while paused.
-fn recap_native_nav_node(slot : view::View, src : sfbase::Source, sess : RecapSession, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
-  slot.show(at_once=true, fn() {
-    let m = nat.mode.get()
-    m == "paused" || m == "playing" && nat.nav_shown.get()
-  }, fn(nav) {
-    nav
-    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc=nr_loc)
-    .lines_up(.Is(Some(.Middle)), loc=nr_loc)
-    .padding(.By(fn() {
-      let (l, r) = sides()
-      (l, 0.0, r, sf::dmax(24.0, ui::system_bars().bottom + 16.0))
-    }), loc=nr_loc)
-    |> ignore
-    nav.box(fn(row) {
-      row.row(.Is(true), loc=nr_loc).gap(.Is(10.0), loc=nr_loc) |> ignore
-      nr_icon_button(row, fn() { "retry" }, fn() { sf::t("web-main.recap.replayShort") }, fn() { nat.play(0.0) })
-      nr_icon_button(row, fn() { if nat.mode.get() == "paused" { "play" } else { "pause" } }, fn() {
-        if nat.mode.get() == "paused" { sf::t("web-main.recap.resume") } else { sf::t("web-main.recap.pause") }
-      }, fn() { nat.toggle() })
-      nr_icon_button(row, fn() { "captions" }, fn() { sf::t("web-main.recap.captions") }, fn() { nat.cc.toggle() })
-      nr_icon_button(row, fn() { if nat.muted.get() { "volume-x" } else { "volume" } }, fn() { sf::t("web-main.recap.sound") }, fn() {
-        nat.muted.toggle()
-      })
-    }, loc=nr_loc)
-    |> ignore
-  }, loc=nr_loc)
-  ignore((src, sess))
-}
-
-///| After the film (`#credits`, `#giftStar`): This year, Watch again, and the GitHub star.
-fn recap_native_credits_node(slot : view::View, nat : RecapNative) -> Unit {
-  slot.show(at_once=true, fn() {
-    let m = nat.mode.get()
-    m == "finished" || (m == "playing" || m == "paused") && nat.shown_t.get() >= nr_offer
-  }, fn(cr) {
-    cr
-    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc=nr_loc)
-    .lines_up(.Is(Some(.Middle)), loc=nr_loc)
-    .gap(.Is(12.0), loc=nr_loc)
-    .padding(.By(fn() {
-      let (_, h) = cr.window()
-      (24.0, 0.0, 24.0, h * 0.25)
-    }), loc=nr_loc)
-    |> ignore
-    recap_action_pill(cr, fn() { sf::t("web-main.recap.giftStar") }, Some("star"), true, fn() {
-      sfbase::open_in_system("https://github.com/AFK-surf/monoid")
-    })
-    cr.show(at_once=true, fn() { nat.mode.get() == "finished" }, fn(row) {
-      row.row(.Is(true), loc=nr_loc).gap(.Is(10.0), loc=nr_loc) |> ignore
-      recap_action_pill(row, fn() { sf::t("web-main.recap.thisYear") }, Some("chevron-right"), false, fn() { nat.open_year() })
-      recap_action_pill(row, fn() { sf::t("web-main.recap.again") }, Some("retry"), false, fn() { nat.play(0.0) })
-    }, loc=nr_loc)
   }, loc=nr_loc)
 }
 
@@ -782,7 +932,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
     |> ignore
     panel.box(fn(row) {
       row.row(.Is(true), loc=nr_loc).gap(.Is(10.0), loc=nr_loc) |> ignore
-      recap_action_pill(row, fn() { sf::t("web-main.recap.yearBack") }, Some("chevron-left"), false, fn() { nat.close_year() })
+      recap_action_pill(row, fn() { sf::t("web-main.recap.yearBack") }, Some("chevron-left"), false, fn() { nat.close_year() }, over_scene=true)
       recap_action_pill(row, fn() {
         if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") }
       }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) })
