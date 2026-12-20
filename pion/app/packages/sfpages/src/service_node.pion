@@ -831,7 +831,6 @@ fn sized_page_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nati
   |> ignore
   parent.box(fn(k) {
     place(k)
-    k.presses(.Is(false)) |> ignore
     ui::native(k, site, corners=fn() {
       let r = corner(k)
       (r, r, r, r)
