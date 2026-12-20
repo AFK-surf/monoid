@@ -23,7 +23,7 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
     detail : "{\"atMs\":" + at + ",\"pid\":" + a.id.to_string() + ",\"how\":" + quote(how(status)) + "}"
   })
   if s.history.length() < 3 { return false }
-  let prev = if e.kind == "pion" { previous(w, s.c, e.key, role(parse(read(w, s.c.data + "/mesh/cloud.json")))) } else { empty_engine() }
+  let prev = if e.kind == "pion" { previous(w, s.c, e.key, "", "", role(parse(read(w, s.c.data + "/mesh/cloud.json")))) } else { empty_engine() }
   let old = parse(s.c.latch)
   let mut version = if e.kind == "pion" { e.version } else { str(old, "pionVersion") }
   let mut key = if e.kind == "pion" { e.key } else { str(old, "pionStamp") }

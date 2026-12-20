@@ -732,26 +732,36 @@ fn pion_last_good_at(
     now: Instant,
 ) -> Result<(PathBuf, data::PionIdentity), String> {
     let run = data.join("run");
-    let kept = data::read_pion_last_good(&run).ok_or("none is kept")?;
-    let id = kept.identity();
-    if failing.is_some_and(|failing| id.same_as(failing)) {
-        return Err(format!("the one kept is the failing {} itself", id.version));
+    let check = |dir: &Path| -> Result<_, String> {
+        let kept = data::read_kept(dir).ok_or("none is kept")?;
+        let id = kept.identity();
+        if failing.is_some_and(|failing| id.same_as(failing)) {
+            return Err(format!("the one kept is the failing {} itself", id.version));
+        }
+        if let Some(want) = want
+            && (id.version != want.version || (want.stamp.is_some() && id.stamp != want.stamp))
+        {
+            return Err(format!("the one kept is {}, not {} fallen back to", id.version, want.version));
+        }
+        let program = data::kept_binary(dir);
+        let (caps, _) = probe_station_pion_caps_at(&program, probe_within, timeout_cooldown, now)?;
+        if caps.version != id.version {
+            return Err(format!("it says {}, kept as {}", caps.version, id.version));
+        }
+        let role = station_role(data);
+        if !caps.roles.iter().any(|r| r == role) {
+            return Err(format!("it does not advertise role '{role}' (roles: {})", caps.roles.join(",")));
+        }
+        Ok((program, id))
+    };
+    let mut reasons = Vec::new();
+    for name in [data::PION_LAST_GOOD_DIR, data::PION_LAST_GOOD_PREV_DIR] {
+        match check(&run.join(name)) {
+            Ok(found) => return Ok(found),
+            Err(reason) => reasons.push(format!("{name}: {reason}")),
+        }
     }
-    if let Some(want) = want
-        && !id.same_as(want)
-    {
-        return Err(format!("the one kept is {}, not {} fallen back to", id.version, want.version));
-    }
-    let program = data::pion_last_good_binary(&run);
-    let (caps, _) = probe_station_pion_caps_at(&program, probe_within, timeout_cooldown, now)?;
-    if caps.version != id.version {
-        return Err(format!("it says {}, kept as {}", caps.version, id.version));
-    }
-    let role = station_role(data);
-    if !caps.roles.iter().any(|r| r == role) {
-        return Err(format!("it does not advertise role '{role}' (roles: {})", caps.roles.join(",")));
-    }
-    Ok((program, id))
+    Err(reasons.join("; "))
 }
 
 /// The release's Pion cannot run this station (its probe fails, its role is not there): the last known good Pion
