@@ -12,29 +12,41 @@ export type Dump = Record<string, Table>;
 
 /// Every table of a database (SQLite's own and full-text search's shadow tables aside), its rows in rowid order.
 export function dump(path: string): Dump {
+  return dumpSnapshot(path);
+}
+
+export function dumpSnapshot(path: string, afterMaster?: () => void): Dump {
   const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
   try {
-    const out: Dump = {};
-    const all = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string; sql: string | null }[];
-    const shadows = new Set<string>();
-    for (const t of all.filter((t) => /^CREATE VIRTUAL TABLE/i.test(t.sql ?? ""))) {
-      for (const s of ["_data", "_idx", "_content", "_docsize", "_config"]) shadows.add(t.name + s);
-    }
-    for (const { name, sql } of all) {
-      if (shadows.has(name) || /^CREATE VIRTUAL TABLE/i.test(sql ?? "")) continue;
-      const q = `"${name.replaceAll('"', '""')}"`;
-      const info = db.prepare(`PRAGMA table_info(${q})`).all() as { name: string; pk: number }[];
-      const cols = info.map((c) => c.name);
-      const pk = info.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
-      let rows: Record<string, unknown>[];
-      try {
-        rows = db.prepare(`SELECT * FROM ${q} ORDER BY rowid`).all() as Record<string, unknown>[];
-      } catch {
-        rows = db.prepare(`SELECT * FROM ${q}`).all() as Record<string, unknown>[];
+    // Keep the schema and rows in one WAL snapshot. If usage_maintenance drops usage_main_calls
+    // between reads, separate snapshots can mix table versions or fail with "no such table".
+    db.exec("BEGIN");
+    try {
+      const out: Dump = {};
+      const all = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string; sql: string | null }[];
+      afterMaster?.();
+      const shadows = new Set<string>();
+      for (const t of all.filter((t) => /^CREATE VIRTUAL TABLE/i.test(t.sql ?? ""))) {
+        for (const s of ["_data", "_idx", "_content", "_docsize", "_config"]) shadows.add(t.name + s);
       }
-      out[name] = { cols, pk, rows };
+      for (const { name, sql } of all) {
+        if (shadows.has(name) || /^CREATE VIRTUAL TABLE/i.test(sql ?? "")) continue;
+        const q = `"${name.replaceAll('"', '""')}"`;
+        const info = db.prepare(`PRAGMA table_info(${q})`).all() as { name: string; pk: number }[];
+        const cols = info.map((c) => c.name);
+        const pk = info.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
+        let rows: Record<string, unknown>[];
+        try {
+          rows = db.prepare(`SELECT * FROM ${q} ORDER BY rowid`).all() as Record<string, unknown>[];
+        } catch {
+          rows = db.prepare(`SELECT * FROM ${q}`).all() as Record<string, unknown>[];
+        }
+        out[name] = { cols, pk, rows };
+      }
+      return out;
+    } finally {
+      try { db.exec("ROLLBACK"); } catch {}
     }
-    return out;
   } finally {
     db.close();
   }
