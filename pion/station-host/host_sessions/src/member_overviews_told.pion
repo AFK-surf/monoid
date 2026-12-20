@@ -65,19 +65,23 @@ fn MemberEvents::take_overview_due(self : MemberEvents, now : Int64) -> Bool {
   true
 }
 
-// Coming back: its overview told as it stands where it changed since its device was told it, or where its device was
-// told one after `since` (events.ts `overviewMissed`), under an id past what was replayed; else nothing. Where nothing
-// changed as compared, it is told what its device's other streams hold (the baseline, raw reset stamps that drifted
-// since and all), so all of them stay on one baseline and a later bounce back reaches each.
+// Resume after a missed or changed overview. Merge changes into the device's baseline so even a
+// full frame keeps untouched rows' raw timestamps. Every stream then sees the same later reset or bounce.
 fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String]) -> Option[String] {
   let payload = match overview_of(viewer) { Some(p) => p; None => return None }
   let key = overview_key(viewer,lang)
   let since_n = self.log.seq_of(since).unwrap_or(0L)
   let missed = match self.overviews.seqs.get(key) { Some(n) => n > since_n; None => false }
-  let before = self.told_overviews.get(key)
-  let changed = match before { Some(b) => !overviews_comparable_equal(b, payload, now=Some(events_now())); None => true }
+  let now = events_now()
+  let (changed, told) = match self.told_overviews.get(key) {
+    Some(b) if b == payload => (false, b)
+    Some(b) => {
+      let diff = compare_overview(b, payload, Some(now))
+      if diff.equal { (false, b) } else { (true, diff.stabilized_after(Some(now)).unwrap_or(payload)) }
+    }
+    None => (true, payload)
+  }
   if !missed && !changed { return None }
-  let told = match before { Some(b) if !changed => b; _ => payload }
   let n = self.log.next_seq()
   let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + told + "\n\n"
   self.set_told_overview(key,told)
