@@ -416,7 +416,7 @@ fn organize_preview(src : sfbase::Source, ws : String, from : sf::Anchor) -> Uni
   let refused = og().stage.untracked() is .Refused(_)
   let applying = fn() { og().stage.get() is .Applying }
   let owner = signals::ref_new(0)
-  sf::panel_nodes(if refused { sf::t("web-main.folders.organize") } else { sf::t("web-main.folders.preview_title") }, from=from, side=.Right, along=.Middle, w=360.0, most=fn() { 480.0 }, hugs=true, hugs_wide=true, focus=false, ruled=true, gone=fn() {
+  sf::panel_nodes(if refused { sf::t("web-main.folders.organize") } else { sf::t("web-main.folders.preview_title") }, from=from, side=.Right, along=.Middle, w=360.0, most=fn() { 480.0 }, focus=false, ruled=true, gone=fn() {
     if owner.v == og().panel.v {
       og().panel.v = 0
       if signals::untracked(applying) { return }
