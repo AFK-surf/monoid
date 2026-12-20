@@ -38,6 +38,21 @@ pub fn target_namespace(t : NormalizedS3Target) -> String {
   if t.kind == "broker" { t.broker_domain } else { t.bucket }
 }
 
+/// Only inherit a saved `brokerToken` when the target stays a broker at the exact same
+/// normalized endpoint and `brokerDomain`.
+pub fn can_inherit_broker_token(prev : NormalizedS3Target, kind : String, raw_endpoint : String, broker_domain : String) -> Bool {
+  if prev.kind != "broker" || station_common::trim_ascii(kind) != "broker" {
+    return false
+  }
+  if station_common::trim_ascii(broker_domain) != prev.broker_domain {
+    return false
+  }
+  match validate_endpoint(raw_endpoint) {
+    Ok(norm_ep) => norm_ep == prev.endpoint
+    Err(_) => false
+  }
+}
+
 pub struct NormalizedBackupConfig {
   pub mode : String // "auto" | "manual"
   pub stations : Array[String]
@@ -687,12 +702,13 @@ pub fn apply_backup_update(
           Some(base_codec::Json::Null) | None => ""
           _ => return Err("s3[" + i.to_string() + "].brokerToken must be a string")
         }
+        let raw_endpoint = station_common::json_str_field(item, "endpoint").unwrap_or("")
         let broker_token = if raw_bt != "" {
           raw_bt
         } else {
           match prev {
-            Some(p) => p.broker_token
-            None => ""
+            Some(p) if can_inherit_broker_token(p, kind, raw_endpoint, broker_domain) => p.broker_token
+            _ => ""
           }
         }
         let merged_fields : Array[(String, base_codec::Json)] = [

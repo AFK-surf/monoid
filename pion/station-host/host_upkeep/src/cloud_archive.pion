@@ -214,7 +214,14 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
 }
 
 fn CloudArchive::sink_of(self : CloudArchive, t : station_replica::NormalizedS3Target) -> Result[station_replica::ReplicaSink, String] {
-  station_replica::sink_for_target(t, self.client_of(t), self.cfg.now, self.cfg.send)
+  station_replica::sink_for_target(
+    t,
+    self.client_of(t),
+    self.cfg.now,
+    self.cfg.send,
+    abort_send=Some(fn() { self.is_stopping() }),
+    pace=(self.cfg.pace)(),
+  )
 }
 
 fn ca_key_bytes(t : station_replica::NormalizedS3Target) -> Result[Bytes, String] {

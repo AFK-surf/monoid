@@ -291,7 +291,17 @@ fn CloudArchive::recover_origin(self : CloudArchive,db : sql_db::Db,t : station_
 
 fn CloudArchive::recover_page(self : CloudArchive,t : station_replica::NormalizedS3Target,client : station_replica::S3Client,
   key_bytes : Bytes,ws : String,origin : String,now : Int64,cat : Option[Catalog],pass : CloudRecovery, sink : Option[station_replica::ReplicaSink] = None) -> Result[Bool,String] {
-  let eff_sink = match cat { Some(c) => c.sink; None => match sink { Some(s) => s; None => client.to_sink() } }
+  let eff_sink = match cat {
+    Some(c) => c.sink
+    None => match sink {
+      Some(s) => s
+      None => if client.target.kind == "broker" {
+        return Err("Cloud Broker target requires a ReplicaSink")
+      } else {
+        client.to_sink()
+      }
+    }
+  }
   let mut left = self.recover_most
   let mut truncated = false
   if pass.phase=="a" {

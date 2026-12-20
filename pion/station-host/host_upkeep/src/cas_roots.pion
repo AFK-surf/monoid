@@ -24,7 +24,7 @@ fn cas_leave(id : String) -> Unit {
 
 fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, origin : String) -> Result[Map[String,Bool],String] {
   let base = station_replica::s3_known_base(client.target.prefix,key,ws,origin)
-  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new() }
+  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new(),sink:None }
   let known = match list_s3(client,base) { Ok(v) => v; Err(e) => return Err(e.why) }
   if known.capped { return Err("incomplete Live listing") }
   let roots : Map[String,Bool] = Map::new()

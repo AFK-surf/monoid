@@ -10,7 +10,7 @@ fn former_test_publish(rig : CaRig, client : station_replica::S3Client, head : s
   let backup = rig.cloud(include_transcripts=client.target.include_transcripts).cfg.backup
   let key = live_ok(ca_key_bytes(client.target))
   let level = S3Level::{client:client,key:key,
-    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new()}
+    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new(),sink:None}
   let own = live_ok(catalog_access(rig.db,client.target,head.workspace,head.origin,head.origin,[],backup))
   let _ = live_ok(Catalog::open(client,head.workspace,head.origin,Some(own)))
   let stamp = live_ok(live_stamp(rig.db,head.workspace,client.target,head.origin,backup))

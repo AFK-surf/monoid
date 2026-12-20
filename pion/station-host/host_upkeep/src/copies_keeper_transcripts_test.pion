@@ -115,7 +115,7 @@ test "a keeper gets the chats' files and whole heads; the same source's S3 targe
       test_s3_reply(404, Bytes::new(0))
   })
   let known = match list_s3(client, base) { Ok(k) => k; Err(e) => panic(e.why) }
-  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new() }
+  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new(), sink: None }
   match level_s3(level, f.data, head, known, fn(_ : Array[String]) -> Result[Map[String, String], String] { Ok(f.paths) }, fn(_ : Int64) -> Unit { () }) {
     Ok(_) => ()
     Err(e) => panic(e.why)

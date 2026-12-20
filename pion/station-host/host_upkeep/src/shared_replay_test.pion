@@ -14,7 +14,7 @@ import "host_shim"
 fn replay_level(client : station_replica::S3Client, ws : String = "w1") -> S3Level {
   let t = client.target
   let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
-  S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,ws,ORIGIN),stop:host_runtime::CancelToken::new()}
+  S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,ws,ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
 }
 
 fn replay_config() -> base_codec::Json {

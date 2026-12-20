@@ -154,7 +154,7 @@ fn V1Upgrade::open_writer(self : V1Upgrade) -> Result[Catalog,String] {
 
 fn V1Upgrade::submit(self : V1Upgrade, head : station_replica::Head, retire : Bool = false) -> Result[Int,String] {
   let v = self.legacy
-  let level = S3Level::{client:v.client,key:v.key,base:v.base,stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:v.client,key:v.key,base:v.base,stop:host_runtime::CancelToken::new(),sink:None}
   let prior = self.receipt
   self.receipt = None
   live_publish(level,self.root,head,fn() { self.open_writer() },fn(_) { Ok(self.paths) },fn(_) { () },retire,fn(_) { () },
