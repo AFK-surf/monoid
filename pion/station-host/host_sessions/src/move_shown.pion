@@ -30,6 +30,8 @@ pub struct MovingChat {
   mut paused_by : String
   mut wake : Channel[Bool]
   mut held : Bool
+  mut show_seq : Int64
+  mut show_sent : Bool
   mut stage : String
   // Measured bytes. Zero total means no progress to show.
   mut done : Int64
@@ -39,7 +41,28 @@ pub struct MovingChat {
   mut told_ms : Int64
 }
 
+// The mover releases a chat immediately. Keep only the fields an overview needs
+// if the actor has not yet published its last stage.
+struct MissedShow {
+  id : String
+  ws : String
+  sessions : ImmArray[String]
+  to : String
+  to_name : String
+  show_seq : Int64
+}
+
+struct ShowBroadcastState {
+  mut next_seq : Int64
+  mut in_publish : Bool
+  seen_in_publish : Map[String,Int64]
+  mut missed : Array[MissedShow]
+  mut replay : Array[MissedShow]
+}
+
 pub struct MovingOut {
+  // Lock chats first whenever both locks are needed.
+  show_state : Mutex[ShowBroadcastState]
   // By hand-over id, or `asked:<ws>` for the one chat a turn of that workspace was asked to move.
   chats : Mutex[Map[String,MovingChat]]
   // Nonzero while a MoveShown is pending. Reset before the actor reads the snapshot.
@@ -52,7 +75,85 @@ pub struct MovingOut {
 }
 
 fn MovingOut::new(actor : Option[host_runtime::Mailbox[Request]] = None) -> MovingOut {
-  MovingOut::{released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
+  let state = ShowBroadcastState::{next_seq:0L,in_publish:false,seen_in_publish:Map::new(),missed:[],replay:[]}
+  MovingOut::{show_state:Mutex::new(state),released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
+}
+
+fn MovingOut::start_show(self : MovingOut, c : MovingChat) -> Unit {
+  self.show_state.with_lock(fn(st) {
+    st.next_seq += 1L
+    c.show_seq = st.next_seq
+    c.show_sent = false
+  })
+}
+
+// A rig may never publish. Keep the last 64 distinct hand-overs, newest last.
+fn ShowBroadcastState::remember(self : ShowBroadcastState, x : MissedShow) -> Unit {
+  let kept : Array[MissedShow] = []
+  let mut start = 0
+  if self.missed.length() == 64 {
+    start = 1
+    for old in self.missed { if old.id == x.id { start = 0; break } }
+  }
+  for i in start..<self.missed.length() {
+    if self.missed[i].id != x.id { kept.push(self.missed[i]) }
+  }
+  kept.push(x)
+  self.missed = kept
+}
+
+fn MovingOut::take_missed_shows(self : MovingOut) -> Array[MissedShow] {
+  self.show_state.with_lock(fn(st) {
+    let xs = st.missed.to_imm()
+    st.missed = []
+    xs
+  }).to_array()
+}
+
+fn MovingOut::restore_missed_shows(self : MovingOut, xs : Array[MissedShow]) -> Unit {
+  self.show_state.with_lock(fn(st) {
+    let newer = st.missed
+    st.missed = xs
+    for x in newer { st.remember(x) }
+  })
+}
+
+fn MovingOut::set_replay_shows(self : MovingOut, xs : Array[MissedShow]) -> Unit {
+  self.show_state.with_lock(fn(st) { st.replay = xs })
+}
+
+fn MovingOut::clear_replay_shows(self : MovingOut) -> Unit { self.set_replay_shows([]) }
+
+fn MovingOut::begin_publish(self : MovingOut) -> Unit {
+  self.show_state.with_lock(fn(st) { st.in_publish = true })
+}
+
+fn MovingOut::abort_publish(self : MovingOut) -> Unit {
+  self.show_state.with_lock(fn(st) {
+    st.in_publish = false
+    st.seen_in_publish.clear()
+  })
+}
+
+fn MovingOut::commit_publish(self : MovingOut) -> Unit {
+  self.chats.with_lock(fn(m) {
+    self.show_state.with_lock(fn(st) {
+      for id in st.seen_in_publish.keys() {
+        match m.get(id) {
+          Some(c) if c.show_seq == st.seen_in_publish[id] => c.show_sent = true
+          _ => ()
+        }
+      }
+      // A chat can end after serialization but before the actor sends the frame.
+      let kept : Array[MissedShow] = []
+      for x in st.missed {
+        if st.seen_in_publish.get(x.id).unwrap_or(0L) != x.show_seq { kept.push(x) }
+      }
+      st.missed = kept
+      st.in_publish = false
+      st.seen_in_publish.clear()
+    })
+  })
 }
 
 fn MovingOut::tell(self : MovingOut) -> Unit {
@@ -99,6 +200,7 @@ fn MovingOut::progress_delay(self : MovingOut, now : Int64) -> (Int64,Bool) {
 fn MovingOut::put(self : MovingOut, id : String, c : MovingChat) -> Unit {
   self.chats.with_lock(fn(m) {
     match m.get(id) { Some(old) => self.clear_progress(old); None => () }
+    if c.stage == "show" { self.start_show(c) }
     m.set(id,c)
   })
   self.tell()
@@ -107,7 +209,7 @@ fn MovingOut::put(self : MovingOut, id : String, c : MovingChat) -> Unit {
 // A turn of `ws` accepted to move one chat (`sessions`, all that go with it) to station `to`.
 fn MovingOut::asked(self : MovingOut, ws : String, to : String, to_name : String, sessions : Array[String]) -> Unit {
   if sessions.length() == 0 { return }
-  self.put("asked:" + ws,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:true,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,stage:"begin",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
+  self.put("asked:" + ws,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:true,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,show_seq:0L,show_sent:false,stage:"begin",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
 }
 
 // Hand-over `id` begun: it stands for the chat asked of its workspace where that has a session of its (never said back
@@ -123,7 +225,7 @@ fn MovingOut::begin(self : MovingOut, id : String, ws : String, to : String, to_
       _ => ()
     }
     match m.get(id) { Some(old) => self.clear_progress(old); None => () }
-    m.set(id,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:false,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,stage:"begin",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
+    m.set(id,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:false,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,show_seq:0L,show_sent:false,stage:"begin",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
   })
   self.tell()
 }
@@ -142,6 +244,7 @@ fn MovingOut::stage_at(self : MovingOut, id : String, stage : String, done : Int
         let moved_on = c.stage != stage && !(sending_stage(c.stage) && sending_stage(stage))
         let measured = c.done != done || c.total != total
         if c.stage != stage || measured {
+          if stage == "show" && c.stage != stage { self.start_show(c) }
           c.stage = stage
           c.done = if total > 0L && done > total { total } else { done }
           c.total = total
@@ -190,7 +293,7 @@ fn MovingOut::held(self : MovingOut, id : String) -> Unit {
 
 // Hand-over `id` went and is not shown there yet (a station started since): it is said moving till it is.
 fn MovingOut::unshown(self : MovingOut, id : String, ws : String, to : String, to_name : String, sessions : Array[String]) -> Unit {
-  self.put(id,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:false,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:true,stage:"show",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
+  self.put(id,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:false,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:true,show_seq:0L,show_sent:false,stage:"show",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
 }
 
 // A chat with only unfinished writes is still preparing. A different
@@ -229,7 +332,16 @@ fn MovingOut::take_released(self : MovingOut) -> Array[String] {
 fn MovingOut::end(self : MovingOut, id : String, keep_show : Bool = false) -> Unit {
   let remove = self.chats.with_lock(fn(m) {
     let remove = match m.get(id) {
-      Some(c) if !(keep_show && c.stage == "show") => { self.clear_progress(c); self.released_chat(c); true }
+      Some(c) if !(keep_show && c.stage == "show") => {
+        if c.stage == "show" && !c.show_sent {
+          self.show_state.with_lock(fn(st) {
+            st.remember(MissedShow::{id:id,ws:c.ws,sessions:c.sessions.to_imm(),to:c.to,to_name:c.to_name,show_seq:c.show_seq})
+          })
+        }
+        self.clear_progress(c)
+        self.released_chat(c)
+        true
+      }
       _ => false
     }
     if remove { let _ = m.remove(id) }
@@ -273,6 +385,9 @@ fn MovingOut::chats_json(self : MovingOut, ws : String, stopping : Bool) -> Arra
       let mut seen = false
       if c.asked { for s in c.sessions { if begun.contains(s) { seen = true } } }
       if seen { continue }
+      if c.stage == "show" {
+        self.show_state.with_lock(fn(st) { if st.in_publish { st.seen_in_publish.set(k,c.show_seq) } })
+      }
       let fields : Array[(String,base_codec::Json)] = [
         ("sessions",station_common::json_str_arr(c.sessions)),("to",base_codec::json_str(c.to)),("toName",base_codec::json_str(c.to_name)),("held",base_codec::json_bool(c.held)),
       ]
@@ -285,6 +400,27 @@ fn MovingOut::chats_json(self : MovingOut, ws : String, stopping : Bool) -> Arra
       if stopping && c.stage != "show" { fields.push(("stopping",base_codec::json_bool(true))) }
       out.push(base_codec::json_obj(fields))
     }
+    self.show_state.with_lock(fn(st) {
+      // A mover can finish between the actor draining the queue and reading
+      // this workspace. Include it now. Its MoveShown will publish the release.
+      if st.replay.length() == 0 && (!st.in_publish || st.missed.length() == 0) { return }
+      let included : Map[String,Bool] = Map::new()
+      for xs in [st.missed,st.replay] {
+        for x in xs {
+          if included.contains(x.id) { continue }
+          if x.ws != ws || m.contains(x.id) { continue }
+          let mut overlap = false
+          for key in x.sessions { if begun.contains(key) { overlap = true; break } }
+          if overlap { continue }
+          included.set(x.id,true)
+          if st.in_publish { st.seen_in_publish.set(x.id,x.show_seq) }
+          out.push(base_codec::json_obj([
+            ("sessions",station_common::json_str_arr(x.sessions.to_array())),("to",base_codec::json_str(x.to)),
+            ("toName",base_codec::json_str(x.to_name)),("held",base_codec::json_bool(true)),("stage",base_codec::json_str("show")),
+          ]))
+        }
+      }
+    })
     out
   })
   out
