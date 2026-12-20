@@ -2321,8 +2321,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(projected.muted, true);
         assert.equal(projected.archiveReminderDismissed, true);
         assert.equal(projected.need.dismissed, true);
-        assert.deepEqual(projected.answered, [{ seq: 4, answer: "Yes" }]);
-        for (const field of ["mineOf", "said", "answeredBy", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
+        // No client reads answered, so omit it from persisted chat.json to avoid rewrites when answeredBy changes.
+        for (const field of ["mineOf", "said", "answeredBy", "answered", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
         assert.ok(!("quotedOnly" in projected.last));
         assert.match(projected.last.text, scenario === "stream" ? /quot/i : /引用/);
         assert.match(projected.last.authorName, scenario === "stream" ? /admin/i : /管理员/);
