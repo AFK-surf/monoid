@@ -1,17 +1,12 @@
-"""Path constraints from Pion dispatch conditions.
-
-A condition (`ask.method == "POST" && parts.length() == 4 && parts[3] == "archive"`) is parsed into a boolean tree,
-pushed into disjunctive normal form, and each conjunction folded into a `Cons`: the methods it allows, the path's exact
-value, its literal prefix, its segment count and each segment's possible literals. What the parser does not know
-(`viewer.read_only()`) constrains nothing, so a route is never made up from it; a branch whose atoms contradict is
-dropped."""
+"""Boolean condition and path-constraint solver for Pion member-door route dispatchers."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, replace
+import re
 
-from .regex_paths import PARAM
+from route_scan_common import PARAM
+
 
 METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"})
 MAX_BRANCHES = 64
@@ -378,3 +373,4 @@ def cons_of(expr: str, scope: Scope, neg: bool = False, depth: int = 0) -> list[
 
 def and_all(ctx: list[Cons], more: list[Cons]) -> list[Cons]:
     return _simplify([y for x in ctx for m in more for y in [x.and_(m)] if y is not None])
+

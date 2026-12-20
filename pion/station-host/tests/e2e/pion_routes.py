@@ -1,15 +1,4 @@
-"""Every HTTP route the Pion station answers, door by door, read from its dispatch code.
-
-Registered doors: `routes.add/pattern("M", "/p", …)`, `routes.get/post/put/delete("/p", …)`, `routes.prefix[_any]` in
-any production file. `/admin-api/…` is the local admin door (Node has none: its loopback refuses the admin API),
-`/parts/…` the launcher's, anything else the agents', status and loopback doors.
-
-Member door (`stillfail/admin/1`): no table names its routes. Each function that answers a member (its signature takes a
-`MemberAsk` or `Viewer`, or it runs a member's job, and it returns an answer) is walked statement by statement:
-`if COND { … }` branches and early returns, `match` arms on the method, the path, a segment count or a segment alias,
-and the `let` bindings that name parts of the path (`pion_cond`). A branch whose constraints name a method and a whole
-path, and whose body is not only a refusal, is a route; one whose body says 501 is a stub. A function handed a path
-relative to a mount (`MOUNTS`) is read under that mount, which is checked against its caller's code."""
+"""Extract member-door routes from Pion station-host sources for read-lane equivalence verification."""
 
 from __future__ import annotations
 
@@ -18,11 +7,79 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import PionFn, match_close, pion_functions, pion_prod_files, read_text, rel, blank_comments, line_of
-from .pion_cond import Cons, Scope, and_all, cons_of, resolve_path, split_segs, _split_top, _strip_parens
-from .regex_paths import PARAM, canonical
-from .screen_mounts import SCREEN_MOUNTS
+from pion_cond import Cons, Scope, _split_top, _strip_parens, and_all, cons_of, resolve_path, split_segs
+from route_scan_common import (
+    PARAM,
+    PionFn,
+    blank_comments,
+    canonical,
+    line_of,
+    match_close,
+    pion_functions,
+    pion_prod_files,
+    read_text,
+    rel,
+)
 
+# --- screen_mounts ---
+SESSIONS = "pion/station-host/host_sessions/src/"
+CONNECTS = "pion/station-host/host_connects/src/"
+
+SCREEN_MEMBER = (SESSIONS + "members.pion", [
+    'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})",
+])
+SCREEN_POOL = (SESSIONS + "pool.pion", ["Some(MemberScreens(job)) => job.run(w)"])
+SCREEN_REPLY = (SESSIONS + "member_screens.pion", ["let rep = self.read(w)", "self.ask.answer(rep.status"])
+SIM_CALL = (SESSIONS + "member_screens.pion", [
+    "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,",
+])
+
+BROWSER_MEMBER = (SESSIONS + "members.pion", [
+    'if ask.method == "POST" && (path == "/screens/browser" || host_connects::is_browser_screen_action(path))',
+    "BrowserScreenAsked(BrowserScreenAsked::{connects:live,ask,path})",
+])
+BROWSER_ACTOR = [
+    (SESSIONS + "pool.pion", ["Some(BrowserScreenAsked(job)) => job.run()"]),
+    (SESSIONS + "browser_call.pion", ["self.connects.open_browser_screen(self.path,", "self.ask.answer(reply.status"]),
+    (CONNECTS + "chrome_user_tabs.pion", ["self.submit_browser_screen(path,raw,", "BrowserCmd::BrowserScreenRequest(path,raw,done)"]),
+    (CONNECTS + "browser_actor.pion", ["browser_user_action(w,proc_scope,browser.chrome,path,doc)"]),
+]
+BROWSER_ACTION = (CONNECTS + "chrome_user_actions.pion", [
+    'parts.length() == 4 && parts[1] == "screens"', "if !is_browser_screen_action(path)",
+    "let action = parts[3]", "host.apply_user(w,s,tab,action,address)",
+])
+
+SCREEN_MOUNTS = [
+    {"fn": "MemberScreens::read", "file": SESSIONS + "member_screens.pion", "prefix": "", "strip": "", "methods": None,
+     "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY]},
+    {"fn": "ConnectsHandle::simulator_screen_request", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "",
+     "methods": None, "route_prefix": ("screens",), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL]},
+    {"fn": "simulator_actions", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "", "methods": None,
+     "segments": (("screens",), 3, "verb"), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL,
+         (CONNECTS + "simulator_screens.pion", ['let verb = parts[3]', 'if parts.length() != 4',
+             "simulator_actions(w,stop,device,views,words,method,verb,args,recording)"])],
+    },
+    {"fn": "ConnectsHandle::desktop_screen_route", "file": CONNECTS + "screen_routes.pion", "prefix": "", "strip": "", "methods": None,
+     "evidence": (SESSIONS + "members.pion", ["if let Some(response) = connects.desktop_screen_route(", "return Some(response)"])},
+    {"fn": "browser_user_action", "file": CONNECTS + "chrome_user_actions.pion", "prefix": "", "strip": "", "methods": frozenset({"POST"}),
+     "evidence": BROWSER_MEMBER, "chain": BROWSER_ACTOR},
+    {"fn": "ChromeHost::apply_user", "file": CONNECTS + "chrome_user_actions.pion", "prefix": "", "strip": "", "methods": frozenset({"POST"}),
+     "segments": (("screens",), 3, "action"), "evidence": BROWSER_MEMBER, "chain": [*BROWSER_ACTOR, BROWSER_ACTION],
+    },
+    {"fn": "update_user_tab", "file": CONNECTS + "chrome_user_actions.pion", "prefix": "", "strip": "", "methods": frozenset({"POST"}),
+     "segments": (("screens",), 3, "action"), "evidence": BROWSER_MEMBER, "chain": [*BROWSER_ACTOR, BROWSER_ACTION,
+         (CONNECTS + "chrome_user_actions.pion", ["with_chrome_tab(w,p.ws,p.stop,active.target,", "update_user_tab(conn,wake,sid,active,action,address)",
+             "self.put_user(updated)"])],
+    },
+    {"fn": "machine_login_browser_id", "file": SESSIONS + "machine_login_page.pion", "prefix": "", "strip": "", "methods": None,
+     "evidence": (SESSIONS + "profiles_member.pion", [
+         "if let Some(id) = machine_login_browser_id(ask.method,path)", "return Some(self.machine_login_page(w,id,ask))"]),
+     "chain": [(SESSIONS + "machine_login_page.pion", ["fn ProfileDoor::machine_login_page", "self.later(OpenLoginPage(connects,page,"])],
+    },
+]
+
+
+# --- pion member_routes ---
 # A dispatcher reached with a path its caller cut, or a method its caller fixed: where it is read from, and what in the
 # caller says so (every string must be in the caller's file, else the audit stops: a mount never stands unchecked).
 MOUNTS: list[dict[str, Any]] = [
@@ -142,130 +199,6 @@ _INLINE_ASK = re.compile(r"^[ \t]*if\s+(ask\.method\s*==\s*\"[A-Z]+\"\s*&&\s*.*?
 
 def _route(door: str, method: str, path: str, file: str, line: int, how: str, stub: bool) -> dict[str, Any]:
     return {"door": door, "method": method, "path": path, "canonical": canonical(method, path), "file": file, "line": line, "how": how, "is_501": stub}
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Registrations
-# ---------------------------------------------------------------------------------------------------------------------
-
-_REG = re.compile(r'\broutes\.(add|pattern|get|post|put|delete|prefix|prefix_any)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"')
-# The station's listeners as host_main serves them (`host_http::Door`), by the name of the Node door each stands for.
-PION_DOORS = {"Agents": "agents", "Admin": "loopback", "LocalStatus": "status_socket"}
-
-
-def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Which doors each registering function's routes are on: read from the loop that serves the doors
-    (`let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } …`, the `if i == N { register_x(…routes…) }` blocks
-    in it) and from `serve_routes`' own (`routes.get("/healthz", …)` on all, `match door { LocalStatus => … }`).
-    Returns (function -> doors, "serve_routes:<door>" pseudo-entries for what serve_routes adds per door)."""
-    fn_doors: dict[str, set[str]] = collections.defaultdict(set)
-    common: dict[str, set[str]] = collections.defaultdict(set)
-    for f, raw in files:
-        if "host_http::serve_routes(" not in raw or "host_http::Door::" not in raw:
-            continue
-        clean = blank_comments(raw, ts=False)
-        for lm in re.finditer(r"for\s+i\s+in\s+0\.\.<(\d+)\s*\{", clean):
-            loop = clean[lm.end() - 1:match_close(clean, lm.end() - 1)]
-            if "serve_routes(" not in loop:
-                continue
-            n = int(lm.group(1))
-            dm = re.search(r"let\s*\(\s*fd\s*,\s*door\s*\)\s*=\s*(.+)", loop)
-            doors = re.findall(r"host_http::Door::(\w+)", dm.group(1)) if dm else []
-            if len(doors) != n:
-                raise SystemExit(f"parity_audit: {f} serves {n} doors but names {doors}")
-            for im in re.finditer(r"(?m)^[ \t]*if\s+([^{}\n]+?)\s*\{", loop):
-                cond = im.group(1)
-                if not re.search(r"\bi\s*==", cond):
-                    continue
-                b = im.end() - 1
-                block = loop[b:match_close(loop, b)]
-                which = set()
-                for i in range(n):
-                    expr = re.sub(r"\bi\s*==\s*(\d+)", lambda x: "True" if int(x.group(1)) == i else "False", cond)
-                    expr = re.sub(r"\b(?!True\b|False\b)[a-z_]\w*\b", "True", expr).replace("&&", " and ").replace("||", " or ").replace("!", " not ")
-                    try:
-                        if eval(expr, {"__builtins__": {}}):  # noqa: S307 (only True/False/and/or/not remain)
-                            which.add(PION_DOORS.get(doors[i], doors[i]))
-                    except SyntaxError:
-                        which |= {PION_DOORS.get(d, d) for d in doors}
-                for cm in re.finditer(r"(?:\b[\w]+::)?(\w+)\([^()]*\broutes\b", block):
-                    fn_doors[cm.group(1)] |= which
-        # what serve_routes itself adds
-    for f, raw in files:
-        if "serve_device_http_stream(" in raw:
-            clean = blank_comments(raw, ts=False)
-            for dm in re.finditer(r"serve_device_http_stream\([^;\n]*?(?:\b[\w]+::)?(\w+_http_routes)\(", clean):
-                fn_doors[dm.group(1)].add("device_bridge")
-        if "register_account_lease(" in raw:
-            fn_doors["register_account_lease"].add("account_lease_socket")
-        if "pub fn serve_routes(" not in raw:
-            continue
-        clean = blank_comments(raw, ts=False)
-        fm = re.search(r"pub fn serve_routes\(", clean)
-        b = clean.index("{", match_close(clean, fm.end() - 1))
-        body = clean[b:match_close(clean, b)]
-        mm = re.search(r"match\s+door\s*\{", body)
-        arms_txt = body[mm.start():match_close(body, mm.end() - 1)] if mm else ""
-        for r in _REG.finditer(body):
-            if arms_txt and mm.start() <= r.start() < mm.start() + len(arms_txt):
-                arm = re.findall(r"(\w+)\s*=>[^\n]*$", body[:r.end()].rsplit("\n", 1)[-1] + body[r.end():].split("\n", 1)[0])
-                for d in arm:
-                    common[r.group(3)].add(PION_DOORS.get(d, d))
-            else:
-                common[r.group(3)] |= set(PION_DOORS.values())
-    return fn_doors, common
-
-
-def registered_routes(repo: Path) -> list[dict[str, Any]]:
-    files = [(rel(repo, p), read_text(p)) for p in pion_prod_files(repo)]
-    fn_doors, common = _wiring(files)
-    # a register function's doors reach the functions it hands its `routes` to
-    calls: dict[str, set[str]] = collections.defaultdict(set)
-    reg_fns: dict[str, list[tuple[str, PionFn]]] = collections.defaultdict(list)
-    for f, raw in files:
-        if "routes" not in raw:
-            continue
-        for fn in pion_functions(f, raw):
-            if "routes" not in fn.sig:
-                continue
-            reg_fns[fn.short].append((f, fn))
-            for cm in re.finditer(r"(?:\b[\w]+::|\.)?(\w+)\([^()]*\broutes\b", fn.body):
-                calls[fn.short].add(cm.group(1))
-    changed = True
-    while changed:
-        changed = False
-        for caller, callees in calls.items():
-            for c in callees:
-                if fn_doors.get(caller) and not fn_doors[caller] <= fn_doors[c]:
-                    fn_doors[c] |= fn_doors[caller]
-                    changed = True
-    out: list[dict[str, Any]] = []
-    for name in sorted(reg_fns):
-        for f, fn in reg_fns[name]:
-            for m in _REG.finditer(fn.body):
-                kind, meth, path = m.group(1), m.group(2), m.group(3)
-                at = m.start()
-                call = fn.body[at:match_close(fn.body, fn.body.index("(", at))]
-                stub = bool(re.search(r"\b501\b", call))
-                methods = [meth] if meth else ["*"] if kind.startswith("prefix") else [kind.upper()] if kind in ("get", "post", "put", "delete") else ["POST"]
-                local_admin = path.startswith("/admin-api/") or path == "/admin-api"
-                doors = ["local_admin"] if local_admin else ["parts"] if path.startswith("/parts/") else sorted(common.get(path) if name == "serve_routes" else fn_doors.get(name, set())) or ["unwired"]
-                shown = path[len("/admin-api"):] if local_admin else path
-                paths = [shown, shown.rstrip("/") + "/*"] if kind.startswith("prefix") else [shown]
-                for door in doors:
-                    if door == "device_bridge" and kind.startswith("prefix") and shown == "/":
-                        for am in re.finditer(r'\(\s*"([A-Z]+)"\s*,\s*"(/[^"]*)"\s*\)\s*=>', call):
-                            out.append(_route(door, am.group(1), am.group(2), f, line_of(fn.text, fn.body_at + at + am.start()), "registered", stub))
-                        continue
-                    for mm in methods:
-                        for pp in paths:
-                            out.append(_route(door, mm, pp, f, line_of(fn.text, fn.body_at + at), "registered", stub))
-    return out
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# The member door's dispatch
-# ---------------------------------------------------------------------------------------------------------------------
 
 def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: str) -> Scope:
     sc = Scope(predicates=predicates, path_prefix=prefix)
@@ -679,7 +612,7 @@ def member_routes(repo: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]
             ev = blank_comments(read_text(repo / ev_file), ts=False) if (repo / ev_file).is_file() else ""
             for needle in needles:
                 if not _loose(needle).search(ev):
-                    raise SystemExit(f"parity_audit: mount {m['fn']} is not where {ev_file} hands it (missing {needle!r})")
+                    raise SystemExit(f"read_lane_routes: mount {m['fn']} is not where {ev_file} hands it (missing {needle!r})")
     return member_routes_of([(rel(repo, p), read_text(p)) for p in pion_prod_files(repo)], MOUNTS)
 
 
@@ -793,8 +726,3 @@ def _guarded_calls(by_file: dict[str, list[PionFn]]) -> dict[str, str]:
                 out.setdefault(c.group(1), cond)
     return out
 
-
-def extract_pion_routes(repo: Path) -> dict[str, Any]:
-    reg = registered_routes(repo)
-    mem, unresolved = member_routes(repo)
-    return {"registered": reg, "member": mem, "unresolved": unresolved}

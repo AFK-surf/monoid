@@ -1536,7 +1536,6 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
                 if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
               }
               visit(manifest);
-              visit("pion/station-host/scripts/parity_audit.py");
               for (const file of pionTests) {
                 assert.ok(existsSync(join(root, file)), file);
                 visit(file);

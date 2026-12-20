@@ -2,8 +2,8 @@
 // Deterministic black-box HTTP/member-door runner against a compiled `stillfail-station-pion` binary.
 // Resolves STILLFAIL_MB_STATION_BIN, STILLFAIL_MESH_NATIVE and STILLFAIL_RUNNER, runs the black-box
 // HTTP suites under `pion/station-host/tests/e2e/blackbox-http-*.test.ts` with optional sharding and
-// bounded concurrency, and prints a PASS/FAIL summary. `--json` is the evidence `parity_audit.py
-// --blackbox-results` reads: the tree (`git_sha`, `git_dirty`), the binary's and the manifest's SHA-256, and each
+// bounded concurrency, and prints a PASS/FAIL summary. `--json` emits structured shard evidence:
+// the tree (`git_sha`, `git_dirty`), the binary's and the manifest's SHA-256, and each
 // passed case named with the Node test file (and cases) the manifest says it stands for.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -194,6 +194,9 @@ export function selectBlackboxShard(allSuites, shard, weights = BLACKBOX_HEAVY_W
 export function verifyBlackboxManifestResults(results, opts = {}) {
   const manifestPath = opts.manifestPath ?? defaultManifestPath;
   const checkAll = opts.checkAll === true;
+  const discoveredSet = opts.discovered
+    ? new Set(Array.from(opts.discovered, (p) => posix.normalize(String(p || "").replace(/\\/g, "/"))))
+    : null;
   if (!existsSync(manifestPath)) {
     return { ok: true, checkedSuites: 0, checkedTests: 0, errors: [] };
   }
@@ -263,7 +266,9 @@ export function verifyBlackboxManifestResults(results, opts = {}) {
 
     const res = resultsBySuite.get(sf);
     if (!res) {
-      if (checkAll) {
+      if (discoveredSet && !discoveredSet.has(sf)) {
+        errors.push(`blackbox manifest (${tsFile}): suite_file ${sf} does not exist among discovered blackbox suites`);
+      } else if (checkAll) {
         errors.push(`blackbox manifest (${tsFile}): suite_file ${sf} was not executed in full blackbox run`);
       }
       continue;
@@ -588,11 +593,11 @@ async function main() {
   const meshNative = process.env.STILLFAIL_MESH_NATIVE || resolveNativePath("mesh", "mesh.node");
   const runnerBin = process.env.STILLFAIL_RUNNER || resolveNativePath("runner", "stillfail-runner");
 
-  const allSuites = readdirSync(e2eDir)
+  const allDiskSuites = readdirSync(e2eDir)
     .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
-    .filter((f) => !filter || f.includes(filter))
     .sort()
     .map((f) => join(e2eDir, f));
+  const allSuites = filter ? allDiskSuites.filter((f) => basename(f).includes(filter)) : allDiskSuites;
 
   const suites = selectBlackboxShard(allSuites, shard);
 
@@ -654,7 +659,11 @@ async function main() {
     if (!r.ok) anyFail = true;
   }
 
-  const manifestCheck = verifyBlackboxManifestResults(results, { checkAll: !shard && !filter });
+  const discoveredOnDisk = allDiskSuites.map((f) => posix.normalize(f.slice(repoRoot.length + 1).replace(/\\/g, "/")));
+  const manifestCheck = verifyBlackboxManifestResults(results, {
+    checkAll: !shard && !filter,
+    discovered: discoveredOnDisk,
+  });
   const ok =
     !anyFail &&
     results.length > 0 &&
@@ -676,8 +685,7 @@ async function main() {
         filter: filter || null,
         concurrency,
         totalDiscovered: allSuites.length,
-        // Every suite the shards split among them: `parity_audit.py --gate` checks each ported_new entry's suite is
-        // one of them, so a shard proving all of its own share proves its part of the whole.
+        // Every suite the shards split among them.
         discovered: allSuites.map((f) => f.slice(repoRoot.length + 1)),
         suites: results.length,
         passed: totalPass,
