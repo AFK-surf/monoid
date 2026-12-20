@@ -160,3 +160,42 @@ test "a failed read request cuts the stream before a queued readiness notificati
   mac_take_gone(q, ask.token())
   debug_assert(q.try_take().is_none(), "no ready")
 }
+
+test "network changes coalesce on a full plane and stop clears the last generation" {
+  let inbox = PlaneInbox::new()
+  fill_actor_input(inbox)
+  for _ in 0..<3 { debug_assert(inbox.network_changed(), "notify full plane") }
+  debug_assert(inbox.recv_next(0L) is Ok(Some(NetworkChanged)), "reload once")
+  debug_assert(inbox.burst_next() is Ok(Some(Own(_))), "no duplicate reload")
+  debug_assert(inbox.input.try_send(PlaneMessage::Own("")), "refill")
+  for _ in 0..<2 { debug_assert(inbox.network_changed(), "next generation") }
+  debug_assert(inbox.burst_next() is Ok(Some(NetworkChanged)), "reload during burst")
+  debug_assert(inbox.recv_next(0L) is Ok(Some(Own(_))), "burst consumed generation")
+  debug_assert(inbox.network_changed(), "pending at stop")
+  inbox.stop(0L)
+  debug_assert(!inbox.network_changed(), "closed")
+  debug_assert(inbox.network_changed_seen.load() == inbox.network_changed_gen.load(), "no stale generation")
+  debug_assert(inbox.recv_next(0L) is Ok(None), "no stale reload")
+}
+
+test "peer chat binding precedes the answer on empty, nearly full and full planes" {
+  for used in [0, 255, 256] {
+    let inbox = PlaneInbox::new()
+    for _ in 0..<used { debug_assert(inbox.input.try_send(PlaneMessage::Own("")), "fill") }
+    let req = PeerRequest::{ ..PeerRequest::local("ws", "peer", "{}", inbox), outside: true }
+    req.bind_chat("chat-1")
+    req.answer(Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+    debug_assert(inbox.recv_next(0L) is Ok(Some(OutsideChat(0L, "chat-1"))), "binding first")
+    if used == 0 { debug_assert(inbox.recv_next(0L) is Ok(Some(ProbeWake)), "binding wake") }
+    debug_assert(inbox.recv_next(0L) is Ok(Some(Answered(0L, Ok(_), ""))), "answer second")
+    let retry = PeerRequest::local("ws", "peer", "{}", inbox)
+    retry.retry_hub_event("busy")
+    debug_assert(inbox.recv_next(0L) is Ok(Some(ConnectorRetry(0L, "busy"))), "retry delivered")
+    inbox.stop(0L)
+    req.bind_chat("late")
+    req.answer(Err("late"))
+    retry.retry_hub_event("late")
+    debug_assert(inbox.actor_answers.try_recv() is Ok(None), "no late replies")
+    debug_assert(inbox.recv_next(0L) is Ok(None), "input closed")
+  }
+}

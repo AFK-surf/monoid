@@ -233,8 +233,7 @@ pub fn PeerRequest::discard_spool(self : PeerRequest) -> Unit {
 
 pub fn PeerRequest::bind_chat(self : PeerRequest, chat : String) -> Unit {
   if self.outside && chat != "" {
-    let message = PlaneMessage::OutsideChat(self.token, chat)
-    let _ = self.inbox.input.send(move message)
+    self.inbox.send_peer_reply(PlaneMessage::OutsideChat(self.token, chat))
   }
 }
 
@@ -304,26 +303,27 @@ pub fn PeerRequest::reject(self : PeerRequest, why : String) -> Unit {
   self.answer(Err(why))
 }
 
-pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String], outside_chat : String = "") -> Unit {
-  let message = PlaneMessage::Answered(self.token, result, outside_chat)
-  let _ = self.inbox.input.send(move message)
+// Always put the binding on the priority queue. Its wake precedes any answer
+// on input. If input fills, the answer follows the binding on this FIFO.
+fn PlaneInbox::send_peer_reply(self : PlaneInbox, msg : PlaneMessage) -> Unit {
+  if self.actor_answers.send(move msg) {
+    let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  }
 }
 
-// A busy roster lookup must be able to answer on the same full inbox. As with
-// ReplyQueue, only terminal answers to admitted requests use this channel.
+pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String], outside_chat : String = "") -> Unit {
+  if self.inbox.input.try_send(PlaneMessage::Answered(self.token, result, outside_chat)) { return }
+  self.inbox.send_peer_reply(PlaneMessage::Answered(self.token, result, outside_chat))
+}
+
 pub fn PeerRequest::answer_from_actor(self : PeerRequest, result : Result[PeerAnswer,String]) -> Unit {
-  let message = PlaneMessage::Answered(self.token, result, "")
-  if self.inbox.input.try_send(move message) { return }
-  let answer = PlaneMessage::Answered(self.token, result, "")
-  if self.inbox.actor_answers.send(move answer) {
-    let _ = self.inbox.input.try_send(PlaneMessage::ProbeWake)
-  }
+  self.answer(result)
 }
 
 /// Report a transient failure of a Hub mailbox event to the Plane without adding a wire error.
 pub fn PeerRequest::retry_hub_event(self : PeerRequest, why : String) -> Unit {
-  let message = PlaneMessage::ConnectorRetry(self.token, why)
-  let _ = self.inbox.input.send(move message)
+  if self.inbox.input.try_send(PlaneMessage::ConnectorRetry(self.token, why)) { return }
+  self.inbox.send_peer_reply(PlaneMessage::ConnectorRetry(self.token, why))
 }
 
 // Who serves which methods (an entry ending in `.` is a prefix), and what `describe` says of it.

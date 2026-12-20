@@ -114,7 +114,9 @@ pub struct PlaneInbox {
   probe_ask : Mutex[Option[PlaneMessage]]
   drop_streams : Mutex[Map[Int64, Bool]]
   drop_streams_pending : AtomicInt
-  // One terminal reply per admitted request when the ordinary inbox has no room.
+  network_changed_gen : AtomicInt
+  network_changed_seen : AtomicInt
+  // Chat bindings and overflow replies for admitted requests.
   actor_answers : Channel[PlaneMessage]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
@@ -159,7 +161,26 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
   self.input.send(move message)
 }
 
-pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool { let msg = PlaneMessage::NetworkChanged; self.input.send(move msg) }
+pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  let _ = self.network_changed_gen.fetch_add(1)
+  if self.stopping.load() != 0 {
+    self.network_changed_seen.store(self.network_changed_gen.load())
+    return false
+  }
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  self.stopping.load() == 0
+}
+
+// Only the plane consumes changes. A concurrent update advances the generation
+// past this snapshot and schedules another reload.
+fn PlaneInbox::take_network_changed(self : PlaneInbox) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  let gen = self.network_changed_gen.load()
+  if gen == self.network_changed_seen.load() { return false }
+  self.network_changed_seen.store(gen)
+  true
+}
 
 // The station's cloud origin switched from a legacy still.fail one to monoid's (station_cloud `switch_to_monoid_origin`).
 // Waits for the plane: called off the actors that answer members.
@@ -195,11 +216,12 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
     match self.input.recv_timeout(0L) { Ok(Some(m)) => refuse_left(m); _ => break }
   }
   self.drain_probe_ask_on_stop()
+  self.network_changed_seen.store(self.network_changed_gen.load())
   self.actor_answers.close()
   let _ = self.take_drop_streams()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.

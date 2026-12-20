@@ -378,3 +378,39 @@ test "job ends and archived vault runs retry once per target on the same deadlin
   host_native::release_shell()
   ds_rm_rf(root)
 }
+
+test "rig.add queues on a full plane and answers immediately when the wait pool is full or stopped" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("rig-add-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L)
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let owner = wt_test_owner(st.data)
+  // Leave the worker stopped so the first job holds the only slot.
+  let waits = WaitPool::new(1, 1)
+  let body = "{\"method\":\"rig.add\",\"rig\":\"rig-1\",\"signed\":{\"value\":1}}"
+  scope(w, fn(s : Scope) -> Unit {
+    let request = fn() -> host_mesh::PeerRequest { host_mesh::PeerRequest::local("ws1", "station-B", body, plane) }
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(waits.held.load() == 1, "queued without waiting for the plane")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station is busy; retry shortly"), _))), "busy")
+    waits.stop()
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "stopping")
+  })
+  match waits.queue.try_recv() {
+    Ok(Some(Job::RigAdd(job))) => {
+      ds_must(job.rig_id == "rig-1" && job.signed_json == "{\"value\":1}", "queued payload")
+      refuse_wait_job(Job::RigAdd(job))
+    }
+    _ => panic("missing rig.add job")
+  }
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "queued request refused")
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work intact") }
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

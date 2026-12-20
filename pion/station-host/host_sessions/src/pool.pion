@@ -158,6 +158,7 @@ enum Job {
   HandoffFileProxy(HandoffFileProxyJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
   RigDelegate(RigDelegateJob)
+  RigAdd(RigAddJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
@@ -485,6 +486,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(HandoffFileProxy(job)) => job.run()
           Some(PeerConnectBots(job)) => job.run(w)
           Some(RigDelegate(job)) => run_rig_delegate_job(job)
+          Some(RigAdd(job)) => job.run()
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(StationVersion(job)) => job.run(w)
@@ -640,6 +642,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectCall(j) => { cancel_feishu_work(j.feishu_ticket); j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
+    RigAdd(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
