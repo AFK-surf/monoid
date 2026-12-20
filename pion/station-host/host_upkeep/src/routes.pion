@@ -3,6 +3,7 @@ import "host_shim"
 import "sql_db"
 import "base_codec"
 import "station_common"
+import "station_sys"
 import "upkeep_routes_wire"
 import "upkeep_move_wire"
 import "upkeep_move_page"
@@ -295,7 +296,7 @@ pub fn create_login(w : World,data : String,t : host_runtime::CancelToken,viewer
   let home = homes + "/" + id
   match (adapter.start)(id,home,viewer,t) {
     Ok(job) => Ok(upkeep_routes_wire::LoginCreated::{id:id,job:job})
-    Err(e) => { let _ = rmdir(home.as_cstr()); Err(e) }
+    Err(e) => { let _ = station_sys::rmdir(home); Err(e) }
   }
 }
 

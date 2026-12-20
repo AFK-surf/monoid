@@ -6,14 +6,36 @@ import "station_cli"
 import "upkeep_routes_wire"
 import "station_common"
 import "station_ops"
+import "station_sys"
+import "nodepath"
 
 extern "C" fn upkeep_private_dir(parent : Ptr, size : Ptr) -> Ptr
 extern "C" fn upkeep_download(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_download_status(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int, status_out : Ptr) -> Int
-extern "C" fn rmdir(path : Ptr) -> Int
+
+pub fn staging_temp_root_of(os : String, tmpdir_env : Option[String], temp_env : Option[String], tmp_env : Option[String], sys_tmpdir : String) -> String {
+  let tmpdir = tmpdir_env.unwrap_or("").trim()
+  if tmpdir != "" { return tmpdir }
+  if os == "win32" {
+    let temp = temp_env.unwrap_or("").trim()
+    if temp != "" { return temp }
+    let tmp = tmp_env.unwrap_or("").trim()
+    if tmp != "" { return tmp }
+  }
+  let root = sys_tmpdir.trim()
+  // The system probe can return the POSIX fallback even on Windows.
+  if root != "" && (os != "win32" || root != "/tmp") { return root }
+  if os == "win32" { "." } else { "/tmp" }
+}
+
+pub fn staging_temp_root(w : World) -> String {
+  staging_temp_root_of(station_sys::os_name(), env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
+}
+
+fn staging_sep() -> String { if station_sys::os_name() == "win32" { "\\" } else { "/" } }
 
 fn staging_dir(w : World) -> Result[String,String] {
-  let tmp = env_get(w,"TMPDIR").unwrap_or("/tmp")
+  let tmp = staging_temp_root(w)
   let size = ptr_alloc(4L)
   let ptr = upkeep_private_dir(tmp.as_cstr(),size)
   let n = if ptr_is_null(ptr) { 0 } else { ptr_read_i32(size,0L) }
@@ -63,18 +85,18 @@ pub fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime
 fn ReleaseSource::feed_coded(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,(String,Option[base_codec::Json])] {
   let name = match self.channel { "stable" => "station"; "beta" => "station-beta"; _ => return Err(("unknown station channel",None)) }
   let dir = match staging_dir(w) { Ok(d) => d; Err(e) => return Err((e,None)) }
-  let path = dir + "/feed.json"
+  let path = nodepath::join(staging_sep(), [dir, "feed.json"])
   let url = self.origin + "/releases/" + name + ".json"
   let connect_to = match host_mesh::connect_to_for(self.entry,url) {
     Ok(c) => c
     Err(e) => {
-      let _ = rmdir(dir.as_cstr())
+      let _ = station_sys::rmdir(dir)
       return Err((e,None))
     }
   }
   let wake = host_runtime::subscribe(token)
   if wake < 0 {
-    let _ = rmdir(dir.as_cstr())
+    let _ = station_sys::rmdir(dir)
     return Err(("cannot subscribe to release cancellation",None))
   }
   let status_ptr = ptr_alloc(4L)
@@ -95,7 +117,7 @@ fn ReleaseSource::feed_coded(self : ReleaseSource, w : World, token : host_runti
     Err(("release download failed or did not match its signed size and SHA-256",None))
   }
   let _ = fs_remove(w,path)
-  let _ = rmdir(dir.as_cstr())
+  let _ = station_sys::rmdir(dir)
   match base_codec::json_parse(match text { Ok(t) => t; Err(e) => return Err(e) }) {
     Ok(j) => Ok(j)
     Err(_) => Err(("invalid station release feed",Some(station_ops::notice_code("station.refused.update.feedInvalid"))))
@@ -152,12 +174,12 @@ pub fn plan_back_coded(w : World, source : ReleaseSource, token : host_runtime::
 
 pub fn take_archive(w : World, plan : BackPlan, token : host_runtime::CancelToken) -> Result[String,String] {
   let dir = staging_dir(w)?
-  let file = dir + "/stillfail.tar.gz"
+  let file = nodepath::join(staging_sep(), [dir, "stillfail.tar.gz"])
   match download(w,token,plan.source.entry,plan.url,file,plan.build.size,plan.build.sha256,600000) {
     Ok(_) => Ok(file)
     Err(e) => {
       let _ = fs_remove(w,file)
-      let _ = rmdir(dir.as_cstr())
+      let _ = station_sys::rmdir(dir)
       Err(e)
     }
   }
@@ -171,8 +193,8 @@ pub fn install_back(w : World, data : String, plan : BackPlan, token : host_runt
   let result = launch_back(w,data,plan,archive,token)
   if result.is_err() {
     let _ = fs_remove(w,archive)
-    let dir = archive.slice(0,archive.length() - "/stillfail.tar.gz".length())
-    let _ = rmdir(dir.as_cstr())
+    let dir = nodepath::dirname(staging_sep(), archive)
+    let _ = station_sys::rmdir(dir)
   }
   result
 }
