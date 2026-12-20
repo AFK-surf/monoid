@@ -125,6 +125,14 @@ fn default_code_face() -> Bytes {
 }
 
 ///|
+/// Whether catalog face `id` is the JetBrains Mono face already bundled with the app
+/// (`sf::code_face()`, official v2.305 with full geometric-shape/symbol coverage — avoid
+/// downgrading to or fetching the older Google Fonts catalog build).
+fn is_bundled_code_face(id : String) -> Bool {
+  id == "jetbrains-mono"
+}
+
+///|
 /// Whether programming / contextual ligatures are currently enabled by `prefs.typography.codeLigatures`.
 pub fn code_ligatures_enabled() -> Bool {
   code_ligatures_on.v
@@ -455,6 +463,8 @@ fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
       if host_face == hostapi::face_ui && wide { desktop_face } else { "" }
     } else if id.starts_with(local_face) {
       id
+    } else if is_bundled_code_face(id) {
+      if default_code_face().length() > 0 { id } else { "" }
     } else {
       match face_had(src, id, files) {
         Some(_) => id
@@ -500,6 +510,10 @@ fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
     } else if now == "" {
       if host_face == hostapi::face_code {
         ignore(ui::face_add_bytes(host_face, default_code_face()))
+      }
+    } else if is_bundled_code_face(now) {
+      if !ui::face_add_bytes(host_face, default_code_face()) {
+        loaded = ""
       }
     } else if now.starts_with(local_face) {
       // the machine's family; none of that name here (another machine's choice): the app's own
