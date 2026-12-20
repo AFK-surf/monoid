@@ -6,10 +6,13 @@ export interface UserView { sub: string; email: string; name: string; picture: s
  * when `picture` is one it put up for itself (PUT /v1/me/picture), not its sign-in's; `console` only when asked on the
  * console's host (ADMIN_ORIGIN), which serves no workspace's calls (index.ts CONSOLE_CALLS). */
 export interface MeView extends UserView { beta?: true; own_picture?: true; console?: true }
+/** Transport routing policy for an enterprise org workspace: `"hub_only"` forces Hub-only routing when Hub is enabled; omitted / `"hybrid"` keeps default hybrid P2P + Hub routing. */
+export type WorkspaceTransportMode = "hybrid" | "hub_only";
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
- * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+ * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console.
+ * `transport_mode`: `"hub_only"` only for an org workspace opted into Hub-only routing with an active Hub URL; omitted otherwise. */
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
 /** The org an org's workspace belongs to, with what its guardrails let the workspace do now (directory/orgs.ts
  * `allows`): guests let in, members' own stations, sharing outside the org. Absent for a workspace of no org. */
 export interface WorkspaceOrgRef { id: string; name: string; allow_guests: boolean; allow_byod_station: boolean; allow_external_xshare: boolean }
@@ -84,7 +87,7 @@ export interface WorkspaceGarden { origin: string; tenant_slug: string; handle: 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again. */ failed?: true; created_at: number }
 
-export interface WorkspaceView { org?: WorkspaceOrgRef; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: WorkspaceOrgRef; transport_mode?: WorkspaceTransportMode; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -279,6 +282,8 @@ export interface AdminWorkspace {
   rigs?: RigView[];
   /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
   hub_enabled?: boolean;
+  /** Transport routing mode for an org workspace (`"hub_only"` or `"hybrid"`); omitted for personal workspaces. */
+  transport_mode?: WorkspaceTransportMode;
   /** Whether platform operators may make its provisioning keys without being its owners (until its owners turn it off). */
   operator_provision?: boolean;
   /** What the operator and its org turned off of its members' app, as kept; absent with nothing. */
@@ -525,6 +530,7 @@ export interface OrgWorkspaceView {
   max_members: number | null;
   max_stations: number | null;
   hub_enabled: boolean;
+  transport_mode?: WorkspaceTransportMode;
   allow_guests_override: boolean | null;
   allow_external_xshare_override: boolean | null;
   /** Its one agent station, if any. */
