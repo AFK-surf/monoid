@@ -2,8 +2,8 @@
 // (`sqlite_shell`): a patch or an overview told whole moving them alone (beside the counts, or its profiles in their
 // places) writes no `station` row; every page reading the connects whole (`overview`, `stationPart` `connects`,
 // `connects`, `connect`) says them held, as a core writing each whole would, while the projections of them
-// (`stationPart` `part` and `alerts`) and `profileDetail`, whose connects carry no `sessions`, stay as kept. Anything
-// else moved of them is written whole.
+// (`stationPart` `part` and `alerts`) and `profileDetail`, whose connects carry no `sessions`, stay as kept. Other connect changes persist
+// in station_overview_field, or in the whole overview on databases without that table.
 
 import "base_codec"
 import "sql"
@@ -58,8 +58,9 @@ fn occ_used(p : base_codec::Json) -> base_codec::Json {
 /// A core as `och_open`'s, Maple's overview told whole again with 3 connects (`sessions` 0, 1, 2), its profiles used by
 /// `c0`, and its pages subscribed: 1 `stations`, 5 `overview`, 8 `station`, 10 `stationPart` `connects`, 11 `connects`,
 /// 12 `connect` `c0`, 13 `profileDetail` of `p-0`, 14 `stationPart` `part`, 15 `stationPart` `alerts`, 16 `profiles`.
-fn occ_open(name : String) -> OchCore {
+fn occ_open(name : String, legacy : Bool = false) -> OchCore {
   let o = och_open(name)
+  if legacy { w162_baseline(o.core.db) }
   for i in 0..<o.ps.length() {
     o.ps[i] = occ_used(o.ps[i])
   }
@@ -264,7 +265,19 @@ test "overview connects held: other connect changes persist in the field row and
     occ_must(occ_held(o.core), c.0 + ": held first")
     let st_gen = db.table_generation("station")
     let field_gen = db.table_generation("station_overview_field")
-    och_patch(o.core, [("connects", c.1)])
+    let legacy = occ_open("acct-occ-ref-" + c.0, legacy=true)
+    occ_patch(legacy, [3, 1, 2])
+    for side in [o, legacy] {
+      side.turns()
+      side.sent.clear()
+      och_patch(side.core, [("connects", c.1)])
+      side.turns()
+    }
+    occ_must(o.frames(5) > 0 && legacy.frames(5) > 0, c.0 + ": overview frames " + o.frames(5).to_string() + "/" + legacy.frames(5).to_string())
+    let current = o.connects_shown()
+    let reference = legacy.connects_shown()
+    for i in 0..<current.length() { occ_must(current[i] == reference[i], c.0 + ": page " + i.to_string() + " " + current[i] + " vs " + reference[i]) }
+    legacy.sh.dispose()
     occ_must(db.table_generation("station") == st_gen, c.0 + ": primary unchanged")
     occ_must(db.table_generation("station_overview_field") != field_gen, c.0 + ": field written")
     occ_must(occ_kept_connects(o.core) == base_codec::json_stringify(c.1), c.0 + ": kept as told")
@@ -362,4 +375,45 @@ test "overview connects held: every page says what a core writing each overview 
   }
   o.sh.dispose()
   r.sh.dispose()
+}
+
+test "overview disk held: station and chat frames match the legacy database across a disk step" {
+  let legacy = och_open("disk-page-legacy")
+  let current = och_open("disk-page-current")
+  w162_baseline(legacy.core.db)
+  for o in [legacy, current] {
+    b5cj_seed_chat(o.core, och_st(), 7, "disk-chat", 1, 0, 0)
+    o.subscribe_connects()
+    o.subscribe(17, "{\"topic\":\"chat\",\"station\":\"" + och_st() + "\",\"thread\":7}")
+    o.turns()
+    o.sent.clear()
+    let at = o.sh.ran.length()
+    och_patch(o.core, [("disk", or_disk(501))])
+    occ_must(och_writes(o.sh, at) == 0, "same disk step writes nothing")
+    occ_must(oph_text(base_codec::json_obj_get(o.core.events.rd.held.of(o.core.db.id, och_st()), "disk")) == base_codec::json_stringify(or_disk(501)), "same step held")
+    o.turns()
+    o.sent.clear()
+    let at = o.sh.ran.length()
+    och_patch(o.core, [("disk", or_disk(2))])
+    if store::has_overview_fields(o.core.db) {
+      occ_must(ocs_station_writes(o.sh, at) == 0 && pcs_int(o.core, "SELECT count(*) FROM station_overview_field WHERE field='disk' AND present=1") == 1, "disk step persisted in its field")
+    } else {
+      occ_must(ocs_station_writes(o.sh, at) == 1, "legacy disk step persisted in station")
+    }
+    o.turns()
+  }
+  for id in [1, 17] {
+    let frames = fn(o : OchCore) -> String {
+      let out : Array[String] = []
+      for frame in o.sent { if frame.starts_with("{\"id\":" + id.to_string() + ",") { out.push(frame) } }
+      out.join("\n")
+    }
+    occ_must(frames(current) == frames(legacy), "disk step frames " + id.to_string())
+  }
+  for col in ["row", "chat"] {
+    let read = fn(o : OchCore) -> String { pcb_ok(store::station_part_source(o.core.db, och_st(), col)).0.unwrap_or("missing") }
+    occ_must(read(current) == read(legacy) && read(current).contains("2147483648"), col + " disk projection: " + read(current) + " vs " + read(legacy))
+  }
+  current.sh.dispose()
+  legacy.sh.dispose()
 }

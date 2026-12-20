@@ -1,7 +1,7 @@
 // A `profilesPatch` beside a station's readings held in memory (`overview_write_fast.pion` `profiles_patch_held`), on
 // real SQLite (`sqlite_shell`): its profiles' slots written, the `station` row asked nothing (its readings stay held,
-// never written into it), the overview shown saying both; anything more (a profile added or gone, a disk across its
-// step, a copy's `formerly`, another key, a rollback, a row written by another) writes the row whole as before, with
+// never written into it), the overview shown saying both; a disk across its step writes its field. A change to
+// the full row (a profile added or gone, a copy's `formerly`, another key, a rollback, a row written by another) writes the row whole as before, with
 // the readings held.
 
 import "base_codec"
@@ -155,7 +155,7 @@ test "overview profiles held: a profile and readings in one patch hold the readi
   sh.dispose()
 }
 
-test "overview profiles held: a profile added or gone, a disk across its step or a copy's formerly write the row" {
+test "overview profiles held: profile count and copy history write the row, a disk step writes its field" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let told : Array[String] = []
@@ -176,7 +176,8 @@ test "overview profiles held: a profile added or gone, a disk across its step or
   more[3] = sab_profile(3, 33, "ok")
   let disk = or_readings(2, 50, 2, [])
   oph_patch(core, Some(more[3]), [disk[1]])
-  oph_must(oph_station_writes(sh, at2) == 1, "a disk across its step writes the row")
+  oph_must(oph_station_writes(sh, at2) == 0 && pcs_asked(sh, at2, sh.ran.length(), "INSERT INTO station_overview_field") == 1, "disk step writes its field")
+  oph_must(oph_text(base_codec::json_get(or_kept(core), "disk")) == base_codec::json_stringify(disk[1].1), "durable disk")
   oph_must(oph_slot(core, 3) == base_codec::json_stringify(more[3]), "the slot written")
   // (a copy's formerly beside a profile)
   let at3 = sh.ran.length()
