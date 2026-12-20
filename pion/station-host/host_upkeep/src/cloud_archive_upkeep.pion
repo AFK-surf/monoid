@@ -77,6 +77,7 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db, on
     if wss.length() == 0 { continue }
     let key_bytes = match ca_key_bytes(t) { Ok(b) => b; Err(e) => { (self.cfg.log_warn)("cloud-archive: recover skipped target " + t.id + ": " + e); continue } }
     let client = self.client_of(t)
+    let sink = match self.sink_of(t) { Ok(s) => s; Err(e) => { (self.cfg.log_warn)("cloud-archive: recover skipped target " + t.id + ": " + e); continue } }
     let target_scope = delete_target_scope(t)
     for ws in wss {
       // Every archive of each conversation over every origin of this target and workspace; of those that hold what the
@@ -98,7 +99,7 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db, on
         }
         let _ = self.searched.remove(slot)
         let _ = self.verified_recovery_scopes.remove(slot)
-        match self.recover_origin(db,t,client,key_bytes,ws,origin,now,slot,reads) {
+        match self.recover_origin(db,t,client,key_bytes,ws,origin,now,slot,reads,sink=Some(sink)) {
           Ok(Some(pass)) => {
             for k in pass.found.keys() {
               let row = pass.found[k]
@@ -724,7 +725,7 @@ fn CloudArchive::display_binding(self : CloudArchive, db : sql_db::Db, t : stati
   }
   if ws != Some(r.ws) || text_of(receipt,"target_scope") != delete_target_scope(t) { return Ok("") }
   let inputs = strs_json([name,self.cfg.origin,t.id,t.name,station_replica::s3_known_fingerprint(t),
-    crypto::sha256_hex(t.secret_access_key.to_bytes()),t.include_transcripts.to_string()])
+    crypto::sha256_hex((if t.kind == "broker" { t.broker_token } else { t.secret_access_key }).to_bytes()),t.include_transcripts.to_string()])
   Ok(crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([inputs,row_obj(receipt)])).to_bytes()))
 }
 
@@ -754,7 +755,8 @@ fn CloudArchive::read_display(self : CloudArchive, db : sql_db::Db, t : station_
   let read = catalog_read(Some(db),t,r.ws,r.origin)?
   if !same_catalog_pin(read.pin,Some(image.pin)) { return Ok(None) }
   let fence = local_fence(t,r.ws,r.origin)?
-  let fresh = match self.client_of(t).get_versioned(fence.base + "/fence.enc",4096) {
+  let sink = self.sink_of(t)?
+  let fresh = match (sink.get_versioned)(fence.base + "/fence.enc",4096) {
     Ok(obj) => obj
     Err(station_replica::S3ErrorKind::NotFound) => return Err("Missing backup fence or deletion log")
     Err(e) => return Err(s3_error_text(e))

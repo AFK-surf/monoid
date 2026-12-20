@@ -203,7 +203,12 @@ pub fn cloud_archive_base(key : Bytes, prefix : String, ws : String, origin : St
 
 /// Object-cache scope key for `cloud_archive_objects` (`cloud-archive.ts` `#scope`).
 pub fn cloud_target_scope(t : NormalizedS3Target) -> String {
-  let h = crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix).to_bytes())
+  let raw = if t.kind == "broker" {
+    "broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix
+  } else {
+    t.endpoint + "\n" + t.bucket + "\n" + t.prefix
+  }
+  let h = crypto::sha256_hex(raw.to_bytes())
   t.id + ":" + h.slice(0, 16)
 }
 

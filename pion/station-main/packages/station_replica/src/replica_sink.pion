@@ -92,6 +92,7 @@ pub struct BrokerClient {
   conditions_checked : Map[String, Bool]
   now_ms : () -> Int64
   send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]
+  abort_send : Option[() -> Bool]
 }
 
 fn trim_trailing_slash(s : String) -> String {
@@ -209,13 +210,40 @@ pub fn BrokerClient::new(
   config : BrokerConfig,
   now_ms : () -> Int64,
   send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
 ) -> BrokerClient {
   BrokerClient::{
     config: config,
     conditions_checked: Map::new(),
     now_ms: now_ms,
     send: send,
+    abort_send: abort_send,
   }
+}
+
+/// The single production selector choosing `CloudBroker` or `ByoS3` for a normalized target.
+/// Fails closed on invalid Broker config or unknown non-empty `target.kind`.
+pub fn sink_for_target(
+  t : NormalizedS3Target,
+  client : S3Client,
+  now_ms : () -> Int64,
+  send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[ReplicaSink, String] {
+  if t.kind == "broker" {
+    let cfg = BrokerConfig::new(
+      t.endpoint,
+      t.broker_domain,
+      t.prefix,
+      t.broker_token,
+      t.encryption_key,
+    )?
+    return Ok(BrokerClient::new(cfg, now_ms, send, abort_send=abort_send).to_sink())
+  }
+  if t.kind != "" && t.kind != "s3" {
+    return Err("unsupported replica target kind: " + t.kind)
+  }
+  Ok(client.to_sink())
 }
 
 pub fn format_fence_pin_header(pin : FencePin) -> String {
@@ -661,6 +689,10 @@ fn BrokerClient::broker_request(
   limit~ : Int = 0,
   authenticated~ : Bool = true,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   if contains_secret_value(url, self.config.encryption_key) {
     return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
   }

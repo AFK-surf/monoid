@@ -162,6 +162,9 @@ fn live_sync_with(
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
+  if target.kind == "broker" {
+    return Err(s3_failed("Cloud Broker targets are not supported for live S3 sync"))
+  }
   let mut after = gen_made(head.gen)
   let mut keep_generation = false
   // (the catalog keeps `check`: it holds the origin alone, never the whole head)

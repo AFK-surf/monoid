@@ -83,7 +83,7 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   lw_insert_session(db, key, "codex", room, room, "sid-replay")
   let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let a = station_replica::NormalizedS3Target::{
-    id: "a", name: "a", endpoint: "https://s3.example.com", region: "auto", bucket: "online", prefix: "backup",
+    id: "a", name: "a", kind: "s3", endpoint: "https://s3.example.com", region: "auto", bucket: "online", broker_domain: "", broker_token: "", prefix: "backup",
     force_path_style: true, access_key_id: "example", secret_access_key: "example", encryption_key: origin, include_transcripts: true,
   }
   let b = station_replica::NormalizedS3Target::{ ..a, id: "b", bucket: "offline" }

@@ -13,13 +13,19 @@ import "station_sys"
 
 // One S3 target as config.json keeps it (backup-config.ts `normalizeS3Target`'s shape).
 fn s3_target_raw(t : station_replica::NormalizedS3Target) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(t.id)),("name",base_codec::json_str(t.name)),("endpoint",base_codec::json_str(t.endpoint)),
     ("region",base_codec::json_str(t.region)),("bucket",base_codec::json_str(t.bucket)),("prefix",base_codec::json_str(t.prefix)),
     ("forcePathStyle",base_codec::json_bool(t.force_path_style)),("accessKeyId",base_codec::json_str(t.access_key_id)),
     ("secretAccessKey",base_codec::json_str(t.secret_access_key)),("encryptionKey",base_codec::json_str(t.encryption_key)),
     ("includeTranscripts",base_codec::json_bool(t.include_transcripts)),
-  ])
+  ]
+  if t.kind == "broker" {
+    fields.push(("kind",base_codec::json_str(t.kind)))
+    fields.push(("brokerDomain",base_codec::json_str(t.broker_domain)))
+    fields.push(("brokerToken",base_codec::json_str(t.broker_token)))
+  }
+  base_codec::json_obj(fields)
 }
 
 // config.json's `backup` as `applyBackupUpdate` makes it: `stations` "auto" or the ones named, `uploadMbps` and
@@ -144,9 +150,14 @@ pub fn s3_config_version(targets : Array[station_replica::NormalizedS3Target]) -
   let h = fn(s : String) -> String { crypto::sha256_hex(s.to_bytes()) }
   let rows : Array[String] = []
   for t in targets {
-    rows.push(h(t.id)+"\t"+h(t.name)+"\t"+delete_target_scope(t)+"\t"+h(t.region)+"\t"+
-      (if t.force_path_style { "1" } else { "0" })+"\t"+(if t.include_transcripts { "1" } else { "0" })+"\t"+
-      h(t.access_key_id)+"\t"+h(t.secret_access_key)+"\n")
+    let base = h(t.id)+"\t"+h(t.name)+"\t"+delete_target_scope(t)+"\t"+h(t.region)+"\t"+
+    (if t.force_path_style { "1" } else { "0" })+"\t"+(if t.include_transcripts { "1" } else { "0" })+"\t"+
+    h(t.access_key_id)+"\t"+h(t.secret_access_key)
+    if t.kind == "broker" {
+      rows.push(base+"\t"+h("broker")+"\t"+h(t.broker_domain)+"\t"+h(t.broker_token)+"\n")
+    } else {
+      rows.push(base+"\n")
+    }
   }
   h("s3-version:v1\n"+rows.join(""))
 }
@@ -246,13 +257,20 @@ pub fn copies_s3_test(w : World, data : String, body : base_codec::Json, stop : 
     _ => match base_codec::json_get(p,"name") { Some(Str(s)) => s; _ => "test" }
   }
   fields.push(("name",base_codec::json_str(name)))
-  for k in ["endpoint","region","bucket","prefix","forcePathStyle"] { match given(k) { Some(v) => fields.push((k,v)); None => () } }
+  for k in ["kind","brokerDomain","endpoint","region","bucket","prefix","forcePathStyle"] { match given(k) { Some(v) => fields.push((k,v)); None => () } }
+  match text("brokerToken",false) { Some(s) => fields.push(("brokerToken",base_codec::json_str(s))); None => () }
   match text("accessKeyId",true) { Some(s) => fields.push(("accessKeyId",base_codec::json_str(s))); None => () }
   match text("secretAccessKey",false) { Some(s) => fields.push(("secretAccessKey",base_codec::json_str(s))); None => () }
   // (an encryption key is not needed to reach S3: a valid stand-in where none is given or saved)
   fields.push(("encryptionKey",base_codec::json_str(match text("encryptionKey",false) { Some(s) => s; None => ZERO_KEY })))
   match given("includeTranscripts") { Some(v) => fields.push(("includeTranscripts",v)); None => () }
   let target = match station_replica::normalize_s3_target(base_codec::json_obj(fields),0) { Ok(t) => t; Err(e) => return Err((400,e)) }
+  if target.kind == "broker" {
+    return Ok(base_codec::json_obj([
+      ("ok",base_codec::json_bool(false)),
+      ("error",base_codec::json_str("Cloud Broker targets are not supported by the BYO S3 connection test")),
+    ]))
+  }
   let client = station_replica::S3Client::new(target,fn() -> Int64 { clock_now_ms(w) },
     fn(method : String, url : String, headers : Map[String,String], b : Bytes) -> Result[station_replica::S3HttpResponse,String] { s3_send(w,stop,method,url,headers,b) })
   Ok(match client.test_connection(ca_nonce) {
