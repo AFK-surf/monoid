@@ -20,6 +20,10 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
     Ok(Some(r)) => r
     _ => return base_codec::json_null()
   }
+  handover_turn_json(turn, row)
+}
+
+fn handover_turn_json(turn : String, row : Map[String, base_codec::Json]) -> base_codec::Json {
   let by = base_codec::json_obj([("profile", base_codec::json_null()), ("person", base_codec::json_null()), ("thread", base_codec::json_null())])
   base_codec::json_obj([
     ("id", base_codec::json_str(turn)),
@@ -29,6 +33,61 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
     ("declared", match sql_db::row_val(row, "declared") { Str(d) => base_codec::json_str(d); _ => base_codec::json_null() }),
     ("wait", match sql_db::row_val(row, "wait_seconds") { Num(n, _) => base_codec::json_int64(n.to_int64()); _ => base_codec::json_null() }),
   ])
+}
+
+fn watch_sub(watch : Option[ActorWatch], sub : Int) -> Unit {
+  match watch { Some(w) => w.at_sub(sub); None => () }
+}
+
+fn handover_turn_rows(db : sql_db::Db, handed : Map[String, String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let ids : Array[base_codec::Json] = []
+  for key in handed.keys() {
+    let id = handed[key]
+    if id.contains("\u{0}") || key.contains("\u{0}") {
+      out.set(key, handed_turn(db, key, id))
+    } else {
+      ids.push(base_codec::json_str(id))
+    }
+  }
+  if ids.length() == 0 { return out }
+  let arg = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))
+  let rows = match db.all("SELECT id, session_key, declared, wait_seconds FROM turns WHERE id IN (SELECT value FROM json_each(?1)) AND ended_at IS NULL", [arg]) {
+    Ok(rs) => rs
+    Err(_) => return out
+  }
+  for row in rows {
+    let key = text_column(row, "session_key")
+    let id = text_column(row, "id")
+    if handed.get(key) == Some(id) { out.set(key, handover_turn_json(id, row)) }
+  }
+  out
+}
+
+fn handover_session_rows(db : sql_db::Db, keys : Map[String, Bool], now : Int64, out : Map[String, (String, Int64)]) -> Unit {
+  let add = fn(key : String, row : Map[String, base_codec::Json]) -> Unit {
+    let rt = text_column(row, "runtime")
+    let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+    out.set(key, (if rt != "" { rt } else { "claude" }, at))
+  }
+  let ids : Array[base_codec::Json] = []
+  for key in keys.keys() {
+    // json_each can truncate a string at NUL. Bind such keys directly.
+    if key.contains("\u{0}") {
+      match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+        Ok(Some(row)) => add(key, row)
+        _ => ()
+      }
+    } else {
+      ids.push(base_codec::json_str(key))
+    }
+  }
+  if ids.length() == 0 { return }
+  let arg = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))
+  match db.all("SELECT key, runtime, last_active_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND archived_at IS NULL", [arg]) {
+    Ok(rows) => { for row in rows { add(text_column(row, "key"), row) } }
+    Err(_) => ()
+  }
 }
 
 // A session left running, as the next station takes it up (actor.ts `Snapshot`, hub.ts `takeUp`'s for a runner found).
@@ -114,10 +173,10 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json], account
 // The sessions whose runners are left running as this process stops (as the next one finds them, warm.pion
 // `left_runners_sys`), each idle since it was last active, as hub.ts `takeUp` counts it, with the turn `handed` names
 // under way on it. Only the sessions this process knows a runner of (`runners`: key, runner id and what is said of its
-// process) are looked up, one by one, each told as of its runner's runtime; then each session waiting (`waiting`) whose
+// process) are looked up, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new()) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), pending~ : Map[String, Bool] = Map::new(), sessions~ : Map[String, (String, Int64)] = Map::new(), watch~ : Option[ActorWatch] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let told = fn(key : String) -> Array[String] {
     let raw = notices.get(key).unwrap_or([])
@@ -126,22 +185,41 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
     cleaned
   }
   let seen : Map[String, Bool] = Map::new()
+  let live : Map[String, Bool] = Map::new()
+  watch_sub(watch, SUB_STOP_HANDOVER_RUNNERS)
   if runners.length() > 0 {
     let ids = match left_runners_sys(station_drivers::runners_dir(data, "/")) { Ok(v) => v; Err(_) => [] }
-    let live : Map[String, Bool] = Map::new()
     for id in ids { live.set(id, true) }
+  }
+  watch_sub(watch, SUB_STOP_HANDOVER_SESSIONS)
+  let keys : Map[String, Bool] = Map::new()
+  for triple in runners {
+    let (key, id, _) = triple
+    if live.contains(id) { keys.set(key, true) }
+  }
+  for key in stop_requested.keys() { if stop_requested[key] { keys.set(key, true) } }
+  match waiting {
+    Some(ws) => { for key in ws.keys() { if !handed.contains(key) { keys.set(key, true) } } }
+    None => ()
+  }
+  match tools {
+    Some(ts) => { for key in ts.retry_due.keys() { if !handed.contains(key) { keys.set(key, true) } } }
+    None => ()
+  }
+  for key in notices.keys() { if notices[key].length() > 0 { keys.set(key, true) } }
+  for key in pending.keys() { keys.set(key, true) }
+  handover_session_rows(db, keys, now, sessions)
+  let turns = handover_turn_rows(db, handed)
+  if runners.length() > 0 {
     for triple in runners {
       let (key, id, agent) = triple
       if seen.contains(key) || !live.contains(id) { continue }
       let runtime = match runner_kind_of_id(id) { Some(k) => station_drivers::runtime_kind_to_str(k); None => continue }
       seen.set(key, true)
-      let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
-        _ => continue
-      }
+      let (_, at) = match sessions.get(key) { Some(v) => v; None => continue }
       // (a compaction keeps no turn: handed on as `compacting`, its `turn` none)
       let compacts = compacting.get(key) == Some(true) && handed.contains(key)
-      let turn = match handed.get(key) { Some(t) if !compacts => handed_turn(db, key, t); _ => base_codec::json_null() }
+      let turn = if compacts { base_codec::json_null() } else { turns.get(key).unwrap_or(base_codec::json_null()) }
       let wait_opt = if turn is Null && !compacts {
         match waiting {
           Some(wmap) => match wmap.get(key) {
@@ -165,14 +243,8 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
   for key in stop_requested.keys() {
     if !stop_requested[key] || seen.contains(key) { continue }
     seen.set(key, true)
-    let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => r
-      _ => continue
-    }
-    let rt_raw = text_column(row, "runtime")
-    let rt = if rt_raw != "" { rt_raw } else { "claude" }
-    let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
-    let turn = match handed.get(key) { Some(t) => handed_turn(db, key, t); None => base_codec::json_null() }
+    let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
+    let turn = turns.get(key).unwrap_or(base_codec::json_null())
     out.push(left_snapshot(key, rt, now - at, turn, None, notices=told(key), stop_requested=true))
   }
   match waiting {
@@ -180,13 +252,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       for key in wmap.keys() {
         if seen.contains(key) || handed.contains(key) { continue }
         seen.set(key, true)
-        let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-          Ok(Some(r)) => r
-          _ => continue
-        }
-        let rt_raw = text_column(row, "runtime")
-        let rt = if rt_raw != "" { rt_raw } else { "claude" }
-        let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+        let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
         let t = wmap[key]
         let left_ms = if t.due_mono_ms > now_mono { t.due_mono_ms - now_mono } else { 0L }
         out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), Some((left_ms, t.seconds)), notices=told(key)))
@@ -199,13 +265,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       for key in ts.retry_due.keys() {
         if seen.contains(key) || handed.contains(key) { continue }
         seen.set(key, true)
-        let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-          Ok(Some(r)) => r
-          _ => continue
-        }
-        let rt_raw = text_column(row, "runtime")
-        let rt = if rt_raw != "" { rt_raw } else { "claude" }
-        let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+        let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
         let r = ts.retry_due[key]
         let left_ms = if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }
         out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key), tools_restarts=ts.restarts.get(key).unwrap_or(0), tools_retry_ms=Some(left_ms)))
@@ -216,13 +276,8 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
   for key in notices.keys() {
     if seen.contains(key) || told(key).length() == 0 { continue }
     seen.set(key, true)
-    let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => r
-      _ => continue
-    }
-    let rt_raw = text_column(row, "runtime")
-    let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
-    out.push(left_snapshot(key, if rt_raw != "" { rt_raw } else { "claude" }, now - at, base_codec::json_null(), None, notices=told(key)))
+    let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
+    out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key)))
   }
   out
 }
@@ -298,7 +353,7 @@ fn runner_keys(owner : TurnOwner, told : Map[String, String]) -> Array[(String, 
 
 // As the station stops: its handover for the next process, `handed` the turns left under way (key to turn id), `told`
 // what was said of each warm process let go.
-fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], now : Int64) -> Array[base_codec::Json] {
+fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], now : Int64, watch~ : Option[ActorWatch] = None) -> Array[base_codec::Json] {
   let stopping_handed : Map[String, Bool] = Map::new()
   let interrupt_pending : Map[String, String] = Map::new()
   let compacting : Map[String, Bool] = Map::new()
@@ -312,15 +367,16 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   }
   let codex_profiles : Map[String, String] = Map::new()
   for k in owner.accounts.keys() { codex_profiles.set(owner.accounts[k].id, codex_account_profile(k)) }
-  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner))
+  let sessions : Map[String, (String, Int64)] = Map::new()
+  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, sessions~, watch~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, out)
-  with_afresh_pending(db, out_vibe, owner.afresh_pending, now)
+  with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
 }
 
 // The sessions an afresh is owed (`owner.afresh_pending`) said so in what is handed (`afreshPending`, as Node's
 // snapshot says it), one with nothing else to hand handed for it alone: the next station rotates it before anything
 // starts in it, whichever engine it is.
-fn with_afresh_pending(db : sql_db::Db, out : Array[base_codec::Json], pending : Map[String, Bool], now : Int64) -> Array[base_codec::Json] {
+fn with_afresh_pending(db : sql_db::Db, out : Array[base_codec::Json], pending : Map[String, Bool], now : Int64, loaded~ : Option[Map[String, (String, Int64)]] = None) -> Array[base_codec::Json] {
   if pending.length() == 0 { return out }
   let said : Map[String, Bool] = Map::new()
   let marked : Array[base_codec::Json] = []
@@ -337,15 +393,20 @@ fn with_afresh_pending(db : sql_db::Db, out : Array[base_codec::Json], pending :
       _ => marked.push(snap)
     }
   }
+  let sessions = match loaded {
+    Some(rows) => rows
+    None => {
+      let keys : Map[String, Bool] = Map::new()
+      for key in pending.keys() { if !said.contains(key) { keys.set(key, true) } }
+      let rows : Map[String, (String, Int64)] = Map::new()
+      handover_session_rows(db, keys, now, rows)
+      rows
+    }
+  }
   for key in pending.keys() {
     if said.contains(key) { continue }
-    let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => r
-      _ => continue
-    }
-    let rt = text_column(row, "runtime")
-    let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
-    let snap = left_snapshot(key, if rt != "" { rt } else { "claude" }, now - at, base_codec::json_null(), None)
+    let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
+    let snap = left_snapshot(key, rt, now - at, base_codec::json_null(), None)
     let copy : Array[(String, base_codec::Json)] = []
     match snap {
       Obj(fs) => { for f in fs { copy.push(f) } }
@@ -367,19 +428,23 @@ fn handed_afresh_pending(sessions : Array[base_codec::Json]) -> Map[String, Bool
   out
 }
 
-fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], handing_over~ : Bool = false) -> Bool {
+fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], handing_over~ : Bool = false, watch~ : Option[ActorWatch] = None) -> Bool {
   let _ = station_sys::mkdir_p(data + "/run")
   let now_ms = owner.wall_ms(w)
   let account_leases = if handing_over {
+    watch_sub(watch, SUB_STOP_HANDOVER_LEASES)
     let _ = owner.failover.account_leases.sweep(now_ms, owner.borrow.share)
     owner.failover.account_leases.export_handover(now_ms)
   } else {
     []
   }
-  let write_ok = match write_handover_file(data + "/run", handover_sessions(db, data, owner, handed, told, now_ms), account_leases=account_leases) {
+  let sessions = handover_sessions(db, data, owner, handed, told, now_ms, watch~)
+  watch_sub(watch, SUB_STOP_HANDOVER_WRITE)
+  let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases) {
     Ok(_) => true
     Err(e) => { io_eprintln(w, "handover: " + e); false }
   }
+  watch_sub(watch, SUB_STOP_HANDOVER_MODELS)
   owner.model_servers.close()
   handing_over && write_ok
 }
