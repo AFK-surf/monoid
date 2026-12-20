@@ -182,6 +182,7 @@ fn em_reads(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int) {
 
 test "entry_media triggers keep a chat's messages with attachments and its edits through every write of entry" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-triggers")
   let db = em_open(s, "em-triggers")
   em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db), "an empty database is read of at once")
   let pic = "'{\"kind\":\"message\",\"text\":\"a\",\"attachments\":[{\"name\":\"p.png\"}]}'"
@@ -223,6 +224,7 @@ test "entry_media triggers keep a chat's messages with attachments and its edits
 
 test "entry_media checks the first file and later files, ignoring malformed attachments" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-files")
   let db = em_open(s, "em-files")
   let files = [
     "[{\"name\":\"a.PNG\"}]",
@@ -591,6 +593,7 @@ test "entry_media on a database that may not be written: nothing made, read thro
 
 test "entry_media plan: a single key range; no scan, no temp b-tree" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-plan")
   let db = em_open(s, "em-plan")
   let eqp = match db.all("EXPLAIN QUERY PLAN " + store::ENTRY_MEDIA_ROWS, params=[base_codec::json_str("s"), base_codec::json_int(7), base_codec::json_int(1), base_codec::json_int(2000)]) {
     sql::SqlResult::Ok(rs) => rs

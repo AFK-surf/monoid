@@ -92,6 +92,7 @@ fn es_batch_same(db : sql::Sql, st : String, ids : Array[Int], step : String) ->
 
 test "entry_span triggers keep each thread's count and bounds through every write of entry" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("es-triggers")
   let db = es_open(s, "es-triggers")
   es_must(db.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(db), "an empty database is read of at once")
   es_must(store::sql_history_entries_batch_for(db) == store::sql_history_entries_batch(), "ready reads entry_span")
@@ -429,6 +430,7 @@ test "entry_span on a database that may not be written: left as it is, read coun
 
 test "entry_span batch plan: one key read a thread, no count, no temp b-tree, no automatic index" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("es-plan")
   let db = es_open(s, "es-plan")
   for item in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3), (store::sql_history_entry_spans_batch(), 2)] {
     let eqp = match db.all("EXPLAIN QUERY PLAN " + item.0, params=[base_codec::json_str("[1,2]"), base_codec::json_str("s")]) {
