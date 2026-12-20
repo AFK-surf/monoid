@@ -314,9 +314,12 @@ pub struct Db {
   mut answers_thread : Option[Int64]
   mut committing_answers : Bool
   mut read_snap_answers_gen : Option[Int]
+  mut thread_project_returning_hit : Bool
+  pending_thread_project_threads : Array[Int64]
+  mut pending_thread_project_all : Bool
   mut pending_thread_project_write : Bool
   mut committing_thread_project : Bool
-  mut read_snap_thread_project_gen : Option[Int]
+  mut read_snap_thread_project_gen : Option[(Int, Int)]
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
   mut pending_session_paths_write : Bool
@@ -854,6 +857,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    thread_project_returning_hit: false,
+    pending_thread_project_threads: [],
+    pending_thread_project_all: false,
     pending_thread_project_write: false,
     committing_thread_project: false,
     read_snap_thread_project_gen: None,
@@ -1002,6 +1008,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    thread_project_returning_hit: false,
+    pending_thread_project_threads: [],
+    pending_thread_project_all: false,
     pending_thread_project_write: false,
     committing_thread_project: false,
     read_snap_thread_project_gen: None,
@@ -1090,6 +1099,10 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
+  self.pending_thread_project_threads.clear()
+  self.pending_thread_project_write = false
+  self.pending_thread_project_all = false
+  self.thread_project_returning_hit = false
   self.end_thread_project_commit()
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
@@ -1155,14 +1168,18 @@ pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
 /// The `threads.project` generation (`thread_project_write_gen`) a cache may be read or kept under on this connection
 /// now, none as for `opened_view_cache_gen`.
 pub fn Db::thread_project_cache_gen(self : Db) -> Option[Int] {
+  match self.thread_project_cache_gens() { Some((g, _)) => Some(g); None => None }
+}
+
+pub fn Db::thread_project_cache_gens(self : Db) -> Option[(Int, Int)] {
   if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
     return None
   }
   if self.raw.autocommit() {
-    return capture_thread_project_gen()
+    return capture_thread_project_gens()
   }
   match self.read_snap_thread_project_gen {
-    Some(g) => if !thread_project_committing() && thread_project_write_gen() == g { Some(g) } else { None }
+    Some((g, seq)) => if !thread_project_committing() && thread_project_write_gen() == g { Some((g, seq)) } else { None }
     None => None
   }
 }
@@ -2058,6 +2075,7 @@ pub fn Db::all_opened_view_sessions(
   let out = self.all(sql, params)
   self.opened_view_returning_sessions = None
   self.projects_live_returning = 0
+  self.thread_project_returning_hit = false
   self.projects_live_returning_hit = false
   out
 }
@@ -2104,6 +2122,7 @@ pub fn Db::all_projects_live_threads(
   self.outflow_returning = 0
   self.outflow_returning_hit = false
   self.projects_live_returning = 0
+  self.thread_project_returning_hit = false
   self.projects_live_returning_hit = false
   out
 }
@@ -2741,7 +2760,7 @@ pub fn Db::read_snapshot_err[T, E](
   let ext_token = if was_auto && !self.tx_had_write { self.external_write_token() } else { None }
   let snap_gen = if was_auto { capture_opened_view_gens() } else { None }
   let answers_gen = if was_auto { capture_answers_gen() } else { None }
-  let thread_project_gen = if was_auto { capture_thread_project_gen() } else { None }
+  let thread_project_gen = if was_auto { capture_thread_project_gens() } else { None }
   let outflow_gen = if was_auto { capture_outflow_gen() } else { None }
   let usage_gen = if was_auto { capture_usage_15m_gens() } else { None }
   match self.exec("BEGIN") {
@@ -3027,7 +3046,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let ext_token = if !self.tx_had_write { self.external_write_token() } else { None }
   let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
-  let thread_project_gen = capture_thread_project_gen()
+  let thread_project_gen = capture_thread_project_gens()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
   self.arm(b)
@@ -3084,6 +3103,7 @@ pub fn Db::all_outflow_threads(self : Db, sql : String, params : Array[base_code
   self.answers_returning = 0
   self.answers_returning_hit = false
   self.projects_live_returning = 0
+  self.thread_project_returning_hit = false
   self.projects_live_returning_hit = false
   out
 }

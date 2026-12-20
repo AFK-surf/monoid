@@ -465,20 +465,25 @@ test "opened_view_cache: incremental ring invalidation for child state, session 
   let wl_arch = match readops_chats::waiting_led_all_at(db, OVC_NOW + 14L) { Ok(v) => v; Err(_) => panic("wl-arch") }
   debug_assert(!wl_arch.contains("p-dangle"), "p-dangle removed from waiting_led_all after child archived")
 
-  // 6. Ring overflow (>256 writes) safely falls back to full clear and matches golden byte-for-byte
+  // Repeated writes to a session outside the view need no SQL.
   let _ = ovc_agrees(db, ids, OVC_NOW + 15L, "warm before overflow")
-  for i in 0..<260 {
+  for i in 0..<301 {
     match db.run_opened_view_session(
       "UPDATE sessions SET title=?1 WHERE key=?2",
-      [base_codec::json_str("Overflow " + i.to_string()), base_codec::json_str("p-live")],
-      "p-live",
+      [base_codec::json_str("Overflow " + i.to_string()), base_codec::json_str("unrelated")],
+      "unrelated",
       false,
     ) {
       Ok(_) => ()
       Err(e) => panic(e.message)
     }
   }
-  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "after >256 overflow") == 2, "overflow falls back to full rebuild")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "repeated session") == 0, "one unrelated key")
+  for i in 0..<2050 {
+    let k = "unique-" + i.to_string()
+    debug_assert(db.run_opened_view_session("UPDATE sessions SET title='new' WHERE key=?1", [base_codec::json_str(k)], k, false).is_ok(), "named session")
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "unique overflow") == 2, "overflow rebuilds")
   debug_assert(ovc_agrees(db, ids, OVC_NOW + 17L, "warm after overflow") == 0, "warm again after overflow")
   db.close()
 }

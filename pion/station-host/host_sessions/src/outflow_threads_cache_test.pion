@@ -303,13 +303,19 @@ test "outflow-threads-cache: what else an answer is written of lets go of every 
   ot_order(writer)
   let (_, m, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
   ot_check(m == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "workspace moved: " + m.to_string())
-  // (more writes than the ring keeps, each of one chat: every chat)
+  // Repeated writes keep chats outside these 200 threads.
   for i in 0..<260 {
     let t = (i % 200) + 1
     ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "read")
   }
   let (h3, m3, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
-  ot_check(h3 == 0 && m3 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "ring let go: " + m3.to_string())
+  ot_check(h3 > 0 && h3 + m3 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "repeated threads")
+  for i in 0..<2050 {
+    let t = i + 1
+    ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "unique read")
+  }
+  let (h4, m4, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(h4 == 0 && m4 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "ring overflow")
   reads.close()
   writer.close()
   ot_rm(dir)

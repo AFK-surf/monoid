@@ -596,6 +596,18 @@ test "thread_project_write_gen tracks threads.project alone with committing barr
   expect(!thread_project_committing() && thread_project_write_gen() == bc + 2, "released after commit")
 }
 
+test "failed statements invalidate project history only with a pending project write" {
+  let db = Db::mock_for_test(41L)
+  let (g, seq) = match capture_thread_project_gens() { Some(v) => v; None => panic("project cursor") }
+  db.note_shared_write_result(false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g && thread_project_touched_since(seq) == Some((seq, [])), "unrelated failure keeps project history")
+  db.record_thread_project(17L)
+  db.note_shared_write_result(false)
+  db.publish_shared_writes()
+  expect(thread_project_write_gen() == g + 1 && thread_project_touched_since(seq).is_none(), "failed pending project write invalidates every thread")
+}
+
 test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing barrier" {
   let db = Db::mock_for_test(42L)
   for sql in [
@@ -1398,7 +1410,7 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
   }
   // (several in one commit, each once)
   match outflow_told(writer, [(own_threads[0], OutflowTouch::Thread(3L)), (own_threads[3], OutflowTouch::Thread(3L)), (own_sessions[0], OutflowTouch::Session("chat:a")), (own_sessions[1], OutflowTouch::Session("chat:b")), (own_threads[4], OutflowTouch::Thread(9L))]) {
-    Some((_, ts, ss)) => expect(ts == [3L, 9L] && ss == ["chat:a", "chat:b"], "each once")
+    Some((_, ts, ss)) => expect(ts.length() == 2 && ts.contains(3L) && ts.contains(9L) && ss.length() == 2 && ss.contains("chat:a") && ss.contains("chat:b"), "each once")
     None => panic("named")
   }
   // (a statement its writer may not name as one chat's: every chat, whatever was named)
@@ -1451,7 +1463,7 @@ test "outflow touches: more than one commit names, or than are kept, tell every 
   expect(outflow_chats_touched_since(since) == None, "let go of: every chat")
   let (_, now) = og()
   match outflow_chats_touched_since(now - 2) {
-    Some((seq, ts, _)) => expect(seq == now && ts == [(OUTFLOW_TOUCH_RING_MOST + 2).to_int64(), (OUTFLOW_TOUCH_RING_MOST + 3).to_int64()], "the newest still told")
+    Some((seq, ts, _)) => expect(seq == now && ts.length() == 2 && ts.contains((OUTFLOW_TOUCH_RING_MOST + 2).to_int64()) && ts.contains((OUTFLOW_TOUCH_RING_MOST + 3).to_int64()), "the newest still told")
     None => panic("kept")
   }
 }
@@ -1504,6 +1516,11 @@ fn ov_touch_eq(a : OpenedViewTouch, b : OpenedViewTouch) -> Bool {
   }
 }
 
+fn ov_has(ts : Array[OpenedViewTouch], expected : OpenedViewTouch) -> Bool {
+  for t in ts { if ov_touch_eq(t, expected) { return true } }
+  false
+}
+
 test "opened_view touches: whitelisted writers record exact touches and reject invalid SQL or columns" {
   let writer = Db::mock_for_test(34L)
   let seq0 = opened_view_told_seq()
@@ -1522,10 +1539,10 @@ test "opened_view touches: whitelisted writers record exact touches and reject i
   match t1 {
     Some(arr) => {
       expect(arr.length() == 4, "4 touches recorded")
-      expect(ov_touch_eq(arr[0], OpenedViewTouch::Child("c1", true)), "child touch")
-      expect(ov_touch_eq(arr[1], OpenedViewTouch::Link("p1", "c2", true)), "link touch")
-      expect(ov_touch_eq(arr[2], OpenedViewTouch::Session("s1", false)), "session touch")
-      expect(ov_touch_eq(arr[3], OpenedViewTouch::SessionInserted("s2")), "session inserted touch")
+      expect(ov_has(arr, OpenedViewTouch::Child("c1", true)), "child touch")
+      expect(ov_has(arr, OpenedViewTouch::Link("p1", "c2", true)), "link touch")
+      expect(ov_has(arr, OpenedViewTouch::Session("s1", false)), "session touch")
+      expect(ov_has(arr, OpenedViewTouch::SessionInserted("s2")), "session inserted touch")
     }
     None => panic("expected Some touches")
   }
@@ -1601,8 +1618,8 @@ test "opened_view touches: Parent touch and all_opened_view_sessions returning r
   ]) {
     Some(arr) => {
       expect(arr.length() == 2, "2 parent touches recorded")
-      expect(ov_touch_eq(arr[0], OpenedViewTouch::Parent("p-unbind", true)), "parent unbind touch")
-      expect(ov_touch_eq(arr[1], OpenedViewTouch::Parent("p-retitle", false)), "parent retitle touch")
+      expect(ov_has(arr, OpenedViewTouch::Parent("p-unbind", true)), "parent unbind touch")
+      expect(ov_has(arr, OpenedViewTouch::Parent("p-retitle", false)), "parent retitle touch")
     }
     None => panic("expected Some parent touches")
   }
@@ -1635,8 +1652,8 @@ test "opened_view touches: Parent touch and all_opened_view_sessions returning r
   match opened_view_touched_since(seq1) {
     Some(arr) => {
       expect(arr.length() == 2, "2 session touches recorded")
-      expect(ov_touch_eq(arr[0], OpenedViewTouch::Session("s-arch-1", true)), "first returning key")
-      expect(ov_touch_eq(arr[1], OpenedViewTouch::Session("s-arch-2", true)), "second returning key")
+      expect(ov_has(arr, OpenedViewTouch::Session("s-arch-1", true)), "first returning key")
+      expect(ov_has(arr, OpenedViewTouch::Session("s-arch-2", true)), "second returning key")
     }
     None => panic("expected exact returning session touches")
   }
@@ -1688,7 +1705,7 @@ test "opened_view touches: Parent touch and all_opened_view_sessions returning r
   expect(opened_view_touched_since(seq5).is_none(), "returning step failure must degrade to All")
 }
 
-test "opened_view touches: >64 touches in one tx degrade to All and >256 ring overflow returns None" {
+test "opened_view touches: >64 touches in one tx degrade to All and >2048 ring overflow returns None" {
   let writer = Db::mock_for_test(35L)
   let ok_batch : Array[(String, Option[OpenedViewTouch])] = []
   for i in 0..<OPENED_VIEW_TOUCHES_MOST {
@@ -1731,7 +1748,7 @@ test "opened_view touches: committing barrier returns None from capture_opened_v
   expect(!opened_view_committing(), "committing cleared")
   expect(capture_opened_view_gens() == Some((g0 + 2, s0 + 1)), "gens advanced atomically")
   match opened_view_touched_since(s0) {
-    Some(arr) => expect(arr.length() == 1 && ov_touch_eq(arr[0], OpenedViewTouch::Child("c-bar", true)), "touch recorded")
+    Some(arr) => expect(arr.length() == 1 && ov_has(arr, OpenedViewTouch::Child("c-bar", true)), "touch recorded")
     None => panic("expected touch recorded")
   }
 }
@@ -2271,7 +2288,10 @@ test "outflow touches: returning holds the commit before rows, no rows tell noth
   db.note_outflow_returning_rows([rows[1], rows[1], rows[2]])
   db.note_answers_returning_rows([rows[1], rows[1], rows[2]])
   db.publish_shared_writes()
-  expect(outflow_chats_touched_since(seq) == Some((seq + 1, [1L, 2L], [])), "distinct threads")
+  match outflow_chats_touched_since(seq) {
+    Some((cur, ids, ss)) => expect(cur == seq + 1 && ss.length() == 0 && ids.length() == 2 && ids.contains(1L) && ids.contains(2L), "distinct threads")
+    None => panic("lost distinct threads")
+  }
   expect(answers_touched_since(aq) == Some((aq + 1, [1L, 2L])), "distinct answers")
   let missing : Map[String, base_codec::Json] = Map::new()
   let bad : Map[String, base_codec::Json] = Map::new()
@@ -2369,4 +2389,42 @@ test "profile_status ring and commit barrier" {
   db.publish_shared_writes()
   expect(profile_status_touched_since(prior) is None, "unknown")
   expect(!profile_status_seq_valid(prior) && profile_status_one_touched(prior, "b") is None && profile_status_touched_bounded(prior, 512) is None, "unknown invalidates all readers")
+}
+
+test "outflow keeps repeated keys and separates overflow cursors" {
+  tell_outflow_chats([OutflowTouch::All])
+  let since = og().1
+  for _ in 0..<301 { tell_outflow_chats([OutflowTouch::Thread(19L)]) }
+  let threads = og().1
+  expect(outflow_threads_touched_since(since) == Some((threads, [19L])), "one repeated thread")
+  for i in 0..<2050 { tell_outflow_chats([OutflowTouch::Session(i.to_string())]) }
+  let sessions = og().1
+  expect(outflow_threads_touched_since(threads) == Some((sessions, [])), "session evictions do not lose threads")
+  expect(outflow_chats_touched_since(threads).is_none(), "full domain lost a session")
+  for i in 0..<2050 { tell_outflow_chats([OutflowTouch::Thread(i.to_int64())]) }
+  let now = og().1
+  expect(outflow_threads_touched_since(now - 2049).is_none(), "thread cursor below dropped")
+  expect(outflow_threads_touched_since(now - 2048).is_some(), "thread cursor at dropped")
+}
+
+test "opened touches merge waiting since the cursor and keep inserts separately" {
+  tell_opened_view([OpenedViewTouch::All], true)
+  let start = opened_view_told_seq()
+  tell_opened_view([OpenedViewTouch::Session("s", true), OpenedViewTouch::Child("c", true)], true)
+  let middle = opened_view_told_seq()
+  tell_opened_view([OpenedViewTouch::Session("s", false), OpenedViewTouch::SessionInserted("s"), OpenedViewTouch::Child("c", false)], true)
+  for cursor in [start, middle] {
+    let touches = opened_view_touched_since(cursor).unwrap_or([])
+    expect(touches.length() == 3 && ov_has(touches, OpenedViewTouch::SessionInserted("s")), "distinct insert")
+    expect(ov_has(touches, OpenedViewTouch::Session("s", cursor == start)), "session waiting since cursor")
+    expect(ov_has(touches, OpenedViewTouch::Child("c", cursor == start)), "child waiting since cursor")
+    expect(opened_view_sessions_touched_since(cursor) == Some((["s"], true)), "insert and edit named once")
+  }
+  let cursor = opened_view_told_seq()
+  for i in 0..<2050 {
+    let k = i.to_string()
+    tell_opened_view([OpenedViewTouch::Child(k, false), OpenedViewTouch::Link(k, "c", true), OpenedViewTouch::Parent(k, false)], true)
+  }
+  expect(opened_view_touched_since(cursor).is_none(), "opened domain overflowed")
+  expect(opened_view_sessions_touched_since(cursor) == Some(([], false)), "opened changes leave sessions intact")
 }

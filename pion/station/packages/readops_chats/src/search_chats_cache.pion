@@ -4,7 +4,7 @@
 // zero per-query `jscase::lower` calls. Invalidated incrementally via `OutflowTouchRing` (single-thread
 // refresh on `OutflowTouch::Thread`, 0 SQL on `OutflowTouch::Session`), `OpenedViewTouchRing`
 // (single-session refresh on `OpenedViewTouch::Session`/`SessionInserted`, 0 SQL on `Child`/`Link`),
-// and `thread_project_write_gen` (rebuild on `threads.project` change, with committing barrier), with a 15 s `PRAGMA data_version`
+// and the project ring (single-thread refresh on a named project write), with a 15 s `PRAGMA data_version`
 // external-writer recheck window.
 import "base_codec"
 import "host_shim"
@@ -20,7 +20,7 @@ let SEARCH_CORPUS_MAX_BYTES : Int = 16777216
 
 let SEARCH_CORPUS_RECHECK_MS : Int64 = 15000L
 
-let SEARCH_CORPUS_MAX_DIRTY : Int = 64
+let SEARCH_CORPUS_MAX_DIRTY : Int = 256
 
 struct CachedSearchThread {
   id : CachedAtom
@@ -69,6 +69,7 @@ struct SearchCorpusFile {
   opened_gen : Int
   opened_ring : Int
   proj_gen : Int
+  proj_ring : Int
   conn : Int64
   dv : Int64
   ext_token : Option[(String, Int)]
@@ -309,6 +310,7 @@ fn search_corpus_fill(
   vg : Int,
   vring : Int,
   pg : Int,
+  pring : Int,
   dv : Int64,
   ext_token : Option[(String, Int)],
   now_ms : Int64,
@@ -415,6 +417,7 @@ fn search_corpus_fill(
     opened_gen: vg,
     opened_ring: vring,
     proj_gen: pg,
+    proj_ring: pring,
     conn: conn_id,
     dv,
     ext_token: own_ext_token(ext_token),
@@ -437,6 +440,8 @@ fn search_corpus_refresh(
   oring : Int,
   vg : Int,
   vring : Int,
+  pg : Int,
+  pring : Int,
   checked_ms : Int64,
 ) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
   let mut next_members = f.members_by_thread
@@ -583,6 +588,8 @@ fn search_corpus_refresh(
     outflow_ring: oring,
     opened_gen: vg,
     opened_ring: vring,
+    proj_gen: pg,
+    proj_ring: pring,
     checked_at_ms: checked_ms,
     by_thread: next_threads,
     members_by_thread: next_members,
@@ -594,22 +601,22 @@ fn search_corpus_refresh(
 fn search_corpus_keep(
   path : String,
   f : SearchCorpusFile,
-  from : Option[(Int, Int, Int, Int, Int, Int)],
+  from : Option[(Int, Int, Int, Int, Int, Int, Int)],
 ) -> Unit {
   SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
     if !search_corpus_gens_stand(f.outflow_gen, f.opened_gen, f.proj_gen) {
       return
     }
     match (from, m.get(path)) {
-      (Some((seq, og, oring, vg, vring, pg)), Some(now)) =>
-      if !(now.seq == seq && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg) {
+      (Some((seq, og, oring, vg, vring, pg, pring)), Some(now)) =>
+      if !(now.seq == seq && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg && now.proj_ring == pring) {
         return
       }
       (Some(_), None) => return
       (None, Some(now)) =>
       if now.outflow_gen == f.outflow_gen && now.outflow_ring == f.outflow_ring &&
       now.opened_gen == f.opened_gen && now.opened_ring == f.opened_ring &&
-      now.proj_gen == f.proj_gen && now.seq > f.seq {
+      now.proj_gen == f.proj_gen && now.proj_ring == f.proj_ring && now.seq > f.seq {
         return
       }
       (None, None) => ()
@@ -665,6 +672,7 @@ fn search_corpus_standing(
   vg : Int,
   vring : Int,
   pg : Int,
+  pring : Int,
   now_ms : Int64,
 ) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
   let mut hit : Option[SearchCorpusFile] = None
@@ -673,7 +681,7 @@ fn search_corpus_standing(
   })
   let mut dv_read : Option[Int64] = None
   match hit {
-    Some(f) if f.proj_gen == pg => {
+    Some(f) => {
       let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
       let mut checked_ms = f.checked_at_ms
       let mut dv_ok = true
@@ -701,8 +709,8 @@ fn search_corpus_standing(
         }
       }
       if dv_ok {
-        let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen))
-        if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring {
+        let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
+        if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
           let _ = SEARCH_CORPUS_HITS.fetch_add(1)
           if !in_window {
             let updated = SearchCorpusFile::{ ..f, checked_at_ms: checked_ms }
@@ -715,43 +723,33 @@ fn search_corpus_standing(
         let mut can_inc = true
         let mut dirty_threads : Array[Int64] = []
         if f.outflow_gen != og || f.outflow_ring != oring {
-          match sql_db::outflow_chats_touched_since(f.outflow_ring) {
-            Some((_, ts, _)) => {
+          match sql_db::outflow_threads_touched_since(f.outflow_ring) {
+            Some((cur, ts)) if cur == oring => {
               if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
                 can_inc = false
               } else {
                 dirty_threads = ts
               }
             }
-            None => can_inc = false
+            _ => can_inc = false
           }
         }
-        let dirty_sessions : Array[String] = []
-        if can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
-          match sql_db::opened_view_touched_since(f.opened_ring) {
-            Some(touches) => {
-              let seen : Map[String, Bool] = Map::new()
-              for t in touches {
-                match t {
-                  sql_db::OpenedViewTouch::All => {
-                    can_inc = false
-                    break
-                  }
-                  sql_db::OpenedViewTouch::Child(_, _) | sql_db::OpenedViewTouch::Link(_, _, _) | sql_db::OpenedViewTouch::Parent(_, _) => ()
-                  sql_db::OpenedViewTouch::Session(k, _) | sql_db::OpenedViewTouch::SessionInserted(k) => {
-                    if !seen.contains(k) {
-                      seen.set(k, true)
-                      dirty_sessions.push(k)
-                      if dirty_sessions.length() > SEARCH_CORPUS_MAX_DIRTY {
-                        can_inc = false
-                        break
-                      }
-                    }
-                  }
-                }
+        if can_inc && (f.proj_gen != pg || f.proj_ring != pring) {
+          match sql_db::thread_project_touched_since(f.proj_ring) {
+            Some((cur, ids)) if cur == pring => {
+              for tid in ids {
+                if !dirty_threads.contains(tid) { dirty_threads.push(tid) }
+                if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY { can_inc = false; break }
               }
             }
-            None => can_inc = false
+            _ => can_inc = false
+          }
+        }
+        let mut dirty_sessions : Array[String] = []
+        if can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
+          match sql_db::opened_view_sessions_touched_since(f.opened_ring) {
+            Some((keys, _)) if keys.length() <= SEARCH_CORPUS_MAX_DIRTY => dirty_sessions = keys
+            _ => can_inc = false
           }
         }
         if can_inc {
@@ -763,12 +761,14 @@ fn search_corpus_standing(
               outflow_ring: oring,
               opened_gen: vg,
               opened_ring: vring,
+              proj_gen: pg,
+              proj_ring: pring,
               checked_at_ms: checked_ms,
             }
             search_corpus_keep(path, updated, from_key)
             return Ok(Some(updated))
           }
-          match search_corpus_refresh(sp_db, f, dirty_threads, dirty_sessions, og, oring, vg, vring, checked_ms) {
+          match search_corpus_refresh(sp_db, f, dirty_threads, dirty_sessions, og, oring, vg, vring, pg, pring, checked_ms) {
             Ok(Some(refreshed)) => {
               let _ = SEARCH_CORPUS_HITS.fetch_add(1)
               search_corpus_keep(path, refreshed, from_key)
@@ -800,7 +800,7 @@ fn search_corpus_standing(
       }
     }
   }
-  match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, dv, ext_tok, now_ms) {
+  match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, pring, dv, ext_tok, now_ms) {
     Ok(Some(built)) => {
       search_corpus_keep(path, built, None)
       Ok(Some(built))
@@ -1002,6 +1002,7 @@ fn search_chat_list_cached(
   vg : Int,
   vring : Int,
   pg : Int,
+  pring : Int,
   now_ms : Int64,
   query : String,
   ws_scope : Array[base_codec::Json],
@@ -1013,7 +1014,7 @@ fn search_chat_list_cached(
   limit : Double,
   offset : Int,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
-  let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, now_ms) {
+  let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms) {
     Ok(Some(c)) => c
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)

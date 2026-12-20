@@ -179,23 +179,19 @@ fn WindowFile::advance(self : WindowFile, next : WindowStamp) -> Bool {
   let old = self.stamp
   if old.cg != next.cg || old.fk != next.fk || old.eg != next.eg { return false }
   if old.og != next.og || old.os != next.os {
-    match sql_db::outflow_chats_touched_since(old.os) {
-      Some((cur, ts, ss)) if cur == next.os => {
+    match sql_db::outflow_threads_touched_since(old.os) {
+      Some((cur, ts)) if cur == next.os => {
         for id in ts { self.forget(id) }
-        for k in ss { self.forget_session(k) }
       }
       _ => return false
     }
   }
   if old.vg != next.vg || old.vs != next.vs {
-    match sql_db::opened_view_touched_since(old.vs) {
-      Some(changes) => { for change in changes {
-        match change {
-          sql_db::OpenedViewTouch::Session(k, _) => self.forget_session(k)
-          sql_db::OpenedViewTouch::SessionInserted(_) | sql_db::OpenedViewTouch::All => return false
-          _ => ()
-        }
-      } }
+    match sql_db::opened_view_sessions_touched_since(old.vs) {
+      Some((keys, inserted)) => {
+        if inserted { return false }
+        for key in keys { self.forget_session(key) }
+      }
       None => return false
     }
   }
