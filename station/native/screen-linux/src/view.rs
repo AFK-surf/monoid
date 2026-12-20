@@ -176,16 +176,35 @@ impl Backend {
         }
     }
 
+    fn active_shm_bgra(&self) -> Option<&[u8]> {
+        match self {
+            Backend::X11(x) => x.active_shm_bgra(),
+            Backend::Wayland(_) => None,
+        }
+    }
+
+    /// Capture one frame. Returns `Ok(None)` when aborted early (Wayland) or unchanged (X11 diff).
+    /// Returns `Ok(Some((result, used_shm)))` when a frame is ready.
     fn capture_bgra(
         &mut self,
         out: &mut Vec<u8>,
         with_damage: bool,
+        skip_if_unchanged: bool,
         overlay_cursor: bool,
         should_abort: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<(x11::CaptureResult, bool)>, String> {
         match self {
-            Backend::X11(x) => x.capture_bgra(out, with_damage).map(|()| true),
-            Backend::Wayland(w) => w.capture_bgra(out, with_damage, overlay_cursor, should_abort),
+            Backend::X11(x) => match x.capture_bgra(out, with_damage, skip_if_unchanged)? {
+                x11::CaptureOutcome::Frame { result, used_shm } => Ok(Some((result, used_shm))),
+                x11::CaptureOutcome::Unchanged => Ok(None),
+            },
+            Backend::Wayland(w) => {
+                if w.capture_bgra(out, with_damage, overlay_cursor, should_abort)? {
+                    Ok(Some((x11::CaptureResult { dirty: None }, false)))
+                } else {
+                    Ok(None)
+                }
+            }
         }
     }
 }
@@ -510,6 +529,10 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
                 config_dirty = true;
                 force_key = true;
                 prev_scaled.clear();
+                nv12_buf.clear();
+                y_plane.clear();
+                u_plane.clear();
+                v_plane.clear();
             }
         }
 
@@ -614,14 +637,21 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
 
         // 6. Capture screen BGRA (on Wayland, abortable if close/keyframe/rate/bounds arrive during copy_with_damage).
         let with_damage = !first_frame && !force_key && !region_dirty && !config_dirty;
+        let skip_if_unchanged = with_damage && !is_refine;
         let overlay_cursor = codec == "jpeg";
         let should_abort = || {
             let s = control.state.lock().unwrap();
             s.closed || s.force_keyframe || s.rate.is_some() || s.bounds.is_some()
         };
-        match backend.capture_bgra(&mut raw_bgra, with_damage, overlay_cursor, &should_abort) {
-            Ok(true) => {}
-            Ok(false) => {
+        let (capture_res, used_shm) = match backend.capture_bgra(
+            &mut raw_bgra,
+            with_damage,
+            skip_if_unchanged,
+            overlay_cursor,
+            &should_abort,
+        ) {
+            Ok(Some(res)) => res,
+            Ok(None) => {
                 if force_key {
                     control.state.lock().unwrap().force_keyframe = true;
                 }
@@ -631,7 +661,7 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
                 out.json(OUT_INFO, json!({ "error": err, "code": "capture" }));
                 break;
             }
-        }
+        };
 
         // 6b. Synchronize display dimensions if Wayland or X11 resized/shrank mid-stream.
         let cap_w = backend.width();
@@ -690,16 +720,27 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
                 config_dirty = true;
                 force_key = true;
                 prev_scaled.clear();
+                nv12_buf.clear();
+                y_plane.clear();
+                u_plane.clear();
+                v_plane.clear();
             }
         }
 
-        // 7. Crop and scale to even output dimensions (1:1 identity skips the copy into `scaled_bgra`,
-        // guarded by exact `raw_bgra.len() == src_w * src_h * 4` so mid-stream shrink never panics).
-        let frame_bgra: &[u8] = if diff::is_identity_crop_scale(raw_bgra.len(), src_w, src_h, crop_rect, enc_w, enc_h) {
+        // 7. Crop and scale to even output dimensions (1:1 identity reads directly from active SHM
+        // or `raw_bgra` without copying, guarded by exact `src_bgra.len() == src_w * src_h * 4`).
+        let src_bgra: &[u8] = if used_shm {
+            backend.active_shm_bgra().unwrap_or(&raw_bgra)
+        } else {
             &raw_bgra
+        };
+        let is_identity =
+            diff::is_identity_crop_scale(src_bgra.len(), src_w, src_h, crop_rect, enc_w, enc_h);
+        let frame_bgra: &[u8] = if is_identity {
+            src_bgra
         } else {
             diff::crop_scale_bgra(
-                &raw_bgra,
+                src_bgra,
                 src_w,
                 src_h,
                 crop_rect,
@@ -710,8 +751,12 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
             &scaled_bgra
         };
 
-        // 8. 32x32 dirty-tile pixel diff: skip encoding if pixels are identical and not forced.
-        if !first_frame
+        // 8. Dirty-tile pixel diff: skip encoding if pixels are identical and not forced.
+        // On X11 double-buffered SHM 1:1 identity (or X11 partial GetImage), pixel diff already ran
+        // directly against the previous committed frame inside `X11Capture::capture_bgra`.
+        let already_diffed = is_identity && (used_shm || capture_res.dirty.is_some());
+        if !already_diffed
+            && !first_frame
             && !force_key
             && !is_refine
             && !config_dirty
@@ -734,13 +779,28 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
 
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
         let ts_us = started.elapsed().as_micros() as u64;
+        let partial_yuv_rect = if is_identity && !first_frame && !force_key && !config_dirty {
+            capture_res.dirty
+        } else {
+            None
+        };
 
         // 10. Encode and emit; only consume `next_pending` once a non-empty frame is actually emitted.
         let emitted_frame;
         let mut fallback_to_sw_h264 = false;
         if let Some(VideoEncoder::Hw(ref mut hw)) = video_enc {
             let want_key = first_frame || force_key;
-            diff::bgra_to_nv12(frame_bgra, enc_w as usize, enc_h as usize, &mut nv12_buf);
+            if let Some(r) = partial_yuv_rect {
+                diff::bgra_to_nv12_rect(
+                    frame_bgra,
+                    enc_w as usize,
+                    enc_h as usize,
+                    (r.x as usize, r.y as usize, r.w as usize, r.h as usize),
+                    &mut nv12_buf,
+                );
+            } else {
+                diff::bgra_to_nv12(frame_bgra, enc_w as usize, enc_h as usize, &mut nv12_buf);
+            }
             let hw_result = hw.encode_nv12(&nv12_buf, want_key).and_then(|(frame, enc_cfg_changed)| {
                 let Some(cfg) = hw.codec_private() else {
                     return Err("hw encoder emitted frame before CodecPrivate".to_string());
@@ -819,14 +879,26 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
                 refined_bitrate_active = false;
             }
 
-            diff::bgra_to_i420(
-                frame_bgra,
-                enc_w as usize,
-                enc_h as usize,
-                &mut y_plane,
-                &mut u_plane,
-                &mut v_plane,
-            );
+            if let Some(r) = partial_yuv_rect {
+                diff::bgra_to_i420_rect(
+                    frame_bgra,
+                    enc_w as usize,
+                    enc_h as usize,
+                    (r.x as usize, r.y as usize, r.w as usize, r.h as usize),
+                    &mut y_plane,
+                    &mut u_plane,
+                    &mut v_plane,
+                );
+            } else {
+                diff::bgra_to_i420(
+                    frame_bgra,
+                    enc_w as usize,
+                    enc_h as usize,
+                    &mut y_plane,
+                    &mut u_plane,
+                    &mut v_plane,
+                );
+            }
             match enc.encode_i420(&y_plane, &u_plane, &v_plane, want_key) {
                 Ok((pic, enc_cfg_changed)) => {
                     if config_dirty || enc_cfg_changed {
@@ -907,9 +979,20 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
             }
         }
 
-        // Save cursor-free `frame_bgra` so JPEG cursor compositing never pollutes dirty-tile diffing.
-        prev_scaled.resize(frame_bgra.len(), 0);
-        prev_scaled.copy_from_slice(frame_bgra);
+        // Maintain cursor-free previous frame without copying on the 1:1 X11 SHM and scaled paths.
+        if used_shm && is_identity {
+            // Active double-buffered SHM slot already holds the cursor-free previous frame.
+            // Clear any stale `prev_scaled` (O(1)) so a future GetImage fallback cannot drop a frame.
+            prev_scaled.clear();
+        } else if !is_identity {
+            std::mem::swap(&mut scaled_bgra, &mut prev_scaled);
+        } else if is_wayland {
+            std::mem::swap(&mut raw_bgra, &mut prev_scaled);
+        } else {
+            // X11 GetImage fallback keeps `raw_bgra` for in-place partial blits.
+            prev_scaled.resize(raw_bgra.len(), 0);
+            prev_scaled.copy_from_slice(&raw_bgra);
+        }
         gate.went(now_ms);
         first_frame = false;
     }

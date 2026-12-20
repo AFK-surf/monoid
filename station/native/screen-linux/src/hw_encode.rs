@@ -131,8 +131,49 @@ fn has_nvidia_device() -> bool {
     std::fs::metadata("/dev/nvidia0").is_ok()
 }
 
-/// Write `data` to `stdin` with a strict wall-clock `deadline` using non-blocking `O_NONBLOCK`
-/// and `poll(POLLOUT)` on Unix so a stalled `ffmpeg` child can never block the caller past timeout.
+/// Target stdin pipe capacity (4 MiB) so a full 1080p NV12 frame (3.11 MB) fits in 1-2 writes.
+#[cfg(target_os = "linux")]
+const TARGET_PIPE_SZ: usize = 4 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const FALLBACK_PIPE_SZ: usize = 1024 * 1024;
+
+/// Configure the ffmpeg stdin pipe once at spawn: enable `O_NONBLOCK` (avoiding per-frame `fcntl`)
+/// and on Linux enlarge the kernel pipe buffer up to `min(pipe-max-size, 4 MiB)` with graceful
+/// fallback on `EPERM`.
+#[cfg(unix)]
+fn configure_stdin_pipe(fd: libc::c_int) -> Result<(), String> {
+    // SAFETY: `fd` is an open pipe file descriptor owned by `FfmpegProcess`.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(format!("fcntl(F_GETFL) failed: {}", std::io::Error::last_os_error()));
+    }
+    if (flags & libc::O_NONBLOCK) == 0 {
+        // SAFETY: setting `O_NONBLOCK` on an open pipe fd.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(format!("fcntl(F_SETFL) failed: {}", std::io::Error::last_os_error()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let pipe_max = std::fs::read_to_string("/proc/sys/fs/pipe-max-size")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(FALLBACK_PIPE_SZ);
+        let desired = pipe_max.min(TARGET_PIPE_SZ).max(65536);
+        // SAFETY: `F_SETPIPE_SZ` on a valid pipe fd; failure is non-fatal (keeps default pipe size).
+        if unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, desired as libc::c_int) } < 0
+            && desired > FALLBACK_PIPE_SZ
+        {
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, FALLBACK_PIPE_SZ as libc::c_int) };
+        }
+    }
+
+    Ok(())
+}
+
+/// Write `data` to `stdin` (already configured `O_NONBLOCK` at spawn) with a strict wall-clock
+/// `deadline` using `poll(POLLOUT)` on Unix so a stalled `ffmpeg` child can never block past timeout.
 #[cfg(unix)]
 fn write_all_with_deadline<W: std::os::unix::io::AsRawFd>(
     stdin: &mut W,
@@ -140,17 +181,6 @@ fn write_all_with_deadline<W: std::os::unix::io::AsRawFd>(
     deadline: Instant,
 ) -> Result<(), String> {
     let fd = stdin.as_raw_fd();
-    // SAFETY: `fd` is an open file descriptor owned by `stdin` for the duration of this call.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 {
-        return Err(format!("fcntl(F_GETFL) failed: {}", std::io::Error::last_os_error()));
-    }
-    if (flags & libc::O_NONBLOCK) == 0 {
-        // SAFETY: setting `O_NONBLOCK` on an open pipe fd owned by `stdin`.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-            return Err(format!("fcntl(F_SETFL) failed: {}", std::io::Error::last_os_error()));
-        }
-    }
 
     let mut written = 0usize;
     while written < data.len() {
@@ -661,6 +691,15 @@ impl FfmpegProcess {
             .stdin
             .take()
             .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Err(e) = configure_stdin_pipe(stdin.as_raw_fd()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
         let mut stdout = child
             .stdout
             .take()
@@ -750,6 +789,8 @@ fn build_hw_ffmpeg_args(
         size,
         "-r".to_string(),
         fps_s,
+        "-threads".to_string(),
+        "1".to_string(),
         "-i".to_string(),
         "pipe:0".to_string(),
     ]);
@@ -1019,7 +1060,10 @@ mod tests {
         let raw_idx = nv.iter().position(|a| a == "rawvideo").unwrap();
         let probe_idx = nv.iter().position(|a| a == "-probesize").unwrap();
         let analyze_idx = nv.iter().position(|a| a == "-analyzeduration").unwrap();
+        let threads_idx = nv.iter().position(|a| a == "-threads").unwrap();
+        let input_idx = nv.iter().position(|a| a == "-i").unwrap();
         assert!(probe_idx < raw_idx && analyze_idx < raw_idx);
+        assert!(threads_idx < input_idx && nv[threads_idx + 1] == "1");
         assert!(nv.windows(2).any(|w| w == ["-delay", "0"]));
         assert!(nv.windows(2).any(|w| w == ["-f", "flv"]));
 
@@ -1165,6 +1209,35 @@ mod tests {
         );
         assert_eq!(caps4, HwCaps::none());
         assert!(calls4.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configure_stdin_pipe_enables_nonblock_and_keeps_pipe_usable() {
+        use std::io::{Read, Write};
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let mut rd = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut wr = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+
+        configure_stdin_pipe(wr.as_raw_fd()).expect("configure_stdin_pipe");
+        let flags = unsafe { libc::fcntl(wr.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags & libc::O_NONBLOCK, 0, "O_NONBLOCK must be set");
+        #[cfg(target_os = "linux")]
+        {
+            let pipe_sz = unsafe { libc::fcntl(wr.as_raw_fd(), libc::F_GETPIPE_SZ) };
+            assert!(pipe_sz > 0, "unexpected pipe size {pipe_sz}");
+        }
+
+        let payload = b"nv12-pipe-ok";
+        wr.write_all(payload).expect("write to configured pipe");
+        drop(wr);
+        let mut received = Vec::new();
+        rd.read_to_end(&mut received)
+            .expect("read from configured pipe");
+        assert_eq!(received, payload);
     }
 
     #[cfg(unix)]
