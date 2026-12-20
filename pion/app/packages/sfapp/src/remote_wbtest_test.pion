@@ -1413,3 +1413,147 @@ test "大屏 远程: opening a remote tab belonging to another workspace switche
     panic("bare station without workspace prefix should fall back to caller ws")
   }
 }
+
+///|
+test "大屏 远程: reopening and taking back a tab from a hidden workspace switches to it; unavailable workspace refuses" {
+  let (t, src) = remote_live_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-hidden", watch: false, cwd: "~" })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  let hidden_entries = collections::ordered_map_from_array([("ws1", codec::Json::True)])
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(hidden_entries))])), sfbase::answer_unread)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_any(signals::untracked(fn() { sfbase::workspace_in_view(src).1 }), fn(w) { w.id == "ws1" }) {
+    panic("setup: expected ws1 filtered out of visible workspaces")
+  }
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected hidden workspace ws1 to become active on reopen")
+  }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() || sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") == "" {
+    panic("expected reopened tab active in hidden ws1 remote place")
+  }
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::shell.v.tab)(term) {
+    panic("expected take_to_remote_space to accept hidden member workspace ws1")
+  }
+  t.run_for(ui::move_most_ms)
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected hidden workspace ws1 active after window intake")
+  }
+  if !sfbase::remote_space_has(term) || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected taken-back terminal strictly under ws1")
+  }
+  let missing = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws_missing/st9", screen: "desktop", title: "Missing", until_gone: false })
+  if (sfbase::shell.v.tab)(missing) {
+    panic("expected unavailable workspace intake to return false")
+  }
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws_missing").is_empty() {
+    panic("expected no tab created for unavailable workspace")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected current workspace unchanged after unavailable intake")
+  }
+  sfbase::open_page(missing)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws_missing").is_empty() {
+    panic("expected no tab created when opening unavailable workspace page")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected current workspace unchanged after unavailable open_page")
+  }
+  if sfbase::app.nav.top() != missing {
+    panic("expected unavailable workspace open_page to fall back to open_page_here")
+  }
+}
+
+///|
+test "大屏 远程: moving a workspace to its own window transfers tabs and bookmark bindings across shells without duplication" {
+  let (t, src) = remote_live_desk()
+  sfbase::account_principal_set("u1")
+  sfbase::accounts_subs_sync(["u1"])
+  sfbase::workspace_owner_set("ws1", "u1")
+  sfbase::workspace_owner_set("ws2", "u1")
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  let ws1_tabs = sfbase::remote_space_tabs("ws1")
+  if ws1_tabs.length() != 1 { panic("setup: expected 1 ws1 tab") }
+  let tab_id = ws1_tabs[0].id
+  sfbase::remote_item_bind("ws1", "bm-1", tab_id)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: workspace window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let beside = t.windows_beside()
+  if beside.length() != 1 { panic("expected 1 workspace window beside main, got \{beside.length()}") }
+  let wid = beside[0].0
+  if !sfbase::remote_space_tabs("ws1").is_empty() || !sfbase::remote_item_binds_of("ws1").is_empty() {
+    panic("expected shell 0 to hand off ws1 tabs and bindings to window \{wid}")
+  }
+  t.in_window(wid, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 || sfbase::remote_space_active("ws1") != tab_id {
+      panic("expected window \{wid} to own the handed-off ws1 tab")
+    }
+    if sfbase::remote_item_binds_of("ws1") != [("bm-1", tab_id)] {
+      panic("expected window \{wid} to receive ws1 bookmark bindings")
+    }
+  })
+  // Reopening from shell 0 forwards to window `wid` without duplicating across shells
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() {
+    panic("expected shell 0 to keep 0 ws1 tabs after cross-shell reopen")
+  }
+  t.in_window(wid, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 {
+      panic("expected window \{wid} to keep 1 ws1 tab after cross-shell reopen")
+    }
+  })
+  // Taking ws1 back to shell 0 hands back the tab and bookmark binding
+  t.in_window(wid, fn() { sfbase::workspace_window_take_back(src, "ws1") |> ignore })
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  if !t.windows_beside().is_empty() { panic("expected ws1 window closed after take back") }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || sfbase::remote_item_binds_of("ws1") != [("bm-1", tab_id)] {
+    panic("expected shell 0 to regain ws1 tab and bookmark binding on take back")
+  }
+  // Reopen in a second window and close it there: no stale copy or binding remains in shell 0
+  if !sfbase::workspace_window_open("ws1") { panic("setup: second workspace window did not open") }
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  let wid2 = t.windows_beside()[0].0
+  t.in_window(wid2, fn() {
+    if sfbase::remote_space_tabs("ws1").length() != 1 { panic("expected ws1 tab moved to window \{wid2}") }
+    sfbase::remote_space_close("ws1", tab_id)
+    if !sfbase::remote_item_binds_of("ws1").is_empty() {
+      panic("expected closing the moved tab in window \{wid2} to clear its bookmark binding")
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(desk) {
+    panic("expected closing the moved tab in window \{wid2} to leave no live copy in any shell")
+  }
+  // Opening a terminal in wid2 and closing wid2 directly releases its session via window_shell_gone
+  let term2 = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-win-close", watch: false, cwd: "~" })
+  t.in_window(wid2, fn() {
+    sfbase::open_page(term2)
+  })
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has(term2) {
+    panic("setup: expected term2 open in window \{wid2}")
+  }
+  ui::window_close_here(wid2)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(term2) {
+    panic("expected closing window \{wid2} directly to release term2")
+  }
+}

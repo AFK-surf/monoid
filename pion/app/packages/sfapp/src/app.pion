@@ -308,16 +308,15 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
       _ => ()
     }
   }
-  let (cur_ws, all_ws, _, _) = sfbase::workspace_in_view(src)
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
   guard cur_ws is Some(w) else { return false }
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
   if wide && target_ws != w.id {
     if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) {
       return true
     }
-    if collections::arr_any(all_ws, fn(x) { x.id == target_ws }) {
-      sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
-    }
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
   }
   let key = sfbase::remote_space_open(target_ws, p)
   guard key != "" else { return false }
@@ -337,7 +336,7 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
 /// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_back).
 fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
-  let (cur_ws, all_ws, _, _) = sfbase::workspace_in_view(src)
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
   guard cur_ws is Some(w) else { return false }
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
   if target_ws != w.id {
@@ -348,9 +347,8 @@ fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
     }) {
       return true
     }
-    if collections::arr_any(all_ws, fn(x) { x.id == target_ws }) {
-      sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
-    }
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
   }
   guard sfbase::remote_space_open(target_ws, p) != "" else { return false }
   sfbase::go_place("remote", kept=true) |> ignore

@@ -298,6 +298,39 @@ pub fn remote_item_binds_of(ws : String) -> Array[(String, String)] {
 }
 
 ///|
+/// Return every bookmark-to-tab binding for workspace `ws` in the current shell (all accounts) without mutating it.
+fn remote_item_binds_peek_ws(ws : String) -> Array[(String, String, String, String)] {
+  collections::arr_filter(remote_item_binds.untracked(), fn(b) { b.1 == ws })
+}
+
+///|
+/// Remove every bookmark-to-tab binding for workspace `ws` in the current shell (all accounts).
+fn remote_item_binds_drop_ws(ws : String) -> Unit {
+  let now = remote_item_binds.untracked()
+  if collections::arr_any(now, fn(b) { b.1 == ws }) {
+    remote_item_binds.set(collections::arr_filter(now, fn(b) { b.1 != ws }))
+  }
+}
+
+///|
+/// Merge `incoming` bookmark-to-tab bindings into the current shell, keeping any existing binding for the same
+/// `(owner, ws, item_id)` so newer bindings in the target shell win.
+fn remote_item_binds_adopt(incoming : Array[(String, String, String, String)]) -> Unit {
+  guard !incoming.is_empty() else { return }
+  let now = remote_item_binds.untracked()
+  let out : Array[(String, String, String, String)] = []
+  for b in incoming {
+    if !collections::arr_any(now, fn(cur) { cur.0 == b.0 && cur.1 == b.1 && cur.2 == b.2 }) {
+      out.push(b)
+    }
+  }
+  for cur in now {
+    out.push(cur)
+  }
+  remote_item_binds.set(out)
+}
+
+///|
 /// Every bookmark's tab let go of (sfbase's reset, 远程 turned off).
 fn remote_item_binds_reset() -> Unit {
   remote_item_binds.set([])
