@@ -317,6 +317,8 @@ pub struct Db {
   mut read_snap_thread_project_gen : Option[Int]
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
+  mut pending_session_paths_write : Bool
+  mut committing_session_paths : Bool
   pending_profile_status_touches : Array[ProfileStatusTouch]
   mut profile_status_touch : ProfileStatusTouch
   mut pending_profile_status_write : Bool
@@ -853,6 +855,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_session_paths_write: false,
+    committing_session_paths: false,
     pending_profile_status_touches: [],
     profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
@@ -997,6 +1001,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     read_snap_thread_project_gen: None,
     pending_rig_adds_write: false,
     committing_rig_adds: false,
+    pending_session_paths_write: false,
+    committing_session_paths: false,
     pending_profile_status_touches: [],
     profile_status_touch: ProfileStatusTouch::All,
     pending_profile_status_write: false,
@@ -1079,6 +1085,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_thread_project_commit()
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
+  self.end_session_paths_commit()
   self.end_profile_status_commit()
   self.end_pending_cards_commit()
   self.end_jobs_added_commit()
@@ -1449,6 +1456,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if rig_adds { self.begin_rig_adds_commit() }
+    let session_paths = match sql_write_target_table(sql) {
+      Some(tbl) => session_paths_write_touches(tbl, sql)
+      None => true
+    }
+    if session_paths { self.begin_session_paths_commit() }
     let profile_status = match sql_write_target_table(sql) {
       Some(tbl) => tbl == "profile_status"
       None => true
@@ -1488,6 +1500,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+    if self.pending_session_paths_write { self.begin_session_paths_commit() }
     if self.pending_profile_status_write { self.begin_profile_status_commit() }
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }

@@ -34,7 +34,8 @@ test "archived_workspace policy changed while both leases are held" (w : World) 
     debug_assert(station_sys::write_file_atomic(path, standard.to_bytes()), "initial policy")
     let mut changed = false
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-      if sql == SESSION_PATHS_PAGE && !changed {
+      // lease_archive also checks the row before taking the leases. Wait for the locked check.
+      if sql == "SELECT 1 FROM sessions WHERE key=?1 AND archived_at=?2 AND workspace=?3 AND COALESCE(running,0)=0" && !changed && owner.rooms.held("first") {
         debug_assert(owner.rooms.held("first") && owner.rooms.held(room), "key and path")
         changed = true
         if value == "" {
@@ -52,7 +53,7 @@ test "archived_workspace policy changed while both leases are held" (w : World) 
       fn(_k : String, r : String) -> Bool { host_upkeep::holds_more(r) },
       fn(_k : String, _r : String, _ws : String) -> Unit { attempts.push(label) })
     db.set_query_observer(None)
-    debug_assert(changed && !owner.rooms.has_active_leases(), "reached scan and released " + label)
+    debug_assert(changed && !owner.rooms.has_active_leases(), "reached locked check and released " + label)
   }
   run("ordinary-off", false, "{\"archivedWorkspaceDays\":0}")
   run("low-off", true, "{\"archivedWorkspaceDays\":0}")

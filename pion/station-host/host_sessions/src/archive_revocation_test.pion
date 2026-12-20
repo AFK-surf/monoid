@@ -45,7 +45,7 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
       debug_assert(!lock_free(room), "lock already held while checking")
       marks.push("checked")
       if action == "cancel" { host_runtime::cancel(token) }
-      // Shown once, as a person does: the scan it tore is read again, and the archive's own recheck refuses.
+      // Showing the room changes only archived_at. The final archive check refuses it without a path rescan.
       if action == "before" && !shown { show() }
     }
   }))
@@ -75,7 +75,7 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
   reader.set_query_observer(None)
   let expected = match action {
     "cancel" => "leased,checked,released"
-    "before" => "leased,checked,shown,checked,released"
+    "before" => "leased,checked,shown,released"
     "after" => "leased,checked,admitted,shown,released"
     _ => "leased,released"
   }

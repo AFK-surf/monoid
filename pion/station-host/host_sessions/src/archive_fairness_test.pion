@@ -67,7 +67,7 @@ test "archive fairness: permanent first failure does not consume a second room's
     debug_assert(!owner.rooms.has_active_leases() && read(good + "/work") == payload, "released after error")
     debug_assert(page() is More && order[2 * round + 1] == "later", "other room processed next")
     debug_assert(!owner.rooms.has_active_leases() && station_sys::lstat_raw_err(good + "/work") is Err(-2), "removed and released")
-    debug_assert(page() is Done(None) && order.length() == 2 * round + 2 && scans == order.length(), "one check per attempt")
+    debug_assert(page() is Done(None) && order.length() == 2 * round + 2 && scans == 1, "one path scan across both rounds")
     debug_assert(read(bad + "/work") == "retained" && read(bad + "/uploads/keep") == "failed" && read(good + "/uploads/keep") == "later", "other contents intact")
   }
   db.set_query_observer(None)

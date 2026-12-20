@@ -38,6 +38,11 @@ struct FileStampState {
 
 let FILE_STAMPS : Mutex[Map[String, FileStampState]] = Mutex::new(Map::new())
 let FILE_STAMPS_SEQ : AtomicInt = AtomicInt::new(0)
+// A reader can retain a token after its entry leaves the LRU. Never restart a file at zero.
+let FILE_STAMPS_NEXT_EXT_GEN : AtomicInt = AtomicInt::new(1)
+
+fn next_file_stamp_ext_gen() -> Int { FILE_STAMPS_NEXT_EXT_GEN.fetch_add(1) }
+
 let FILE_STAMPS_ACTIVE : AtomicInt = AtomicInt::new(0)
 let FILE_STAMPS_COMMIT_SEQ : AtomicInt = AtomicInt::new(0)
 
@@ -134,7 +139,7 @@ fn file_stamp_forget_path(path : String) -> Unit {
             FileStampState::{
               ..st,
               seq: FILE_STAMPS_SEQ.fetch_add(1),
-              ext_gen: st.ext_gen + 1,
+              ext_gen: next_file_stamp_ext_gen(),
               has_stamp: false, wave_has_pre: false, wave_dirty: st.in_flight > 0,
             },
           )
@@ -187,7 +192,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
           return
         }
         let next_gen = if st.has_stamp && !stamp_eq(file_stamp_from_state(st), cur) {
-          st.ext_gen + 1
+          next_file_stamp_ext_gen()
         } else {
           st.ext_gen
         }
@@ -239,11 +244,12 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
             None => ()
           }
         }
+        let fresh = next_file_stamp_ext_gen()
         m.set(
           schema_own_str(file_key),
           FileStampState::{
             seq,
-            ext_gen: 0,
+            ext_gen: fresh,
             has_stamp: true,
             w0: cur.w0,
             w1: cur.w1,
@@ -258,7 +264,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
           },
         )
         FILE_STAMPS_ACTIVE.store(m.length())
-        out = Some((file_key, 0))
+        out = Some((file_key, fresh))
       }
     }
   })
@@ -308,7 +314,7 @@ fn stamp_finished(st : FileStampState, cur : Option[FileStamp], keep : Bool) -> 
   let v = cur.unwrap_or(file_stamp_zero())
   FileStampState::{
     seq: FILE_STAMPS_SEQ.fetch_add(1),
-    ext_gen: if keep { st.ext_gen } else { st.ext_gen + 1 },
+    ext_gen: if keep { st.ext_gen } else { next_file_stamp_ext_gen() },
     has_stamp: cur is Some(_),
     w0: v.w0, w1: v.w1, w2: v.w2, w3: v.w3,
     in_flight: 0, wave_has_pre: false, wave_pre: file_stamp_zero(),
