@@ -637,7 +637,7 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
 fn refuse_wait_job(job : Job) -> Unit {
   match job {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
-    PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
+    PeerConnectCall(j) => { cancel_feishu_work(j.feishu_ticket); j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
@@ -741,7 +741,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     RemoteBackTidy(j) => j.refuse()
     CcSend(j) => finish_cc(j.completion)
     FeishuQuotedFetch(j) => reject_feishu_quoted(j.inflight_key, j.ev.ack)
-    LocalFeishuWorking(_) => ()
+    LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
     ConnectRefused(j) => j.refuse()

@@ -756,6 +756,7 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
 }
 
 struct LocalFeishuWorkingJob {
+  feishu_ticket : Option[FeishuThreadTicket]
   data : String
   local : String
   workspace : String
@@ -769,7 +770,8 @@ struct LocalFeishuWorkingJob {
 
 fn LocalFeishuWorkingJob::run(self : LocalFeishuWorkingJob, w : World) -> Unit {
   let home_str = home_workspace(w, self.data).unwrap_or("")
-  feishu_working_dispatch(w, self.data, self.local, self.workspace, home_str, self.stands, self.ch, self.tts, self.mts, self.status_text, self.page_url)
+  feishu_working_dispatch(w, self.data, self.local, self.workspace, home_str, self.stands, self.ch, self.tts, self.mts, self.status_text, self.page_url, pre_ticket=self.feishu_ticket)
+  cancel_feishu_work(self.feishu_ticket)
 }
 
 /// Non-blocking cross-station (Peer and Hub) and local Feishu `working` status-card dispatch.
@@ -793,8 +795,9 @@ fn submit_remote_group_live(
       // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
       match local_connect_entry(data, connect_id) {
         Some(c) if c.kind == "feishu" => {
-          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
-          let _ = submit_routed_forward(connect_pool, waits, job)
+          let ticket = feishu_work_ticket(connect_id, space, thread_ts)
+          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ feishu_ticket: ticket, data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
+          if submit_routed_forward(connect_pool, waits, job) is ForwardFailed { cancel_feishu_work(ticket) }
         }
         Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
         // (a Telegram connect's "typing" and 👀: `telegram_shown.pion`)
@@ -866,50 +869,93 @@ fn stands_set(stands : Option[Mutex[Map[String, String]]], key : String, v : Str
   match stands { Some(mu) => { mu.with_lock(fn(m) { if v == "" { let _ = m.remove(key) } else { m.set(key, v) } }) }; None => () }
 }
 
-let FEISHU_THREAD_GATES : Mutex[Map[String, Mutex[Array[Int64]]]] = Mutex::new(Map::new())
+struct FeishuThreadGateState {
+  mut next : Int64
+  mut cur : Int64
+  skipped : Map[Int64, Unit]
+}
 
-fn feishu_thread_acquire(wkey : String) -> (Mutex[Array[Int64]], Int64, Int64) {
-  let (gate, my, cur) = FEISHU_THREAD_GATES.with_lock(fn(m) {
+struct FeishuThreadTicket {
+  wkey : String
+  gate : Mutex[FeishuThreadGateState]
+  ticket : Int64
+  done : AtomicInt
+}
+
+let FEISHU_THREAD_GATES : Mutex[Map[String, Mutex[FeishuThreadGateState]]] = Mutex::new(Map::new())
+
+fn feishu_work_key(local : String, ch : String, tts : String) -> String {
+  "feishu-work:\n" + local + "\n" + ch + "\n" + tts
+}
+
+// Reserve on the actor before submission. Workers can start in any order.
+fn feishu_work_ticket(local : String, ch : String, tts : String) -> Option[FeishuThreadTicket] {
+  if ch == "" { return None }
+  let (t, _) = feishu_thread_acquire(feishu_work_key(local, ch, tts))
+  Some(t)
+}
+
+fn feishu_thread_acquire(wkey : String) -> (FeishuThreadTicket, Int64) {
+  FEISHU_THREAD_GATES.with_lock(fn(m) {
     let gate = match m.get(wkey) {
       Some(g) => g
       None => {
-        let g = Mutex::new([0L, 0L])
+        let g = Mutex::new(FeishuThreadGateState::{ next: 0L, cur: 0L, skipped: Map::new() })
         m.set(wkey, g)
         g
       }
     }
-    let (my, cur) = gate.with_lock(fn(arr) {
-      let my = arr[0]
-      arr[0] = my + 1L
-      let cur = arr[1]
-      (my, cur)
+    let (my, cur) = gate.with_lock(fn(s) {
+      let my = s.next
+      s.next = my + 1L
+      (my, s.cur)
     })
-    (gate, my, cur)
+    (FeishuThreadTicket::{ wkey: wkey, gate: gate, ticket: my, done: AtomicInt::new(0) }, cur)
   })
-  (gate, my, cur)
 }
 
-fn feishu_thread_enter(w : World, wkey : String) -> (Mutex[Array[Int64]], Int64) {
-  let (gate, my, cur0) = feishu_thread_acquire(wkey)
-  let mut cur = cur0
-  while cur != my {
+fn feishu_thread_wait(w : World, t : FeishuThreadTicket) -> Unit {
+  while t.gate.with_lock(fn(s) { s.cur != t.ticket }) {
     sleep_ms(w, 5)
-    gate.with_lock(fn(a2) {
-      cur = a2[1]
-    })
   }
-  (gate, my)
 }
 
-fn feishu_thread_leave(wkey : String, gate : Mutex[Array[Int64]], my : Int64) -> Unit {
+fn feishu_thread_enter(w : World, wkey : String) -> FeishuThreadTicket {
+  let (t, cur) = feishu_thread_acquire(wkey)
+  if cur != t.ticket { feishu_thread_wait(w, t) }
+  t
+}
+
+fn feishu_thread_release(t : FeishuThreadTicket, is_cancel : Bool) -> Unit {
+  // Worker cleanup also runs after a normal leave. Only the first release owns this ticket.
+  if t.done.fetch_add(1) != 0 { return }
   FEISHU_THREAD_GATES.with_lock(fn(m) {
-    let idle = gate.with_lock(fn(arr) {
-      arr[1] = my + 1L
-      let idle = arr[1] == arr[0]
-      idle
+    let idle = t.gate.with_lock(fn(s) {
+      if s.cur == t.ticket {
+        s.cur = t.ticket + 1L
+        while s.skipped.contains(s.cur) {
+          let _ = s.skipped.remove(s.cur)
+          s.cur = s.cur + 1L
+        }
+      } else if is_cancel {
+        s.skipped.set(t.ticket, ())
+      }
+      s.cur == s.next
     })
-    if idle { let _ = m.remove(wkey) }
+    if idle { let _ = m.remove(t.wkey) }
   })
+}
+
+fn feishu_thread_leave(t : FeishuThreadTicket) -> Unit {
+  feishu_thread_release(t, false)
+}
+
+fn feishu_thread_cancel(t : FeishuThreadTicket) -> Unit {
+  feishu_thread_release(t, true)
+}
+
+fn cancel_feishu_work(ticket : Option[FeishuThreadTicket]) -> Unit {
+  match ticket { Some(t) => feishu_thread_cancel(t); None => () }
 }
 
 fn feishu_work_parse(raw : String) -> (String, String, Int, Int64, String, Int64) {
@@ -1012,10 +1058,15 @@ fn feishu_working_dispatch(
   mts : Option[String],
   status_text : String,
   page_url : String,
+  pre_ticket : Option[FeishuThreadTicket] = None,
 ) -> Unit {
-  if ch == "" { return }
-  let wkey = "feishu-work:\n" + local + "\n" + ch + "\n" + tts
-  let (gate, ticket) = feishu_thread_enter(w, wkey)
+  if ch == "" { cancel_feishu_work(pre_ticket); return }
+  let wkey = feishu_work_key(local, ch, tts)
+  let ticket = match pre_ticket {
+    Some(t) if t.wkey == wkey => { feishu_thread_wait(w, t); t }
+    Some(t) => { feishu_thread_cancel(t); feishu_thread_enter(w, wkey) }
+    None => feishu_thread_enter(w, wkey)
+  }
   let now_ms = clock_monotonic_us() / 1000L
   if status_text == "" {
     feishu_work_cancel_pending(wkey, drop_gen=true)
@@ -1028,14 +1079,14 @@ fn feishu_working_dispatch(
       let (done_sum, done_body) = feishu_done_texts(w, data, elapsed, eff_page)
       host_connects::feishu_working_finish(w, data, local, workspace, home_str, cid, mid, seq + 1, done_sum, done_body)
     }
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     return
   }
   let cur = stands_get(stands, wkey)
   if cur == "" {
     let has_trigger = match mts { Some(t) if t != "" => true; _ => false }
     if !has_trigger || host_connects::feishu_check_binding(data, local, ch, tts).is_err() {
-      feishu_thread_leave(wkey, gate, ticket)
+      feishu_thread_leave(ticket)
       return
     }
     feishu_work_cancel_pending(wkey)
@@ -1046,7 +1097,7 @@ fn feishu_working_dispatch(
     } else {
       stands_set(stands, wkey, "")
     }
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     return
   }
   let (cid, mid, seq, started, saved_page, last_ms) = feishu_work_parse(cur)
@@ -1055,11 +1106,11 @@ fn feishu_working_dispatch(
   if last_ms > 0L && now_ms >= last_ms && now_ms - last_ms < 1000L {
     let wait_ms = 1000L - (now_ms - last_ms)
     let (should_wait, gen) = feishu_work_stage_pending(wkey, status_text, page_url)
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     if should_wait {
       let delay = if wait_ms > 0L { wait_ms.to_int() } else { 1 }
       sleep_ms(w, delay)
-      let (bg_gate, bg_ticket) = feishu_thread_enter(w, wkey)
+      let bg_ticket = feishu_thread_enter(w, wkey)
       match feishu_work_take_pending(wkey, gen) {
         Some((p_status, p_page)) => {
           let cur2 = stands_get(stands, wkey)
@@ -1076,7 +1127,7 @@ fn feishu_working_dispatch(
         }
         None => ()
       }
-      feishu_thread_leave(wkey, bg_gate, bg_ticket)
+      feishu_thread_leave(bg_ticket)
     }
     return
   }
@@ -1085,5 +1136,5 @@ fn feishu_working_dispatch(
   let eff_page = if page_url != "" { page_url } else { saved_page }
   stands_set(stands, wkey, feishu_work_fmt(cid, mid, nseq, started, eff_page, last_ms=now_ms))
   host_connects::feishu_working_update(w, data, local, workspace, home_str, cid, mid, nseq, status_text)
-  feishu_thread_leave(wkey, gate, ticket)
+  feishu_thread_leave(ticket)
 }

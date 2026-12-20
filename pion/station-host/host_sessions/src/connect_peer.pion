@@ -301,6 +301,7 @@ fn execute_connect_call(
   groups : Option[host_connects::GroupBridge] = None,
   stands : Option[Mutex[Map[String, String]]] = None,
   stop : Option[host_runtime::CancelToken] = None,
+  feishu_ticket : Option[FeishuThreadTicket] = None,
 ) -> Result[host_mesh::PeerAnswer, String] {
   if workspace == "" || peer == "" || here == "" {
     return Err("that connect does not run on this station")
@@ -662,6 +663,7 @@ fn execute_connect_call(
       let page_url = if args.length() > 3 { field_or_str(args[3]) } else { "" }
       let ch = field(thread, "channel")
       let tts = field(thread, "threadTs")
+      if entry.kind != "feishu" { cancel_feishu_work(feishu_ticket) }
       match (w_opt, entry.kind, groups) {
         (Some(w), "slack", _) => {
           let skey = "slack-work:\n" + local + "\n" + ch + "\n" + tts
@@ -687,7 +689,7 @@ fn execute_connect_call(
             let _ = slack_call_stands_at(w, data, local, workspace, home_str, stands, ch, tts, base_codec::json_null())
           }
         }
-        (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url)
+        (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url, pre_ticket=feishu_ticket)
         (Some(w), "telegram", _) => telegram_peer_working(w, peer_stop(stop), data, local, ch, tts, mts, status_text)
         (Some(_), "group", Some(bridge)) if ch != "" => {
           let _ = bridge.send_outbound(local, host_connects::GroupOutboundCmd::Live(workspace, ch, host_connects::group_topic_of_thread(ch, tts), status_text, mts))
@@ -807,6 +809,7 @@ fn field_or_str(v : base_codec::Json) -> String {
 }
 
 struct PeerConnectCall {
+  feishu_ticket : Option[FeishuThreadTicket]
   ask : host_mesh::PeerRequest
   data : String
   here : String
@@ -819,14 +822,16 @@ struct PeerConnectCall {
 
 fn PeerConnectCall::run(self : PeerConnectCall, w : World) -> Unit {
   if self.ask.is_cancelled() || host_runtime::cancelled(self.stop) {
+    cancel_feishu_work(self.feishu_ticket)
     self.ask.discard_spool()
     return
   }
   let request = match base_codec::json_parse(self.ask.request) {
     Ok(v) => v
-    Err(e) => { self.ask.discard_spool(); self.ask.answer(Err(e)); return }
+    Err(e) => { cancel_feishu_work(self.feishu_ticket); self.ask.discard_spool(); self.ask.answer(Err(e)); return }
   }
-  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop))
+  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket)
+  cancel_feishu_work(self.feishu_ticket)
   if field(request, "op") != "upload" || res.is_err() { self.ask.discard_spool() }
   self.ask.answer(res)
 }
@@ -840,13 +845,27 @@ fn Remoting::connect_route(self : Remoting, w : World, req : host_mesh::PeerRequ
   reply_peer(req, handle_connect_route_db(self.db, self.data, here, home_workspace(w, self.data), req.peer, req.workspace, req.allow_rig, req.outside, request))
 }
 
+// The worker checks the platform and permissions on disk. Reserve from the wire fields alone.
+fn peer_work_ticket(here : String, request : base_codec::Json) -> Option[FeishuThreadTicket] {
+  if here == "" || field(request, "op") != "working" { return None }
+  let known = prop(request, "connect")
+  let (id, origin) = (field(known, "id"), field(known, "origin"))
+  if id == "" || origin == "" || origin == PLUGIN_ORIGIN { return None }
+  let args = values(prop(request, "args"))
+  if args.length() == 0 { return None }
+  feishu_work_ticket(connect_local_of(id, origin, here), field(args[0], "channel"), field(args[0], "threadTs"))
+}
+
 fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect_pool : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let _ = match connect_peer_ws(req, request, "that connect does not run on this station") {
     Ok(v) => v
     Err(e) => { req.discard_spool(); req.answer(Err(e)); return }
   }
-  let job = PeerConnectCall(PeerConnectCall::{ ask: req, data: self.data, here: field(self.cloud_state(), "station"), home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, groups: owner.group_bridge })
+  let here = field(self.cloud_state(), "station")
+  let ticket = peer_work_ticket(here, request)
+  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, groups: owner.group_bridge })
   if !connect_pool.submit(job) {
+    cancel_feishu_work(ticket)
     req.discard_spool()
     req.answer(Err("station is busy; retry shortly"))
   }
