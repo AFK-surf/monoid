@@ -765,7 +765,7 @@ impl Inner {
             }
             let mut recv = halves.recv.lock().await;
             let Some(recv) = recv.as_mut() else { return Ok(Answer::json(json!({ "end": true }))) };
-            let deadline = media.media.deadline();
+            let deadline = media.deadline();
             tokio::select! {
                 read = recv.read(&mut buf) => match read.map_err(err)? {
                     Some(n) => {
@@ -804,7 +804,7 @@ impl Inner {
                     }
                 },
                 d = media.next() => media.take_waiting(d, tokio::time::Instant::now()),
-                _ = crate::screen_dgram::until(deadline) => media.media.tick(tokio::time::Instant::now()),
+                _ = crate::screen_dgram::until(deadline) => media.tick(tokio::time::Instant::now()),
                 _ = reset.changed() => {
                     if !out.is_empty() {
                         return Ok(Answer::bytes(json!({}), out));

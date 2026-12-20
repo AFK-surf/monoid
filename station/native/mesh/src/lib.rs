@@ -1192,7 +1192,7 @@ impl Stream {
                 });
             }
             let mut recv = self.recv.lock().await;
-            let deadline = media.media.deadline();
+            let deadline = media.deadline();
             tokio::select! {
                 read = recv.read(&mut buf) => match read.map_err(failed)? {
                     Some(n) => {
@@ -1209,7 +1209,7 @@ impl Stream {
                     None => return Ok(None),
                 },
                 d = media.next() => media.take_waiting(d, Now::now()),
-                _ = screen_dgram::until(deadline) => media.media.tick(Now::now()),
+                _ = screen_dgram::until(deadline) => media.tick(Now::now()),
                 _ = reset.changed() => {
                     *self.pending.lock().unwrap() = out;
                     return Ok(None);
