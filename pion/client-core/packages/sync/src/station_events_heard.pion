@@ -81,8 +81,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Unit {
     self.mirror.pending_commit = false
     self.mirror.soon_losses = self.db.soon_rollback_count()
     self.clear_overview_baselines(clear_disk=false)
-    self.rd.kept = None
-    self.rd.kept_profiles_part = None
+    self.rd.let_go_kept()
     self.replay_reset_from_sqlite()
     (self.on_rows_untracked)(self.station, None, None, None)
   }

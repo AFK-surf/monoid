@@ -14,6 +14,7 @@
 
 import "base_codec"
 import "protocol"
+import "store"
 
 /// The keys a station tells raw in a patch (`OVERVIEW_READING_KEYS`).
 let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts", "connects", "updates"]
@@ -58,6 +59,7 @@ pub struct StationReadings {
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
   mut kept : Option[(Int, Int64, Array[(String, base_codec::Json)])]
+  mut kept_base : Option[(Int, Int64, store::StationOverviewBaseLoaded)]
   // The database, overview row generation and `station_part_profiles` row generation of the last overview written here
   // with its `profiles` part made of it: what proves that part is still the one `kept` makes (a raw write to the part,
   // its row gone or a rollback moves the part's generation alone). Never set as a row is read again.
@@ -90,7 +92,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -428,8 +430,7 @@ fn StationEvents::readings_let_go(self : StationEvents, flushed : Bool = false) 
 fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -> Unit {
   self.rd.end_hot_burst()
   if !committed {
-    self.rd.kept = None
-    self.rd.kept_profiles_part = None
+    self.rd.let_go_kept()
     self.rd.kept_json = None
     self.rd.profiles_split_proven = false
     match self.rd.before {
@@ -553,6 +554,7 @@ pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String, cou
 /// Lets go of the overview held parsed and of the proof of the `profiles` part made of it.
 fn StationReadings::let_go_kept(self : StationReadings) -> Unit {
   self.kept = None
+  self.kept_base = None
   self.kept_profiles_part = None
 }
 

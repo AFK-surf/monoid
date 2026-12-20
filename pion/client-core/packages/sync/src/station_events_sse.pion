@@ -1042,11 +1042,15 @@ fn StationEvents::write_overview(
 /// the overview held, its `del` ones taken off it, and its `profilesPatch.set` entries replaced in place by `id`; none
 /// held or unapplicable `profilesPatch` falls back to reading the overview whole once the batch is in.
 fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent], live_moves : Option[Array[Bool]]) -> sql::SqlResult[Int] {
-  let prev = match self.overview_kept_fields(b) {
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  let patch = extract_profiles_patch_items(payload)
+  let defer_profiles = match patch { Some(xs) => xs.length() == 0 && !edits.contains("profiles"); None => false }
+  let prev = match self.overview_kept_fields(b, defer_profiles~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(p) => p
   }
-  let kept = match prev {
+  let mut kept = match prev {
     Some(fs) => fs
     None => {
       match self.overview_fetch {
@@ -1058,9 +1062,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
   // (what is shown: the overview kept, its readings held over it)
   let readings = self.rd.held.of(self.db.id, self.station)
-  let fields = overview_with_readings(kept, readings)
-  let edits : Map[String, Option[base_codec::Json]] = Map::new()
-  overview_patch_edits(edits, payload)
+  let mut fields = overview_with_readings(kept, readings)
   // A replacement array arrives freshly parsed. Share its unchanged items before the no-op check and any item edits.
   match edits.get("profiles") {
     Some(Some(ps)) => match base_codec::json_obj_get(fields, "profiles") {
@@ -1069,7 +1071,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     }
     _ => ()
   }
-  let pp_items = match extract_profiles_patch_items(payload) {
+  let pp_items = match patch {
     Some(xs) => xs
     None => {
       self.overview_unread = true
@@ -1124,6 +1126,15 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     }
     None => ()
   }
+  // A durable edit needs the whole document. Promote the same primary before projecting or writing it.
+  if defer_profiles && self.rd.kept.is_none() {
+    kept = match self.overview_kept_fields(b) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(fs)) => fs
+      sql::SqlResult::Ok(None) => { self.overview_unread = true; return sql::SqlResult::Ok(0) }
+    }
+    fields = overview_with_readings(kept, readings)
+  }
   self.page_baselines_of(kept, readings)
   self.woke.overview_dirty_gen += 1
   match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
@@ -1162,32 +1173,6 @@ fn StationEvents::page_baselines_of(self : StationEvents, kept : Array[(String, 
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
   self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
-}
-
-/// The overview kept, as last written or read here while this station's `overview` row is as it was then (nothing
-/// wrote it since, nothing rolled back): no row read, nothing parsed; else read and parsed once. None: none kept, or
-/// not an object.
-fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
-  let gen = store::station_overview_row_gen_sync(self.db, self.station)
-  match self.rd.kept {
-    Some((db_id, at, fs)) if db_id == self.db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
-    _ => ()
-  }
-  self.rd.let_go_kept()
-  self.rd.pc_reloaded = true
-  match store::get_station_overview_split(b.db, self.station) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(loaded)) =>
-    match base_codec::json_parse(loaded.merged) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-        self.rd.kept = Some((self.db.id, gen, fs))
-        self.seed_cold_overview_split(b.db, gen, loaded, fs)
-        sql::SqlResult::Ok(Some(fs))
-      }
-      _ => sql::SqlResult::Ok(None)
-    }
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
-  }
 }
 
 fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[String, Option[base_codec::Json]]) -> Bool {

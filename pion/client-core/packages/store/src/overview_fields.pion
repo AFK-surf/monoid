@@ -111,15 +111,23 @@ pub fn overview_field_texts(packed : String) -> Option[Array[(String, base_codec
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
     _ => return None
   }
+  parse_overview_edits(rows, [])
+}
+
+fn parse_overview_edits(rows : Array[base_codec::Json], values : Array[(String, base_codec::Json)]) -> Option[Array[(String, base_codec::Json)]] {
   let edits : Array[(String, base_codec::Json)] = []
   for row in rows {
     let cols = match row { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => return None }
     let key = sql::col_text(cols, 0)
     if !is_overview_overlay_field(key) { continue }
-    match (sql::col_int(cols, 1), cols[2]) {
-      (0, base_codec::Json::Null) => edits.push((key, cols[2]))
-      (1, base_codec::Json::Str(text)) => match base_codec::json_parse(text) {
-        base_codec::JsonParseResult::Ok(_) => edits.push((key, cols[2]))
+    // Do not truncate a fractional presence flag into a valid tombstone or replacement.
+    match (cols[1], cols[2]) {
+      (base_codec::Json::Num(n, _), base_codec::Json::Null) if n == 0.0 => edits.push((key, cols[2]))
+      (base_codec::Json::Num(n, _), base_codec::Json::Str(text)) if n == 1.0 => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => {
+          edits.push((key, cols[2]))
+          values.push((key, v))
+        }
         _ => return None
       }
       _ => return None
@@ -139,6 +147,10 @@ pub fn merge_overview_fields_json(raw : String, fields_json : Option[String]) ->
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs
     _ => return raw
   }
+  overview_fields_text(fs, edits)
+}
+
+fn overview_fields_text(fs : Array[(String, base_codec::Json)], edits : Array[(String, base_codec::Json)]) -> String {
   let parts : Array[String] = []
   for pair in fs {
     let key = base_codec::json_stringify(base_codec::json_str(pair.0)) + ":"
@@ -155,4 +167,27 @@ pub fn merge_overview_fields_json(raw : String, fields_json : Option[String]) ->
     }
   }
   "{" + parts.join(",") + "}"
+}
+
+pub let OVERVIEW_FIELDS_LIST : String = "SELECT field, present, json FROM station_overview_field WHERE address = ?"
+
+fn read_overview_edit(r : sql::SqlRow) -> base_codec::Json {
+  let text = match r.col_opt_text(2) { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }
+  let present = match r.col_opt_text(1) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_num(r.col_double(1))
+  }
+  base_codec::json_arr([base_codec::json_str(r.col_text(0)), present, text])
+}
+
+fn apply_overview_fields(fs : Array[(String, base_codec::Json)], edits : Array[(String, base_codec::Json)], values : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in fs {
+    if base_codec::json_obj_get(edits, pair.0) is Some(base_codec::Json::Null) { continue }
+    out.push((pair.0, base_codec::json_obj_get(values, pair.0).unwrap_or(pair.1)))
+  }
+  for key in OVERVIEW_OVERLAY_FIELDS {
+    if base_codec::json_obj_get(values, key) is Some(v) && base_codec::json_obj_get(fs, key).is_none() { out.push((key, v)) }
+  }
+  out
 }
