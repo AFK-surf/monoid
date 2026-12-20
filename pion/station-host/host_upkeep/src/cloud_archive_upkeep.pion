@@ -443,7 +443,10 @@ fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, betwee
   Ok(())
 }
 
-fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array[String]) -> Result[Int,String] {
+fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array[String],
+  on_busy_only : () -> Unit = fn() {}) -> Result[Int,String] {
+  let mut busy = false
+  let mut failed = false
   let sealed : Map[String,Bool] = Map::new()
   for t in self.targets(true) {
     let groups : Map[String,Array[String]] = Map::new()
@@ -464,7 +467,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       // `#sealGroups`): one that fails leaves the rest of the group for the next round, as the whole group was.
       let mut rest = groups[ws]
       while rest.length() > 0 && !self.is_stopping() {
-        match self.seal_batch_taking(db,t,ws,rest) {
+        match self.seal_batch_taking(db,t,ws,rest,try_only=true) {
           Ok((rs, took)) => {
             for r in rs { sealed.set(r.conversation_key,true) }
             let left : Array[String] = []
@@ -477,6 +480,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
             if rest.length() > 0 { (self.cfg.yield_asks)() }
           }
           Err(e) => {
+            if e == catalog_busy { busy = true } else { failed = true }
             if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) || e == "S3 upload failed: cancelled" || e == "S3 multipart upload failed: cancelled" {
               (self.cfg.log_info)("Archive batch cancelled")
             } else {
@@ -488,6 +492,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       }
     }
   }
+  if busy && !failed && sealed.length() == 0 { on_busy_only() }
   Ok(sealed.length())
 }
 
@@ -503,10 +508,6 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   match self.drain_delete_queue(db,recovered=true) {
     Ok(_) => ()
     Err(e) => (self.cfg.log_warn)("cloud-archive: drain_delete_queue failed: " + e)
-  }
-  match self.compact(db,now,false) {
-    Err(e) => (self.cfg.log_warn)("Archive compaction deferred: "+e)
-    Ok(_) => ()
   }
   if !derived_only {
     match station_sys::read_dir(self.cfg.data + "/replica") {
@@ -590,13 +591,22 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       }
     }
   }
-  // Finish verified evictions before a seal can wait on a writer or upload.
+  // Finish verified evictions before compaction or a seal can start an upload.
   if !evict_held && days > 0 && ready_evict.length() > 0 {
     done.evicted = self.evict_round(db, ready_evict, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }
   if self.is_stopping() { return Ok(done) }
-  if to_seal > 0 { done.sealed = self.seal_groups(db, seal_anchors)? }
+  match self.compact(db,now,false) {
+    Err(e) => (self.cfg.log_warn)("Archive compaction deferred: "+e)
+    Ok(_) => ()
+  }
+  if to_seal > 0 && !self.is_stopping() {
+    done.sealed = self.seal_groups(db, seal_anchors, on_busy_only=fn() {
+      // With no progress the drain stops. Retry this page on the next wake.
+      if done.evicted == 0 { self.cursor = before.get(seal_anchors[0]).unwrap_or(None) }
+    })?
+  }
   if done.evicted == 0 && !evict_held && !self.is_stopping() && days > 0 && done.sealed > 0 {
     done.evicted = self.evict_round(db, seal_anchors, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }

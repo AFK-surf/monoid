@@ -1,0 +1,42 @@
+import "station_sys"
+
+test "catalog try-only leaves no waiter and a queued writer yields until cancelled" {
+  let t = cwl_target()
+  let mut yielded = false
+  let write = fn() -> Result[Unit, String] { panic("entered a held catalog") }
+  let held = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let busy = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { true }, write, try_only=true)
+    debug_assert(busy == Err("Backup catalog busy") && !cwl_waiting(t, "ws", CA_ORIGIN), "not queued")
+    let waited = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { yielded }, write, on_wait=fn() {
+      debug_assert(cwl_waiting(t, "ws", CA_ORIGIN), "still queued")
+      yielded = true
+    })
+    debug_assert(yielded && waited == Err(catalog_wait_cancelled), "yielded outside the queue mutex")
+    Ok(())
+  })
+  debug_assert(held.is_ok() && catalog_write_locks_held() == 0, "no writer left")
+}
+
+test "a busy dirty catalog lets ready archives go and retries an unsealed page on the next wake" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let now = rig.now_ref[0]
+  let cloud = rig.cloud()
+  if let Err(e) = cloud.compact(rig.db, now, false) { panic(e) }
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  ca_le_exec(rig, "UPDATE cloud_catalog_upkeep SET pending_compaction=1")
+  let page = rig.cloud(check_most=1, seal_most=1, evict_most=1)
+  let held = with_catalog_write_lock(cloud.targets(false)[0], "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    ca_round_must(cloud.compact(rig.db, now, false) == Err(catalog_busy), "dirty scope tried the lock")
+    let first = cloud.upkeep(rig.db, now)?
+    ca_round_must(first.evicted == 1 && first.sealed == 0 && ca_round_thread_gone(rig, 1L), "ready eviction")
+    let stalled = page.upkeep(rig.db, now)?
+    ca_round_must(stalled.evicted == 0 && stalled.sealed == 0, "busy page")
+    Ok(())
+  })
+  if let Err(e) = held { panic(e) }
+  let next = match page.upkeep(rig.db, now) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(next.sealed == 1, "retry without an empty round to wrap the cursor")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
