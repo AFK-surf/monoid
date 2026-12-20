@@ -992,26 +992,30 @@ test "station_peek_node keeps meter row Y stable before and after stationNet arr
 
 ///|
 test "console_only stations show Monoid Managed tag across list, desktop sidebar, detail header, compact/wide picker, and peek card; standard stations never show it" {
-  let check_mode = fn(mode : String, win : (String, Double, Double, Int, String), lang : String, scale : Double, min_co : Int, min_cm : Int) {
+  // (words on the station's page, its peek and the overview; Monoid's mark, read out by the same words, on the compact
+  // rows: the list, the wide sidebar and the picker)
+  let check_mode = fn(mode : String, win : (String, Double, Double, Int, String), lang : String, scale : Double, co_words : Int, cm_words : Int, co_marks : Int, cm_marks : Int) {
     let t = sfapptest::screen_in(mode, win, lang, font_scale=scale, loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
     let co_label = if lang == "zh" { "Monoid 托管" } else { "Monoid Managed" }
     let cm_label = "Monoid Console"
     let co_hits = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == co_label })
     let cm_hits = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == cm_label })
-    if min_co == 0 {
-      if !co_hits.is_empty() {
-        panic("\{mode} (\{lang}, \{win.0}): unexpected '\{co_label}' hit")
-      }
-    } else if co_hits.length() < min_co {
-      panic("\{mode} (\{lang}, \{win.0}): expected at least \{min_co} '\{co_label}' hits, got \{co_hits.length()}")
+    let marks = fn(label : String) {
+      collections::arr_filter(t.all(.Image, label=label), fn(m) { m.rect.2 >= 12.0 && m.rect.3 >= 12.0 })
     }
-    if min_cm == 0 {
-      if !cm_hits.is_empty() {
-        panic("\{mode} (\{lang}, \{win.0}): unexpected '\{cm_label}' hit")
+    let co_marked = marks(co_label)
+    let cm_marked = marks(cm_label)
+    let count = fn(what : String, label : String, got : Int, want : Int) {
+      if want == 0 && got != 0 {
+        panic("\{mode} (\{lang}, \{win.0}): unexpected \{what} '\{label}' (\{got})")
+      } else if got < want {
+        panic("\{mode} (\{lang}, \{win.0}): expected at least \{want} \{what} '\{label}', got \{got}")
       }
-    } else if cm_hits.length() < min_cm {
-      panic("\{mode} (\{lang}, \{win.0}): expected at least \{min_cm} '\{cm_label}' hits, got \{cm_hits.length()}")
     }
+    count("words", co_label, co_hits.length(), co_words)
+    count("words", cm_label, cm_hits.length(), cm_words)
+    count("marks", co_label, co_marked.length(), co_marks)
+    count("marks", cm_label, cm_marked.length(), cm_marks)
     for e in collections::arr_concat(co_hits, cm_hits) {
       let box = e.0
       let need = ui::text_advance(e.3, size=ui::sp_at(scale, box.words_look.size), weight=box.words_look.weight)
@@ -1028,26 +1032,27 @@ test "console_only stations show Monoid Managed tag across list, desktop sidebar
   let phone360 = ("phone360", 360.0, 740.0, 2, "")
   let phone = ("phone", 390.0, 844.0, 2, "")
   let desktop = ("desktop", 1280.0, 800.0, 0, "")
-  // Standard baselines: 0 Console tags
-  check_mode("settings-stations", phone, "zh", 1.0, 0, 0)
-  check_mode("settings-station", phone, "zh", 1.0, 0, 0)
-  check_mode("place-stations", desktop, "zh", 1.0, 0, 0)
-  check_mode("newchat-station", phone, "zh", 1.0, 0, 0)
-  check_mode("newchat-station-many", desktop, "zh", 1.0, 0, 0)
-  check_mode("chat-peek", phone, "zh", 1.0, 0, 0)
+  // Standard baselines: no Console words and no Console mark
+  check_mode("settings-stations", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("settings-station", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("place-stations", desktop, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("newchat-station", phone, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("newchat-station-many", desktop, "zh", 1.0, 0, 0, 0, 0)
+  check_mode("chat-peek", phone, "zh", 1.0, 0, 0, 0, 0)
   // Two-tier Console surfaces: zh + en, including 320x568 narrow screen and 1.3x font scale
   for lang in ["zh", "en"] {
-    check_mode("settings-stations-console-only", narrow320, lang, 1.0, 1, 1)
-    check_mode("settings-stations-console-only", phone360, lang, sfapptest::words_large_scale, 1, 1)
-    check_mode("settings-station-console-only", narrow320, lang, 1.0, 1, 0)
-    check_mode("settings-station-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0)
-    check_mode("settings-station-console-machine", phone, lang, 1.0, 0, 1)
-    check_mode("place-stations-console-only", desktop, lang, 1.0, 2, 1)
-    check_mode("newchat-station-console-only", phone, lang, 1.0, 1, 1)
-    check_mode("newchat-station-many-console-only", desktop, lang, 1.0, 1, 1)
-    check_mode("chat-peek-console-only", narrow320, lang, 1.0, 1, 0)
-    check_mode("chat-peek-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0)
-    check_mode("chat-peek-console-machine", phone, lang, 1.0, 0, 1)
+    check_mode("settings-stations-console-only", narrow320, lang, 1.0, 0, 0, 1, 1)
+    check_mode("settings-stations-console-only", phone360, lang, sfapptest::words_large_scale, 0, 0, 1, 1)
+    check_mode("settings-station-console-only", narrow320, lang, 1.0, 1, 0, 0, 0)
+    check_mode("settings-station-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0, 0, 0)
+    check_mode("settings-station-console-machine", phone, lang, 1.0, 0, 1, 0, 0)
+    // (the sidebar's marks beside the page's words in its head)
+    check_mode("place-stations-console-only", desktop, lang, 1.0, 1, 0, 1, 1)
+    check_mode("newchat-station-console-only", phone, lang, 1.0, 0, 0, 1, 1)
+    check_mode("newchat-station-many-console-only", desktop, lang, 1.0, 0, 0, 1, 1)
+    check_mode("chat-peek-console-only", narrow320, lang, 1.0, 1, 0, 0, 0)
+    check_mode("chat-peek-console-only", phone360, lang, sfapptest::words_large_scale, 1, 0, 0, 0)
+    check_mode("chat-peek-console-machine", phone, lang, 1.0, 0, 1, 0, 0)
   }
 }
 
@@ -1085,12 +1090,24 @@ test "console station tags show hover tooltips across all 6 surfaces, dismiss on
     let b = hits[0].0
     (b.x + b.w / 2.0, b.y + b.h / 2.0)
   }
+  // (Monoid's mark on a compact row, read out by its words: the middle of the first one `pred` takes)
+  let mark_center_of = fn(t : ui::Tester, label : String, pred : (Double, Double) -> Bool, ctx : String) -> (Double, Double) {
+    let hits = collections::arr_filter(t.all(.Image, label=label), fn(m) {
+      let (x, y, w, h) = m.rect
+      pred(x + w / 2.0, y + h / 2.0)
+    })
+    if hits.is_empty() {
+      panic("\{ctx}: could not find Monoid's mark read out as '\{label}'")
+    }
+    let (x, y, w, h) = hits[0].rect
+    (x + w / 2.0, y + h / 2.0)
+  }
 
-  // 1) Stations list: hover both pills, then verify row click still opens station detail.
+  // 1) Stations list: hover both marks, then verify row click still opens station detail.
   let t_list = sfapptest::screen_in("settings-stations-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
-  let (lx1, ly1) = center_of(t_list, "Monoid 托管", fn(_, _) { true }, "stations_list co")
+  let (lx1, ly1) = mark_center_of(t_list, "Monoid 托管", fn(_, _) { true }, "stations_list co")
   hover_check(t_list, "Monoid 托管", lx1, ly1, co_tip, "stations_list")
-  let (lx2, ly2) = center_of(t_list, "Monoid Console", fn(_, _) { true }, "stations_list cm")
+  let (lx2, ly2) = mark_center_of(t_list, "Monoid Console", fn(_, _) { true }, "stations_list cm")
   hover_check(t_list, "Monoid Console", lx2, ly2, cm_tip, "stations_list")
   let (mx, my) = center_of(t_list, "Maple", fn(_, _) { true }, "stations_list click Maple")
   t_list.tap(mx, my)
@@ -1101,9 +1118,9 @@ test "console station tags show hover tooltips across all 6 surfaces, dismiss on
 
   // 2) Desktop sidebar (places_side_node) + detail header (station_node)
   let t_place = sfapptest::screen_in("place-stations-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
-  let (sx1, sy1) = center_of(t_place, "Monoid 托管", fn(x, _) { x < 350.0 }, "places_side co")
+  let (sx1, sy1) = mark_center_of(t_place, "Monoid 托管", fn(x, _) { x < 350.0 }, "places_side co")
   hover_check(t_place, "Monoid 托管", sx1, sy1, co_tip, "places_side_node")
-  let (sx2, sy2) = center_of(t_place, "Monoid Console", fn(x, _) { x < 350.0 }, "places_side cm")
+  let (sx2, sy2) = mark_center_of(t_place, "Monoid Console", fn(x, _) { x < 350.0 }, "places_side cm")
   hover_check(t_place, "Monoid Console", sx2, sy2, cm_tip, "places_side_node")
   let (dx1, dy1) = center_of(t_place, "Monoid 托管", fn(x, _) { x > 350.0 }, "station_node co")
   hover_check(t_place, "Monoid 托管", dx1, dy1, co_tip, "station_node")
@@ -1122,15 +1139,15 @@ test "console station tags show hover tooltips across all 6 surfaces, dismiss on
 
   // 4) Station picker: compact & wide
   let t_pick = sfapptest::screen_in("newchat-station-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
-  let (px1, py1) = center_of(t_pick, "Monoid 托管", fn(_, _) { true }, "picker_compact co")
+  let (px1, py1) = mark_center_of(t_pick, "Monoid 托管", fn(_, _) { true }, "picker_compact co")
   hover_check(t_pick, "Monoid 托管", px1, py1, co_tip, "station_picker compact")
-  let (px2, py2) = center_of(t_pick, "Monoid Console", fn(_, _) { true }, "picker_compact cm")
+  let (px2, py2) = mark_center_of(t_pick, "Monoid Console", fn(_, _) { true }, "picker_compact cm")
   hover_check(t_pick, "Monoid Console", px2, py2, cm_tip, "station_picker compact")
 
   let t_wide = sfapptest::screen_in("newchat-station-many-console-only", desktop, "zh", loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
-  let (wx1, wy1) = center_of(t_wide, "Monoid 托管", fn(_, _) { true }, "picker_wide co")
+  let (wx1, wy1) = mark_center_of(t_wide, "Monoid 托管", fn(_, _) { true }, "picker_wide co")
   hover_check(t_wide, "Monoid 托管", wx1, wy1, co_tip, "station_picker wide")
-  let (wx2, wy2) = center_of(t_wide, "Monoid Console", fn(_, _) { true }, "picker_wide cm")
+  let (wx2, wy2) = mark_center_of(t_wide, "Monoid Console", fn(_, _) { true }, "picker_wide cm")
   hover_check(t_wide, "Monoid Console", wx2, wy2, cm_tip, "station_picker wide")
 
   // 5) Station peek card: console_only & console_machine

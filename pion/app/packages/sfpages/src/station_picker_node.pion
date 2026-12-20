@@ -543,10 +543,7 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
             }
             nr.box(fn(tg) {
               tg.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-              sf::row_tag_node(tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-              if tips is Some(tl) {
-                sf::tip_node(tl, tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true, pressed=fn() { row.pressed() }) |> ignore
-              }
+              console_mark_node(tg, 13.0, fn() { is_co }, fn() { true }, tips, pressed=fn() { row.pressed() }, drop=1.0, loc="src/sfpages/station_picker_node.pion@stillfail")
             }, loc="src/sfpages/station_picker_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -909,10 +906,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
               }
               nr.box(fn(tg) {
                 tg.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-                sf::row_tag_node(tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-                if tips is Some(tl) {
-                  sf::tip_node(tl, tg, fn() { sf::t(if is_co { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true, pressed=fn() { row.pressed() }) |> ignore
-                }
+                console_mark_node(tg, 13.0, fn() { is_co }, fn() { true }, tips, pressed=fn() { row.pressed() }, drop=1.0, loc="src/sfpages/station_picker_node.pion@stillfail")
               }, loc="src/sfpages/station_picker_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/station_picker_node.pion@stillfail")

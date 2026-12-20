@@ -736,7 +736,8 @@ test "console_only station renders Monoid Managed tag on stations list, station 
     } }
     sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "" })
   }
-  // 1) Stations list: 3-tier list shows Monoid 托管 on Cedar, Monoid Console on Maple, and neither on Willow-only list.
+  // 1) Stations list: 3-tier list shows Monoid's mark on Cedar and Maple, read out as Monoid 托管 and Monoid Console (their
+  // tips the same), and neither on Willow-only list.
   for is_co in [true, false] {
     let core = make_core(if is_co { [std_station, cm_station, co_station] } else { [std_station] })
     let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
@@ -744,9 +745,10 @@ test "console_only station renders Monoid Managed tag on stations list, station 
       stations_list_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
     }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
     t.frame()
-    let has_co = t.find("Monoid 托管") is Some(_)
-    let has_cm = t.find("Monoid Console") is Some(_)
-    if is_co && (!has_co || !has_cm) { panic("stations_list_node must show both Monoid 托管 and Monoid Console") }
+    let read_out = t.semantics_dump()
+    let has_co = read_out.contains("Monoid 托管")
+    let has_cm = read_out.contains("Monoid Console")
+    if is_co && (!has_co || !has_cm) { panic("stations_list_node must read out both Monoid 托管 and Monoid Console marks") }
     if !is_co && (has_co || has_cm) { panic("stations_list_node must not show Console tags for standard station") }
     if t.audit() != [] { panic("stations_list_node audit (co=" + is_co.to_string() + "): " + t.audit().join("; ")) }
   }
@@ -765,13 +767,36 @@ test "console_only station renders Monoid Managed tag on stations list, station 
     let ov_faults = collections::arr_filter(t.audit(), fn(x) { !x.contains("后台任务") })
     if ov_faults != [] { panic("stations_overview_node audit (co=" + is_co.to_string() + "): " + ov_faults.join("; ")) }
   }
-  // 3) English locale renders "Monoid Managed" cleanly.
+  // 3) English locale reads the mark out as "Monoid Managed".
   let en_core = make_core([co_station])
   let t_en = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill); sf::set_language(Some("en")) }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     stations_list_node(root, en_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
   t_en.frame()
-  if t_en.find("Monoid Managed") is None { panic("stations_list_node must show Monoid Managed in en locale") }
+  if !t_en.semantics_dump().contains("Monoid Managed") { panic("stations_list_node must read out Monoid Managed in en locale") }
   sf::set_language(Some("zh"))
+  // 4) A long name on a narrow phone is never cut for the mark, and the mark stays beside it.
+  let long_name = "build-west-node-09"
+  let long_core = make_core([settings::obj([
+    ("station", settings::str("ws1/st5")),
+    ("id", settings::str("st5")),
+    ("name", settings::str(long_name)),
+    ("online", codec::Json::True),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("空闲 · Linux")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(2.0, Option::None))]))])),
+  ])])
+  for w in [320.0, 351.0, 390.0] {
+    let t_long = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_list_node(root, long_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=w, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t_long.frame()
+    let lines = t_long.lines_of(long_name)
+    if lines != [long_name] { panic("a long station name must be drawn whole at \{w}pt: \{lines.join(" | ")}") }
+    if !t_long.semantics_dump().contains("Monoid Console") { panic("Monoid's mark must stay beside a long name at \{w}pt") }
+    if t_long.audit() != [] { panic("long name audit at \{w}pt: " + t_long.audit().join("; ")) }
+  }
 }

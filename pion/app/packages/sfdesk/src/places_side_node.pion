@@ -159,13 +159,11 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
           } else if is_console_only {
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-              sf::row_tag_node(a, fn() { sf::t("web-pages.stations.consoleManaged") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-              sf::tip_node(tips, a, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+              sfpages::console_mark_node(a, 13.0, fn() { true }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
           } else if is_console_machine {
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-              sf::row_tag_node(a, fn() { sf::t("web-pages.stations.consoleMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-              sf::tip_node(tips, a, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+              sfpages::console_mark_node(a, 13.0, fn() { false }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
           } else {
             sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
