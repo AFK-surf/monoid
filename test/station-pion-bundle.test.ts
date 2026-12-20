@@ -48,6 +48,8 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
   }
   const fakeStationPionUnix = file("natives/stillfail-station-pion", "orig-station-pion-unix");
   const fakeStationPionWin = file("natives/stillfail-station-pion.exe", "orig-station-pion-win32");
+  file("natives/stillfail-updater", "orig-updater");
+  file("natives/stillfail-updater.exe", "orig-updater-win32");
   file("natives/mar", "orig-mar");
   file("natives/mar.exe", "orig-mar-win32");
 
@@ -67,6 +69,7 @@ case "$1" in
       helper) name='still.fail Helper.app' ;;
       pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;;
       cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;;
+      updater) name=stillfail-updater; case "$4" in win32-*) name=stillfail-updater.exe ;; esac ;;
       mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then
@@ -143,6 +146,8 @@ test("station-bundle.sh bundles stillfail-station-pion for every platform includ
     assert.equal(existsSync(join(release, "stillfail-station-w.exe")), isWin, platform);
     const bundledRescue = join(out, "stillfail/rescue", isWin ? "stillfail-rescue.exe" : "stillfail-rescue");
     assert.ok(existsSync(bundledRescue), `${platform}: expected ${bundledRescue}`);
+    const updater = join(out, "stillfail/station", isWin ? "stillfail-updater.exe" : "stillfail-updater");
+    assert.equal(readFileSync(updater, "utf8"), isWin ? "orig-updater-win32" : "orig-updater", platform);
     const bundledMar = join(out, "stillfail/station/mar");
     if (isWin) {
       assert.equal(existsSync(bundledMar), false, `${platform}: unexpected ${bundledMar}`);
@@ -187,6 +192,7 @@ done
   assert.ok(pairs.includes(`${join(outOk, "stillfail/mesh/target/release/stillfail-station")}|fail.still.station`));
   const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
   assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
+  assert.ok(pairs.includes(`${join(outOk, "stillfail/station/stillfail-updater")}|fail.still.updater`));
   const expectedMar = `${join(outOk, "stillfail/station/mar")}|fail.still.mar`;
   assert.ok(pairs.includes(expectedMar), `expected ${expectedMar} in sign-station.sh args:\n${pairs.join("\n")}`);
 
@@ -196,7 +202,7 @@ done
     `#!/bin/sh
 set -eu
 while [ $# -ge 2 ]; do
-  if [ "$2" = "fail.still.station-pion" ] || [ "$2" = "fail.still.mar" ]; then
+  if [ "$2" = "fail.still.station-pion" ] || [ "$2" = "fail.still.updater" ] || [ "$2" = "fail.still.mar" ]; then
     printf 'corrupted-partial-signature' > "$1"
   fi
   shift 2
@@ -211,6 +217,7 @@ exit 1
     "orig-station-pion-unix",
     "signing failure fallback must restore original station-pion binary",
   );
+  assert.equal(readFileSync(join(outFail, "stillfail/station/stillfail-updater"), "utf8"), "orig-updater");
   assert.equal(
     readFileSync(join(outFail, "stillfail/station/mar"), "utf8"),
     "orig-mar",
