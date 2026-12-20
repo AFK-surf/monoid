@@ -263,7 +263,7 @@ class PlanPionUiTest(unittest.TestCase):
             cos = checkouts(fh.read())
         # (gen-math-font.mjs --check in the test job, math-drawing.test.mjs in the contract job)
         for job in ("pion-client-core-test", "pion-client-core-contract"):
-            self.assertIn("client/math", cos[job], job)
+            self.assertIn("/client/math" if job == "pion-client-core-contract" else "client/math", cos[job], job)
         for event in ("pull_request", "merge_group"):
             self.assertEqual(
                 plan_paths([font], event=event),
@@ -281,7 +281,7 @@ class PlanPionUiTest(unittest.TestCase):
         for event in ("pull_request", "merge_group"):
             self.assertTrue(plan_paths([glyphs], event=event)["client_core_contract"], event)
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
-            self.assertIn("pion/ui/packages/sf_assets_data", checkouts(fh.read())["pion-client-core-contract"])
+            self.assertIn("/pion/ui/packages/sf_assets_data", checkouts(fh.read())["pion-client-core-contract"])
 
     def test_contract_only_paths(self) -> None:
         patterns = load_workflow_paths()
@@ -1609,6 +1609,23 @@ class WorkflowTableTest(unittest.TestCase):
                     want[g][r] = gated
         self.assertEqual(GROUP_RUNS, want)
 
+    def test_contract_checkout_keeps_inputs_without_station_siblings(self) -> None:
+        name = "pion-client-core-contract"
+        entries = checkouts(self.text)[name]
+        self.assertEqual(self.blocks[name].count("sparse-checkout-cone-mode: false"), 2)
+        for path in (
+            "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
+            "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
+            "pion/station-host/host_mesh/src/ws_records_plane.pion",
+        ):
+            self.assertTrue(visible(path, entries), path)
+        for workspace in ("plugin_registry", "plugin_sdk", "station", "ui"):
+            for filename in ("pion.toml", "pion.lock"):
+                path = f"pion/{workspace}/{filename}"
+                self.assertTrue(visible(path, entries), path)
+        for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
+            self.assertFalse(visible(path, entries), path)
+
     def test_checkouts_are_each_jobs_sparse_entries(self) -> None:
         got = checkouts(self.text)
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
@@ -1767,10 +1784,10 @@ class MainPlanTest(unittest.TestCase):
             out, _ = plan_main([p], self.sparse, ok)
             self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
         # (what no rule maps runs the jobs whose checkout holds it: cone-mode jobs hold root files, while non-cone
-        # host_win does not check out arbitrary root files)
+        # host_win omits arbitrary root files)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS) - {"host_win"})
-        # (every pion-ui.yml job checks out scripts/ or a file inside it in cone mode, so an unmapped scripts/* file fails open to all groups)
+        # (every pion-ui.yml job includes scripts/ directly or through cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)

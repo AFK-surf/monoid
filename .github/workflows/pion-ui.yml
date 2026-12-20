@@ -5377,41 +5377,76 @@ jobs:
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
+          # Cone mode pulls in every sibling of the station sources and fixtures. Keep root files, then opt into subtrees explicitly.
+          sparse-checkout-cone-mode: false
           sparse-checkout: &pion-ui-pion-client-core-contract-paths |
-            .github
-            .node-version
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/base
-            pion/rules
-            pion/plugin_sdk/packages/plugin_proto
-            pion/app/scripts
-            cloud/src
-            station/src/api
-            station/src/projects/organize.ts
-            station/src/agents/runtime.ts
-            station/src/read/runtime-view.ts
-            station/src/ops
-            station/src/mesh/serve.ts
-            station/test/fixtures/vault-vectors.json
-            pion/station-host/host_sessions/src/runtime_compat.pion
-            pion/station-host/host_sessions/src/plugins_door.pion
-            pion/station-host/host_sessions/src/scheduling_door.pion
-            pion/station-host/host_plugins/src/install.pion
-            pion/station-host/host_plugins/src/asks.pion
-            station/src/mesh/ws-records-routes.ts
-            station/src/move/routes.ts
-            pion/station-host/host_mesh/src/ws_records_plane.pion
-            client/i18n
-            shared
-            web/public/avatars
-            scripts
-            pion/app/packages
-            pion/app/e2e/traces
-            pion/app/e2e/tapes
-            client/math
-            pion/ui/packages/sf_assets_data
+            /*
+            !/*/*
+            /.github/**
+            /pion/client-core
+            /pion/station/TOOLCHAIN
+            /pion/station/pion.lock
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry
+            /pion/base
+            /pion/rules
+            /pion/plugin_sdk/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto
+            /pion/app/variants.json
+            /pion/app/scripts
+            /pion/app/TOOLCHAIN
+            /pion/app/TOOLCHAIN_SEED
+            /pion/app/pion.lock
+            /pion/app/pion.toml
+            /cloud/pnpm-lock.yaml
+            /cloud/tsconfig.json
+            /cloud/src
+            /cloud/package.json
+            /station/pnpm-lock.yaml
+            /station/pnpm-workspace.yaml
+            /station/tsconfig.json
+            /station/src/api
+            /station/package.json
+            /station/src/*.ts
+            /station/src/projects/organize.ts
+            /station/src/agents/runtime.ts
+            /station/src/read/runtime-view.ts
+            /station/src/ops
+            /station/src/mesh/serve.ts
+            /station/test/fixtures/vault-vectors.json
+            /pion/station-host/host_sessions/pion.toml
+            /pion/station-host/pion.lock
+            /pion/station-host/pion.toml
+            /pion/station-host/host_sessions/src/runtime_compat.pion
+            /pion/station-host/host_sessions/src/plugins_door.pion
+            /pion/station-host/host_sessions/src/scheduling_door.pion
+            /pion/station-host/host_plugins/pion.toml
+            /pion/station-host/host_plugins/src/install.pion
+            /pion/station-host/host_plugins/src/asks.pion
+            /station/src/mesh/ws-records-routes.ts
+            /station/src/move/routes.ts
+            /pion/station-host/host_mesh/pion.lock
+            /pion/station-host/host_mesh/pion.toml
+            /pion/station-host/host_mesh/src/ws_records_plane.pion
+            /client/Cargo.lock
+            /client/Cargo.toml
+            /client/i18n
+            /client/*.ts
+            /shared/**
+            /web/tsconfig.json
+            /web/public/avatars
+            /scripts/**
+            /pion/app/packages
+            /pion/app/e2e/traces
+            /pion/app/e2e/tapes
+            /client/math
+            /pion/ui/pion.lock
+            /pion/ui/pion.toml
+            /pion/ui/packages/sf_assets_data
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -5425,6 +5460,7 @@ jobs:
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
+          sparse-checkout-cone-mode: false
           sparse-checkout: *pion-ui-pion-client-core-contract-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
