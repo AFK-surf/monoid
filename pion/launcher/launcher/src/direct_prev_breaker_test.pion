@@ -6,6 +6,7 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   let installed = app + "/station/" + pion_file
   debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
   debug_assert(put(app + "/BUILD", "16399\n") && put(installed, "broken-pion\n"), "write app")
+  debug_assert(fs_mkdir_p(w, app + "/node/bin") && put(app + node_file, "node") && put(app + "/station/main.js", "main"), "node package")
   let expected_stamp = stamp(installed).split("/")[0]
   debug_assert(expected_stamp != "", "installed stamp")
 
@@ -88,6 +89,10 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   debug_assert(str(rec2, "pionVersion") == "0.1.16351", "fallback2 e.version")
   debug_assert(str(rec2, "pionStamp") == "prev-stamp-1", "fallback2 e.key")
 
+  forget(app + node_file)
+  forget(app + "/station/main.js")
+  for t in [4000L, 5000L, 6000L] { let _ = crash(w, state2, a, t, 1) }
+  debug_assert(str(breaker(state2.c.latch), "fallbackEngine") == "none", "previous failed without Node")
   forget(run + "engine-circuit-breaker.json")
   forget(run + "launcher-events.jsonl")
 }

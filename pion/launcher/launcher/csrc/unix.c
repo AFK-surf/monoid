@@ -775,7 +775,7 @@ void sf_log(const char *level, const char *msg) {
     fprintf(stderr, "%s.%03ldZ %5s stillfail-station: %s\n", stamp, t.tv_nsec / 1000000, level, msg);
     fflush(stderr);
 }
-int sf_install(const char *script, const char *dir, char **env) {
+static pid_t start_install(const char *script, const char *dir, char **env) {
     pid_t pid = fork();
     if (!pid) {
         child();
@@ -787,6 +787,11 @@ int sf_install(const char *script, const char *dir, char **env) {
                "sh", script, dir, (char *)NULL, env);
         _exit(127);
     }
+    return pid;
+}
+
+int sf_install(const char *script, const char *dir, char **env) {
+    pid_t pid = start_install(script, dir, env);
     return pid > 1 ? wait_for(pid, sf_now() + 3000) : -1;
 }
 
@@ -814,3 +819,48 @@ void *sf_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
 }
 #endif
 #endif
+
+const char *sf_platform(void) {
+#ifdef __APPLE__
+    return "darwin-arm64";
+#elif defined(__aarch64__)
+    return "linux-arm64";
+#else
+    return "linux-x64";
+#endif
+}
+
+static int replaced(const char *entry, char **overrides) {
+    size_t n = strcspn(entry, "=");
+    if (entry[n] != '=')
+        return 0;
+    n++;
+    if (!strncmp(entry, "STILLFAIL_ARCHIVE=", n) || !strncmp(entry, "STILLFAIL_INSTALLER_HANDED=", n) ||
+        !strncmp(entry, "STILLFAIL_RELEASE_BUILD=", n))
+        return 1;
+    for (size_t i = 0; overrides[i]; i++)
+        if (!strncmp(entry, overrides[i], n))
+            return 1;
+    return 0;
+}
+
+// IPC installs already supply the complete environment. Only launcher-initiated
+// installs need to overlay the verified plan on the service environment.
+int sf_install_env(const char *script, const char *dir, char **overrides) {
+    size_t n = 0, m = 0, k = 0;
+    while (environ[n])
+        n++;
+    while (overrides[m])
+        m++;
+    char **env = calloc(n + m + 1, sizeof *env);
+    if (!env)
+        return -1;
+    for (size_t i = 0; i < n; i++)
+        if (!replaced(environ[i], overrides))
+            env[k++] = environ[i];
+    for (size_t i = 0; i < m; i++)
+        env[k++] = overrides[i];
+    pid_t pid = start_install(script, dir, env);
+    free(env);
+    return pid > 1 ? wait_for(pid, sf_now() + 3000) : -1;
+}

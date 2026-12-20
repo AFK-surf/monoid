@@ -108,6 +108,43 @@ static void socket_test(void) {
     assert(sf_read(pair[0], buf, sizeof buf) == 0);
     close(pair[0]);
 }
+#include <sys/inotify.h>
+
+static void install_env_test(void) {
+    int fd = inotify_init1(IN_CLOEXEC);
+    assert(fd >= 0 && inotify_add_watch(fd, ".", IN_MOVED_TO) >= 0);
+    assert(!setenv("STILLFAIL_ARCHIVE", "old", 1));
+    assert(!setenv("STILLFAIL_INSTALLER_HANDED", "1", 1));
+    assert(!setenv("STILLFAIL_RELEASE_BUILD", "old", 1));
+    assert(!setenv("STILLFAIL_CHANNEL", "beta", 1));
+    assert(!setenv("EXPECTED_PATH", getenv("PATH"), 1));
+    const char *script = "test \"$PATH\" = \"$EXPECTED_PATH\" && test \"$STILLFAIL_CHANNEL\" = stable && "
+                         "test -z \"${STILLFAIL_ARCHIVE+x}${STILLFAIL_INSTALLER_HANDED+x}${STILLFAIL_RELEASE_BUILD+x}\" "
+                         "&& echo installed\n";
+    assert(!sf_put("install.sh", script, strlen(script)));
+    char *overrides[] = {"STILLFAIL_CHANNEL=stable", NULL};
+    assert(!sf_install_env("./install.sh", ".", overrides));
+    struct pollfd p = {fd, POLLIN, 0};
+    while (access("update.exit", F_OK)) {
+        int n = poll(&p, 1, 3000);
+        if (n < 0 && errno == EINTR)
+            continue;
+        char events[4096];
+        assert(n == 1 && read(fd, events, sizeof events) > 0);
+    }
+    close(fd);
+    char line[16];
+    FILE *f = fopen("update.exit", "r");
+    assert(f && fgets(line, sizeof line, f) && !strcmp(line, "0\n"));
+    fclose(f);
+    f = fopen("update.log", "r");
+    assert(f && fgets(line, sizeof line, f) && !strcmp(line, "installed\n"));
+    fclose(f);
+    unlink("update.log");
+    unlink("update.exit");
+    unlink("install.sh");
+}
+
 int main(void) {
     assert(getppid() == 1 && getpid() > 1);
     assert(sf_init() == 0 && sf_adopt(1, 0) == -1);
@@ -117,5 +154,6 @@ int main(void) {
     full_socket_path_test();
     socket_test();
     capture_test();
+    install_env_test();
     puts("unix launcher adapter ok");
 }

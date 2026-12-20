@@ -1,0 +1,191 @@
+import "json"
+
+extern "C" fn platform_ptr() -> Ptr = "sf_platform"
+fn host_platform() -> String { cstr_to_str(platform_ptr()) }
+
+fn heal_path(w : World, c : Config) -> String {
+  env(w, "STATION_PION", c.app + "/station/" + pion_file)
+}
+
+fn clear_heal(s : State) -> Unit {
+  s.heal_at = never
+  s.heal_installing = false
+  s.heal_install_deadline = never
+  s.heal_poll = never
+  s.heal_app_stamp = ""
+}
+
+fn enter_self_heal(w : World, s : State, t : Int64) -> Unit {
+  clear_heal(s)
+  let file = s.c.run + "station.json"
+  if num(parse(read(w, file)), "pid") != pid() {
+    let _ = put(file, "{\"pid\":" + pid().to_string() + ",\"startedAt\":0,\"version\":\"\",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1}\n")
+  }
+  let path = heal_path(w, s.c)
+  s.heal_app_stamp = stamp(path)
+  s.heal_at = t + s.heal_delay
+  event(w, s, "engine_self_heal_waiting", "\"delayMs\":" + s.heal_delay.to_string() + ",\"pionVersion\":" + quote(release_version(w, path)))
+  s.heal_delay = earlier(s.heal_delay * 2L, s.times.heal_backoff_max)
+}
+
+fn heal_failed(w : World, s : State, reason : String) -> Unit {
+  warn(reason)
+  event(w, s, "engine_self_heal_failed", "\"reason\":" + quote(reason))
+  enter_self_heal(w, s, now())
+}
+
+fn heal_origin(cloud : json::JsonValue) -> String {
+  let mut origin = str(cloud, "origin").trim()
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if origin != "" && str(cloud, "provider") == "comma" { origin = origin + "/stations" }
+  origin
+}
+
+fn heal_channel(config : json::JsonValue, file : String) -> String {
+  let channel = str(config, "updateChannel")
+  if listed("stable,beta", channel) { return channel }
+  if listed("stable,beta", file.trim()) { file.trim() } else { "stable" }
+}
+
+fn heal_lang(config : json::JsonValue) -> String {
+  if ascii_lower(str(config, "language")).starts_with("zh") { "zh" } else { "en" }
+}
+
+fn heal_build(version : String) -> String {
+  if !version.starts_with("0.1.") { return "" }
+  let n = whole(version.slice(4, version.length()))
+  if n < 0 { "" } else { n.to_string() }
+}
+
+fn current_build(file : String, record : json::JsonValue) -> String {
+  if whole(file.trim()) >= 0 { return file.trim() }
+  let build = heal_build(str(record, "pionVersion"))
+  if build == "" { "0" } else { build }
+}
+
+fn bad_builds(record : json::JsonValue) -> String {
+  let a = heal_build(str(record, "pionVersion"))
+  let b = heal_build(str(record, "fallbackPionVersion"))
+  if a == "" { return b }
+  if b == "" || a == b { a } else { a + "," + b }
+}
+
+// station-plan checks quarantine before equality. The build floor already
+// excludes the current release, so let it report up_to_date for that build.
+fn plan_bad_builds(csv : String, current : String) -> String {
+  let mut result = ""
+  for build in csv.split(",") {
+    if build != "" && whole(build) != whole(current) {
+      if result != "" { result = result + "," }
+      result = result + build
+    }
+  }
+  result
+}
+
+fn apply_plan(w : World, s : State, plan : json::JsonValue, script : String, installed : String) -> Unit {
+  if !yes(plan, "ok") {
+    heal_failed(w, s, "stillfail-updater station-plan failed")
+    return
+  }
+  if !yes(plan, "update") {
+    info("self-heal check: no newer release yet")
+    event(w, s, "engine_self_heal_checked", "\"update\":false")
+    enter_self_heal(w, s, now())
+    return
+  }
+  let file = if str(plan, "script") == "" { script } else { str(plan, "script") }
+  let vars = get(plan, "env")
+  if file == "" || str(vars, "STILLFAIL_ORIGIN") == "" || str(vars, "STILLFAIL_RELEASE_SHA256") == "" {
+    heal_failed(w, s, "incomplete station-plan")
+    return
+  }
+  let envs = ["STILLFAIL_DATA=" + s.c.data]
+  match vars {
+    json::JsonValue::JObj(fields) => {
+      for pair in fields {
+        if pair.key != "STILLFAIL_DATA" && !pair.key.contains("=") && json::as_str(pair.value).is_some() {
+          envs.push(pair.key + "=" + str(vars, pair.key))
+        }
+      }
+    }
+    _ => ()
+  }
+  if !install_self_heal(w, s, file, envs, installed) {
+    heal_failed(w, s, "cannot start self-heal installer")
+    return
+  }
+  s.heal_installing = true
+  s.heal_install_deadline = now() + s.times.heal_install_wait
+  s.heal_poll = now() + earlier(500L, s.times.heal_backoff)
+  event(w, s, "engine_self_heal_installing", "\"version\":" + quote(str(plan, "version")))
+}
+
+fn launch_changed_pion(w : World, s : State) -> Bool {
+  let c = s.c
+  let path = heal_path(w, c)
+  let meta = stamp(path)
+  if meta != "" && meta != s.heal_app_stamp {
+    c.cache = []
+    let e = station(w, c, "run")
+    if e.kind == "pion" {
+      clear_heal(s)
+      launch(w, s, false)
+      return true
+    }
+  }
+  false
+}
+
+fn heal_tick(w : World, s : State, t : Int64) -> Unit {
+  if t < s.heal_at && t < s.heal_poll && t < s.heal_install_deadline { return }
+  s.heal_at = never
+  let c = s.c
+  let exit_file = c.run + "update.exit"
+  let finished = s.heal_installing && fs_exists(w, exit_file)
+  if s.heal_installing {
+    if finished {
+      if read(w, exit_file).trim() == "0" {
+        clear_heal(s)
+        c.cache = []
+        launch(w, s, false)
+      } else { heal_failed(w, s, "installer exited unsuccessfully") }
+    } else if t >= s.heal_install_deadline {
+      if !launch_changed_pion(w, s) { heal_failed(w, s, "install_timeout") }
+    } else { s.heal_poll = t + earlier(1000L, s.times.heal_backoff) }
+    return
+  }
+  // The installer swaps the app before it signals us. Starting on that
+  // change would race SIGUSR2 and hand over to a second copy.
+  if launch_changed_pion(w, s) { return }
+  if fs_exists(w, c.app + "/OVERRIDE") {
+    info("skipping self-heal: local OVERRIDE present")
+    enter_self_heal(w, s, t)
+    return
+  }
+  let origin = heal_origin(parse(read(w, c.data + "/mesh/cloud.json")))
+  if origin == "" {
+    heal_failed(w, s, "cannot self-heal: station not enrolled")
+    return
+  }
+  let config = parse(read(w, config_file(w, c)))
+  let channel = heal_channel(config, read(w, c.app + "/CHANNEL"))
+  let lang = heal_lang(config)
+  let local = c.app + "/bin/install." + lang + ".sh"
+  let script = if stamp(local) != "" { local } else { c.app + "/bin/install.en.sh" }
+  let updater = env(w, "UPDATER_BIN", c.app + "/station/" + updater_file)
+  if stamp(script) == "" || stamp(updater) == "" {
+    heal_failed(w, s, "cannot self-heal: missing installer or updater")
+    return
+  }
+  let record = breaker(c.latch)
+  let build = current_build(read(w, c.app + "/BUILD"), record)
+  let args = [updater, "station-plan", "--origin", origin, "--platform", host_platform(), "--channel", channel, "--lang", lang, "--current-build", build, "--script", script, "--work-dir", c.run + "updater-work", "--state-dir", c.run + "updater-state"]
+  let bad = plan_bad_builds(bad_builds(record), build)
+  if bad != "" {
+    args.push("--bad-builds")
+    args.push(bad)
+  }
+  let (_, text) = probe(args, s.times.heal_timeout.to_int(), false)
+  apply_plan(w, s, parse(text), script, "0.1." + build)
+}
