@@ -417,33 +417,54 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
-  refresh_connect_bots(owner, data, connects)
-  let loaded = disk_json(w, data + "/config.json")
-  let cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  owner.borrow.drain_placed_statuses(w, db)
-  let batch = overview_batch(w, db, data, cfg, machine_logins, match member_events { Some(me) => me.overviews.emails; None => Map::new() })
-  let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
-    Ready(j) => j
-    NotReady | Err(_) => return
-  }
-  let payload = base_codec::json_stringify(ov)
-  // Publish only to the local-admin SessionEvents stream so the numbered Admin
-  // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
-  let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
-  match member_events {
-    Some(me) => {
-      me.overviews.emails = batch.emails.current
-      if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
-      me.tell_overview(payload)
-      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
-        match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
-          Ready(mov) => Some(base_codec::json_stringify(mov))
-          NotReady | Err(_) => None
-        }
-      }, now=Some(owner.wall_ms(w)))
+  let publish_overview_once = fn() -> Bool {
+    refresh_connect_bots(owner, data, connects)
+    let loaded = disk_json(w, data + "/config.json")
+    let cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    owner.borrow.drain_placed_statuses(w, db)
+    let batch = overview_batch(w, db, data, cfg, machine_logins, match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+    let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
+      Ready(j) => j
+      NotReady | Err(_) => return false
     }
-    None => ()
+    let payload = base_codec::json_stringify(ov)
+    // Publish only to the local-admin SessionEvents stream so the numbered Admin
+    // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
+    let sent = events.send(host_http::Publication::{ name: "overview", data: payload })
+    match member_events {
+      Some(me) => {
+        me.overviews.emails = batch.emails.current
+        if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
+        me.tell_overview(payload)
+        me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
+          match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
+            Ready(mov) => Some(base_codec::json_stringify(mov))
+            NotReady | Err(_) => None
+          }
+        }, now=Some(owner.wall_ms(w)))
+      }
+      None => ()
+    }
+    sent || member_events.is_some()
   }
+  let shown = match owner.moves {
+    Some(m) => m.shown
+    None => { let _ = publish_overview_once(); return }
+  }
+  let publish = fn() -> Bool {
+    shown.begin_publish()
+    let ok = publish_overview_once()
+    if ok { shown.commit_publish() } else { shown.abort_publish() }
+    ok
+  }
+  let missed = shown.take_missed_shows()
+  if missed.length() > 0 {
+    shown.set_replay_shows(missed)
+    let replayed = publish()
+    shown.clear_replay_shows()
+    if !replayed { shown.restore_missed_shows(missed); return }
+  }
+  let _ = publish()
 }
 
 fn admin_get_overview_full(
