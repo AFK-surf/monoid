@@ -151,6 +151,81 @@ test "pool_egress_for resolves Bind, Refused under egress_strict, and Default; p
   let _ = fs_remove(w, dir)
 }
 
+test "pool_egress_for scopes egress_strict on consumer role to pool-borrowed profiles only" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-pool-consumer-strict-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let cfg_json = "{\"profiles\":[{\"id\":\"local-p1\"},{\"id\":\"pool-local\"},{\"id\":\"own-lent\",\"share\":{\"id\":\"sh_own\",\"allow\":[\"s1\"]}},{\"id\":\"ws-borrowed\",\"share\":{\"id\":\"sh_ws\",\"borrowed\":true,\"host\":\"peer-1\"}},{\"id\":\"pool-sh_pool\",\"share\":{\"id\":\"sh_pool\",\"borrowed\":true,\"origin\":\"pool\"}}]}"
+  let _ = write_private(dir + "/config.json", cfg_json)
+  let consumer_strict = "{\"revision\":1,\"role\":\"consumer\",\"egress_strict\":true,\"account_egress\":{}}"
+  let _ = write_private(dir + "/share/pool.json", consumer_strict)
+
+  // Local normal profile, own lent-out profile, workspace teammate borrowed profile, and local "pool-local" -> EgressDefault.
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for local-p1 on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "own-lent") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for own-lent on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "ws-borrowed") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for ws-borrowed on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "pool-local") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for local pool-local on consumer strict")
+  }
+  // True pool-borrowed profile (share.borrowed == true && share.origin == "pool") -> EgressRefused.
+  match pool_egress_for(Some(w), dir, "pool-sh_pool") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "consumer pool-borrowed refused: " + why)
+    _ => panic("expected EgressRefused for pool-sh_pool on consumer strict")
+  }
+  // Explicit pool_borrowed override avoids disk lookup.
+  match pool_egress_for(Some(w), dir, "unlisted-pool", share_id="sh_x", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "explicit pool_borrowed=true refused: " + why)
+    _ => panic("expected EgressRefused for pool_borrowed=Some(true)")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh_pool", pool_borrowed=Some(false)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for pool_borrowed=Some(false)")
+  }
+
+  // Same behavior via in-memory published snapshot (verifies role is preserved in pool_egress_snapshot).
+  let mem_consumer = match base_codec::json_parse(consumer_strict) { Ok(j) => j; Err(e) => panic(e) }
+  pool_egress_publish(dir, mem_consumer)
+  match pool_egress_for(Some(w), dir, "pool-sh_pool") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "snapshot pool-borrowed refused: " + why)
+    _ => panic("expected EgressRefused from consumer snapshot for pool-sh_pool")
+  }
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault from consumer snapshot for local-p1")
+  }
+  pool_egress_unpublish(dir)
+
+  // Corrupted config.json when pool_borrowed is None must fail closed on consumer strict.
+  let _ = write_private(dir + "/config.json", "{bad-json")
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "corrupt config.json refused: " + why)
+    _ => panic("expected EgressRefused on corrupt config.json under consumer strict")
+  }
+
+  // Pool role + egress_strict refuses any unmapped profile.
+  let pool_strict = "{\"revision\":2,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}"
+  let _ = write_private(dir + "/share/pool.json", pool_strict)
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "pool strict refuses local-p1: " + why)
+    _ => panic("expected EgressRefused for local-p1 on pool strict")
+  }
+
+  let _ = fs_remove(w, dir + "/config.json")
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}
+
 test "pool_meet intersects account_egress, ORs egress_strict, and clears on non-pool role" {
   let before = match base_codec::json_parse("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"},\"changed\":{\"source_ip\":\"10.0.0.1\"},\"removed\":{\"source_ip\":\"10.0.0.2\"}}}") { Ok(j) => j; Err(e) => panic(e) }
   let next = match base_codec::json_parse("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"egress_strict\":true,\"account_egress\":{\"keep\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"},\"changed\":{\"source_ip\":\"10.0.0.9\"},\"added\":{\"source_ip\":\"10.0.0.3\"}}}") { Ok(j) => j; Err(e) => panic(e) }

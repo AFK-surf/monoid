@@ -231,11 +231,15 @@ fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
       pat = pat.slice(0, colon)
     }
   }
-  if pat.starts_with(".") && pat.length() >= 1 { pat = pat.slice(1, pat.length()) }
-  if pat.ends_with(".") && pat.length() >= 1 { pat = pat.slice(0, pat.length() - 1) }
-  if pat == "" { return true }
-  for h in hosts {
-    if h == pat || h.ends_with("." + pat) { return true }
+  while pat.starts_with("*.") { pat = pat.slice(2, pat.length()) }
+  while pat.starts_with(".") { pat = pat.slice(1, pat.length()) }
+  while pat.ends_with(".") { pat = pat.slice(0, pat.length() - 1) }
+  if pat == "" || pat == "*" { return true }
+  for raw_h in hosts {
+    let mut nh = jscase::ascii_lower(jscase::trim(raw_h))
+    while nh.starts_with(".") { nh = nh.slice(1, nh.length()) }
+    while nh.ends_with(".") { nh = nh.slice(0, nh.length() - 1) }
+    if nh != "" && (nh == pat || nh.ends_with("." + pat) || pat.ends_with("." + nh)) { return true }
   }
   false
 }
@@ -291,9 +295,13 @@ fn apply_pool_egress_to_launch(
   profile_id : String,
   share_id : String,
   spec : station_drivers::DriverLaunchSpec,
+  pool_borrowed~ : Option[Bool] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
-  apply_pool_egress_route_to_launch(host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id), spec)
+  apply_pool_egress_route_to_launch(
+    host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed),
+    spec,
+  )
 }
 
 /// Applies pool egress proxy routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`).
@@ -303,9 +311,10 @@ fn apply_pool_egress_to_env_map(
   profile_id : String,
   share_id : String,
   env_map : Map[String, String],
+  pool_borrowed~ : Option[Bool] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
-  match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
+  match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
     host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
@@ -328,9 +337,10 @@ fn apply_pool_egress_to_env_pairs(
   profile_id : String,
   share_id : String,
   env_pairs : Array[(String, String)],
+  pool_borrowed~ : Option[Bool] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
-  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id) {
+  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
     host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
@@ -353,8 +363,13 @@ pub fn profile_http_request(
   profile_id~ : String = "",
 ) -> Result[(Int, String, String), String] {
   if data != "" && profile_id != "" {
-    let share_id = field(prop(profile_entry_json(w, data, profile_id), "share"), "id")
-    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
+    let raw_profile = profile_entry_json(w, data, profile_id)
+    let share_id = field(prop(raw_profile, "share"), "id")
+    let pool_borrowed = match raw_profile {
+      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+      _ => None
+    }
+    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
       host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
         if pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_bound(
