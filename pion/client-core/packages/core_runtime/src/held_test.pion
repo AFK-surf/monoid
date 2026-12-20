@@ -264,7 +264,7 @@ test "core.fg counts every foreground subscription and call in its 8 bands, says
   let told = match fg_record(h, 61000L, 1000L, sub("chats")) { Some(a) => a; None => panic("held: core.fg not told at the minute") }
   let said = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(
-    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\",\"stillfail.sub_over16_top\":\"[{\\\"k\\\":\\\"subscribe:chat\\\",\\\"n\\\":3,\\\"ms\\\":215}]\",\"stillfail.call_over16_top\":\"[{\\\"k\\\":\\\"call:chat.read\\\",\\\"n\\\":1,\\\"ms\\\":17}]\"}",
+    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\",\"stillfail.fg_seq\":1,\"stillfail.sub_by\":\"{\\\"chat\\\":6,\\\"chats\\\":2}\",\"stillfail.call_by\":\"{\\\"chat.read\\\":2,\\\"chat.send\\\":1}\",\"stillfail.sub_over16_top\":\"[{\\\"k\\\":\\\"subscribe:chat\\\",\\\"n\\\":3,\\\"ms\\\":215}]\",\"stillfail.call_over16_top\":\"[{\\\"k\\\":\\\"call:chat.read\\\",\\\"n\\\":1,\\\"ms\\\":17}]\"}",
     said,
   )
   held_must(!said.contains("secret"), "params said")
@@ -475,9 +475,9 @@ test "core.fg captures only new slow maxima and accounts for every slow turn in 
     None => panic("missing report")
   }
   let said = base_codec::json_stringify(base_codec::json_obj(attrs))
-  held_must(attrs.length() == 14 && !said.contains("secret") && !said.contains("text"), said)
+  held_must(attrs.length() == 17 && !said.contains("secret") && !said.contains("text"), said)
   let old : Array[(String, base_codec::Json)] = []
-  for i in 0..<10 { old.push(attrs[i]) }
+  for i in 0..<13 { old.push(attrs[i]) }
   let extra = said.to_bytes().length() - base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
   held_must(extra <= 1024, "new bytes: " + extra.to_string())
   for kind in ["sub", "call"] {
@@ -513,7 +513,7 @@ test "core.fg captures only new slow maxima and accounts for every slow turn in 
   match fg_record(h, 120001L, 15999L, msg(true, "y"), detail=Some(make)) {
     Some(a) => {
       let fast = base_codec::json_stringify(base_codec::json_obj(a))
-      held_must(a.length() == 10 && !fast.contains("over16_top") && !fast.contains("worst_detail") && captures[0] == 4, fast)
+      held_must(a.length() == 13 && !fast.contains("over16_top") && !fast.contains("worst_detail") && captures[0] == 4, fast)
     }
     None => panic("missing fast window")
   }
@@ -632,7 +632,7 @@ test "core.held counts every shown turn of its window and the longest of them" {
   held_must(out.contains("\"stillfail.shown_rounds\":2") && out.contains("\"stillfail.shown_worst_ms\":180") && out.contains("\"stillfail.shown\":true"), out)
 }
 
-/// Compare the complete wire object with the ten original attributes and the untrimmed report.
+/// Compare the complete wire object with the window attributes and the untrimmed report.
 fn fg_budget_case(both : Bool, pad : String, repeats : Int, keep_detail : Bool, suffix : String = "") -> (Int, Int) {
   let h = HeldTurns::new()
   let steps : Array[base_codec::Json] = []
@@ -657,7 +657,11 @@ fn fg_budget_case(both : Bool, pad : String, repeats : Int, keep_detail : Bool, 
         base_codec::json_obj([("call", key)])
       }
       let _ = fg_record(h, 1L, 20000L, msg, detail=Some(fn() -> base_codec::Json { detail }))
-      if repeats > 1 { by.set(held_holder(msg), (repeats, repeats.to_int64() * 20000L)) }
+      if repeats > 1 {
+        by.set(held_holder(msg), (repeats, repeats.to_int64() * 20000L))
+        let counts = if sub { h.fg_sub_by } else { h.fg_call_by }
+        counts.set(name + pad, repeats)
+      }
     }
     // Scale the counters without replaying millions of turns.
     if repeats > 1 {
@@ -677,7 +681,7 @@ fn fg_budget_case(both : Bool, pad : String, repeats : Int, keep_detail : Bool, 
     None => panic("missing window")
   }
   let old : Array[(String, base_codec::Json)] = []
-  for i in 0..<10 { old.push(attrs[i]) }
+  for i in 0..<13 { old.push(attrs[i]) }
   let base = base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
   for pair in full { old.push(pair) }
   let untrimmed = base_codec::json_stringify(base_codec::json_obj(old))
@@ -790,4 +794,72 @@ test "core.held omits stillfail.overview.write_top when empty, reports it after 
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
   let w3 = run_held()
   held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top"), "window 3 should omit write_top after clear: " + w3)
+}
+
+test "core.fg counts fast turns by name and starts fresh at each window" {
+  let h = HeldTurns::new()
+  for raw in ["{\"subscribe\":{}}", "{\"subscribe\":{\"topic\":\"\"}}", "{\"subscribe\":{\"topic\":\"chat\"}}", "{\"call\":\"b\"}", "{\"call\":\"a\"}"] {
+    let _ = fg_record(h, 1L, 500L, fg_fixture(raw))
+  }
+  let attrs = match fg_record(h, 60001L, 500L, fg_fixture("{\"call\":\"b\"}"), stations=0) {
+    Some(a) => a
+    None => panic("missing fast window")
+  }
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  held_must(said.contains("\"stillfail.fg_seq\":1,\"stillfail.stations_n\":0"), said)
+  held_must(said.contains("\"stillfail.sub_n\":3,") && said.contains("\"stillfail.call_n\":3,"), said)
+  held_must(base_codec::json_obj_get(attrs, "stillfail.sub_by") is Some(base_codec::Json::Str("{\"subscribe\":2,\"chat\":1}")), said)
+  held_must(base_codec::json_obj_get(attrs, "stillfail.call_by") is Some(base_codec::Json::Str("{\"b\":2,\"a\":1}")), said)
+  held_must(h.fg_call_by.length() == 0 && h.fg_sub_by.length() == 0, "retained counts")
+  let next = match fg_record(h, 120001L, 1L, fg_fixture("{\"call\":\"b\"}")) {
+    Some(a) => a
+    None => panic("missing second window")
+  }
+  let text = base_codec::json_stringify(base_codec::json_obj(next))
+  held_must(text.contains("\"stillfail.fg_seq\":2,") && !text.contains("stations_n") && !text.contains("sub_by"), text)
+  held_must(base_codec::json_obj_get(next, "stillfail.call_by") is Some(base_codec::Json::Str("{\"b\":1}")), text)
+}
+
+test "core.fg counts keep twelve leaders and fold escaped names into a single other" {
+  let by : Map[String, Int] = Map::new()
+  by.set("other", 9)
+  for key in ["m", "l", "k", "j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] { by.set(key, 1) }
+  let read = fn() -> String {
+    match fg_counts_json(by) {
+      base_codec::Json::Str(s) => s
+      _ => panic("expected a count string")
+    }
+  }
+  let top = read()
+  held_must(top == "{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"other\":10}", top)
+  let mut pad = ""
+  for _ in 0..<50 { pad = pad + "界\"\\" }
+  by.set(pad, 3)
+  let trimmed = read()
+  held_must(trimmed.to_bytes().length() <= 384 && trimmed == "{" + base_codec::json_stringify(base_codec::json_str(pad)) + ":3,\"a\":1,\"b\":1,\"other\":20}", trimmed)
+  by.set(pad + pad, 4)
+  held_must(read() == "{\"other\":29}", read())
+}
+
+test "core.fg reports the station map size when the turn closes the window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  sess.station_online.clear()
+  sess.station_online.set("one", true)
+  sess.station_online.set("two", false)
+  sess.held.fg_sent_at = Some(sess.sh.rt.now() - HELD_TOLD_EVERY_MS)
+  pion_rt_test_set_mono_us(1020000L)
+  held_begin(sess)
+  held_turn(sess, Some(fg_fixture("{\"call\":\"client.focus\"}")), 1000000L)
+  pion_rt_test_set_mono_us(0L)
+  let mut told = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.fg\"") { told = text }
+  }
+  held_must(told.contains("\"stillfail.stations_n\":2") && told.contains("stillfail.call_by"), told)
+  held_must(told.contains("stillfail.call_over16_top") && told.contains("stillfail.call_worst_detail"), told)
 }

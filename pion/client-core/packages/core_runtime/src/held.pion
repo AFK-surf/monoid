@@ -24,6 +24,9 @@ let FG_BUCKETS : Int = 8
 /// A turn this long or longer misses a 60 Hz frame (`core.fg`'s `*_over_16`).
 let FG_OVER_US : Int64 = 16000L
 let FG_EXTRA_MAX_BYTES : Int = 1024
+// Each count string has its own budget, separate from slow-turn attribution.
+let FG_BY_MAX_BYTES : Int = 384
+let FG_BY_LEADERS_MOST : Int = 12
 
 struct HeldTurns {
   mut rounds : Int
@@ -56,6 +59,9 @@ struct HeldTurns {
   /// The app's subscriptions and calls the core answered in front (no wake), every one however short, in the window
   /// `core.fg` says once a minute (`fg_record`): how many, those of 16 ms or more, the longest and what it asked, and
   /// how many fell in each of `FG_BUCKETS_US`'s bands.
+  mut fg_seq : Int
+  fg_sub_by : Map[String, Int]
+  fg_call_by : Map[String, Int]
   mut fg_sub_n : Int
   mut fg_sub_over_16 : Int
   mut fg_sub_max_us : Int64
@@ -77,7 +83,7 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), shown: (0, 0L), turn_from: (false, -1L), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
   }
@@ -277,7 +283,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
             fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), report)
           })
         } else { None }
-        match fg_record(h, sess.sh.rt.now(), held_us, r, detail=detail) {
+        match fg_record(h, sess.sh.rt.now(), held_us, r, detail=detail, stations=sess.station_online.length()) {
           Some(attrs) => sess.core.client_span("core.fg", attrs)
           None => ()
         }
@@ -493,6 +499,47 @@ fn fg_add(by : Map[String, (Int, Int64)], key : String, us : Int64) -> Unit {
   by.set(key, (n + 1, total + us))
 }
 
+fn fg_count_add(by : Map[String, Int], key : String) -> Unit {
+  by.set(key, by.get(key).unwrap_or(0) + 1)
+}
+
+/// Keep a bounded list in count order, breaking ties by name. Subtract only
+/// the leaders we actually send so even a literal "other" is counted once.
+fn fg_counts_json(by : Map[String, Int]) -> base_codec::Json {
+  let best : Array[(String, Int)] = []
+  let mut total = 0
+  for key in by.keys() {
+    let n = by.get(key).unwrap_or(0)
+    total += n
+    if key == "other" { continue }
+    let mut i = best.length()
+    best.push((key, n))
+    while i > 0 {
+      let (k, count) = best[i - 1]
+      if count > n || (count == n && k < key) { break }
+      best[i] = best[i - 1]
+      i -= 1
+    }
+    best[i] = (key, n)
+    if best.length() > FG_BY_LEADERS_MOST { let _ = best.pop() }
+  }
+  let mut encoded = ""
+  while true {
+    let mut other = total
+    let out : Array[(String, base_codec::Json)] = []
+    for i in 0..<best.length() {
+      let (key, n) = best[i]
+      out.push((key, base_codec::json_int(n)))
+      other -= n
+    }
+    if other > 0 { out.push(("other", base_codec::json_int(other))) }
+    encoded = base_codec::json_stringify(base_codec::json_obj(out))
+    if encoded.to_bytes().length() <= FG_BY_MAX_BYTES || best.length() == 0 { break }
+    let _ = best.pop()
+  }
+  base_codec::json_str(encoded)
+}
+
 /// Rank once per window. Keep the totals in microseconds until we know which leaders fit.
 struct FgTop {
   best : Array[(String, Int, Int64)]
@@ -624,12 +671,20 @@ fn fg_append_extra(h : HeldTurns, attrs : Array[(String, base_codec::Json)]) -> 
 }
 
 /// Count foreground turns by band. Only a new maximum at or above 16 ms needs a snapshot.
-fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json, detail : Option[() -> base_codec::Json] = None) -> Option[Array[(String, base_codec::Json)]] {
+fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json, detail : Option[() -> base_codec::Json] = None, stations : Int = -1) -> Option[Array[(String, base_codec::Json)]] {
   let us = if held_us < 0L { 0L } else { held_us }
   let call = match base_codec::json_get(raw, "call") {
-    Some(base_codec::Json::Str(_)) => true
+    Some(base_codec::Json::Str(name)) => {
+      fg_count_add(h.fg_call_by, name)
+      true
+    }
     _ => {
-      if base_codec::json_get(raw, "subscribe").is_none() { return None }
+      let sub = match base_codec::json_get(raw, "subscribe") { Some(s) => s; None => return None }
+      let topic = match base_codec::json_get(sub, "topic") {
+        Some(base_codec::Json::Str(t)) if t != "" => t
+        _ => "subscribe"
+      }
+      fg_count_add(h.fg_sub_by, topic)
       false
     }
   }
@@ -688,9 +743,16 @@ fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json
     ("stillfail.call_worst", base_codec::json_str(h.fg_call_worst)),
     ("stillfail.call_buckets", base_codec::json_str(fg_buckets_said(h.fg_call_buckets))),
   ]
+  h.fg_seq += 1
+  attrs.push(("stillfail.fg_seq", base_codec::json_int(h.fg_seq)))
+  if stations >= 0 { attrs.push(("stillfail.stations_n", base_codec::json_int(stations))) }
+  if h.fg_sub_by.length() > 0 { attrs.push(("stillfail.sub_by", fg_counts_json(h.fg_sub_by))) }
+  if h.fg_call_by.length() > 0 { attrs.push(("stillfail.call_by", fg_counts_json(h.fg_call_by))) }
   if h.fg_sub_over_16 > 0 || h.fg_call_over_16 > 0 {
     fg_append_extra(h, attrs)
   }
+  h.fg_sub_by.clear()
+  h.fg_call_by.clear()
   h.fg_sub_n = 0
   h.fg_sub_over_16 = 0
   h.fg_sub_max_us = 0L
