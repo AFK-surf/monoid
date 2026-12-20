@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "sql_db"
+import "station_drivers"
 
 // The allowance `info` tells at `at`, over what was told of the same login before: seen in a chat (a turn's) or read
 // now (a probe's, accounts/index.ts `#keepTold`).
@@ -39,12 +40,17 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
   Some(ProfileReading::{state:"ok",detail:None,windows:windows,checked_at:at,seen_at:if seen { Some(at) } else { None },extra_usage:extra})
 }
 
-// What a turn's `rate_limit_event` told of its token login's allowance, kept as seen in a chat now: the profile it is
-// of and whether its copies on other stations go by it otherwise now (None: nothing kept).
+// What a turn's `rate_limit_event` told of its local `claude setup-token` login's allowance, kept as seen in a chat now:
+// the profile it is of and whether its copies on other stations go by it otherwise now (None: nothing kept). Any other
+// login (normal OAuth subscription, machine login, borrowed profile) is read via `/api/oauth/usage` or its host instead,
+// which also carries model-scoped windows (e.g. Fable) and limit resets (accounts/index.ts `claudeRateLimit`).
 fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String) -> Result[Option[(String,Bool)],sql_db::SqlError] {
   keep_usage_at(db, owner, tokens, key, turn, generation, raw, clock_now_ms(w), fn(id : String) -> Option[String] {
-    let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return None }
-    match claude_token(w,profile) { Ok(Some(token)) => Some(token); _ => None }
+    let profile = match profile_config(w,owner.data,id,"claude") {
+      Ok(p) if !p.machine && !p.borrowed && station_drivers::access_kind_eq(p.access_kind,station_drivers::AccessKind::Subscription) => p
+      _ => return None
+    }
+    match setup_token(w,profile.home) { Ok(Some(token)) => Some(token); _ => None }
   })
 }
 
