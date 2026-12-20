@@ -222,6 +222,13 @@ pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String
   false
 }
 
+pub fn PlaneInbox::try_list_to(self : PlaneInbox, ws : Option[String], name : String, to : Reply) -> Bool {
+  let message = PlaneMessage::List(ws, name, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station directory stopped" } else { "station mesh busy" }))
+  false
+}
+
 // `list_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
   let queue = ReplyQueue::new(1)
@@ -391,6 +398,13 @@ pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to 
   let message=PlaneMessage::Forward(base_codec::json_stringify(request),to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
+  false
+}
+
+pub fn PlaneInbox::try_forward_to(self : PlaneInbox, request : base_codec::Json, to : Reply) -> Bool {
+  let message = PlaneMessage::Forward(base_codec::json_stringify(request), to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
   false
 }
 

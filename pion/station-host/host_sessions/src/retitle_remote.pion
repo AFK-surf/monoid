@@ -46,7 +46,7 @@ fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Opti
       Err(e) => answer(rid,Err(e.message),done)
     }
   })
-  if plane.ask_to(Some(ws),station,ask,None,reply) { return None }
+  if plane.try_enqueue_ask_to(Some(ws),station,ask,None,reply) { return None }
   let _ = self.asks.remove(reply.token)
   Some(text_result("rename request to station " + station + " failed: the station is busy; ask again shortly",true))
 }

@@ -314,10 +314,10 @@ fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
 // the store's `sessionRemoved`).
 // The workspaces whose grants here it ended are answered, to be told so.
-fn VaultRuns::archived(self : VaultRuns, session : String) -> Array[String] {
+fn VaultRuns::archived(self : VaultRuns, session : String, remoting : Remoting) -> Array[String] {
   let _ = self.cancel_session(session)
   let ended = self.door.end_session_workspaces(session)
-  let plane = match self.plane { Some(p) => p; None => return ended }
+  if self.plane.is_none() { return ended }
   let told = self.away.with_lock(fn(held) {
     let told : Array[(String,String,String)] = []
     for id in held.keys() { let a = held[id]; if a.session == session { told.push((a.ws,a.station,id)) } }
@@ -325,7 +325,7 @@ fn VaultRuns::archived(self : VaultRuns, session : String) -> Array[String] {
   })
   for t in told {
     let (ws,station,id) = t
-    let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L},allow_rig=true)
+    remoting.queue_cleanup(RevokeRun(ws, station, id))
   }
   ended
 }

@@ -228,7 +228,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       if station=="" && (match base_codec::json_get(req,"method") { Some(Str("peers")) => true; _ => false }) {
         // The transport's roster of the workspace (peer.ts `roster`).
         match self.plane {
-          Some(p) => { let _ = p.roster_to(ws,self.pending(answered(reply))) }
+          Some(p) => { let _ = p.try_roster_to(ws,self.pending(answered(reply))) }
           None => reply(Ok(base_codec::json_obj([("workspace",base_codec::json_str("")),("stations",base_codec::json_arr([])),("current",base_codec::json_bool(false))])))
         }
         return
@@ -237,7 +237,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     }
     "cloudState" => reply(Ok(self.cloud_state()))
     "listStations" => match self.plane {
-      Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
+      Some(p) => { let _ = p.try_roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
     "sandboxes" => {
