@@ -268,6 +268,24 @@ test "station manifest verifies top-level envelope and per-platform builds" {
     ("key", base_codec::json_str(kid)),
   ])
   let keys = trusted_keys(extra_keys_csv=pk_b64)
+  match verify_station_feed_status(feed, "linux-x64", keys, 70099L) {
+    Ok(StationFeedOutcome::Update(m)) => debug_assert(m.build == 70100L, "new release")
+    _ => debug_assert(false, "expected an update")
+  }
+  match verify_station_feed_status(feed, "linux-x64", keys, 70100L) {
+    Ok(StationFeedOutcome::UpToDate) => ()
+    _ => debug_assert(false, "expected a verified current release")
+  }
+  debug_assert(verify_station_feed_status(feed, "linux-x64", keys, 70099L, bad_builds=[70100L]).is_err(), "quarantine")
+  let tampered = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.70100")),
+    ("build", base_codec::json_int64(70100L)),
+    ("commit", base_codec::json_str("abcdef123456")),
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("signature", base_codec::json_str(base64::encode(kp.sign("other".to_bytes())))),
+    ("key", base_codec::json_str(kid)),
+  ])
+  debug_assert(verify_station_feed_status(tampered, "linux-x64", keys, 70100L).is_err(), "verify even a current build")
   match verify_station_feed(feed, "linux-x64", keys, 70099L) {
     Ok(m) => {
       debug_assert(m.build == 70100L, "station build verified")
@@ -427,5 +445,18 @@ test "ed25519: prefixed key verifies and ml-dsa-87: key fails closed rather than
   match verify_desktop_feed(feed, KIND_DESKTOP_MAC, pq_keys, 70299L) {
     Err(e) => debug_assert(e.contains("ML-DSA-87"), "expected explicit ML-DSA-87 fail-closed error, got: " + e)
     Ok(_) => panic("standalone updater must fail closed when an ml-dsa-87 key is trusted")
+  }
+}
+
+test "station feed URLs and quarantined build numbers are strict" {
+  debug_assert(station_feed_url("https://example.com///", "stable").unwrap_or("") == "https://example.com/releases/station.json", "stable")
+  debug_assert(station_feed_url("https://example.com", "beta").unwrap_or("") == "https://example.com/releases/station-beta.json", "beta")
+  debug_assert(station_feed_url("/", "stable").is_err(), "empty origin")
+  debug_assert(station_feed_url("https://example.com", "dev").is_err(), "unknown channel")
+  debug_assert(parse_bad_builds_csv("").unwrap_or([1L]).length() == 0, "empty list")
+  let builds = parse_bad_builds_csv("1,16801,9223372036854775807").unwrap_or([])
+  debug_assert(builds.length() == 3 && builds[0] == 1L && builds[1] == 16801L && builds[2] == 9223372036854775807L, "positive Int64 builds")
+  for csv in ["1,", ",1", "1,,2", "0", "-1", "1a", "9223372036854775808"] {
+    debug_assert(parse_bad_builds_csv(csv).is_err(), "invalid build list " + csv)
   }
 }

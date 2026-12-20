@@ -302,6 +302,25 @@ pub fn verify_station_feed(
   bad_builds : Array[Int64] = [],
   allow_downgrade : Bool = false,
 ) -> Result[StationManifest, String] {
+  match verify_station_feed_status(feed, platform, trusted, current_build, bad_builds=bad_builds, allow_downgrade=allow_downgrade)? {
+    StationFeedOutcome::Update(m) => Ok(m)
+    StationFeedOutcome::UpToDate => Err("build is not newer than current")
+  }
+}
+
+pub enum StationFeedOutcome {
+  Update(StationManifest)
+  UpToDate
+}
+
+pub fn verify_station_feed_status(
+  feed : base_codec::Json,
+  platform : String,
+  trusted : Map[String, String],
+  current_build : Int64,
+  bad_builds : Array[Int64] = [],
+  allow_downgrade : Bool = false,
+) -> Result[StationFeedOutcome, String] {
   let ring = keyring_from_map(trusted)?
   let feed_str = base_codec::json_stringify(feed)
   let policy = updater::VerifyPolicy::new(
@@ -314,11 +333,11 @@ pub fn verify_station_feed(
     quarantined_builds=bad_builds,
   )
   match updater::verify_platform_feed(feed_str, ring, policy) {
-    Ok(None) => Err("build is not newer than current")
+    Ok(None) => Ok(StationFeedOutcome::UpToDate)
     Ok(Some(m)) => {
       check_build_and_version(m.version, m.build)?
       Ok(
-        StationManifest::{
+        StationFeedOutcome::Update(StationManifest::{
           kind: m.kind,
           version: m.version,
           build: m.build,
@@ -329,9 +348,56 @@ pub fn verify_station_feed(
           node_sha256: m.runtime_sha256,
           raw: map_raw(m.raw),
           key_id: m.key_id,
-        },
+        }),
       )
     }
     Err(e) => Err(e.to_string())
   }
+}
+
+pub fn station_origin(origin : String) -> String {
+  let base = trim_ascii(origin)
+  let mut end = base.length()
+  while end > 0 && base.code_unit_at(end - 1) == 47 {
+    end -= 1
+  }
+  base.slice(0, end)
+}
+
+pub fn station_feed_url(origin : String, channel : String) -> Result[String, String] {
+  let base = station_origin(origin)
+  if base == "" { return Err("missing --origin") }
+  match channel {
+    "stable" => Ok(base + "/releases/station.json")
+    "beta" => Ok(base + "/releases/station-beta.json")
+    _ => Err("expected --channel stable or beta")
+  }
+}
+
+pub fn parse_station_build(s : String) -> Result[Int64, String] {
+  if s == "" { return Err("empty build") }
+  let mut n = 0L
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 || n > 922337203685477580L || (n == 922337203685477580L && c > 55) {
+      return Err("expected a nonnegative 64-bit build")
+    }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  Ok(n)
+}
+
+pub fn parse_bad_builds_csv(csv : String) -> Result[Array[Int64], String] {
+  let builds : Array[Int64] = []
+  if csv == "" { return Ok(builds) }
+  let mut start = 0
+  for i in 0..<(csv.length() + 1) {
+    if i == csv.length() || csv.code_unit_at(i) == 44 {
+      let build = parse_station_build(csv.slice(start, i))?
+      if build == 0L { return Err("expected positive builds in --bad-builds") }
+      builds.push(build)
+      start = i + 1
+    }
+  }
+  Ok(builds)
 }
