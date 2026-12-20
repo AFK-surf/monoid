@@ -539,8 +539,119 @@ fn opened_version(db : sql::Sql, arch : Int) -> (Int, Int, Int64, Int64, Int64) 
   (db.id, arch, opened_table_gen(db), opened_chat_gen(db), db.soon_rollback_count())
 }
 
+// The quote, answered state and workspace marks read these message fields.
+// The surrounding posts and embedded copies of the question stay on the wire.
+fn ask_message_key(key : String) -> Bool {
+  match key {
+    "text" | "author" | "authorName" | "agentIdentity" | "ts" | "createdAt" | "editedAt" => true
+    _ => false
+  }
+}
+
+fn slim_ask_obj(ask : base_codec::Json) -> (base_codec::Json, Bool) {
+  let fields = match ask { base_codec::Json::Obj(fs) => fs; _ => return (ask, false) }
+  let mut changed = false
+  for field in fields {
+    if field.0 == "before" { changed = true; break }
+    if field.0 == "message" {
+      match field.1 {
+        base_codec::Json::Obj(msg) => {
+          for part in msg {
+            if !ask_message_key(part.0) { changed = true; break }
+          }
+        }
+        _ => ()
+      }
+      if changed { break }
+    }
+  }
+  if !changed { return (ask, false) }
+  let kept : Array[(String, base_codec::Json)] = []
+  for field in fields {
+    if field.0 == "before" { continue }
+    if field.0 == "message" {
+      match field.1 {
+        base_codec::Json::Obj(msg) => {
+          let parts : Array[(String, base_codec::Json)] = []
+          for part in msg {
+            if ask_message_key(part.0) { parts.push(part) }
+          }
+          kept.push(("message", base_codec::json_obj(parts)))
+          continue
+        }
+        _ => ()
+      }
+    }
+    kept.push(field)
+  }
+  (base_codec::json_obj(kept), true)
+}
+
+// Older stations sent a decision alone. Keep it unless the card answers the same ask.
+fn redundant_decision(c : base_codec::Json, d : base_codec::Json) -> Bool {
+  if !(c is base_codec::Json::Obj(_)) || !(d is base_codec::Json::Obj(_)) { return false }
+  let seq = match j_opt_u64(c, "seq") { Some(n) => n; None => return false }
+  (base_codec::json_get(c, "card") is Some(base_codec::Json::Obj(_))) &&
+  j_opt_u64(d, "seq") == Some(seq) && j_bool(c, "dismissed") == j_bool(d, "dismissed")
+}
+
+fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
+  let fields = match row { base_codec::Json::Obj(fs) => fs; _ => return row }
+  let mut has_answered = false
+  let mut card : Option[base_codec::Json] = None
+  let mut decision : Option[base_codec::Json] = None
+  let mut need : Option[base_codec::Json] = None
+  for field in fields {
+    match field.0 {
+      "answered" => has_answered = true
+      "card" => card = Some(field.1)
+      "decision" => decision = Some(field.1)
+      "need" => need = Some(field.1)
+      _ => ()
+    }
+  }
+  if !has_answered && card.is_none() && decision.is_none() && need.is_none() { return row }
+  let mut changed = has_answered
+  let mut drop_decision = false
+  match card {
+    Some(c) => {
+      match decision { Some(d) => drop_decision = redundant_decision(c, d); None => () }
+      let (slim, edited) = slim_ask_obj(c)
+      if edited { card = Some(slim); changed = true }
+    }
+    None => ()
+  }
+  match decision {
+    Some(d) if !drop_decision => {
+      let (slim, edited) = slim_ask_obj(d)
+      if edited { decision = Some(slim); changed = true }
+    }
+    _ => ()
+  }
+  match need {
+    Some(n) => {
+      let (slim, edited) = slim_ask_obj(n)
+      if edited { need = Some(slim); changed = true }
+    }
+    None => ()
+  }
+  if !changed && !drop_decision { return row }
+  let kept : Array[(String, base_codec::Json)] = []
+  for field in fields {
+    match field.0 {
+      "answered" => ()
+      "decision" => if !drop_decision { kept.push(("decision", decision.unwrap_or(field.1))) }
+      "card" => kept.push(("card", card.unwrap_or(field.1)))
+      "need" => kept.push(("need", need.unwrap_or(field.1)))
+      _ => kept.push(field)
+    }
+  }
+  base_codec::json_obj(kept)
+}
+
 // A complete station row replaces the array even when omitted. Local edits already carry the stored summary.
 fn opened_parts(db : sql::Sql, id : String, arch : Int, row : base_codec::Json, old : String, texts : Option[OpenedTexts], local : Bool) -> (base_codec::Json, Option[String]) {
+  let row = slim_chat_asks(row)
   let value = base_codec::json_get(row, "opened")
   if local && value.is_none() { return (row, None) }
   let had = old.contains("\"~opened\"") || old.contains("\"opened\"")

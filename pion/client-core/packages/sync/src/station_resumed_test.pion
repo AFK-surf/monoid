@@ -382,7 +382,7 @@ test "resumed station compares Slack identity to persisted shared metadata befor
   let _ = rt.run_ready()
   let key = address + ":0:row-key"
   let old_row = shared_fixture_row(sim, key)
-  rs_must(j_bool(old_row, "mine") && shared_items(old_row, "answered").length() == 1, "old alias projected")
+  rs_must(j_bool(old_row, "mine") && !j_has(old_row, "answered"), "old alias projected")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "old identity committed")
   rs_must(store::heard_read(db, OPS_WS, address) == Some("abcdef.1"), "cursor persisted")
   old.stop()
@@ -608,7 +608,7 @@ test "R4probe identity refresh accepts a legacy empty chat snapshot" {
   let _ = rt.run_ready()
   let key = address + ":0:row-key"
   let old_row = shared_fixture_row(sim, key)
-  rs_must(j_bool(old_row, "mine") && shared_items(old_row, "answered").length() == 1, "old alias projected")
+  rs_must(j_bool(old_row, "mine") && !j_has(old_row, "answered"), "old alias projected")
   rs_must(sim.shared_identity.get(address) == Some(("res@example.com", "[\"U1\"]")), "old identity committed")
   rs_must(store::heard_read(db, OPS_WS, address) == Some("abcdef.1"), "cursor persisted")
   old.stop()

@@ -525,17 +525,6 @@ fn project_shared_chat_row(
     }
   }
   row = j_set_field(row, "mine", base_codec::json_bool(mine))
-  if j_opt_int64(row, "thread").is_some() {
-    let answered : Array[base_codec::Json] = []
-    for answer in shared_items(payload, "answeredBy") {
-      if viewer_matches_person(email, selves, shared_field(answer, "by")) {
-        answered.push(j_without_keys(answer, ["by"]))
-      }
-    }
-    if answered.length() > 0 {
-      row = j_set_field(row, "answered", base_codec::json_arr(answered))
-    }
-  }
   row
 }
 
