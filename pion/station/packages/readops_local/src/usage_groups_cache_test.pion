@@ -40,7 +40,7 @@ fn ugk_kept(rows : Int, today_rows : Int, seq : Int) -> UsageKept {
     let done : Array[KeptGroup] = []
     for i in 0..<today_rows { done.push(ugk_group(99L, i)) }
     Some(KeptToday::{
-      day: 99L, done_q: 1L, done_calls: 0L, done_tokens: 0L, done_groups: done, cur_q: 1L, cur_calls: 0L,
+      day: 99L, done_q: 1L, done_calls: 0L, done_tokens: 0L, done_groups: done, done_slots: [], done_ids: Map::new(), done_quarters: Map::new(), done_sigs: Map::new(), done_quarter_rows: 0, cur_q: 1L, cur_calls: 0L,
       cur_tokens: 0L, cur_valid: true, cur_groups: [ugk_group(99L, -1)],
     })
   }
@@ -129,4 +129,54 @@ test "usage_groups_cache: past the most entries the oldest goes, a key put again
   ugk_assert(m.length() == 16 && !m.contains("k0") && m.contains("k1") && m.contains("new"), "the oldest let go of")
   // Every bound at once within the defaults: one entry's most fits the total.
   ugk_assert(USAGE_KEPT_MAX_ROWS + USAGE_KEPT_MAX_TODAY_ROWS <= USAGE_KEPT_MAX_TOTAL_ROWS, "one entry within the total")
+}
+
+test "usage_groups_cache: quarter deltas preserve zero rows and drop deleted groups" {
+  let slots = [KeptGroupSlot::{
+    day: "d", session: "s", thread: 0L, person: "", profile: "", runtime: "r", model: "m", fast: false,
+    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+  }]
+  let both = empty_quarter_rows()
+  add_quarter_row(both, slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
+  add_quarter_row(both, slots, 0, 6L, 5L, 4L, 3L, 2L, 1L)
+  let zero = empty_quarter_rows()
+  add_quarter_row(zero, slots, 0, 0L, 0L, 0L, 0L, 0L, 0L)
+  ugk_assert(slots[0].count == 3 && day_sig(slot_groups(slots)) == (7L, 35L), "two scopes")
+  subtract_quarter(both, slots)
+  let g = slot_groups(slots)
+  ugk_assert(g.length() == 1 && g[0].calls == 0L && g[0].input == 0L && g[0].cache_read == 0L && g[0].cache_write == 0L && g[0].cache_write_long == 0L && g[0].output == 0L, "zero row")
+  subtract_quarter(zero, slots)
+  ugk_assert(slot_groups(slots).length() == 0, "last row removed")
+  add_quarter_row(empty_quarter_rows(), slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
+  ugk_assert(slot_groups(slots)[0].output == 6L, "slot reused")
+}
+
+test "usage_groups_cache: rollback excludes the new current quarter and coalesced spans" {
+  let slots = [KeptGroupSlot::{
+    day: "d", session: "s", thread: 0L, person: "", profile: "", runtime: "r", model: "m", fast: false,
+    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+  }]
+  let src : Map[Int64, QuarterRows] = Map::new()
+  let old : Map[Int64, (Int64, Int64)] = Map::new()
+  let sigs : Map[Int64, (Int64, Int64)] = Map::new()
+  for q in [1L, 2L, 3L, 4L] {
+    let r = empty_quarter_rows()
+    add_quarter_row(r, slots, 0, 1L, 0L, 0L, 0L, 0L, q)
+    src.set(q, r)
+    old.set(q, (1L, q))
+    if q < 4L { sigs.set(q, (1L, q)) }
+  }
+  let td = KeptToday::{
+    day: 0L, done_q: 5L, done_calls: 4L, done_tokens: 10L, done_groups: slot_groups(slots),
+    done_slots: slots, done_ids: Map::new(), done_quarters: src, done_sigs: old, done_quarter_rows: 4,
+    cur_q: 5L, cur_calls: 0L, cur_tokens: 0L, cur_valid: false, cur_groups: [],
+  }
+  let dst : Map[Int64, QuarterRows] = Map::new()
+  let next : Array[KeptGroupSlot] = []
+  copy_kept_quarters(td, [(2L, 3L)], next, Map::new(), dst, sigs)
+  ugk_assert(dst.length() == 2 && dst.contains(1L) && dst.contains(3L) && sigs.length() == 2, "half-open copy")
+  ugk_assert(next[0].count == 2 && next[0].output == 4L, "removed rollbacks and overlaps")
+  ugk_assert(slots[0].count == 4 && slots[0].output == 10L && old.length() == 4, "unchanged source")
+  let min = -9223372036854775807L - 1L
+  ugk_assert(usage_row_id(None, "a", "", "", "", "", false, min) == "1:a0:0:0:0:0-9223372036854775808", "minimum thread")
 }
