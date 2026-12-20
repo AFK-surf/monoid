@@ -60,3 +60,59 @@ test "folders: the tidy-up card, an act and a drag are each window's shell's own
   fdrag_reset()
   organize_reset()
 }
+
+///|
+fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int) -> Unit {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:71@stillfail")
+  }, w=w, h=h, platform=platform, loc="src/sfpages/folder_organize_wbtest_test.pion:69@stillfail")
+  let moves : Array[sfbase::OrganizeMove] = []
+  for i in 0..<count {
+    moves.push({ station: "ws1/st1", thread: i.to_double() + 1.0, name: "Folder \{i / 4}", title: "Chat \{i}" })
+  }
+  og().ws.set("ws1")
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves })
+  organize_preview(sfbase::made_source(), "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  let apply = sf::t("web-main.folders.apply")
+  let footer = collections::opt_unwrap(t.rect_of(apply))
+  let (_, top, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.folders.preview_title")))
+  let last = "Chat \{count - 1}"
+  if footer.0 < 0.0 || footer.0 + footer.2 > w || footer.1 + footer.3 > h || footer.1 <= top { panic("Apply outside preview") }
+  let initial_faults = t.audit()
+  if count == 1 {
+    if footer.1 - top >= 360.0 { panic("one chat should fit without filling the panel") }
+  } else {
+    if t.rect_of(last) is Some((_, before, _, _)) && before < footer.1 { panic("last chat already visible") }
+    t.wheel(w / 2.0, (top + footer.1) / 2.0, 5000.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.rect_of(apply) == Some(footer)) { panic("Apply moved while scrolling") }
+  }
+  guard t.rect_of(last) is Some((_, y, _, height)) else { panic("cannot reach " + last) }
+  if y <= top || y + height > footer.1 || footer.1 - y - height > 100.0 { panic("last chat must sit just above Apply") }
+  if !initial_faults.is_empty() { panic(initial_faults.join(" | ")) }
+  let faults = t.audit()
+  if !faults.is_empty() { panic(faults.join(" | ")) }
+  sf::presenters_reset()
+  organize_reset()
+}
+
+///|
+test "organize preview: one chat fits on phone and desktop" {
+  check_organize_preview(390.0, 844.0, 2, 1)
+  check_organize_preview(1280.0, 800.0, 0, 1)
+}
+
+///|
+test "organize preview: desktop scrolls to the last chat above Apply" {
+  check_organize_preview(1280.0, 800.0, 0, 40)
+}
+
+///|
+test "organize preview: phone scrolls to the last chat above Apply" {
+  check_organize_preview(390.0, 844.0, 2, 40)
+}
