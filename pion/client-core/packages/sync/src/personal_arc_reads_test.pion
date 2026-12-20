@@ -94,8 +94,7 @@ fn pa_same(core : ClientCore, id : Int, rows : Int, what : String) -> String {
   let held = pa_value(core, id, rows)
   let kept = core.rows_memo
   core.rows_memo = views::RowsMemo::new()
-  core.chats_windows.arc_folders.clear()
-  core.chats_windows.arc_tops.clear()
+  core.chats_windows.forget_made()
   let fresh = pa_value(core, id + 2, rows)
   core.rows_memo = kept
   gp_must(held == fresh, what + ": told " + held + "\n made anew " + fresh)
