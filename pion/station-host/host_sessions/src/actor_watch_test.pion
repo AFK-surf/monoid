@@ -122,3 +122,38 @@ test "actorWatch logs a stalled request and omits unavailable pressure" {
   debug_assert(station_common::json_str_field(stop, "reqKind") == Some(""), "ignore stale request")
   debug_assert(base_codec::json_get(stop, "pressure") is None, "no pressure")
 }
+
+test "actorWatch tracks sub-steps without advancing the round and rejects stale labels" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  watch.at_sub(SUB_STORE_DRAIN)
+  debug_assert(sub_step_name(STEP_ROUND, watch.sub_step.load()) == "store_drain", "start of round")
+  watch.at_sub(SUB_ARCHIVE)
+  debug_assert(watch.rounds.load() == rounds, "same stall clock")
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, 0, 10000L, "", sub_step=watch.sub_step.load()))
+  debug_assert(station_common::json_str_field(fields, "subStep") == Some("archive"), "archive field")
+  debug_assert(station_common::json_str_field(fields, "step") == Some(step_name(STEP_ROUND) + " (archive)"), "round label")
+  watch.at(STEP_MESH)
+  debug_assert(watch.sub_step.load() == 0, "new step clears the last sub-step")
+  watch.at_sub(SUB_REMOTING_DRAIN)
+  debug_assert(sub_step_name(STEP_MESH, watch.sub_step.load()) == "remoting_drain", "start of mesh")
+  watch.at_sub(SUB_MEMBERS_IN)
+  debug_assert(step_label(STEP_MESH, 0, sub_step=watch.sub_step.load()) == step_name(STEP_MESH) + " (members_in)", "mesh label")
+  debug_assert(sub_step_name(STEP_MESH, SUB_ARCHIVE) == "", "ignore round on mesh")
+  debug_assert(sub_step_name(STEP_ROUND, SUB_MEMBERS_IN) == "", "ignore mesh on round")
+  watch.at(STEP_REQUEST)
+  debug_assert(watch.sub_step.load() == 0, "clear mesh on request")
+  let request = base_codec::json_obj(watch_fields(STEP_REQUEST, REQ_HTTP, 10000L, "", sub_step=SUB_ARCHIVE))
+  debug_assert(base_codec::json_get(request, "subStep") is None, "no sub-step on a request")
+  debug_assert(station_common::json_str_field(request, "step") == Some(step_label(STEP_REQUEST, REQ_HTTP)), "request keeps its kind")
+}
+
+test "actorWatch appends pressure after the fatal handover message" {
+  let pressure = " (cpu_wait=1ms mem_wait=2ms mem_stall=0ms io_wait=3ms io_stall=1ms compact=0 alloc=0)"
+  let label = step_label(STEP_ROUND, 0, sub_step=SUB_ARCHIVE)
+  let stall = watch_failure_message("no round for 12 s", label, "the launcher starting the next station", pressure)
+  debug_assert(stall == "sessions actor: no round for 12 s, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the launcher starting the next station" + pressure, "stall prefix and pressure")
+  let stop = watch_failure_message("stop overdue", label, "the next station taking over", pressure)
+  debug_assert(stop == "sessions actor: stop overdue, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the next station taking over" + pressure, "stop prefix and pressure")
+}

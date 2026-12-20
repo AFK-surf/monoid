@@ -518,14 +518,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         live.tell(actor_sizes(remoting, owner, live_pools))
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
+        watch.at_sub(SUB_STORE_DRAIN)
         let counted = store_watch.drain(copies, counter, comma_bridge)
         engine.tr.drain()
         // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
         owner.borrow.read_unread(owner.failover.waits, owner.data, owner.box, owner.stop)
         drain_mcp_traces(traces, mcp_trace_done)
         let _ = traces.flush_if_due()
+        watch.at_sub(SUB_REMOTING_FIRE)
         remoting.fire(remote_now())
         for uk in counted { remoting.notify_usage_counted(uk) }
+        watch.at_sub(SUB_LOGINS_OVERVIEW)
         let url_changed = profile_logins.drain_login_page_urls()
         let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
         let now_console_only = is_console_only_mode(owner.borrow.share)
@@ -540,6 +543,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
         profiles.pool_login_publish(owner.borrow.share_events)
         profile_logins.sync_update_hold()
+        watch.at_sub(SUB_SYSTEM_CARDS)
         // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
         let recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
         if recheck_seq != seen_recheck_seq {
@@ -553,6 +557,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let settled = system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w))
           if settled.expired > 0 || settled.closed > 0 { card_worker.wake(owner.wall_ms(w)) }
         }
+        watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
@@ -566,6 +571,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           for ws in awaiting_workspace_activity.keys() { waiting_ws.push(ws) }
           for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
         }
+        watch.at_sub(SUB_CMFT)
         let cmft_freed = owner.cmft.settle(w, owner.mono_ms())
         for waiter in owner.cmft.take_due_mcp_waiters(owner.mono_ms()) {
           if waiter.done.is_gone() { continue }
@@ -579,10 +585,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
         }
+        watch.at_sub(SUB_CARDS_SHOWN)
         // Check Slack and Telegram cards against the same clock and database version.
         let card_now = owner.mono_ms()
         let card_seq = remoting.transport_changes_seq.load().to_int64()
         look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now)
+        watch.at_sub(SUB_PROFILES)
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         // timer: backoff retry for pending cross-station handoff recovery
@@ -606,6 +614,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         else if remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
+        watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
         if let Some(sp) = status_procs {
           sp.sync_runners(owner, active_ids=active_ids)
@@ -620,6 +629,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.up_jobs() }, now_tick).unwrap_or(true))
           p.busy_sessions(turns, up_jobs, working)
         }
+        watch.at_sub(SUB_ARCHIVE)
         let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
           autoarchive_min_positive_days(autoarchive_config(w, data))
         })
@@ -654,6 +664,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         })
         if auto_fired { drain_archived(w,db,owner,remoting,passwords,connects,devices=devices) }
+        watch.at_sub(SUB_AUX_EVENTS)
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault,db)
@@ -669,6 +680,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         screens.publish(data,remoting.events,connect_pool)
         remoting.account_summary_tick(w,owner)
+        watch.at_sub(SUB_TIMERS)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -792,8 +804,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         match ev {
           None => ()
           Some(Sys(id, _)) if id == MESH_WAKE => {
+            watch.at_sub(SUB_REMOTING_DRAIN)
             remoting.drain(w, s, engine, owner, waits, connect_pool)
+            watch.at_sub(SUB_DRAIN_ARCHIVED)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
+            watch.at_sub(SUB_BORROW_WAKE)
             // (what waits for a loan and was stopped meanwhile let go of first, as a local login's arrival does: a
             // loan coming never asks it again)
             drain_waiting_login_starts(w, owner, settle_ended)
@@ -802,6 +817,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
+            watch.at_sub(SUB_MEMBERS_IN)
             // Every enqueued note has a wake. Let peers and the other lanes
             // run between expensive reconnects, even if new notes keep coming.
             let members = MeshTurn::new(clock_monotonic_us())
