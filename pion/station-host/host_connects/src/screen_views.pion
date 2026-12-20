@@ -61,6 +61,8 @@ pub struct ScreenViews {
   input_epoch : AtomicInt
   /// Monotonic human-control generation and last controller name per screen (always a leaf lock).
   human_control : Mutex[Map[String,(Int,String)]]
+  /// Globally monotonic human-control epoch so `forget_screen` + re-add never reuses an old generation.
+  human_control_epoch : AtomicInt
 }
 
 pub enum ScreenReleaseTarget {
@@ -76,7 +78,7 @@ struct ScreenInputGate {
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new())}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0)}
 }
 
 fn ScreenViews::claim_browser_fit(self : ScreenViews, target : String) -> Int {
@@ -188,13 +190,41 @@ pub fn ScreenViews::has_input_gate(self : ScreenViews, screen : String) -> Bool 
 }
 
 /// Leaf lock: never acquire another lock while holding `self.human_control`.
-fn ScreenViews::bump_human_control_locked(self : ScreenViews, screen : String, by : String) -> Unit {
+/// Must be called while holding `self.views` (`active_views`).
+fn ScreenViews::bump_human_control_locked(
+  self : ScreenViews,
+  active_views : Map[String, OpenScreenView],
+  screen : String,
+  by : String,
+) -> Unit {
+  let next_gen = self.human_control_epoch.fetch_add(1) + 1
   self.human_control.with_lock(fn(hc) {
-    let (next_gen, next_by) = match hc.get(screen) {
-      Some((gen, prev_by)) => (gen + 1, if by != "" { by } else { prev_by })
-      None => (1, by)
+    if hc.length() >= 256 && !hc.contains(screen) {
+      let drop : Array[String] = []
+      for k in hc.keys() {
+        let mut live = false
+        for vid in active_views.keys() {
+          if active_views[vid].screen == k && active_views[vid].view.ended.load() == 0 {
+            live = true
+            break
+          }
+        }
+        if !live { drop.push(k) }
+      }
+      for k in drop { let _ = hc.remove(k) }
+    }
+    let next_by = match hc.get(screen) {
+      Some((_, prev_by)) => if by != "" { by } else { prev_by }
+      None => by
     }
     hc.set(screen, (next_gen, next_by))
+  })
+}
+
+/// Clears human-control tracking for a removed screen (never touches `input_gates`, preserving any unconfirmed holds).
+pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
+  self.human_control.with_lock(fn(hc) {
+    let _ = hc.remove(screen)
   })
 }
 
@@ -475,7 +505,7 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
       views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
       if control && !agent {
         self.bump_input_gate_locked(screen, viewer.name)
-        self.bump_human_control_locked(screen, viewer.name)
+        self.bump_human_control_locked(views, screen, viewer.name)
       }
     })
   })

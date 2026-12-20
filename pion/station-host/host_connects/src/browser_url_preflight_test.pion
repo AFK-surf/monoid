@@ -105,3 +105,40 @@ test "ScreenViews preserves unconfirmed held inputs across drop_input_gate and d
   debug_assert(released.with_lock(fn(a) { a.length() }) == 1, "exactly one unconfirmed hold drained")
   debug_assert(!views.has_held_inputs(screen), "has_held_inputs false after recovery drain")
 }
+
+test "ScreenViews::forget_screen clears human_control without dropping held gate and keeps epoch monotonic" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T3"
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 100L)
+  let (g1, by1) = views.human_control_state(screen)
+  debug_assert(g1 > 0 && by1 == "Pat", "initial human control gen recorded")
+  views.leave(pv.id)
+
+  // Also record an unconfirmed hold on screen.
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s3", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 200L, agent=true)
+  let ag = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=ag,
+    expected_view_id=av.id,
+  )
+
+  views.forget_screen(screen)
+  debug_assert(views.human_control_state(screen) == (0, ""), "forget_screen clears human_control_state")
+  debug_assert(views.has_held_inputs(screen), "forget_screen must not drop unconfirmed held inputs")
+
+  // Re-adding human control on the same screen ID must allocate a strictly higher monotonic generation (no ABA).
+  let pv2 = views.join(screen, pat, true, false, 300L)
+  let (g2, by2) = views.human_control_state(screen)
+  debug_assert(g2 > g1 && by2 == "Pat", "monotonic human_control_epoch prevents ABA reuse")
+  views.leave(pv2.id)
+  views.leave(av.id)
+}

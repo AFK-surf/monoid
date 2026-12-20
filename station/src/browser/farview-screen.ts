@@ -189,8 +189,10 @@ export class FrameLink {
 export function inputOf(e: ScreenInput, size: Size): object | null {
   const r = (n: number) => Math.round(n * 100) / 100;
   switch (e.t) {
-    case "pointer":
-      return { pointer: { type: e.kind, x: r(e.x * size.width * size.scale), y: r(e.y * size.height * size.scale), button: 0, buttons: e.buttons } };
+    case "pointer": {
+      const button = e.button === "right" ? 2 : e.button === "middle" ? 1 : 0;
+      return { pointer: { type: e.kind, x: r(e.x * size.width * size.scale), y: r(e.y * size.height * size.scale), button, buttons: e.buttons } };
+    }
     case "wheel":
       return { wheel: { x: r(e.x * size.width), y: r(e.y * size.height), dx: e.dx, dy: e.dy } };
     case "key":
@@ -490,6 +492,10 @@ class FarviewView implements ScreenView {
     }
     if (this.#sent >= this.#seq) this.#sent = this.#seq - 1;
     this.#poke();
+  }
+
+  isEnded(): boolean {
+    return this.#closed;
   }
 
   async input(event: ScreenInput): Promise<void> {

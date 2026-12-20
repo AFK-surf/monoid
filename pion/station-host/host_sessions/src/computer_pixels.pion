@@ -94,6 +94,11 @@ fn computer_pixels_run_pipe(
     )
   }
   if action == "screenshot" {
+    if let Some(v) = views {
+      if v.acting(screen, false).is_none() && v.has_held_inputs(screen) {
+        (raw_pipe.release_holds)()?
+      }
+    }
     let obs_human_gen = sample_human_gen()
     let first = (raw_pipe.picture)()?
     record_obs(first, obs_human_gen)
@@ -133,9 +138,12 @@ fn computer_pixels_run_pipe(
         return Err("The screen " + screen + " changed size from " + obs.width.to_string() + "×" + obs.height.to_string() + " to " + first.width.to_string() + "×" + first.height.to_string() + " after your last screenshot, so your input was not sent: take a screenshot and give coordinates in the new screenshot's pixels.")
       }
     }
+    validate_desktop_action(action, first, args)?
     if let Some(v) = views {
       if v.has_held_inputs(screen) {
         (raw_pipe.release_holds)()?
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Err("Released stuck input on " + screen + " from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.")
       }
     }
   }

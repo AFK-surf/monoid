@@ -112,7 +112,11 @@ export class ScreenHub implements Screens {
   }
 
   add(source: ScreenSource): () => void {
-    return this.#sources.add(source);
+    const remove = this.#sources.add(source);
+    return () => {
+      remove();
+      if (this.#sources.get(source.id) === undefined) this.#humanControl.delete(source.id);
+    };
   }
   list(): ScreenSource[] {
     return this.#sources.list();

@@ -4,7 +4,10 @@
 // screenshot as MCP image content. Time is the test's own (FakeTimers).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
+import { inputOf } from "../src/browser/farview-screen.ts";
 import { pageKeyOfBrowserUrl } from "../src/browser/url.ts";
+import { TabView } from "../src/browser/view.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import type { Frame, ScreenAccess, ScreenInput, ScreenSource, ScreenView, ViewOptions } from "../src/screens/source.ts";
 import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, computerTools, keyPresses, toUnit, typing } from "../src/tools/computer.ts";
@@ -634,7 +637,9 @@ test("pixel preflight: resize refuses coordinate actions (click/move/drag/scroll
 test("pixel preflight: browser navigation refuses path/origin change without leaking query secrets, allows query/hash-only change", async () => {
   const source = new FakeSource("browser:T1", "browser");
   source.url = "https://example.com/inbox?session=topsecret#row1";
-  const { computer } = setup(source);
+  const hub = new ScreenHub();
+  hub.add(source);
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers: new FakeTimers() });
   await computer.act("s1", { screen: "browser:T1" });
 
   // Query/hash-only change is allowed.
@@ -861,6 +866,16 @@ test("stale cached JPEG navigation: screenshot waits for frame received on targe
   source.views[0]!.show(4);
   await pendingB2;
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // Redirect while waiting: screenshot starts on /d, redirects to /e, frame arrives on /e -> returns immediately without waiting FIRST_MS.
+  source.url = "https://example.com/d";
+  const pendingRedirect = computer.act("s1", { screen: "browser:T1" });
+  await flush();
+  source.url = "https://example.com/e";
+  source.views[0]!.show(5);
+  await pendingRedirect;
+  // Observation is now /e, so click on /e succeeds immediately.
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
 });
 
 test("held-input release: transient mid-drag and mid-combo failure releases before close; dead transport drains on next live view", async () => {
@@ -879,7 +894,7 @@ test("held-input release: transient mid-drag and mid-combo failure releases befo
   assert.equal(closedAtRelease, false, "pointer up must be sent BEFORE view close");
   assert.equal(source.views[0]!.closed, true);
   assert.equal(source.views[0]!.inputs.length, 3);
-  assert.deepEqual(source.views[0]!.inputs[2], { t: "pointer", kind: "up", x: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.x : 0, y: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.y : 0, buttons: 0 });
+  assert.deepEqual(source.views[0]!.inputs[2], { t: "pointer", kind: "up", x: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.x : 0, y: source.views[0]!.inputs[1]!.t === "pointer" ? source.views[0]!.inputs[1]!.y : 0, buttons: 0, button: "left" });
 
   // Fresh screenshot, then transient one-shot failure mid-combo key (Control+a: fail after Control down).
   await computer.act("s1", { screen: "browser:T1" });
@@ -987,4 +1002,249 @@ test("concurrent closeSession and closeAll during in-flight failing input do not
     /interrupted after sending 1 of 3/,
   );
   await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+});
+
+test("fail-open first call: human takeover during first-frame wait sends 0 events and refuses", async () => {
+  const source = new FakeSource("browser:T1", "browser");
+  source.first = null;
+  const { computer, hub } = setup(source);
+  const pending = computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  await flush();
+  const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  leavePat();
+  source.views[0]!.show(1);
+  await assert.rejects(pending, /Pat controlled browser:T1 while preparing your input, so your input was not sent/);
+  assert.deepEqual(source.views[0]!.inputs, []);
+});
+
+test("blocking source.open() during closeSession / closeAll closes stale view and sends 0 events", async () => {
+  for (const mode of ["closeSession", "closeAll"] as const) {
+    const source = new FakeSource("browser:T1", "browser");
+    let resolveOpen!: (v: ScreenView) => void;
+    const staleView = new FakeView();
+    staleView.show(1);
+    source.open = () => new Promise<ScreenView>((r) => { resolveOpen = r; });
+    const hub = new ScreenHub();
+  hub.add(source);
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers: new FakeTimers() });
+    const pending = computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+    await flush();
+    if (mode === "closeSession") computer.closeSession("s1");
+    else computer.closeAll();
+    resolveOpen(staleView);
+    await assert.rejects(pending, /went away/);
+    assert.equal(staleView.closed, true);
+    assert.deepEqual(staleView.inputs, []);
+    assert.deepEqual(computer.open(), []);
+  }
+});
+
+test("TabView + stub CDP preserves right-button identity on recovery release and rejects ended-view silent no-op", async () => {
+  class StubCdp implements Cdp {
+    sent: { method: string; params: any; sessionId?: string }[] = [];
+    failOnMoveCount = -1;
+    #moves = 0;
+    #listeners = new Set<(e: CdpEvent) => void>();
+    #end!: () => void;
+    closed = new Promise<void>((r) => (this.#end = r));
+    gone = false;
+    async send(method: string, params: any = {}, sessionId?: string) {
+      if (this.gone) throw new Error("cdp closed");
+      if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved") {
+        this.#moves++;
+        if (this.failOnMoveCount > 0 && this.#moves >= this.failOnMoveCount) {
+          this.close();
+          throw new Error("cdp disconnected mid-drag");
+        }
+      }
+      this.sent.push({ method, params, sessionId });
+      if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 640, clientHeight: 360 } };
+      return {};
+    }
+    on(listener: (e: CdpEvent) => void) {
+      this.#listeners.add(listener);
+      return () => this.#listeners.delete(listener);
+    }
+    emit(method: string, params: any, sessionId?: string) {
+      for (const l of [...this.#listeners]) l({ method, params, sessionId });
+    }
+    close() {
+      if (this.gone) return;
+      this.gone = true;
+      this.#end();
+    }
+  }
+
+  const cdps: StubCdp[] = [];
+  const source: ScreenSource = {
+    id: "browser:T1",
+    kind: "browser",
+    title: () => "Tab",
+    size: () => ({ width: 640, height: 360 }),
+    address: () => "https://example.com/",
+    async open(options) {
+      const cdp = new StubCdp();
+      if (cdps.length === 0) cdp.failOnMoveCount = 2; // move(start) -> ok, down(right) -> ok, next move -> disconnect!
+      cdps.push(cdp);
+      const tv = new TabView({ cdp, session: "S1", targetId: "T1", now: () => 0 });
+      await tv.start(options, { width: 640, height: 360 });
+      cdp.emit("Page.screencastFrame", {
+        data: Buffer.from(picture(cdps.length)).toString("base64"),
+        sessionId: 1,
+        metadata: { deviceWidth: 640, deviceHeight: 360, pageScaleFactor: 1 },
+      }, "S1");
+      return tv;
+    },
+  };
+  const hub = new ScreenHub();
+  hub.add(source);
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers: new FakeTimers() });
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // Right-button drag disconnects mid-drag after mousePressed(right); TabView.#ended becomes true,
+  // so the release attempt MUST NOT be treated as confirmed and must be retained for recovery.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "drag", from: [10, 10], to: [100, 100], button: "right", screenshot: false }),
+    /interrupted after sending 2 of \d+ events/,
+  );
+  // Wait microtask for cdp.closed -> TabView.#end().
+  await flush();
+  assert.equal(cdps[0]!.sent.some((m) => m.method === "Input.dispatchMouseEvent" && m.params.type === "mouseReleased"), false);
+
+  // Recovery screenshot opens a fresh TabView and drains mouseReleased with button: "right"!
+  await computer.act("s1", { screen: "browser:T1" });
+  const releases = cdps[1]!.sent.filter((m) => m.method === "Input.dispatchMouseEvent" && m.params.type === "mouseReleased");
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0]!.params.button, "right");
+
+  // Also verify Farview inputOf maps button literals accurately.
+  assert.equal((inputOf({ t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0, button: "right" }, { width: 100, height: 100, scale: 1 }) as any).pointer.button, 2);
+  assert.equal((inputOf({ t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0, button: "middle" }, { width: 100, height: 100, scale: 1 }) as any).pointer.button, 1);
+  assert.equal((inputOf({ t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0, button: "left" }, { width: 100, height: 100, scale: 1 }) as any).pointer.button, 0);
+});
+
+test("pending release drain order: screenshot drains before capture (navigating), read-only when human driving, OOB skips drain, write action marks uncertain, concurrent calls drain once", async () => {
+  // 1. Pending up triggers navigation /a -> /b: screenshot drains up FIRST, then waits for /b frame.
+  const source = new FakeSource("browser:T1", "browser");
+  source.url = "https://example.com/a";
+  const { computer, hub } = setup(source);
+  await computer.act("s1", { screen: "browser:T1" });
+  source.views[0]!.failAt = 2; // move + down succeed, up fails -> retained pending pointer up
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+
+  // While human controls screen, screenshot is strictly read-only (must NOT drain pending up).
+  const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  await computer.act("s1", { screen: "browser:T1" });
+  assert.deepEqual(source.views.at(-1)!.inputs, [], "screenshot must stay read-only while human controls screen");
+  leavePat();
+
+  // Out-of-bounds write action must NOT drain pending up!
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 9999, y: 10, screenshot: false }),
+    /outside the screenshot/,
+  );
+  assert.deepEqual(source.views.at(-1)!.inputs, [], "OOB coordinates must not trigger pending release");
+
+  // Valid write action encountering pending release drains it, marks uncertain, and refuses WITHOUT sending new click events.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /Released stuck input on browser:T1.*take a screenshot to check the screen before retrying/,
+  );
+  assert.equal(source.views.at(-1)!.inputs.length, 1);
+  assert.equal(source.views.at(-1)!.inputs[0]!.t, "pointer");
+  assert.equal((source.views.at(-1)!.inputs[0] as { kind: string }).kind, "up");
+  // Now uncertain -> blind retry refused without sending anything.
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted mid-action/,
+  );
+  await computer.act("s1", { screen: "browser:T1" });
+
+  // 2. Pending up triggering /a -> /b navigation during recovery screenshot:
+  source.views.at(-1)!.inputs = [];
+  source.views.at(-1)!.failAt = 2;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+  const origOpen = source.open.bind(source);
+  source.open = async (opts) => {
+    const v = (await origOpen(opts)) as FakeView;
+    v.onInput = (ev) => {
+      if (ev.t === "pointer" && ev.kind === "up") {
+        source.url = "https://example.com/b";
+        setImmediate(() => v.show(9));
+      }
+    };
+    return v;
+  };
+  await computer.act("s1", { screen: "browser:T1" });
+  // Observation must now be /b (click on /b succeeds immediately).
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+
+  // 3. Concurrent two screenshot calls with pending release only emit ONE up (never up, up).
+  source.open = origOpen;
+  source.views.at(-1)!.inputs = [];
+  source.views.at(-1)!.failAt = 2;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false }),
+    /interrupted after sending 2 of 3/,
+  );
+  await Promise.all([
+    computer.act("s1", { screen: "browser:T1" }),
+    computer.act("s1", { screen: "browser:T1" }),
+  ]);
+  const drainedUps = source.views.at(-1)!.inputs.filter((e) => e.t === "pointer" && e.kind === "up");
+  assert.equal(drainedUps.length, 1, "concurrent calls must drain pending release exactly once");
+});
+
+test("closeAll during failing key combo does not leak up to next view; source removal cleans pendingReleases and hub humanControl", async () => {
+  const source = new FakeSource("browser:T1", "browser");
+  const hub = new ScreenHub();
+  const removeSource = hub.add(source);
+  const timers = new FakeTimers();
+  const computer = new Computer({ hub, name: (s) => `agent: ${s}`, base: () => "https://still.fail/w/W/s/S", timers });
+
+  await computer.act("s1", { screen: "browser:T1" });
+  source.views[0]!.failAt = 1;
+  source.views[0]!.onInput = () => {
+    computer.closeAll();
+  };
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "key", key: "Control+a", screenshot: false }),
+    /interrupted after sending 1 of 4/,
+  );
+  // Next view must NOT receive a leaked Control key-up!
+  await computer.act("s1", { screen: "browser:T1" });
+  assert.deepEqual(source.views.at(-1)!.inputs, []);
+
+  // Source removal cleans both hub.humanControlState and computer pendingReleases.
+  const leavePat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
+  leavePat();
+  assert.equal(hub.humanControlState("browser:T1").gen, 1);
+  source.views.at(-1)!.failAt = 1;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "key", key: "Control+a", screenshot: false }),
+    /Pat controlled/,
+  );
+  await computer.act("s1", { screen: "browser:T1" });
+  source.views.at(-1)!.failAt = 1;
+  await assert.rejects(
+    computer.act("s1", { screen: "browser:T1", action: "key", key: "Control+a", screenshot: false }),
+    /interrupted after sending 1 of 4/,
+  );
+  removeSource();
+  assert.deepEqual(hub.humanControlState("browser:T1"), { gen: 0, by: "" });
+  const source2 = new FakeSource("browser:T1", "browser");
+  hub.add(source2);
+  await computer.act("s1", { screen: "browser:T1" });
+  assert.deepEqual(source2.views[0]!.inputs, []);
+
+  // Closing many idle sessions does not break or leak session tracking.
+  for (let i = 0; i < 500; i++) computer.closeSession(`idle-${i}`);
+  await computer.act("s1", { screen: "browser:T1", action: "click", x: 10, y: 10, screenshot: false });
+  assert.equal(source2.views[0]!.inputs.length, 3);
 });

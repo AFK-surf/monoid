@@ -405,7 +405,6 @@ fn BrowserAgentSession::send_portal(self : BrowserAgentSession, w : World, porta
   if !self.alive() { return Err("the browser screen has ended") }
   let wake = host_runtime::subscribe(self.stop)
   if wake < 0 { return Err("the browser screen has ended") }
-  let mut abort_on_err = true
   let result = if let Some(link) = self.farview {
     match farview_input_message(portal, link.viewport) {
       Some((key, value)) => farview_view_write(link, wake, key, value)

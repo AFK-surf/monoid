@@ -33,7 +33,7 @@ export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint
 /// `relative` it is only that: the screen's app holds the pointer (`ScreenView.watchPointerLock`), which goes nowhere
 /// while the move is posted as one of its own; a down or up with `relative` presses where the pointer is, never at x, y.
 export type ScreenInput =
-  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; dx?: number; dy?: number; relative?: boolean }
+  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; button?: "left" | "right" | "middle"; dx?: number; dy?: number; relative?: boolean }
   | { t: "wheel"; x: number; y: number; dx: number; dy: number }
   | { t: "key"; kind: "down" | "up"; key: string; code: string; mods: number }
   | { t: "text"; text: string }
@@ -146,6 +146,8 @@ export interface ScreenView {
   why?(): string | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
+  /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
+  isEnded?(): boolean;
   /// The source's clipboard set (of a type its `clipboard()` names), then, with `paste`, pasted where its focus is (the
   /// machine's paste key, a tab's insertion). Only a view a person drives is asked.
   setClipboard?(clip: Clip, paste: boolean): Promise<void>;

@@ -347,24 +347,134 @@ test "held inputs release before teardown on transient error and drain on recove
   views.leave(av.id)
   debug_assert(views.has_held_inputs(screen), "unconfirmed Control hold preserved after leave")
 
-  // Reconnect live view, take screenshot to clear uncertain, then send a click -> must drain Control key-up first!
+  // Reconnect live view: screenshot drains Control key-up BEFORE capturing, then click sends only its 3 events!
   transport_dead.store(0)
   sent_portals.with_lock(fn(a) { a.clear() })
   let av2 = views.join(screen, agent, true, false, 200L, agent=true)
   let gen2 = views.admit_agent_input(screen, view_id=av2.id).unwrap_or(-1)
   debug_assert(gen2 > 0, "admit_agent_input 2 returns gen")
   let pipe2 = make_pipe(gen2, av2.id)
-  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "fresh screenshot on live view")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "fresh screenshot on live view drains hold")
+  sent_portals.with_lock(fn(a) {
+    debug_assert(a.length() == 1, "screenshot drained exactly 1 key-up before capture, got " + a.length().to_string())
+    debug_assert(a[0].contains("\"t\":\"key\"") && a[0].contains("\"kind\":\"up\""), "screenshot drained key-up: " + a[0])
+  })
+  debug_assert(!views.has_held_inputs(screen), "no held inputs left after screenshot drain")
   let click_args = base_codec::json_obj([
     ("x", base_codec::json_num(10.0)),
     ("y", base_codec::json_num(10.0)),
     ("screenshot", base_codec::json_bool(false)),
   ])
-  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_args, pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "click drains hold then succeeds")
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click_args, pipe2, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "click succeeds after screenshot drained hold")
   sent_portals.with_lock(fn(a) {
     debug_assert(a.length() == 4, "expected 1 drained key-up + 3 click events, got " + a.length().to_string())
-    debug_assert(a[0].contains("\"t\":\"key\"") && a[0].contains("\"kind\":\"up\""), "first event on live connection is drained key-up: " + a[0])
   })
-  debug_assert(!views.has_held_inputs(screen), "no held inputs left after drain")
   views.leave(av2.id)
+}
+
+test "screenshot read-only when human driving; OOB skips release_holds; write action with held input drains, marks uncertain, and sends 0 new events" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "browser:T5"
+  let agent = host_connects::ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+
+  // Seed an unconfirmed hold on screen.
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=gen,
+    expected_view_id=av.id,
+  )
+  debug_assert(views.has_held_inputs(screen), "seeded held input")
+
+  let events_log : Mutex[Array[String]] = Mutex::new(Array::new())
+  let pipe = ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture, String] {
+      events_log.with_lock(fn(a) { a.push("picture") })
+      Ok(host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(4) })
+    },
+    input: fn(_m, _l, _p, _ht, _rt, _rel) -> Result[Unit, String] {
+      events_log.with_lock(fn(a) { a.push("input") })
+      Ok(())
+    },
+    release_holds: fn() -> Result[Unit, String] {
+      views.agent_release_holds(w, screen, fn(_rm : String, _rl : String, _rp : String) -> Result[Unit, String] {
+        events_log.with_lock(fn(a) { a.push("release") })
+        Ok(())
+      })
+    },
+  }
+
+  // 1. While human is driving, screenshot MUST stay read-only (does NOT call release_holds).
+  let pat = views.join(screen, host_connects::ScreenReader::{ name: "Pat", device: "d-pat", client: "web", app: "still.fail", self_id: "" }, true, false, 200L)
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "screenshot while human driving succeeds")
+  debug_assert(views.has_held_inputs(screen), "held input NOT drained while human driving")
+  events_log.with_lock(fn(a) {
+    debug_assert(a.length() == 1 && a[0] == "picture", "only picture called while human driving")
+    a.clear()
+  })
+  views.leave(pat.id)
+
+  // 2. Out-of-bounds write action must fail with bounds error and NOT call release_holds!
+  let oob_click = base_codec::json_obj([
+    ("x", base_codec::json_num(9999.0)),
+    ("y", base_codec::json_num(10.0)),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", oob_click, pipe, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => debug_assert(e.contains("outside the screenshot"), "OOB error: " + e)
+    Ok(_) => debug_assert(false, "OOB click should fail")
+  }
+  debug_assert(views.has_held_inputs(screen), "OOB click must not drain held input")
+  events_log.with_lock(fn(a) {
+    debug_assert(a.length() == 1 && a[0] == "picture", "OOB click must not call release or input")
+    a.clear()
+  })
+
+  // 3. Valid write action encountering held input drains it, marks uncertain, refuses, and sends 0 new input events!
+  let valid_click = base_codec::json_obj([
+    ("x", base_codec::json_num(10.0)),
+    ("y", base_codec::json_num(10.0)),
+    ("screenshot", base_codec::json_bool(false)),
+  ])
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", valid_click, pipe, fn() -> String { "Docs" }, fn() -> String { "" }) {
+    Err(e) => debug_assert(e.contains("Released stuck input on browser:T5"), "write action drains and refuses: " + e)
+    Ok(_) => debug_assert(false, "write action should refuse after draining held input")
+  }
+  debug_assert(!views.has_held_inputs(screen), "held input drained")
+  events_log.with_lock(fn(a) {
+    debug_assert(a.length() == 2 && a[0] == "picture" && a[1] == "release", "only picture + release called, 0 new inputs")
+    a.clear()
+  })
+  match cv.get_observation("s1", screen) {
+    Some(o) => debug_assert(o.uncertain, "observation marked uncertain after drain")
+    None => debug_assert(false, "expected uncertain observation")
+  }
+
+  // 4. Re-seed hold and verify screenshot when nobody is driving calls release_holds BEFORE picture!
+  let gen2 = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=gen2,
+    expected_view_id=av.id,
+  )
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe, fn() -> String { "Docs" }, fn() -> String { "" }).is_ok(), "recovery screenshot succeeds")
+  events_log.with_lock(fn(a) {
+    debug_assert(a.length() == 2 && a[0] == "release" && a[1] == "picture", "release_holds runs BEFORE picture on recovery screenshot")
+  })
+  views.leave(av.id)
 }
