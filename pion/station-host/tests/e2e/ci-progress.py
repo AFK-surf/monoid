@@ -65,6 +65,18 @@ def sample(wrapper, row):
         os.close(fd)
 
 
+def sample_active(wrapper, directory, sampled):
+    for row in progress(directory)[0]:
+        key = row.get("pid"), row.get("born"), row.get("ready")
+        if key in sampled:
+            continue
+        sampled.add(key)
+        try:
+            sample(wrapper, row)
+        except Exception as error:
+            print(f"e2e sample unavailable pid={row.get('pid')}: {error}", file=sys.stderr)
+
+
 def tree(root):
     children = {}
     output = subprocess.check_output(["ps", "-eo", "pid=,ppid=,comm="], errors="replace", timeout=1)
@@ -105,16 +117,22 @@ def run(directory):
         try:
             command.wait(timeout=max(0, deadline - time.time() - 2))
         except subprocess.TimeoutExpired:
-            for row in progress(directory)[0]:
-                try:
-                    sample(command.pid, row)
-                except Exception as error:
-                    print(f"e2e sample unavailable pid={row.get('pid')}: {error}", file=sys.stderr)
+            sampled = set()
+            sample_active(command.pid, directory, sampled)
             try:
                 tree(command.pid)
             except Exception as error:
                 print(f"e2e process snapshot unavailable: {error}", file=sys.stderr)
-            command.wait()
+            # A file can register after the snapshot. Leave time to write its report before SIGTERM.
+            while command.poll() is None:
+                left = deadline - time.time() - 0.5
+                if left <= 0:
+                    command.wait()
+                    break
+                try:
+                    command.wait(timeout=min(0.2, left))
+                except subprocess.TimeoutExpired:
+                    sample_active(command.pid, directory, sampled)
         status = command.returncode
     active, finished = progress(directory)
     for row in finished:
