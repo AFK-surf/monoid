@@ -41,11 +41,8 @@ pub let launch_rest_scale : Double = 5.0
 // origin: app.mbt:1492:1:34:34
 let launch_intro : motion::Way = motion::Way::new(1.0)
 
-// origin: app.mbt:1498:1:51:51
-let launch_intro_active : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
-
-// monoid-process-global: One-shot cold-start opening animation gate across app state transitions in this process run.
-let launch_intro_spent : signals::Ref[Bool] = signals::ref_new(false)
+// monoid-process-global: Monotonic cold-start launch intro lifecycle (Pending -> Active -> Leaving -> Spent) for this process run.
+let launch_intro_phase : signals::Signal[LaunchIntroPhase] = signals::signal(LaunchIntroPhase::Pending, same=fn(a, b) { a == b })
 
 // origin: app.mbt:1530:1:26:26
 let splash_pi : Double = 3.141592653589793

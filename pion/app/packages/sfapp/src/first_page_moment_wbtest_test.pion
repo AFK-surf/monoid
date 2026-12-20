@@ -861,14 +861,14 @@ test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-ey
     base.topic(name, params).get().snapshot()
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:958:11-958:100@stillfail")
-  if !(launch_intro_active.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:959: Starting kicked off Android launch_intro") }
+  if !(launch_intro_is_active()) { panic("assertion failed at first_page_moment_wbtest.mbt:959: Starting kicked off Android launch_intro") }
   // Let launch_intro advance while Hermes boots, then deliver accounts + workspaces + chats in one burst.
   t.run_for(first_slow_ms * 0.5)
   ready.set(true)
   t.frame()
   if !(first_shown.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:964: warm-DB data already ready on Stacked entry") }
   if sfbase::first_page_waits.get() { panic("assertion failed at first_page_moment_wbtest.mbt:965: warm-DB data does not hold first_page_waits") }
-  if launch_intro_active.get() { panic("assertion failed at first_page_moment_wbtest.mbt:966: one-shot handoff clears launch_intro_active so it never replays") }
+  if launch_intro_is_active() { panic("assertion failed at first_page_moment_wbtest.mbt:966: one-shot handoff clears launch_intro_active so it never replays") }
   if !(sfbase::first_splash_leaving.get()) { panic("assertion failed at first_page_moment_wbtest.mbt:967: immediate handoff enters hollow-eye splash_leave") }
   let exit_shapes = t.drawn_shapes().length()
   if !(exit_shapes > 0) { panic("assertion failed at first_page_moment_wbtest.mbt:969: hollow-eye silhouette shape must be drawn during immediate handoff exit") }
@@ -881,7 +881,7 @@ test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-ey
   t.run_for(splash_leave_ms * 0.65 + first_short_ms)
   if sfbase::first_splash_leaving.get() { panic("assertion failed at first_page_moment_wbtest.mbt:980: first_splash_leaving clears once exit completes") }
   if !(t.drawn_shapes().length() < exit_shapes) { panic("assertion failed at first_page_moment_wbtest.mbt:981: hollow-eye silhouette unmounts once exit completes: after=\{t.drawn_shapes().length()}, exit=\{exit_shapes}") }
-  if launch_intro_active.get() { panic("assertion failed at first_page_moment_wbtest.mbt:985: launch_intro_active stays false after exit") }
+  if launch_intro_is_active() { panic("assertion failed at first_page_moment_wbtest.mbt:985: launch_intro_active stays false after exit") }
 }
 
 ///|
