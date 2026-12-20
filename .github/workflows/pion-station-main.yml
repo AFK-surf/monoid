@@ -2465,8 +2465,9 @@ jobs:
           # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
           # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
           # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
+          # Only station_ops and station_store read a station/test fixture here. Both use notice-bodies.json.
           bash scripts/git-sparse-expand.sh add \
-            /station/src/ /station/test/ /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
+            /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
             /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
 
