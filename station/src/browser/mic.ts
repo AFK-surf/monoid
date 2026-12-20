@@ -47,7 +47,7 @@ export function micHook(owner: string): string {
   if (Object.prototype.hasOwnProperty.call(window, GLOBAL)) return;
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== "function") return;
-  const say = typeof window[BINDING] === "function" ? window[BINDING] : null;
+  let say = typeof window[BINDING] === "function" ? window[BINDING] : null;
   const origEnumerate = typeof md.enumerateDevices === "function" ? md.enumerateDevices : null;
   const origGum = md.getUserMedia;
   const Track = window.MediaStreamTrack;
@@ -59,6 +59,7 @@ export function micHook(owner: string): string {
   const live = new Set();
   let epoch = 0, ctx = null, node = null, closed = false;
   const tell = () => {
+    if (typeof window[BINDING] === "function") say = window[BINDING];
     if (say === null) return;
     try { apply(say, window, [JSON.stringify({ owner: ${JSON.stringify(owner)}, active: live.size > 0, epoch })]); } catch {}
   };
@@ -147,6 +148,10 @@ export function micHook(owner: string): string {
       return n;
     },
     pull,
+    sync() {
+      if (closed) return;
+      if (live.size > 0) tell();
+    },
     state: () => ({ active: live.size > 0, epoch, queued: written - read }),
     close() {
       if (closed) return;
@@ -180,6 +185,7 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
   const hook = micHook(owner);
   const call = (method: string) => `window[${JSON.stringify(global(owner))}] && window[${JSON.stringify(global(owner))}].${method}`;
   let on = true;
+  let bindingAdded = false;
   let script: string | null = null;
   let demand: MicDemand = { active: false, epoch: 0 };
   // What the page said last (its own epoch restarts with each document): a change of either is a new epoch here.
@@ -189,12 +195,42 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
     demand = { active, epoch: demand.epoch + 1, ...(active ? { device: MIC_DEVICE_ID } : {}) };
     options?.onDemand?.({ active, epoch: demand.epoch });
   };
+  const undo = () => {
+    void cdp.send("Runtime.evaluate", { expression: `${call("close")}()` }, session).catch(() => {});
+    if (bindingAdded) {
+      bindingAdded = false;
+      void cdp.send("Runtime.removeBinding", { name }, session).catch(() => {});
+    }
+    if (script !== null) {
+      const id = script;
+      script = null;
+      void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+    }
+  };
+  const addBinding = async (sync = false) => {
+    await cdp.send("Runtime.addBinding", { name }, session);
+    bindingAdded = true;
+    if (!on) {
+      undo();
+      return;
+    }
+    if (sync) {
+      void cdp.send("Runtime.evaluate", { expression: `${call("sync")}()` }, session).catch(() => {});
+    }
+  };
   const unlisten = cdp.on((e) => {
     if (!on || e.sessionId !== session) return;
-    if (e.method === "Runtime.executionContextsCleared" || (e.method === "Page.frameNavigated" && e.params?.frame && !e.params.frame.parentId)) {
+    if (e.method === "Runtime.executionContextsCleared") {
       // A new document: nothing of the old one records any more.
       heard = null;
       if (demand.active) set(false);
+      return;
+    }
+    if (e.method === "Page.frameNavigated" && e.params?.frame && !e.params.frame.parentId) {
+      // A new document: nothing of the old one records any more; re-install the binding without Runtime.enable.
+      heard = null;
+      if (demand.active) set(false);
+      void addBinding(true).catch(() => {});
       return;
     }
     if (e.method !== "Runtime.bindingCalled" || e.params?.name !== name) return;
@@ -215,16 +251,21 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
     if (demand.active) set(false);
     set(true);
   });
-  const undo = () => {
-    void cdp.send("Runtime.evaluate", { expression: `${call("close")}()` }, session).catch(() => {});
-    void cdp.send("Runtime.removeBinding", { name }, session).catch(() => {});
-    if (script !== null) void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }, session).catch(() => {});
-  };
   void (async () => {
     try {
-      await cdp.send("Runtime.addBinding", { name }, session);
-      await cdp.send("Runtime.enable", {}, session);
+      await cdp.send("Page.enable", {}, session);
+      if (!on) {
+        undo();
+        return;
+      }
+      // Avoid Runtime.enable; re-add the binding on Page.frameNavigated instead.
+      await addBinding();
+      if (!on) return;
       script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook }, session))?.identifier ?? null;
+      if (!on) {
+        undo();
+        return;
+      }
       await cdp.send("Runtime.evaluate", { expression: hook }, session);
       if (!on) undo();
     } catch {}
