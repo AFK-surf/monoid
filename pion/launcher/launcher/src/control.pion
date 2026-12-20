@@ -25,7 +25,7 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
     if a.ready == never && !a.ending {
       ready(s, a, t, str(v, "version"))
       route_current(s)
-      info("Node " + a.id.to_string() + " ready (version " + a.version + ")")
+      info(engine_label(a.engine.kind) + " " + a.id.to_string() + " ready (version " + a.version + ")")
     }
   } else if str(v, "serving") != "" {
     let port = num(v, "port")

@@ -30,7 +30,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     a.fd = -1
   }
   if a.id == s.retiring.id {
-    info("Node " + a.id.to_string() + " handed over and " + how(status))
+    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " handed over and " + how(status))
     s.retiring = vacant()
     publish(w, s)
     return
@@ -39,7 +39,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if next { s.next = vacant() } else { s.current = vacant() }
   if !next { route_current(s) }
   if s.stopping { return }
-  if next && !a.ending { failure(w, s, "next Node exited before it was ready") }
+  if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
   if !next && a.reason != "hung" {
     event(w, s, "node_crashed", crash_fields(a, t, status, s.failures))
   }
@@ -66,7 +66,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
     return
   }
   if heartbeat_active(s, a) && a.heartbeat <= t {
-    info("Node " + a.id.to_string() + " said nothing for " + (s.times.heartbeat.to_double() / 1000.0).to_string() + " s")
+    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " said nothing for " + (s.times.heartbeat.to_double() / 1000.0).to_string() + " s")
     event(w, s, "node_hung_killed", diagnosis(w, a.id))
     abandon(w, s, a, t, "")
   } else if t >= a.by {
@@ -84,7 +84,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
       a.by = t + s.times.kill_grace
       let _ = terminate(a.id, 1)
     }
-    else if a.ready == never { abandon(w, s, a, t, "Node not ready") }
+    else if a.ready == never { abandon(w, s, a, t, engine_label(a.engine.kind) + " not ready") }
     else { abandon(w, s, a, t, "did not take over: " + missing(a)) }
   }
   if a.engine.kind == "pion" && a.taken && !a.saved && t >= a.ready + s.times.stable && !a.ending {
@@ -142,7 +142,7 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
     while sig > 0 {
       if sig <= 2 { stop(s, now(), 0) }
       if sig == 3 || sig == 4 {
-        if s.current.fd <= 2 { info("could not tell Node " + s.current.id.to_string()) } else {
+        if s.current.fd <= 2 { info("could not tell " + engine_label(s.current.engine.kind) + " " + s.current.id.to_string()) } else {
           tell(s.current, if sig == 3 { "hup" } else { "drain" })
         }
       }
