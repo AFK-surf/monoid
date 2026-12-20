@@ -121,7 +121,7 @@ fn HubInboxStore::open(self : HubInboxStore) -> Result[Option[sql_db::Db], Strin
     match sql_db::Db::create(self.db_path, wait_ms=5000) {
       Ok(d) => {
         let _ = d.set_journal_wal()
-        let _ = d.exec("PRAGMA synchronous = FULL;")
+        let _ = d.set_synchronous_full()
         d
       }
       Err(e) => return Err(e.message)

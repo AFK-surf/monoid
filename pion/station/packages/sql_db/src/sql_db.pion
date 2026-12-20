@@ -1690,6 +1690,11 @@ pub fn Db::set_synchronous_normal(self : Db) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA synchronous = NORMAL")
 }
 
+/// Syncs every transaction commit (`PRAGMA synchronous = FULL`), moving no write generation.
+pub fn Db::set_synchronous_full(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA synchronous = FULL")
+}
+
 /// Truncates the journal left after a checkpoint to at most `bytes` (`PRAGMA journal_size_limit`, -1 none), moving no
 /// write generation.
 pub fn Db::set_journal_size_limit(self : Db, bytes : Int64) -> Result[Unit, SqlError] {
