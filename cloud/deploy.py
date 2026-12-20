@@ -314,7 +314,11 @@ CLOUDFLARE_FAILED = re.compile(r"\[code: (?:5\d\d|10013|10500)\]|(?:internal|aut
 
 
 def wrangler(*args, env=None, capture=False, input=None):
-    command = ["pnpm", "exec", "wrangler", *args]
+    wrangler_bin = ROOT / "node_modules" / ".bin" / "wrangler"
+    if os.name != "nt" and wrangler_bin.is_file() and os.access(wrangler_bin, os.X_OK):
+        command = [str(wrangler_bin), *args]
+    else:
+        command = ["pnpm", "exec", "wrangler", *args]
     if capture:
         # Kept apart (deploys run side by side), and shown when it fails.
         for tries in range(3):
@@ -344,9 +348,59 @@ def drop_unset(given: dict, local: Path, env) -> None:
             print(f"note: secret {name} taken away", flush=True)
 
 
+def _cf_api_token(env=None) -> str:
+    return (os.environ if env is None else env).get("CLOUDFLARE_API_TOKEN", "").strip()
+
+
+def _cf_request(token: str, path: str, data: bytes | None = None):
+    """GET a list or PUT a release marker. Keep credentials and response bodies out of errors."""
+    headers = {"user-agent": "stillfail-deploy", "authorization": f"Bearer {token}"}
+    method = "GET" if data is None else "PUT"
+    if data is not None:
+        headers["content-type"] = "application/json"
+    request = urllib.request.Request("https://api.cloudflare.com/client/v4" + path, data, headers, method=method)
+    for tries in range(3):
+        try:
+            try:
+                response = urllib.request.urlopen(request, timeout=30)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                status = response.status
+                body = response.read()
+        except (OSError, http.client.HTTPException):
+            reason = "network error"
+        except ValueError:
+            raise ValueError("Invalid Cloudflare request") from None
+        else:
+            try:
+                value = json.loads(body)
+            except ValueError:
+                value = None
+            if 200 <= status < 300:
+                if data is not None:
+                    if not isinstance(value, dict) or value.get("success", True) is True:
+                        return
+                elif isinstance(value, dict) and value.get("success") is True and isinstance(value.get("result"), list):
+                    return value["result"]
+            reason = f"HTTP {status}"
+            # REST errors have numeric codes where Wrangler prints [code: ...].
+            errors = value.get("errors") if isinstance(value, dict) else None
+            codes = [e.get("code") for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+            if not (500 <= status < 600 or CLOUDFLARE_FAILED.search(body.decode(errors="replace"))
+                    or any(CLOUDFLARE_FAILED.search(f"[code: {code}]") for code in codes)):
+                break
+        if tries < 2:
+            time.sleep(5 * (tries + 1))
+    raise ValueError(f"Cloudflare {method} {path} failed ({reason})")
+
+
 def account_id() -> str:
-    out = wrangler("whoami", "--json", capture=True)
-    accounts = json.loads(out).get("accounts") or []
+    if token := _cf_api_token():
+        accounts = _cf_request(token, "/accounts")
+    else:
+        out = wrangler("whoami", "--json", capture=True)
+        accounts = json.loads(out).get("accounts") or []
     if len(accounts) != 1:
         sys.exit(f"expected one Cloudflare account, got {len(accounts)}")
     return accounts[0]["id"]
@@ -563,6 +617,33 @@ def beta_zone() -> str:
     return ".".join(host.split(".")[-2:])
 
 
+def _wrangler_zones(path: str) -> list:
+    auth = json.loads(wrangler("auth", "token", "--json", capture=True))
+    headers = {"user-agent": "stillfail-deploy"}
+    if auth.get("type") == "api_key":
+        headers |= {"x-auth-key": auth["key"], "x-auth-email": auth["email"]}
+    else:
+        headers["authorization"] = f"Bearer {auth['token']}"
+    url = "https://api.cloudflare.com/client/v4" + path
+    # (a connection broken off asked again: the CI Mac's to the API ended mid-handshake, SSL's UNEXPECTED_EOF, and
+    # stopped main's deploy, 441b768f, 2026-10-30)
+    for tries in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                lookup = json.loads(response.read())
+            break
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if tries == 2:
+                raise
+            print("zone lookup failed, asked again", file=sys.stderr, flush=True)
+            time.sleep(5 * (tries + 1))
+    if not isinstance(lookup, dict) or lookup.get("success") is not True or not isinstance(lookup.get("result"), list):
+        raise ValueError("Cloudflare did not return a successful zone lookup")
+    return lookup["result"]
+
+
 def beta_ready(account: str) -> bool:
     """Whether the test channel's zone is an active zone of the account. STILLFAIL_BETA=on|off says so instead."""
     said = (env_var("BETA") or "").lower()
@@ -572,30 +653,11 @@ def beta_ready(account: str) -> bool:
     if not zone:
         return False
     try:
-        auth = json.loads(wrangler("auth", "token", "--json", capture=True))
-        headers = {"user-agent": "stillfail-deploy"}
-        if auth.get("type") == "api_key":
-            headers |= {"x-auth-key": auth["key"], "x-auth-email": auth["email"]}
+        path = f"/zones?name={zone}&account.id={account}"
+        if token := _cf_api_token():
+            zones = _cf_request(token, path)
         else:
-            headers["authorization"] = f"Bearer {auth['token']}"
-        url = f"https://api.cloudflare.com/client/v4/zones?name={zone}&account.id={account}"
-        # (a connection broken off asked again: the CI Mac's to the API ended mid-handshake, SSL's UNEXPECTED_EOF, and
-        # stopped main's deploy, 441b768f, 2026-10-30)
-        for tries in range(3):
-            try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
-                    lookup = json.loads(response.read())
-                break
-            except urllib.error.HTTPError:
-                raise
-            except OSError as error:
-                if tries == 2:
-                    raise
-                print(f"zone lookup: {error}, asked again", file=sys.stderr, flush=True)
-                time.sleep(5 * (tries + 1))
-        if not isinstance(lookup, dict) or lookup.get("success") is not True or not isinstance(lookup.get("result"), list):
-            raise ValueError("Cloudflare did not return a successful zone lookup")
-        zones = lookup["result"]
+            zones = _wrangler_zones(path)
         return any(z.get("status") == "active" for z in zones)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         # Unknown is not absent: skipping the test channel here would report a successful release without it.
@@ -671,7 +733,11 @@ def say_web_build(build: Path, beta: bool, account: str, env=None) -> None:
         return
     name = "web-beta.json" if beta else "web.json"
     put_env = {**(os.environ if env is None else env), "CLOUDFLARE_ACCOUNT_ID": account}
-    wrangler("r2", "object", "put", f"stillfail-releases/{name}", "--file", str(said), "--content-type", "application/json", "--remote", env=put_env, capture=True)
+    token = _cf_api_token(put_env)
+    if token and re.fullmatch(r"[a-f0-9]{32}", account):
+        _cf_request(token, f"/accounts/{account}/r2/buckets/stillfail-releases/objects/{name}", said.read_bytes())
+    else:
+        wrangler("r2", "object", "put", f"stillfail-releases/{name}", "--file", str(said), "--content-type", "application/json", "--remote", env=put_env, capture=True)
     print(f"put {name} ({json.loads(said.read_text()).get('version')})", flush=True)
 
 
@@ -706,7 +772,8 @@ def main() -> None:
         if callback not in web.get("redirect_uris", []):
             print(f"note: {args.google} does not list {callback}; make sure it is registered in Google Cloud Console")
     if args.check:
-        print("account", account_id())
+        account = account_id()
+        print("account", account)
         print("keys", "present" if KEYS.exists() else "will be created")
         print("telemetry", "present" if TELEMETRY.exists() else f"missing: no traces without {TELEMETRY}")
         print("vapid", "present" if VAPID.exists() else f"missing: no Web Push without {VAPID}")
@@ -715,7 +782,7 @@ def main() -> None:
         print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
-        print("beta zone", beta_zone(), "active" if beta_ready(account_id()) else "not active: web-beta and site-beta will be skipped")
+        print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
         return
 
     # A dry run asks Cloudflare nothing: any account, and the test channel taken as there (STILLFAIL_BETA=off says not).
