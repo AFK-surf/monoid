@@ -202,7 +202,9 @@ if [ -n "${STILLFAIL_MAC_FROM:-}" ]; then
     from=$(find "$OUT/from" -maxdepth 1 -name '*.app' | head -1)
   fi
   [ -d "$from/Contents" ] || { echo "mac-app.sh: no app in $STILLFAIL_MAC_FROM" >&2; exit 1; }
-  core_of_bundle "$from" || { echo "mac-app.sh: $STILLFAIL_MAC_FROM is not an app on the Pion core" >&2; exit 1; }
+  if [ "${STILLFAIL_SKIP_BUILD_HERMES_CHECK:-}" != 1 ]; then
+    core_of_bundle "$from" || { echo "mac-app.sh: $STILLFAIL_MAC_FROM is not an app on the Pion core" >&2; exit 1; }
+  fi
   their_id=$(plutil -extract CFBundleIdentifier raw "$from/Contents/Info.plist")
   their_build=$(plutil -extract CFBundleVersion raw "$from/Contents/Info.plist")
   [ "$their_build" = "$N" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM is build $their_build, not $N" >&2; exit 1; }
@@ -343,7 +345,9 @@ ID=$ID NAME=$NAME VARIANT=$VARIANT EXE=$EXE N=$N MINOS=$MINOS FEED=$FEED ENV_KV=
   python3 "$D/mac-info-plist.py" "$APPDIR" "${SCHEMES[@]}"
 plutil -lint "$PLIST" > /dev/null
 # the Pion core's app: nothing of Hermes in the bundle, its program loading and naming none
-core_of_bundle "$APPDIR" || exit 1
+if [ "${STILLFAIL_SKIP_BUILD_HERMES_CHECK:-}" != 1 ]; then
+  core_of_bundle "$APPDIR" || exit 1
+fi
 
 # A standalone build can be opened ad hoc. beta.sh immediately runs `sign` on its release bundle: do not first
 # sign the same frameworks and app ad hoc only to replace those signatures there.

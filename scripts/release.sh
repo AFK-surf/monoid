@@ -255,41 +255,48 @@ for platform in $platforms; do
       app_zip="$out/app/mac/app-$variant.zip"
       id=fail.still.desktop${beta:+.beta}
       [ "$product" = stillfail ] || id=build.$product.desktop${beta:+.beta}
-      # what is in it checked before anything is uploaded: the app it replaces (its id), signed by still.fail's team
-      # (an installed app takes nothing else; UNSIGNED=1, as build.sh's: for trying it out, never put), its build
-      rm -rf "$out/mac-check" && mkdir -p "$out/mac-check" && ditto -x -k "$app_zip" "$out/mac-check"
-      app=$(find "$out/mac-check" -maxdepth 1 -name '*.app' | head -1)
-      [ -n "$app" ] || { echo "release.sh: no app in $app_zip" >&2; exit 1; }
-      codesign --verify --deep --strict "$app" || { echo "release.sh: $app does not verify (codesign): not released" >&2; exit 1; }
-      signed=$(codesign -dvv "$app" 2>&1)
-      have_id=$(printf '%s\n' "$signed" | sed -n 's/^Identifier=//p')
-      have_team=$(printf '%s\n' "$signed" | sed -n 's/^TeamIdentifier=//p')
-      have_build=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
-      have_min_os=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" 2>/dev/null || echo 12.0)
-      [ "$have_id" = "$id" ] && [ "$have_build" = "$build" ] || { echo "release.sh: $app is $have_id $have_build, not $id $build: not released" >&2; exit 1; }
-      [ "$have_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app is signed by ${have_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-      echo "$app: $have_id $have_build (min macOS $have_min_os), signed by team $have_team"
       zip="$product${beta:+-beta}-0.1.$build-arm64-mac.zip"
-      rm -f "$app_zip.sig"
-      # Fail closed for signed releases (when UNSIGNED is unset, CI requires RELEASE_SIGNING_KEY).
-      # Also bind the stored-zip raw hash (--raw-archive) and manifest expiry (90d beta, 365d stable) under Ed25519.
-      if [ -z "${UNSIGNED:-}" ] || [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
-        mac_ttl=31536000
-        [ -z "$beta" ] || mac_ttl=7776000
-        mac_expires=$(( $(date +%s) + mac_ttl ))
-        node "$root/scripts/release-sign.ts" file "$app_zip" --kind stillfail-desktop-mac --build "$build" \
-          --name "$zip" --min-os "$have_min_os" --expires "$mac_expires" --raw-archive ${RELEASE_DIR:+--unsigned-ok}
-      fi
-      put "$app_zip" "desktop/$zip" application/zip
-      [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
+      # Each package must pass its own checks. Wait for both before cleanup or feeds.
+      (
+        # what is in it checked before anything is uploaded: the app it replaces (its id), signed by still.fail's team
+        # (an installed app takes nothing else; UNSIGNED=1, as build.sh's: for trying it out, never put), its build
+        rm -rf "$out/mac-check" && mkdir -p "$out/mac-check" && ditto -x -k "$app_zip" "$out/mac-check"
+        app=$(find "$out/mac-check" -maxdepth 1 -name '*.app' | head -1)
+        [ -n "$app" ] || { echo "release.sh: no app in $app_zip" >&2; exit 1; }
+        codesign --verify --deep --strict "$app" || { echo "release.sh: $app does not verify (codesign): not released" >&2; exit 1; }
+        signed=$(codesign -dvv "$app" 2>&1)
+        have_id=$(printf '%s\n' "$signed" | sed -n 's/^Identifier=//p')
+        have_team=$(printf '%s\n' "$signed" | sed -n 's/^TeamIdentifier=//p')
+        have_build=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
+        have_min_os=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" 2>/dev/null || echo 12.0)
+        [ "$have_id" = "$id" ] && [ "$have_build" = "$build" ] || { echo "release.sh: $app is $have_id $have_build, not $id $build: not released" >&2; exit 1; }
+        [ "$have_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app is signed by ${have_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
+        echo "$app: $have_id $have_build (min macOS $have_min_os), signed by team $have_team"
+        rm -f "$app_zip.sig"
+        # Fail closed for signed releases (when UNSIGNED is unset, CI requires RELEASE_SIGNING_KEY).
+        # Also bind the stored-zip raw hash (--raw-archive) and manifest expiry (90d beta, 365d stable) under Ed25519.
+        if [ -z "${UNSIGNED:-}" ] || [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+          mac_ttl=31536000
+          [ -z "$beta" ] || mac_ttl=7776000
+          mac_expires=$(( $(date +%s) + mac_ttl ))
+          node "$root/scripts/release-sign.ts" file "$app_zip" --kind stillfail-desktop-mac --build "$build" \
+            --name "$zip" --min-os "$have_min_os" --expires "$mac_expires" --raw-archive ${RELEASE_DIR:+--unsigned-ok}
+        fi
+        put "$app_zip" "desktop/$zip" application/zip
+        [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
+      ) &
+      zip_pid=$!
+      dmg_pid=
       dmg=""
       if [ -f "$app_dmg" ]; then
-        # (in mac-dmg.sh's hdiutil lock and tried again over its waits: diskimagesiod answers EAGAIN to two images at once
-        # on one Mac, and .github/release-desktop-both.sh makes the other brand's DMG beside this verify)
-        dmg_lock=${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiutil.lock}
-        dmg_locked=
-        exec 9<>"$dmg_lock"
-        if python3 -c '
+        dmg="$product${beta:+-beta}-0.1.$build-arm64-mac.dmg"
+        (
+          # (in mac-dmg.sh's hdiutil lock and tried again over its waits: diskimagesiod answers EAGAIN to two images at once
+          # on one Mac, and .github/release-desktop-both.sh makes the other brand's DMG beside this verify)
+          dmg_lock=${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiutil.lock}
+          dmg_locked=
+          exec 9<>"$dmg_lock"
+          if python3 -c '
 import fcntl, os, signal, sys
 signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
 signal.alarm(max(1, int(sys.argv[1])))
@@ -299,32 +306,38 @@ os.ftruncate(9, 0)
 os.lseek(9, 0, os.SEEK_SET)
 os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
 ' "${SF_MAC_DMG_LOCK_WAIT_S:-90}" "release.sh $app_dmg"; then
-          dmg_locked=1
-        else
-          echo "release.sh: $dmg_lock still held after ${SF_MAC_DMG_LOCK_WAIT_S:-90} s; verifying without it" >&2
-        fi
-        verified=
-        attempt=1
-        for wait in ${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10} ""; do
-          if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
-          [ -n "$wait" ] || break
-          echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt); again in $wait s" >&2
-          sleep "$wait"
-          attempt=$((attempt + 1))
-        done
-        [ -z "$dmg_locked" ] || : > "$dmg_lock"
-        exec 9>&-
-        [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
-        codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
-        dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
-        dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
-        [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-        if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
-          spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
-        fi
-        dmg="$product${beta:+-beta}-0.1.$build-arm64-mac.dmg"
-        put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
+            dmg_locked=1
+          else
+            echo "release.sh: $dmg_lock still held after ${SF_MAC_DMG_LOCK_WAIT_S:-90} s; verifying without it" >&2
+          fi
+          verified=
+          attempt=1
+          for wait in ${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10} ""; do
+            if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
+            [ -n "$wait" ] || break
+            echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt); again in $wait s" >&2
+            sleep "$wait"
+            attempt=$((attempt + 1))
+          done
+          [ -z "$dmg_locked" ] || : > "$dmg_lock"
+          exec 9>&-
+          [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
+          codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
+          dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
+          dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
+          [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
+          if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
+            spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
+          fi
+          put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
+        ) &
+        dmg_pid=$!
       fi
+      zip_rc=0 dmg_rc=0
+      wait "$zip_pid" || zip_rc=$?
+      if [ -n "$dmg_pid" ]; then wait "$dmg_pid" || dmg_rc=$?; fi
+      [ "$zip_rc" = 0 ] || exit "$zip_rc"
+      [ "$dmg_rc" = 0 ] || exit "$dmg_rc"
       if [ -z "${RELEASE_DIR:-}" ]; then
         macout=${STILLFAIL_MAC_OUT:-$root/pion/app/out/mac}
         sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.zip"
@@ -363,8 +376,12 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
       # (STILLFAIL_WIN_BUILT, <variant>:<build>: the app built so already, the shell and ghostty-vt.dll put beside it
       # (CI's desktop-win, its build begun in the background before this): not built again)
       [ "${STILLFAIL_WIN_BUILT:-}" = "$variant:$build" ] || STILLFAIL_WIN_ARCH=$arch STILLFAIL_VARIANT=$variant INVAR_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
-      setup_out=$root/pion/app/out/setup
-      [ "$arch" = x64 ] || setup_out=$root/pion/app/out/setup-$arch
+      if [ -n "${STILLFAIL_SETUP_OUT:-}" ]; then
+        setup_out=${STILLFAIL_SETUP_OUT%/}
+      else
+        setup_out=$root/pion/app/out/setup
+        [ "$arch" = x64 ] || setup_out=$root/pion/app/out/setup-$arch
+      fi
       # (its raw form written as it is packed, from the files as read: win.sh setup's STILLFAIL_SETUP_RAW; setup takes
       # out/setup away first, so no raw form of before is left there)
       STILLFAIL_WIN_ARCH=$arch STILLFAIL_SETUP_OUT=$setup_out STILLFAIL_VARIANT=$variant INVAR_BUILD=$build STILLFAIL_SETUP_NAME=$exe STILLFAIL_SETUP_RAW="$setup_out/$exe.raw" bash "$root/pion/app/scripts/win.sh" setup
@@ -380,11 +397,20 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
       # (an ARM64 installer is not run here, on x64: its raw form is setup's own, made as it packed)
       if [ -s "$setup_out/$exe.raw" ] || { [ "$arch" = x64 ] && "$setup_out/$exe" --raw "$setup_out/$exe.raw" && [ -s "$setup_out/$exe.raw" ]; }; then raw="$setup_out/$exe.raw"
       else echo "release.sh: warning: $exe --raw made nothing: released without its raw form (no deltas to it)" >&2; fi
-      node "$root/scripts/release-sign.ts" file "$setup_out/$exe" --kind stillfail-desktop-win --build "$build" ${raw:+--raw "$raw"} ${RELEASE_DIR:+--unsigned-ok}
+      zst_pid=
+      if [ -n "$raw" ]; then
+        node "$root/scripts/release-deltas.ts" --zst "$raw" "$raw.zst" &
+        zst_pid=$!
+      fi
+      sign_rc=0 zst_rc=0
+      node "$root/scripts/release-sign.ts" file "$setup_out/$exe" --kind stillfail-desktop-win --build "$build" ${raw:+--raw "$raw"} ${RELEASE_DIR:+--unsigned-ok} || sign_rc=$?
+      if [ -n "$zst_pid" ]; then wait "$zst_pid" || zst_rc=$?; fi
+      [ "$sign_rc" = 0 ] || exit "$sign_rc"
+      [ "$zst_rc" = 0 ] || exit "$zst_rc"
+      [ -z "$raw" ] || rm -f "$raw"
       put "$setup_out/$exe" "desktop/$exe" application/vnd.microsoft.portable-executable
       [ ! -f "$setup_out/$exe.sig" ] || put "$setup_out/$exe.sig" "desktop/$exe.sig" application/json
       if [ -n "$raw" ]; then
-        node "$root/scripts/release-deltas.ts" --zst "$raw" "$raw.zst" && rm -f "$raw"
         put "$raw.zst" "desktop/$exe.raw.zst" application/zstd
       fi
       yml=; [ "$product" != stillfail ] || [ "$arch" != x64 ] || yml=$out/win.yml
