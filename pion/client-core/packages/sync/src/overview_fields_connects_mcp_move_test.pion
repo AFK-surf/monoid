@@ -55,7 +55,7 @@ fn w162_views(core : ClientCore) -> Array[String] {
   let batch = match many.get(store::station_doc_key(OR_ST, "overview")) { Some(r) => r.json; None => panic("missing batch document") }
   let out = [doc, pcb_ok(store::list_stations(db))[0].json, pcb_ok(store::list_workspace_station_docs(db, "ws"))[0].json, batch,
     pcb_ok(store::pc_station_overview_slice(db, OR_ST)).unwrap_or("absent")]
-  for col in ["part", "chat", "connects", "alerts"] {
+  for col in ["row", "part", "chat", "connects", "alerts"] {
     out.push(pcb_ok(store::station_part_source(db, OR_ST, col)).0.unwrap_or("absent"))
   }
   out
@@ -130,15 +130,36 @@ test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
   owf_event(b, "overview-patch", base_codec::json_stringify(patch))
   ocs_must(ocs_profile_updates(sh, at) == 1 && pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='connects'") == 0, "profile with held connects")
   ocs_must(oph_text(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), "connects")) == base_codec::json_stringify(sessions), "sessions held")
-  for key in ["connects", "mcpServers"] {
+  let progress = occ_json("{\"id\":\"tool-0\",\"state\":\"idle\",\"version\":\"1.0.0\",\"checkedAt\":2,\"percent\":50,\"progress\":\"half\"}")
+  let updates = base_codec::json_arr([progress])
+  or_patch(b, [("move", base_codec::json_str("moving")), ("updates", updates), ("disk", or_disk(501))])
+  for pair in [("updates", updates), ("disk", or_disk(501))] {
+    ocs_must(oph_text(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), pair.0)) == base_codec::json_stringify(pair.1), pair.0 + " held beside move")
+  }
+  ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field IN ('updates','disk')") == 0, "only move persisted")
+  for key in ["disk", "connects", "mcpServers"] {
+    let at = sh.ran.length()
     let doc = match occ_json(ocs_overview_json(b.db)) { base_codec::Json::Obj(fs) => fs; _ => panic("overview shape") }
-    let value = if key == "connects" { w162_connects(0, 5) } else { base_codec::json_arr([base_codec::json_str("tagged")]) }
+    let value = if key == "disk" { or_disk(503) } else if key == "connects" { w162_connects(0, 5) } else { base_codec::json_arr([base_codec::json_str("tagged")]) }
     for i in 0..<doc.length() { if doc[i].0 == key { doc[i] = (key, value) } }
     let _ = pcb_ok(sql::Burst::new(b.db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
       b.events.write_overview(burst, base_codec::json_obj(doc), [], overview_tag=Some((key, "scope")))
     }))
+    ocs_must(b.events.rd.held.of(b.db.id, OR_ST).length() == 0, "tag released held readings")
+    if key == "disk" {
+      ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='disk' AND present=1") == 1, "tagged disk field persisted")
+    }
     ocs_must(b.events.read_sync_tag("overview") == Some((key, "scope")) && ocs_station_writes(sh, at) == 0, "tag " + key)
     ocs_must(base_codec::json_stringify(base_codec::json_obj(doc)) == ocs_overview_json(b.db), "durable tagged snapshot")
+  }
+  or_patch(b, [("connects", w162_connects(0, 8)), ("disk", or_disk(502))])
+  for key in ["connects", "disk"] {
+    ocs_must(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), key).is_some(), key + " held before deletion")
+  }
+  owf_event(b, "overview-patch", "{\"del\":[\"connects\",\"disk\"]}")
+  ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field IN ('connects','disk') AND present=0 AND json IS NULL") == 2, "held deletions persisted")
+  for key in ["connects", "disk"] {
+    ocs_must(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), key).is_none(), key + " released on deletion")
   }
   sh.dispose()
 }
@@ -176,12 +197,14 @@ fn w162_measure(arm : String, overlay : Bool) -> (Int64, Array[String]) {
   let size = oph_row(core).to_bytes().length()
   let trace : Array[wire::Event] = []
   for i in 1..<41 {
-    let data = base_codec::json_obj([("set", base_codec::json_obj(w162_changes(i)))])
+    let changes = w162_changes(i)
+    changes.push(("disk", or_disk(if i % 2 == 0 { 50 } else { 2 })))
+    let data = base_codec::json_obj([("set", base_codec::json_obj(changes))])
     trace.push(wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(data) })
   }
   let page = pcs_int(core, "PRAGMA page_size")
   let truncated = mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")
-  ocs_must(sql::col_int(truncated[0], 0) == 0, "truncate")
+  ocs_must(sql::col_int(truncated[0], 0) == 0 && sql::col_int(truncated[0], 1) == 0 && sql::col_int(truncated[0], 2) == 0, "empty WAL")
   db.clear_wal_dirty_writes()
   let at = sh.ran.length()
   bound[0] = 0L
@@ -219,5 +242,5 @@ test "overview_fields_connects_mcp_move physical WAL ABBA" {
   let b2 = w162_measure("B2", true)
   let a2 = w162_measure("A2", false)
   for other in [b1, b2, a2] { w162_equal(a1.1, other.1, "final ABBA") }
-  ocs_must(b1.0 * 2L <= a1.0 && b2.0 * 2L <= a2.0, "both frame reductions at least 50%")
+  ocs_must(b1.0 * 5L <= a1.0 && b2.0 * 5L <= a2.0, "both frame reductions at least 80%")
 }
