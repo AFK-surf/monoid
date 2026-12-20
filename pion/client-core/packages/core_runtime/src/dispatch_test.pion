@@ -199,11 +199,12 @@ test "autodial: a link is dialled again only when what it is dialled with change
   must_hold(a != autodial_sig("p", ["r1"], [], ["own"]), "a workspace relay turned off")
 }
 
-fn check_call_policy(names : Array[String], topic : Option[String]) -> Unit {
+fn check_call_policy(names : Array[String], topic : Option[String], marks : Bool = false) -> Unit {
   for name in names {
     let policy = call_policy(name)
     must_hold(policy.affected_topic == topic, name + " topic")
-    must_hold(policy.defer_marks_push == (name == "inbox.keep" || name == "client.focus" || name == "chat.read"), name + " marks")
+    must_hold(policy.defer_marks_push == (marks || name == "inbox.keep" || name == "client.focus" || name == "chat.read"), name + " marks")
+    must_hold(policy.defer_overlay_push == (name == "decision.answer" || name == "decision.close" || name == "decision.dismiss"), name + " overlay")
     must_hold(policy.defer_prefs_push == (name == "prefs.set" || name == "keys.set"), name + " prefs")
     must_hold(policy.yield_first == (name == "inbox.keep"), name + " yield")
     let drain = match name {
@@ -231,7 +232,9 @@ test "dispatch: exact call policies preserve topics, pushes, drain and device pr
   check_call_policy(["chat.draft", "draft.put"], Some("draft"))
   check_call_policy(["account.switch", "auth.complete"], Some("accounts"))
   check_call_policy(["preset.copy", "preset.add", "preset.put", "preset.delete"], Some("presets"))
-  check_call_policy(["chat.send", "decision.answer", "decision.reply", "chat.retry", "chat.discard"], Some("chat"))
+  check_call_policy(["chat.send"], Some("chat"))
+  check_call_policy(["decision.answer", "decision.reply", "chat.retry", "chat.discard"], Some("chat"), marks=true)
+  check_call_policy(["decision.close", "decision.dismiss", "inbox.dismiss", "inbox.snooze", "inbox.clearRead"], None, marks=true)
   check_call_policy(["chat.read", "chat.rename", "chat.pin", "chat.archive", "chat.hide", "chat.mute", "chat.keep", "chat.create"], Some("chats"))
   check_call_policy(["client.focus", "inbox.keep", "echo.bytes", "prefs.set.extra", "chat.tabs.open", "station.updateNotice", "composer.text"], None)
 }

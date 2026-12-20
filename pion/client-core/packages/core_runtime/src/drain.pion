@@ -727,6 +727,9 @@ fn drain_slot_frame(
     sess.core.drain_station_observations()
   }
   // (what the frame's station events read again, kept for what is chosen: a preset's page, `choose_touched_refresh`)
+  // A queued message and its inbox write can both request the same whole
+  // topic. Only unfiltered refreshes in this slot and frame cover each other.
+  let whole_queued : Array[String] = []
   let mut stations : Option[sync::StationTally] = None
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()
@@ -798,7 +801,10 @@ fn drain_slot_frame(
     }
     for told in sess.core.station_tally_refresh(st, t, chat_subs) {
       match told {
-        sync::ChatRefresh::All(name) => refresh_later(sess, name)
+        sync::ChatRefresh::All(name) => if !whole_queued.contains(name) {
+          whole_queued.push(name)
+          refresh_later(sess, name)
+        }
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
         sync::ChatRefresh::Chats(keys) => {
@@ -839,7 +845,12 @@ fn drain_slot_frame(
   // the faces' files, the files' tabs, where a drive's files were left, a shared thing's sheet and the composer it
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
   let touched = sess.core.take_device_touched()
-  for name in touched { refresh_later(sess, name) }
+  for name in touched {
+    if !whole_queued.contains(name) {
+      whole_queued.push(name)
+      refresh_later(sess, name)
+    }
+  }
   let place_only = sess.core.only_group_place()
   let grouped = sess.core.take_grouped_chats()
   let windows = sess.core.take_chat_windows()
