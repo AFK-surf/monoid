@@ -158,7 +158,7 @@ pub struct MeshStationTransport {
   /// The station's own relays and the ways turned off for it as they are now (`set_ways`): what it is dialled with.
   mut theirs : Option[Array[String]]
   mut off : Option[Array[String]]
-  /// Reached another way meanwhile (a Hub, `HubWrappedStation::sync_on_demand`): its link kept only while used, let go
+  /// Reached another way meanwhile (a Hub, `Transport::sync_on_demand`): its link kept only while used, let go
   /// of idle by the mesh (`mesh::Mesh::set_on_demand`), told the mesh as it comes up too.
   mut on_demand : Bool
   mut trace_reports : Option[ClientReports]

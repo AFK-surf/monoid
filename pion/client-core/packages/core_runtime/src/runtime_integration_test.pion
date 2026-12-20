@@ -953,7 +953,7 @@ test "runtime Hub: an existing station can acquire a new grant after same-accoun
   let get_cred = fn(_ : String, _ : Bool, _ : sync::EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
     k(effect::Exit::Succeeded("member-grant"))
   }
-  let transport = wrap_hub_station(sess, station_mesh_of(sess), ctrl, IT_WS1, addr, IT_ST1, offline_transport(), get_cred).transport()
+  let transport = station_transport_for(sess, station_mesh_of(sess), ctrl, IT_WS1, addr, IT_ST1, offline_transport(), get_cred).transport()
   let start = fn() -> Unit {
     let _ = h.rt.fork_quiet_named("hub-test-request", fn(k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
       (transport.request_k)("GET", "/overview", [], Bytes::new(0), k)

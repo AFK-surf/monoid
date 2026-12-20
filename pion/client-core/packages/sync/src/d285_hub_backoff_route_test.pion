@@ -63,7 +63,7 @@ test "d285 T1: requests in a failed Hub's backoff dial no Hub and go on P2P at o
 test "d285 T2: the probe's dial before its welcome holds no request; once up, fallen-back streams and new requests go on the Hub" {
   let h = FakeHub::new()
   let mesh_ended : Array[String] = []
-  let wrapped = HubWrappedStation::new(
+  let wrapped = Transport::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
     h.station.mesh_transport, h.station.mesh_streams,
