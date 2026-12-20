@@ -1,0 +1,49 @@
+test "self-heal uses station provider, channel, language and build numbers" {
+  let config = parse("{\"language\":\"ZH-CN\",\"updateChannel\":\"beta\"}")
+  debug_assert(heal_origin(parse("{\"origin\":\"https://a///\",\"provider\":\"comma\"}")) == "https://a/stations", "comma")
+  debug_assert(heal_origin(parse("{\"origin\":\"https://a/\",\"provider\":\"stillfail\"}")) == "https://a", "stillfail")
+  debug_assert(heal_lang(config) == "zh" && heal_lang(parse("{}")) == "en", "lang")
+  debug_assert(heal_channel(config, "stable") == "beta" && heal_channel(parse("{}"), "beta\n") == "beta" && heal_channel(parse("{}"), "nightly") == "stable", "channel")
+  let record = parse("{\"pionVersion\":\"0.1.16818\",\"fallbackPionVersion\":\"0.1.16817\"}")
+  debug_assert(current_build("42\n", record) == "42" && current_build("?", record) == "16818" && current_build("", config) == "0", "build")
+  debug_assert(bad_builds(record) == "16818,16817" && bad_builds(parse("{\"pionVersion\":\"0.1.3\",\"fallbackPionVersion\":\"0.1.3\"}")) == "3", "bad builds")
+}
+
+test "no Node keeps a breaker until a new binary and backs off between plans" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-" + pid().to_string()
+  let app = base + "/app"
+  let run = base + "/run/"
+  let c = Config::{ app : app, data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let s = initial(c, fixture().ports, times(w), "", never)
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, app + "/node/bin") && fs_mkdir_p(w, app + "/station"), "mkdir")
+  debug_assert(put(app + node_file, "test") && !node_available(w, c), "no script")
+  debug_assert(put(app + "/station/main.js", "test") && node_available(w, c), "node available")
+  forget(app + node_file)
+  debug_assert(!node_available(w, c), "no binary")
+  let e = Engine::{ program : "", script : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let a = child(101, -1, e, never)
+  for t in [1L, 2L, 3L] { let _ = crash(w, s, a, t, 1) }
+  let rec = breaker(c.latch)
+  debug_assert(str(rec, "fallbackEngine") == "none" && holds(rec, e) && !holds(rec, none_engine(e.version, "new")), "latch")
+  debug_assert(station(w, c, "run").kind == "none", "run waits")
+  debug_assert(put(app + "/OVERRIDE", "local"), "local")
+  enter_self_heal(w, s, 0L)
+  debug_assert(s.heal_at == 60000L, "one minute")
+  heal_tick(w, s, 60000L)
+  debug_assert(s.heal_at == 180000L && !read(w, run + "launcher-events.jsonl").contains("engine_self_heal_failed"), "local skip")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":false}"), "", "")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_checked") && s.heal_delay == 300000L, "capped")
+  apply_plan(w, s, parse("bad"), "", "")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":true,\"env\":{}}"), "script", "")
+  let events = read(w, run + "launcher-events.jsonl")
+  debug_assert(events.contains("station-plan failed") && events.contains("incomplete station-plan") && s.heal_delay == 300000L, "fail closed")
+  for name in ["engine-circuit-breaker.json", "station.json", "launcher-events.jsonl"] { forget(run + name) }
+  forget(app + "/OVERRIDE")
+  forget(app + "/station/main.js")
+}
+
+test "station-plan leaves the current build to the version check" {
+  debug_assert(plan_bad_builds("16818,16817", "16818") == "16817", "keep the other failed build")
+  debug_assert(plan_bad_builds("16818", "16818") == "", "omit empty flag")
+  debug_assert(plan_bad_builds("16818,16817", "0") == "16818,16817", "unknown current")
+}

@@ -20,7 +20,7 @@ struct Config {
   data : String
   run : String
   raw : Array[String]
-  cache : Array[Probe]
+  mut cache : Array[Probe]
   mut latch : String
   mut durable : Bool
 }
@@ -201,6 +201,18 @@ fn choose_node(node : Engine, engine : String, reason : String, report : Bool) -
   Ok(node)
 }
 
+fn node_available(w : World, c : Config) -> Bool {
+  let strict = ascii_lower(env(w, "STATION_ENGINE_STRICT", "").trim())
+  if strict == "1" || strict == "true" || stamp(c.app + "/station/main.js") == "" { return false }
+  let bin = env(w, "NODE", c.app + node_file)
+  if bin.contains("/") || bin.contains("\\") { return stamp(bin) != "" }
+  bin != ""
+}
+
+fn none_engine(version : String, key : String) -> Engine {
+  Engine::{ program : "", script : "", kind : "none", version : version, key : key }
+}
+
 fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[Engine, String] {
   let node = Engine::{
     program : env(w, "NODE", c.app + node_file),
@@ -231,7 +243,7 @@ fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[
     let current = match pion(c, path, "pion", cmd, needed) {
       Ok(found) => found
       Err(reason) => {
-        if hard { return Err(reason) }
+        if cmd != "run" && !node_available(w, c) { return Err(reason) }
         why = reason
         empty_engine()
       }
@@ -260,13 +272,23 @@ fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[
         return Ok(current)
       }
       let fallback = str(record, "fallbackEngine")
-      if fallback == "node" { return choose_node(node, engine, why, report && !hard) }
+      if hard && current.kind == "" && fallback != "none" { return Err(why) }
+      if fallback == "none" || (fallback == "node" && !node_available(w, c)) {
+        return Ok(none_engine(str(record, "pionVersion"), old))
+      }
+      if fallback == "node" { return choose_node(node, engine, why, report) }
       if fallback == "pion-prev" || !hard {
         let want_ver = if fallback == "pion-prev" { str(record, "fallbackPionVersion") } else { "" }
         let want_stamp = if fallback == "pion-prev" { str(record, "fallbackPionStamp") } else { "" }
         let prev = previous(w, c, if old != "" { old } else { stamp(path).split("/")[0] }, want_ver, want_stamp, needed)
         if prev.kind != "" { return Ok(prev) }
-        if fallback == "pion-prev" { return choose_node(node, engine, why, report && !hard) }
+        if fallback == "pion-prev" {
+          if !node_available(w, c) { return Ok(none_engine(str(record, "pionVersion"), old)) }
+          return choose_node(node, engine, why, report)
+        }
+        if current.kind == "" && !node_available(w, c) {
+          return Ok(none_engine(release_version(w, path), stamp(path).split("/")[0]))
+        }
       }
       if current.kind != "" { return Ok(current) }
     }
@@ -283,7 +305,7 @@ fn breaker(text : String) -> json::JsonValue {
 
 fn holds(v : json::JsonValue, e : Engine) -> Bool {
   let key = str(v, "pionStamp")
-  return listed("node,pion-prev", str(v, "fallbackEngine")) && str(v, "pionVersion") == e.version && (key == "" || e.key == "" || key == e.key)
+  return listed("node,pion-prev,none", str(v, "fallbackEngine")) && str(v, "pionVersion") == e.version && (key == "" || e.key == "" || key == e.key)
 }
 
 // The last good Pion is kept as a release holds it (`<kept>/station/<pion_file>`, the release's BUILD in `<kept>`): the

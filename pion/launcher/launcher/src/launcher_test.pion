@@ -12,6 +12,10 @@ fn fixture() -> State {
   }
   let p = Ports::{ lock : 10, mcp : 11, admin : 12, parent : 2 }
   let tm = Times::{
+    heal_backoff : 60000L,
+    heal_backoff_max : 300000L,
+    heal_timeout : 30000L,
+    heal_install_wait : 180000L,
     ready : 60000L,
     exit : 30000L,
     stop : 30000L,

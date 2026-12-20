@@ -67,6 +67,12 @@ struct State {
   mut retiring : Child
   mut exit : Int
   mut stopping : Bool
+  mut heal_at : Int64
+  mut heal_delay : Int64
+  mut heal_installing : Bool
+  mut heal_install_deadline : Int64
+  mut heal_poll : Int64
+  mut heal_app_stamp : String
   mut restart : Int64
   mut delay : Int64
   mut failures : Int
@@ -97,6 +103,8 @@ fn publish(w : World, s : State) -> Unit {
   if can_publish(s) {
     let a = s.current
     a.taken = true
+    clear_heal(s)
+    s.heal_delay = s.times.heal_backoff
     s.mesh_since = never
     s.mesh_ready = never
     a.by = never
