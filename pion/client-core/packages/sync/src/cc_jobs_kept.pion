@@ -98,6 +98,12 @@ fn ClientCore::job_station_is(self : ClientCore, a : String, b : String) -> Bool
   ca.length() > 0 && ca == self.membership.canonicalize(b, fallback_ws=self.workspace)
 }
 
+/// Canonical station address for a `job` topic (`ws/st`, taking bare ids in the workspace in view).
+fn ClientCore::job_canon_station(self : ClientCore, raw : String) -> String {
+  let c = self.membership.canonicalize(raw, fallback_ws=self.workspace)
+  if c.length() > 0 { c } else { raw }
+}
+
 fn jk_key(st : String, id : String) -> String {
   st + "\n" + id
 }
@@ -423,28 +429,50 @@ fn ClientCore::job_told(self : ClientCore, st : String, id : String) -> Unit {
 /// A station's link moved (up, down, let go of): its cards with nothing held told again, a card waiting on it saying it
 /// is down at once (`topics.ts` `LINKED`'s `job`).
 pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String, restored~ : Bool = false) -> Unit {
-  match self.station_links.get(st) {
-    Some(seen) if seen.state != "online" => self.jobs_kept.resumed_jobs_read.remove(st)
+  let canon = self.job_canon_station(st)
+  match self.station_links.get(canon) {
+    Some(seen) if seen.state != "online" => self.jobs_kept.resumed_jobs_read.remove(canon)
     _ => ()
   }
   // Remote jobs are visible in their owner's chat only while the executor is online.
   let owners = JobOwners::new()
-  if self.station_events(st) is Some(ev) {
-    for job in ev.open_jobs() { if job.session is Some(key) { owners.add(st, key, remote_only=!restored) } }
+  if self.station_events(canon) is Some(ev) {
+    for job in ev.open_jobs() { if job.session is Some(key) { owners.add(canon, key, remote_only=!restored) } }
   }
   let changed = self.chat_jobs_changed(owners)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     if restored && (t.name == "longJobs" || t.name == "fleet") { return true }
     if t.name == "chatJobs" { return !owners.keys.is_empty() && changed(t) }
-    t.name == "job" && self.job_station_is(topic_text(t, "station"), st) && (restored || store::job_held(self.db, st, topic_text(t, "id")).is_none())
+    t.name == "job" && self.job_station_is(topic_text(t, "station"), canon) && (restored || store::job_held(self.db, canon, topic_text(t, "id")).is_none())
   })
+}
+
+/// A station's transport attached after a `job` card was already subscribed: re-evaluate unheld `job` cards and kick
+/// off their focused read so cards that waited or showed offline recover immediately on attach.
+fn ClientCore::jobs_station_attached(self : ClientCore, st : String) -> Unit {
+  let canon = self.job_canon_station(st)
+  self.jobs_link_moved(canon)
+  for sub in self.router.active_subs_snapshot() {
+    let t = sub.1
+    if t.name == "job" && self.job_station_is(topic_text(t, "station"), canon) {
+      self.job_topic_shown(t)
+    }
+  }
+}
+
+/// Autodial wait state changed: re-evaluate unheld `job` subscriptions so a card waiting on `dials_later_in` never
+/// stays stuck in `Waiting` once dialing finishes or is aborted.
+fn ClientCore::jobs_dialed_changed(self : ClientCore) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "job" && store::job_held(self.db, self.job_canon_station(topic_text(t, "station")), topic_text(t, "id")).is_none()
+  }, names=Some(["job"]))
 }
 
 /// The `job` topic (`topics.ts` `compute`'s `job`): what is held of it; nothing held, a station not listed or down says
 /// so at once, its station's 404 says it is gone, one being read waits, its station's other no (or why it did not
 /// answer) is said, and its open jobs' list answered on this link says it is gone; else it waits for that list.
 fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = topic_text(topic, "station")
+  let st = self.job_canon_station(topic_text(topic, "station"))
   let jid = topic_text(topic, "id")
   match self.live_gate(id, st) {
     Some(ev) => return Some(ev)
@@ -471,7 +499,28 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
   }
   let ev = match self.station_events(st) {
     Some(e) => e
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-views.station.not_listed") }))
+    None => {
+      let (listed, ws_opt) = match rd_parts(st) {
+        Some((ws, sid)) => {
+          let stations = list_workspace_stations(self.db, ws)
+          let mut found = false
+          for i in 0..<stations.length() {
+            if stations[i].id == sid {
+              found = true
+            }
+          }
+          (found, Some(ws))
+        }
+        None => (false, None)
+      }
+      if !listed {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-views.station.not_listed") }))
+      }
+      match ws_opt {
+        Some(ws) if self.dials_later_in(ws) => return Some(protocol::CoreEvent::Waiting(id))
+        _ => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: self.down_words(st, name) }))
+      }
+    }
   }
   if self.station_down(st) || self.station_transport_of(st).is_none() {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: self.down_words(st, name) }))
@@ -496,7 +545,7 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
 /// A job's card shown (`topics.ts` `resume`): read now where nothing is held of it; one whose read was not answered
 /// is read again, a station's no stays its answer.
 fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
-  let st = topic_text(topic, "station")
+  let st = self.job_canon_station(topic_text(topic, "station"))
   let jid = topic_text(topic, "id")
   if st.length() == 0 || jid.length() == 0 {
     return
@@ -526,7 +575,7 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
 }
 
 fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
-  let st = self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace)
+  let st = self.job_canon_station(topic_text(topic, "station"))
   for sub in self.router.active_subs_snapshot() {
     let t = sub.1
     if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) { return }

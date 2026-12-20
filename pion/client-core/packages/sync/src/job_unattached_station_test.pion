@@ -1,0 +1,132 @@
+// Listed-but-unattached stations must never falsely report `core-views.station.not_listed` for a `job` topic; stations
+// waiting to dial emit `Waiting` and re-evaluate on `dialed_changed()`; stations that attach later re-evaluate and kick
+// off a focused jobs read immediately; bare station IDs canonicalize to `ws/st` in both `evaluate_job_topic` and
+// `job_topic_shown`.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "store"
+
+fn ju_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn ju_core(rt : effect::Runtime, sim : SimAccountDb, st : ChStation, acct : String) -> ClientCore {
+  let db = match sql::Sql::open(sim.sh, acct) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let primary = ch_st("st1")
+  let core = ClientCore::new(CH_WS, primary, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true},{\"id\":\"st2\",\"name\":\"Cedar\",\"online\":true}]}",
+  )
+  core.attach_station_transport(primary, st.transport(), workspace=CH_WS)
+  core.note_station_link(primary, ConnectionState::Connected)
+  core
+}
+
+test "listed station not attached and waiting to dial: job waits, then transitions to offline on dialed_changed" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st1 = ChStation::new()
+  let core = ju_core(rt, sim, st1, "acct-ju-wait")
+  let waiting = [true]
+  core.set_dials_later(fn(ws : String) -> Bool { waiting[0] && ws == CH_WS })
+  let later = ch_st("st2")
+  let not_listed = i18n::tr("zh", "core-views.station.not_listed")
+  let offline_msg = i18n::tr("zh", "core-views.station.offline", [("name", "Cedar")])
+
+  let s0 = b6e1a_ct_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + later + "\",\"id\":\"j-web\"}}")
+  ju_must(s0.contains("\"waiting\":true") && !s0.contains(not_listed), "waiting to dial emits Waiting, never not_listed: " + s0)
+  let _ = core.drain_pending_wire_events()
+
+  waiting[0] = false
+  core.dialed_changed()
+  let s1 = b6e1a_ct_last_for(core, 1, "")
+  ju_must(s1.contains("\"code\":\"offline\"") && s1.contains(offline_msg) && !s1.contains(not_listed) && !s1.contains("\"waiting\":true"), "dial wait ended without attach transitions to offline: " + s1)
+  core.stop()
+}
+
+test "listed station not attached with no dial wait: job reports offline not not_listed, then recovers on attach_station_transport" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st1 = ChStation::new()
+  let st2 = AgStation::new()
+  let core = ju_core(rt, sim, st1, "acct-ju-attach")
+  let later = ch_st("st2")
+  let not_listed = i18n::tr("zh", "core-views.station.not_listed")
+  let offline_msg = i18n::tr("zh", "core-views.station.offline", [("name", "Cedar")])
+
+  let s0 = b6e1a_ct_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + later + "\",\"id\":\"j-web\"}}")
+  ju_must(s0.contains("\"code\":\"offline\"") && s0.contains(offline_msg) && !s0.contains(not_listed), "unattached listed station reports offline, never not_listed: " + s0)
+  let _ = core.drain_pending_wire_events()
+
+  core.attach_station_transport(later, st2.transport(), workspace=CH_WS)
+  let _ = rt.run_ready()
+  ju_must(st2.count("GET", "/jobs") == 1, "attach_station_transport triggers focused GET /jobs immediately")
+  let s1 = b6e1a_ct_last_for(core, 2, "")
+  ju_must(s1.contains("\"waiting\":true") && !s1.contains(not_listed), "attached station waiting for jobs list emits Waiting: " + s1)
+
+  st2.answer("GET", "/jobs", 200, "[{\"id\":\"j-web\",\"session\":\"k1\",\"name\":\"Web\",\"state\":\"running\",\"port\":5173,\"command\":\"pnpm dev\",\"startedAt\":1}]")
+  let _ = rt.run_ready()
+  let mut saw_job_changed = false
+  for ev in core.drain_frame() {
+    match ev {
+      CoreEvent::JobChanged(st, jid, open) => if st == later && jid == "j-web" && open { saw_job_changed = true }
+      _ => ()
+    }
+  }
+  ju_must(saw_job_changed, "jobs list commit emits JobChanged for frame pump")
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "job" })
+  let s2 = b6e1a_ct_last_for(core, 2, "")
+  ju_must(s2.contains("\"id\":\"j-web\"") && s2.contains("\"value\":"), "job resolves once jobs list answers: " + s2)
+  core.stop()
+}
+
+test "truly unlisted station still returns not_listed for job topic" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st1 = ChStation::new()
+  let core = ju_core(rt, sim, st1, "acct-ju-unlisted")
+  let unlisted = CH_WS + "/ghost"
+  let not_listed = i18n::tr("zh", "core-views.station.not_listed")
+
+  let s0 = b6e1a_ct_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + unlisted + "\",\"id\":\"j-web\"}}")
+  ju_must(s0.contains("\"not_found\"") && s0.contains(not_listed), "unlisted station still reports not_listed: " + s0)
+  core.stop()
+}
+
+test "bare station id in job topic canonicalizes to ws/st for evaluate_job_topic and job_topic_shown" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st1 = AgStation::new()
+  let core = ag_core(rt, sim, st1, "codex", false)
+  let full = ch_st("st1")
+  core.note_station_link(full, ConnectionState::Connected)
+  match core.station_events(full) {
+    Some(ev) => {
+      let _ = ev.apply_jobs(base_codec::json_arr([]))
+    }
+    None => ju_must(false, "st1 events attached")
+  }
+  let _ = rt.run_ready()
+
+  let s0 = b6e1a_ct_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"job\",\"station\":\"st1\",\"id\":\"j-bare\"}}")
+  let _ = rt.run_ready()
+  ju_must(!s0.contains(i18n::tr("zh", "core-views.station.not_listed")), "bare station id must not report not_listed: " + s0)
+  ju_must(st1.count("GET", "/jobs/j-bare") == 1, "job_topic_shown canonicalizes bare station id and fetches GET /jobs/j-bare")
+  st1.answer("GET", "/jobs/j-bare", 200, "{\"id\":\"j-bare\",\"name\":\"Bare\",\"session\":\"s-1\",\"state\":\"exited\",\"command\":\"echo ok\",\"exitCode\":0}")
+  let _ = rt.run_ready()
+  let s1 = b6e1a_ct_last_for(core, 4, s0)
+  ju_must(s1.contains("\"id\":\"j-bare\"") && s1.contains("\"value\":"), "bare station id resolves held job value: " + s1)
+  core.stop()
+}

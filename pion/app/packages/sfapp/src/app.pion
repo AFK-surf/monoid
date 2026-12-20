@@ -240,7 +240,7 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     sfdesk::settings_remember()
   }
   if !wide {
-    close_covering_sheets()
+    promote_notice_sheet_if_open(p)
     sfbase::stack_open(p)
     return
   }
@@ -406,7 +406,7 @@ fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : St
   if wide || sfdesk::chat_in_window_side(r) {
     sfdesk::side_toggle(src, r, tab)
   } else {
-    close_covering_sheets()
+    promote_notice_sheet_if_open(sfbase::Page::History(r, tab, Option::None))
     sfbase::app.nav.push(sfbase::Page::History(r, tab, Option::None))
   }
 }
