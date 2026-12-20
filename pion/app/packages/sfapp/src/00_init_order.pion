@@ -95,6 +95,11 @@ let first_splash_suppressed : signals::Signal[Bool] = signals::signal(false, sam
 // origin: app.mbt:2606:5:36:36
 pub let splash_leave_ms : Double = 220.0
 
+// Minimum duration (ms) Android cold-start launch splash holds solid ground + scaling brand mark
+// before starting the hollow-eye exit, so Android's SplashScreenView finishes lifting and GPU
+// shaders prewarm ahead of the visible zoom-through.
+pub let splash_min_ms : Double = 300.0
+
 // origin: app.mbt:2684:1:32:44
 let first_from : signals::Ref[Double] = signals::ref_new(-1.0)
 

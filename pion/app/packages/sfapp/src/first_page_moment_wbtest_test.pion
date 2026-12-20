@@ -961,7 +961,7 @@ test "root splash draws strictly above bar_glass_node during Android exit while 
     base.topic(name, params).get().snapshot()
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:935:11-935:90@stillfail")
-  t.run_for(first_slow_ms * 0.25)
+  t.run_for(splash_min_ms)
   ready.set(true)
   t.frame()
   if !sfbase::first_splash_leaving.get() {
@@ -1034,7 +1034,7 @@ test "root splash covers full viewport and centers mark outside root.sides() whe
       base.topic(name, params).get().snapshot()
     } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1005:11-1005:90@stillfail")
-    t.run_for(first_slow_ms * 0.25)
+    t.run_for(splash_min_ms)
     ready.set(true)
     t.frame()
     let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
@@ -1045,6 +1045,192 @@ test "root splash covers full viewport and centers mark outside root.sides() whe
     ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
     if !leaving || !mask_ok {
       panic("splash_leave must span full viewport at \{dmath::format_double_shortest(win_w)}x\{dmath::format_double_shortest(win_h)}: leaving=\{leaving} mask_ok=\{mask_ok}")
+    }
+  }
+}
+
+///|
+test "Android warm-DB splash holds solid SDF mark for splash_min_ms before starting hollow-eye exit" {
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  let t0 = t.time()
+  t.run_for(20.0)
+  ready.set(true)
+  t.frame()
+  if !first_shown.get() {
+    panic("expected warm-DB first_shown true at 20ms")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit held before splash_min_ms at 20ms")
+  }
+  if t.drawn_shapes().length() != 0 {
+    panic("expected solid SDF splash with 0 path shapes while holding at 20ms: \{t.drawn_shapes().length()}")
+  }
+  let has_row_20 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.words == "整理发布清单" && d.alpha > 0.0 })
+  if has_row_20 {
+    panic("expected Home hidden behind splash_solid at 20ms")
+  }
+  t.run_for(t0 + splash_min_ms - 20.0 - t.time())
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit still held at 280ms")
+  }
+  if t.drawn_shapes().length() != 0 {
+    panic("expected 0 path shapes while holding at 280ms: \{t.drawn_shapes().length()}")
+  }
+  let has_mark_280 = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.alpha > 0.0 && d.w >= 45.0 && d.w <= 200.0 && (d.w - d.h).abs() < 1.0 && (d.x + d.w / 2.0 - 195.0).abs() < 1.0 })
+  if !has_mark_280 {
+    panic("expected centered brand mark visible while holding at 280ms")
+  }
+  t.run_for(20.0 + first_short_ms)
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected hollow-eye exit started once splash_min_ms elapsed")
+  }
+  if t.drawn_shapes().length() == 0 {
+    panic("expected hollow-eye exit shapes once splash_min_ms elapsed")
+  }
+  let row_exit = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
+  if row_exit.alpha != 1.0 {
+    panic("expected Home at full alpha=1.0 once exit begins: \{dmath::format_double_shortest(row_exit.alpha)}")
+  }
+  t.run_for(splash_leave_ms + 20.0)
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash exit finished cleanly after splash_leave_ms")
+  }
+}
+
+///|
+test "Android splash_min_ms adds zero delay after slow loads and clears immediately on SignedOut" {
+  // 1) Slow load arriving at 400ms (> splash_min_ms): enters exit on exact arrival frame.
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  t.run_for(splash_min_ms + 100.0)
+  ready.set(true)
+  t.frame()
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected zero extra hold when data arrives after splash_min_ms")
+  }
+
+  // 2) SignedOut at 50ms (< splash_min_ms): exits immediately with zero hold.
+  new_run()
+  let accounts = signals::signal(0, same=fn(a, b) { a == b })
+  let base2 = sffixture::fixture("home")
+  let src2 : sfbase::Source = sfbase::Source::{ ..base2, topic_read: fn(name, params) {
+    if name == "accounts" && accounts.get() == 0 {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    if name == "accounts" && accounts.get() == 1 {
+      return sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+    }
+    base2.topic(name, params).get().snapshot()
+  } }
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  t2.run_for(50.0)
+  accounts.set(1)
+  t2.frame()
+  if app_is(src2) != SignedOut {
+    panic("expected SignedOut at 50ms")
+  }
+  if launch_intro_is_active() {
+    panic("expected launch_intro spent immediately on SignedOut at 50ms")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected no hollow-eye exit on SignedOut")
+  }
+}
+
+///|
+test "splash_arc_segs uses sub-pixel tessellation for large zooming mascot arcs" {
+  let c_segs = splash_arc_segs(87.1, splash_pi * 0.5, 16, 32)
+  if c_segs != 32 {
+    panic("expected corner segs == 32 at r=87.1pt, got \{c_segs}")
+  }
+  let small_c_segs = splash_arc_segs(12.0, splash_pi * 0.5, 16, 32)
+  if small_c_segs < 16 || small_c_segs >= 32 {
+    panic("expected small corner segs in [16, 32) at r=12.0pt, got \{small_c_segs}")
+  }
+  let e_segs = splash_arc_segs(200.0, 2.0 * splash_pi, 24, 160)
+  if e_segs != 160 {
+    panic("expected eye union segs == 160 at r=200pt, got \{e_segs}")
+  }
+}
+
+///|
+test "splash_hollow_eye_shapes stays strictly on GPU kind 18 with zero CPU tile fallback across all viewports and progress" {
+  for dims in [(411.0, 914.0), (380.0, 872.0), (856.0, 945.0), (1280.0, 820.0)] {
+    let (vw, vh) = dims
+    for sc in [1.0, 2.0, 4.0] {
+      for step in 0..=200 {
+        let lp = step.to_double() / 200.0
+        let shapes = splash_hollow_eye_shapes(vw, vh, sc, lp, 0xFFFFFFFFL, "stillfail_mark", false)
+        for si in 0..<shapes.length() {
+          let sh = shapes[si]
+          let mut verts = 0
+          for ci in 0..<sh.outlines.length() {
+            verts += sh.outlines[ci].0.length() / 2
+          }
+          if verts > 244 {
+            panic("shape exceeds GPU fill budget: \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} sc=\{dmath::format_double_shortest(sc)} lp=\{dmath::format_double_shortest(lp)} si=\{si} verts=\{verts}")
+          }
+        }
+      }
+    }
+  }
+  for dims in [(411.0, 914.0), (856.0, 945.0)] {
+    let (vw, vh) = dims
+    let lp_sig = signals::signal(0.0, same=fn(a, b) { a == b })
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.box(fn(b) {
+        b
+        .over(.Is(true), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+        .shapes(.By(fn() {
+          splash_hollow_eye_shapes(vw, vh, 1.8, lp_sig.get(), 0xFFFFFFFFL, "stillfail_mark", false)
+        }), loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+      |> ignore
+    }, w=vw, h=vh, scale=2.625)
+    let mut saw_gpu_fill = false
+    for step in 0..=100 {
+      let lp = step.to_double() / 100.0
+      let has_shapes = splash_hollow_eye_shapes(vw, vh, 1.8, lp, 0xFFFFFFFFL, "stillfail_mark", false).length() > 0
+      lp_sig.set(lp)
+      t.frame()
+      let mut frame_gpu_fill = false
+      for row in t.drawn_instances() {
+        let k = (row[5] + 0.5).to_int()
+        let area_px = row[2] * 2.625 * row[3] * 2.625
+        // Invar's `shape_should_use_gpu` routes fills >= 65536 px^2 straight to GPU `kind == 18` on frame 0
+        // (smaller fills < 65536 px^2 intentionally use single-tile Skia atlas until motion hysteresis triggers).
+        if k == 11 && area_px >= 65536.0 {
+          panic("unexpected large CPU Skia kind 11 fallback at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)} area_px=\{dmath::format_double_shortest(area_px)}")
+        }
+        if k == 18 {
+          frame_gpu_fill = true
+          saw_gpu_fill = true
+        }
+      }
+      if has_shapes && !frame_gpu_fill {
+        panic("expected GPU fill kind 18 on non-empty frame at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)}")
+      }
+    }
+    if !saw_gpu_fill {
+      panic("expected GPU fill kind 18 instances at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)}")
     }
   }
 }
