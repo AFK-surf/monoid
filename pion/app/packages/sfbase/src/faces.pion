@@ -605,6 +605,8 @@ fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
   } else {
     ui::face_set_cjk_none(hostapi::face_code)
   }
+  // a code face that is not the app's own falls back to it for what it lacks (○ ● ■ □ and the like)
+  sync_code_face_fallback()
   // Keep own_code_face, local_try_face, and mono preview slots in sync with codeLigatures
   if ui::face_given(own_code_face) {
     ui::face_set_ligatures(own_code_face, code_ligatures)
@@ -753,6 +755,7 @@ fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int 
             if collections::ordered_map_contains_mapkey(mono_face_ids, id) {
               preview_mono_slots.set(host_face, true)
               ui::face_set_ligatures(host_face, code_ligatures_on.v)
+              sync_code_fallback_slot(host_face, true)
             }
             host_face
           } else {
@@ -853,23 +856,67 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
 ///|
 /// Give the app's carried default code face to `face_code` when no custom code face is loaded yet
 /// (e.g. deferred `jetbrains_mono.ttf` arriving on the web before `prefs` or with no custom code font).
+/// Come later than a custom code face or a mono preview, it is what those fall back to from then on.
 pub fn give_default_code_face_if_unset() -> Unit {
-  if faces_in[hostapi::face_code] == "" &&
-  !ui::face_given(hostapi::face_code) &&
-  default_code_face().length() > 0 {
-    ignore(ui::face_add_bytes(hostapi::face_code, default_code_face()))
-    ui::face_set_ligatures(hostapi::face_code, code_ligatures_on.v)
+  ui::faces_batch(fn() {
+    if default_code_face().length() == 0 {
+      return
+    }
+    if faces_in[hostapi::face_code] == "" && !ui::face_given(hostapi::face_code) {
+      ignore(ui::face_add_bytes(hostapi::face_code, default_code_face()))
+      ui::face_set_ligatures(hostapi::face_code, code_ligatures_on.v)
+      ui::face_set_fallback(hostapi::face_code, 0)
+    }
+    sync_code_face_fallback()
+  })
+}
+
+///|
+/// The app's own code face given to `own_code_face` once: that face, or 0 while its file is not here (a browser's
+/// before `jetbrains_mono.ttf` comes).
+fn ensure_own_code_face() -> Int {
+  if ui::face_given(own_code_face) {
+    return own_code_face
+  }
+  let bytes = default_code_face()
+  if bytes.length() == 0 {
+    return 0
+  }
+  if ui::face_add_bytes(own_code_face, bytes) {
+    ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
+    own_code_face
+  } else {
+    0
   }
 }
 
 ///|
 /// The host face the fonts page's 默认 for code is in: the app's own code face, given to one of its own once.
 fn own_code_preview() -> Int {
-  if !ui::face_given(own_code_face) && sf::code_face().length() > 0 {
-    ignore(ui::face_add_bytes(own_code_face, sf::code_face()))
-    ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
-  }
+  ignore(ensure_own_code_face())
   own_code_face
+}
+
+///|
+/// Slot `slot`, a code face given (`active`), falls back to the app's own code face for a character it has no glyph
+/// for; otherwise (not given, not a code face, or the app's own already) to nothing. Setting what is set changes nothing.
+pub fn sync_code_fallback_slot(slot : Int, active : Bool) -> Unit {
+  if active && ui::face_given(slot) {
+    ui::face_set_fallback(slot, ensure_own_code_face())
+  } else {
+    ui::face_set_fallback(slot, 0)
+  }
+}
+
+///|
+/// The code place's face and the fonts page's mono previews falling back to the app's own code face: the code place
+/// only while a face that is not the app's own is in it.
+fn sync_code_face_fallback() -> Unit {
+  let code_id = faces_in[hostapi::face_code]
+  sync_code_fallback_slot(hostapi::face_code, code_id != "" && !is_bundled_code_face(code_id))
+  { let it = collections::ordered_map_iter_lazy(preview_mono_slots); while true { match (it.next)() { Some((slot, _)) => {
+    sync_code_fallback_slot(slot, true)
+  }, None => break } } }
 }
 
 ///|
