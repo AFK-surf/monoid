@@ -1593,6 +1593,50 @@ test "production(broker): live backup sync, incremental append, restore, retire_
     }
     bpw_assert(bpw_dump_matches(dump_snap, broker.dump_all()), "copies_s3_test saved id zero writes")
 
+    // Token inheritance guard: changing endpoint or brokerDomain without brokerToken must fail 400 with zero outbound hits.
+    let spy = bpw_spawn_broker(w, s, bpw_domain, bpw_token, bpw_enc_key, now_ms, use_wall_clock=true)
+    let st_before_guard = broker.stats()
+    let cfg_hijack_ep = base_codec::json_obj([
+      ("id", base_codec::json_str(target.id)),
+      ("endpoint", base_codec::json_str(spy.endpoint())),
+    ])
+    match copies_s3_test(w, rig.root, cfg_hijack_ep, stop) {
+      Err((code, msg)) => {
+        bpw_assert(code == 400, "hijack endpoint expected 400, got " + code.to_string())
+        bpw_assert(msg.contains("brokerToken"), "hijack endpoint error mentions brokerToken, got: " + msg)
+      }
+      Ok(j) => panic("hijack endpoint must fail 400, got Ok: " + base_codec::json_stringify(j))
+    }
+    bpw_assert(spy.stats().total == 0, "spy listener received zero hits on endpoint change")
+    bpw_assert(broker.stats().total == st_before_guard.total, "original broker received zero hits on endpoint change")
+
+    let cfg_hijack_dom = base_codec::json_obj([
+      ("id", base_codec::json_str(target.id)),
+      ("endpoint", base_codec::json_str(broker_ep)),
+      ("brokerDomain", base_codec::json_str(bpw_alt_domain)),
+    ])
+    match copies_s3_test(w, rig.root, cfg_hijack_dom, stop) {
+      Err((code, msg)) => {
+        bpw_assert(code == 400, "hijack domain expected 400, got " + code.to_string())
+        bpw_assert(msg.contains("brokerToken"), "hijack domain error mentions brokerToken, got: " + msg)
+      }
+      Ok(j) => panic("hijack domain must fail 400, got Ok: " + base_codec::json_stringify(j))
+    }
+    bpw_assert(spy.stats().total == 0, "spy listener still zero hits on domain change")
+    bpw_assert(broker.stats().total == st_before_guard.total, "original broker received zero hits on domain change")
+
+    // Normalized-equivalent endpoint (trailing slash) without brokerToken inherits saved token.
+    let cfg_equiv_ep = base_codec::json_obj([
+      ("id", base_codec::json_str(target.id)),
+      ("endpoint", base_codec::json_str(broker_ep + "/")),
+    ])
+    match copies_s3_test(w, rig.root, cfg_equiv_ep, stop) {
+      Ok(j) => bpw_assert(json_ok(j) == Some(true), "copies_s3_test equiv endpoint ok=true")
+      Err((_, e)) => panic("copies_s3_test equiv endpoint err: " + e)
+    }
+    bpw_assert(bpw_dump_matches(dump_snap, broker.dump_all()), "copies_s3_test equiv endpoint zero writes")
+    spy.close(w)
+
     let wrong_tok = "wrong-token-synthetic-401"
     let cfg_bad_tok = base_codec::json_obj([
       ("id", base_codec::json_str("probe-bad")),

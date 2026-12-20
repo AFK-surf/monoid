@@ -270,6 +270,95 @@ test "backup_config: apply_backup_update preserves broker fields when omitted or
   assert(r4.backup.s3[0].kind == "s3")
   assert(r4.backup.s3[0].broker_domain == "")
   assert(r4.backup.s3[0].broker_token == "")
+
+  // Normalized-equivalent endpoint (uppercase host, default :443, trailing slash) with unchanged brokerDomain inherits token.
+  let patch_equiv_ep = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://BROKER.EXAMPLE.TEST:443/")),
+      ]),
+    ])),
+  ])
+  let r5 = bb_ok(apply_backup_update(existing, patch_equiv_ep, bb_gen_hex))
+  assert(r5.backup.s3[0].endpoint == "https://broker.example.test")
+  assert(r5.backup.s3[0].broker_domain == "org-alpha.prod")
+  assert(r5.backup.s3[0].broker_token == bb_token)
+
+  // Changing host, port, or brokerDomain without brokerToken must fail with an error mentioning brokerToken.
+  let patch_diff_host = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://other.example.test")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_host, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing broker host without brokerToken")
+  }
+
+  let patch_diff_port = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test:8443")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_port, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing broker port without brokerToken")
+  }
+
+  let patch_diff_domain = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerDomain", base_codec::json_str("org-beta.prod")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_domain, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing brokerDomain without brokerToken")
+  }
+
+  // Changing endpoint or brokerDomain with an explicit new brokerToken succeeds.
+  let patch_move_ep_with_tok = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://other.example.test")),
+        ("brokerToken", base_codec::json_str("brktok_moved_ep_123456")),
+      ]),
+    ])),
+  ])
+  let r6 = bb_ok(apply_backup_update(existing, patch_move_ep_with_tok, bb_gen_hex))
+  assert(r6.backup.s3[0].endpoint == "https://other.example.test")
+  assert(r6.backup.s3[0].broker_token == "brktok_moved_ep_123456")
+
+  let patch_move_dom_with_tok = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerDomain", base_codec::json_str("org-beta.prod")),
+        ("brokerToken", base_codec::json_str("brktok_moved_dom_123456")),
+      ]),
+    ])),
+  ])
+  let r7 = bb_ok(apply_backup_update(existing, patch_move_dom_with_tok, bb_gen_hex))
+  assert(r7.backup.s3[0].broker_domain == "org-beta.prod")
+  assert(r7.backup.s3[0].broker_token == "brktok_moved_dom_123456")
 }
 
 test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed, and honors abort_send" {

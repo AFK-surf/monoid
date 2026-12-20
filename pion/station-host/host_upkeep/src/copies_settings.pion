@@ -257,8 +257,19 @@ pub fn copies_s3_test(w : World, data : String, body : base_codec::Json, stop : 
     _ => match base_codec::json_get(p,"name") { Some(Str(s)) => s; _ => "test" }
   }
   fields.push(("name",base_codec::json_str(name)))
+  let eff_kind = match given("kind") { Some(Str(s)) => s; _ => "s3" }
+  let eff_endpoint = match given("endpoint") { Some(Str(s)) => s; _ => "" }
+  let eff_broker_domain = match given("brokerDomain") { Some(Str(s)) => s; _ => "" }
   for k in ["kind","brokerDomain","endpoint","region","bucket","prefix","forcePathStyle"] { match given(k) { Some(v) => fields.push((k,v)); None => () } }
-  match text("brokerToken",false) { Some(s) => fields.push(("brokerToken",base_codec::json_str(s))); None => () }
+  let broker_token = match base_codec::json_get(body,"brokerToken") {
+    Some(Str(s)) if s != "" => Some(s)
+    Some(Str(_)) | Some(Null) | None => match prev {
+      Some(pt) if station_replica::can_inherit_broker_token(pt, eff_kind, eff_endpoint, eff_broker_domain) => Some(pt.broker_token)
+      _ => None
+    }
+    _ => return Err((400,"backup.s3[0].brokerToken must be a string"))
+  }
+  match broker_token { Some(s) => fields.push(("brokerToken",base_codec::json_str(s))); None => () }
   match text("accessKeyId",true) { Some(s) => fields.push(("accessKeyId",base_codec::json_str(s))); None => () }
   match text("secretAccessKey",false) { Some(s) => fields.push(("secretAccessKey",base_codec::json_str(s))); None => () }
   // (an encryption key is not needed to reach S3: a valid stand-in where none is given or saved)
