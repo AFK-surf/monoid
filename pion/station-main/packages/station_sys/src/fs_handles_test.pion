@@ -184,3 +184,39 @@ test "hard-link publication preserves a losing source and never overwrites the w
   }
   expect(rmdir(root), "cleanup")
 }
+
+test "atomic writes without sync replace the file and reject links and directories" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-atomic-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let run = fs::join(root, "run")
+  let path = fs::join(run, "item")
+  expect(mkdir_exclusive(run), "run directory")
+  for text in ["first", "new"] {
+    expect(write_atomic_under_nofollow(run, "item", text.to_bytes(), sync=false).is_ok(), "publish")
+    let data = match read_file_strict(path) { Ok(b) => b; Err(_) => panic("read item") }
+    expect(data.to_string() == text, "exact contents")
+    let entries = match read_dir_under_nofollow(run, "") { Some(es) => es; None => panic("list") }
+    expect(entries.length() == 1 && entries[0].0 == "item", "no temporary file")
+    if !fs::is_windows() { expect(entries[0].2 == 384, "0600") }
+  }
+  if !fs::is_windows() {
+    let old = match file_open_ro(path) { Ok(f) => f; Err(_) => panic("open item") }
+    expect(write_atomic_under_nofollow(run, "item", "end".to_bytes(), sync=false).is_ok(), "replace")
+    let before = match old.pread(0L, 3L) { Ok(b) => b; Err(_) => panic("old reader") }
+    expect(old.close() && before.to_string() == "new", "open reader keeps the previous file")
+  }
+  expect(unlink(path) && mkdir_exclusive(path), "directory target")
+  let marker = fs::join(path, "marker")
+  expect(write_file_mode(marker, "keep".to_bytes()), "directory marker")
+  expect(write_atomic_under_nofollow(run, "item", "bad".to_bytes(), sync=false) is Err(-5), "reject directory")
+  expect(unlink(marker) && rmdir(path), "directory and marker intact")
+  if !fs::is_windows() {
+    let outside = fs::join(root, "outside")
+    expect(write_file_mode(outside, "keep".to_bytes()) && symlink(outside, path), "link target")
+    expect(write_atomic_under_nofollow(run, "item", "bad".to_bytes(), sync=false) is Err(-5), "reject link")
+    let data = match read_file_strict(outside) { Ok(b) => b; Err(_) => panic("read outside") }
+    expect(data.to_string() == "keep" && readlink(path) == Some(outside), "link and target intact")
+    expect(unlink(path) && unlink(outside), "remove link and target")
+  }
+  expect(rmdir(run) && rmdir(root), "no temporary files after rejection")
+}
