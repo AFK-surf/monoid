@@ -474,6 +474,7 @@ test "pick.borrow: another station's model borrowed, shown in its control on its
   ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
   let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"otherStations\":true,\"model\":\"gemini-4-neon\"}")
   let p = ch_pick(core, 2, ch_st("st1"), "new")
+  ch_must(ch_s(p, "effortNote") == "absent", "a borrowed model has no local effort note")
   ch_must(ch_text(p, ["borrow", "allowed"]) == "true" && ch_s(p, "otherStations") == "true", "borrowable: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
   let (_, first) = ch_refused(core, 3, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
   ch_must(first == i18n::tr("zh", "core-logic.choose.borrow.first"), "borrowed first: " + first)

@@ -426,6 +426,28 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.close();
   });
 
+  test("model effort errors survive a failed catalog probe and clear on recovery", async () => {
+    let error = " codex  app-server\r\n timed out ";
+    const t = await rig({
+      codex: () => ({ models: async () => {
+        if (error) throw new Error(error);
+        return { models: ["gpt-6.1-terra"], efforts: new Map([["gpt-6.1-terra", ["high"]]]) };
+      } }) as any,
+    });
+    try {
+      const check = () => t.accounts.check("cx", undefined, true);
+      assert.deepEqual((await check()).modelEffortErrors, { codex: "codex app-server timed out" });
+      error = "refused: ENV=example";
+      assert.deepEqual((await check()).modelEffortErrors, { codex: "probe_refused" });
+      error = "";
+      const ok = await check();
+      assert.equal("modelEffortErrors" in ok, false);
+      assert.deepEqual(ok.modelEfforts, { codex: { "gpt-6.1-terra": ["high"] } });
+    } finally {
+      await t.close();
+    }
+  });
+
   test("a key that runs Codex says the levels Codex offers on it once made", async () => {
     const levels = ["low", "medium", "high", "xhigh", "max", "ultra"];
     const t = await rig({

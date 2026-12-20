@@ -802,7 +802,7 @@ fn pick_stable_part(v : base_codec::Json, top : Bool = false) -> base_codec::Jso
         if k == "quotaLine" || k == "accountWarn" || k == "accountNote" { continue }
         // Only these panel projections have no account/quota descendants.
         if top && (k == "options" || k == "liked" || k == "makers" || k == "combos" || k == "contexts" ||
-          k == "efforts" || k == "runtimes" || k == "was" || k == "becomes" || k == "valueOption") {
+          k == "efforts" || k == "effortNote" || k == "effortDetails" || k == "runtimes" || k == "was" || k == "becomes" || k == "valueOption") {
           out.push((k, x))
           continue
         }

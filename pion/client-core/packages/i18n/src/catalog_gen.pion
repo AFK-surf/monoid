@@ -290,6 +290,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.activity.web.searchFor网页搜索「{query}」網頁搜尋「{query}」Searching the web for “{query}”「{query}」を Web 検索中웹에서 ‘{query}’ 검색 중
   #|core-logic.activity.web.searchMany网页搜索 {n} 个关键词網頁搜尋 {n} 個關鍵字Running {n} web searches{n} 件の Web 検索を実行中웹 검색 {n}건 실행 중
   #|core-logic.activity.writing输出中輸出中Writing出力中작성 중
+  #|core-logic.choose.account账号帳號Accountアカウント계정
   #|core-logic.choose.account.all全选全選Allすべて전체 선택
   #|core-logic.choose.account.auto自动分配自動分配Auto自動割り当て자동 배정
   #|core-logic.choose.account.auto_note额度用完或登录失效时自动切换額度用完或登入失效時自動切換Switches when out of quota or signed out利用枠の上限やサインアウト時に自動で切り替え한도 소진 또는 로그아웃 시 자동 전환
@@ -327,6 +328,29 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.choose.context.whole_of完整 · {window}完整 · {window}Full · {window}フル · {window}전체 · {window}
   #|core-logic.choose.default_effort默认深度預設深度Default effortデフォルトの思考量기본 깊이
   #|core-logic.choose.dropped所选账号无法运行 {model}，已改为自动分配所選帳號無法執行 {model}，已改為自動分配The selected account can't run {model}; switched to auto選択したアカウントでは {model} を実行できないため、自動割り当てに切り替えました선택한 계정에서 {model} 모델을 실행할 수 없어 자동 배정으로 전환했습니다
+  #|core-logic.choose.effort_why.borrowed{name}（借自 {host}）{name}（借自 {host}）{name} (borrowed from {host}){name}（{host} から借用）{name}({host}에서 대여)
+  #|core-logic.choose.effort_why.capability能力能力Capability機能기능
+  #|core-logic.choose.effort_why.catalog目录目錄Catalog一覧목록
+  #|core-logic.choose.effort_why.check_failed账号体检未通过，未能获取思考深度目录帳號體檢未通過，無法取得思考深度目錄The account check failed before effort levels could be loadedアカウント診断に失敗し、思考深度を取得できませんでした계정 점검에 실패해 사고 깊이를 가져오지 못했습니다
+  #|core-logic.choose.effort_why.interface该工具接口未声明思考深度参数此工具介面未宣告思考深度參數The tool interface declares no effort parameterこのツールのインターフェースに思考深度の指定がありません도구 인터페이스에 사고 깊이 매개변수가 없습니다
+  #|core-logic.choose.effort_why.missing目录含 {n} 个模型 · 未收录此模型目錄含 {n} 個模型 · 未收錄此模型Catalog has {n} models · model not listed一覧に {n} 件 · このモデルは未掲載목록에 모델 {n}개 · 이 모델은 없음
+  #|core-logic.choose.effort_why.model模型模型Modelモデル모델
+  #|core-logic.choose.effort_why.model_unsupported该模型在 {runtime} 下无可调思考深度此模型在 {runtime} 中無法調整思考深度This model has no adjustable effort levels in {runtime}{runtime} ではこのモデルの思考深度を調整できません{runtime}에서 이 모델의 사고 깊이를 조절할 수 없습니다
+  #|core-logic.choose.effort_why.more+{n}+{n}+{n}+{n}+{n}
+  #|core-logic.choose.effort_why.no_catalog体检状态 ok · 未返回 {runtime} 档位目录體檢狀態 ok · 未回傳 {runtime} 等級目錄Check passed · no {runtime} effort catalog returned診断結果 ok · {runtime} の思考深度一覧なし점검 결과 ok · {runtime} 사고 깊이 목록 없음
+  #|core-logic.choose.effort_why.no_common所选 {n} 个账号没有共同的思考深度所選 {n} 個帳號沒有共同的思考深度The {n} selected accounts share no effort level選択した {n} アカウントに共通の思考深度がありません선택한 계정 {n}개에 공통된 사고 깊이가 없습니다
+  #|core-logic.choose.effort_why.none0 档0 級0 levels0 段階0단계
+  #|core-logic.choose.effort_why.not_listed{runtime} 返回的模型目录未包含此模型的档位{runtime} 回傳的模型目錄未列出此模型的等級The {runtime} catalog has no levels for this model{runtime} の一覧にこのモデルの思考深度がありません{runtime} 목록에 이 모델의 사고 깊이가 없습니다
+  #|core-logic.choose.effort_why.others其他账号其他帳號Othersその他기타 계정
+  #|core-logic.choose.effort_why.pending尚未体检尚未體檢Not checked yet未診断점검 전
+  #|core-logic.choose.effort_why.probe探测探測Probe取得エラー조회
+  #|core-logic.choose.effort_why.probe_failedStation 拉取 {runtime} 模型目录失败Station 無法取得 {runtime} 模型目錄Station could not load the {runtime} model catalogStation が {runtime} のモデル一覧を取得できませんでしたStation에서 {runtime} 모델 목록을 가져오지 못했습니다
+  #|core-logic.choose.effort_why.runtime_unsupported{runtime} 未提供可调思考深度{runtime} 未提供可調整的思考深度{runtime} does not offer adjustable effort{runtime} では思考深度を調整できません{runtime}에서는 사고 깊이를 조절할 수 없습니다
+  #|core-logic.choose.effort_why.station站点站點Stationステーション스테이션
+  #|core-logic.choose.effort_why.unchecked账号尚未完成体检，暂无思考深度目录帳號尚未完成體檢，暫無思考深度目錄The account check has not finished yetアカウント診断が完了していないため、思考深度はまだ不明です계정 점검이 끝나지 않아 사고 깊이를 알 수 없습니다
+  #|core-logic.choose.effort_why.unknown未上报未回報Not reported報告なし보고 없음
+  #|core-logic.choose.effort_why.unreportedStation 尚未上报 {runtime} 的思考深度目录，请刷新体检或升级 StationStation 尚未回報 {runtime} 的思考深度目錄，請重新體檢或升級 StationStation has not reported {runtime} effort levels. Run the check again or update Station.Station から {runtime} の思考深度が届いていません。再診断するか Station を更新してくださいStation에서 {runtime} 사고 깊이를 보고하지 않았습니다. 다시 점검하거나 Station을 업데이트하세요
+  #|core-logic.choose.effort_why.zero目录已返回 · 该模型 0 档目錄已回傳 · 此模型 0 級Catalog returned · 0 levels for this model一覧を取得済み · このモデルは 0 段階목록 수신 · 이 모델은 0단계
   #|core-logic.choose.error.auto_empty自动分配白名单中暂无在线 station，请先在 station 设置中开启白名单或手动选择一台 station自動分配白名單中目前沒有線上的 station，請先在 station 設定中開啟白名單或手動選擇一台 stationNo online station is in the automatic assignment allowlist. Enable a station in its settings or pick one manually.自動割り当ての許可リストにオンラインの station がありません。station 設定で許可リストを有効にするか、手動で station を選択してください。자동 배정 허용 목록에 온라인 상태인 station이 없습니다. station 설정에서 허용 목록을 켜거나 직접 station을 선택하세요.
   #|core-logic.choose.error.enable_modelsProfile 尚未列出模型Profile 尚未列出模型No models listed by a Profile yetProfile にモデルがまだ登録されていません프로필에 아직 모델이 표시되지 않았습니다
   #|core-logic.choose.error.no_connect连接不存在連線不存在No such connection接続が存在しません존재하지 않는 연결입니다

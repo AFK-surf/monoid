@@ -538,7 +538,7 @@ fn check_profile_into(
         Ok(catalog) => check = apply_codex_catalog(check, catalog, codex_subscription)
         Err(err) => {
           io_eprintln(w, "accounts: could not list codex model capabilities profile=" + field(profile, "id") + " error=" + err)
-          check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), keep_models=keep_models_on_codex_err)
+          check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), err, keep_models=keep_models_on_codex_err)
         }
       }
     }
@@ -550,7 +550,7 @@ fn check_profile_into(
       Ok(c) => return agy_catalog_apply(check, c)
       Err(err) => {
         io_eprintln(w, "accounts: could not list Antigravity CLI models profile=" + field(profile, "id") + " error=" + err)
-        return check
+        return set_model_effort_error(check, "agy", err)
       }
     }
   }
@@ -559,12 +559,13 @@ fn check_profile_into(
   if field(profile, "runtime") == "vibe" {
     let words = host_upkeep::config_lang(w, data)
     let is_sub = field(prop(profile, "access"), "kind") == "subscription"
-    return match vibe_catalog(w, stop, data, profile) {
+    let result = vibe_catalog(w, stop, data, profile)
+    let checked = match result {
       Ok((models, efforts)) => {
         let listed : Array[base_codec::Json] = []
         for m in models { listed.push(base_codec::json_str(m)) }
         let base = check_result(w, "ok", words.tr("station.profile.signedIn", []), if listed.length() > 0 { Some(models) } else { None }, None)
-        if listed.length() == 0 { return base }
+        if listed.length() == 0 { return set_model_effort_error(base, "vibe", "empty_catalog") }
         match base {
           Obj(fs) => {
             fs.push(("modelEfforts", efforts))
@@ -582,10 +583,18 @@ fn check_profile_into(
         check_result(w, st, err, None, None)
       }
     }
+    return match result {
+      Ok(_) => clear_model_effort_error(checked, "vibe")
+      Err(e) => set_model_effort_error(checked, "vibe", e)
+    }
   }
   if field(profile, "runtime") != "fx" || field(check, "state") != "ok" { return check }
-  match fx_catalog(w, stop, data, profile) {
-    Some((models, efforts)) => {
+  apply_fx_catalog(check, fx_catalog(w, stop, data, profile))
+}
+
+fn apply_fx_catalog(check : base_codec::Json, result : Result[(Array[String], base_codec::Json), String]) -> base_codec::Json {
+  match result {
+    Ok((models, efforts)) => {
       let listed : Array[base_codec::Json] = []
       for m in models { listed.push(base_codec::json_str(m)) }
       let fs = match check { Obj(fs) => fs; _ => return check }
@@ -595,9 +604,9 @@ fn check_profile_into(
         out.push(if kv.0 == "models" && kv.1 is Null { (kv.0, base_codec::json_arr(listed)) } else { kv })
       }
       out.push(("modelEfforts", efforts))
-      base_codec::json_obj(out)
+      clear_model_effort_error(base_codec::json_obj(out), "fx")
     }
-    None => check
+    Err(err) => set_model_effort_error(check, "fx", err)
   }
 }
 

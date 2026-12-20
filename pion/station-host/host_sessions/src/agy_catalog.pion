@@ -90,7 +90,7 @@ fn agy_catalog_apply(check : base_codec::Json, c : AgyCatalog) -> base_codec::Js
   out.push(("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj(per))])))
   if defs.length() > 0 { out.push(("modelEffortDefaults", base_codec::json_obj([("agy", base_codec::json_obj(defs))]))) }
   match c.plan { Some(p) => out.push(("plan", base_codec::json_str(p))); None => () }
-  base_codec::json_obj(out)
+  clear_model_effort_error(base_codec::json_obj(out), "agy")
 }
 
 // Runs `agy acp` for `profile` (config.json's) in its home and reads what its session offers; Err with why where it
