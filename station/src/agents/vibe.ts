@@ -18,8 +18,9 @@
 //   set with `session/set_config_option` (kiro.ts `kiroOption`);
 // - a turn's usage is in its prompt's answer (`result.usage`, `cachedReadTokens` / `cacheReadTokens`), and the context
 //   it reached is in `usage_update`s.
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ProfileLoginOver } from "../accounts/console.ts";
 import { loadMesh } from "../mesh/native.ts";
 import { keepLocal, profileFetch } from "../ops/agent-env.ts";
@@ -27,9 +28,11 @@ import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { log } from "../ops/log.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
+import { findLauncherPython } from "../platform/python-launcher.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
-import { AcpDriver, AcpSession, KeptTranscript, type AcpStart } from "./acp.ts";
+import { AcpDriver, AcpSession, KeptTranscript, rpc, type AcpStart } from "./acp.ts";
+import { readBoundedRegularFile } from "./agy.ts";
 import { fxContext, hashIn, instructionsHash } from "./fx.ts";
 import { kiroChoices, kiroLevels, kiroOption } from "./kiro.ts";
 import type { Events } from "./own-process.ts";
@@ -336,6 +339,9 @@ export function vibeScrubbed(env: Record<string, string>): Record<string, string
 
 /// The session ids Vibe gives: a path segment of the transcript's.
 const SESSION_ID = /^[a-zA-Z0-9_-]+$/;
+const STEER = "vibe:";
+const BRIDGE_FILE = "vibe-bridge.py";
+const BRIDGE = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? `../../assets/agents/${BRIDGE_FILE}` : `./${BRIDGE_FILE}`, import.meta.url));
 
 /// Whether Vibe `version` (its `agentInfo.version`) is one the station runs.
 export function vibeVersionOk(version: unknown): boolean {
@@ -531,6 +537,15 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     const env = vibeEnv(options);
     const start: VibeStart = { command: this.command, args: [], env, resumeMethod: "session/resume", instructions: { hash: "", due: false }, signInUntil };
     if (probe) return start;
+    const python = (await stat(BRIDGE).catch(() => null))?.isFile()
+      ? await findLauncherPython(this.command, env, "from vibe.acp.entrypoint import main", readBoundedRegularFile)
+      : null;
+    if (python === null) {
+      log.warn("agents::vibe", "Vibe steering bridge is unavailable. New messages will wait for the next turn.");
+    } else {
+      start.command = python;
+      start.args = ["-I", BRIDGE];
+    }
     const hash = instructionsHash(options.instructions);
     if (options.resume !== undefined) {
       const kept = await readFile(join(vibeSessions(home), `${options.resume}.jsonl`)).then(() => true, () => false);
@@ -586,6 +601,7 @@ export class VibeSession extends AcpSession {
   #liveRenewStop: (() => void) | null = null;
   #liveRenewDisposed = false;
   #loginOver = false;
+  readonly #steers = new Map<string, { accepted: boolean; read: boolean }>();
 
   constructor(
     driver: VibeDriver,
@@ -679,12 +695,20 @@ export class VibeSession extends AcpSession {
 
   override async dispose(): Promise<void> {
     this.#disarmLiveRenew();
+    this.#endSteers();
     await super.dispose();
   }
 
   override detach(): void {
     this.#disarmLiveRenew();
+    this.#endSteers();
     super.detach();
+  }
+
+  override snapshot() {
+    const snapshot = super.snapshot();
+    this.#endSteers();
+    return snapshot;
   }
 
   credentialLease(): CredentialLease {
@@ -751,6 +775,77 @@ export class VibeSession extends AcpSession {
     super.heard(line);
   }
 
+  protected override took(event: Json): boolean {
+    if (event?.type === "vibeSteerReply") {
+      this.waiting.answer(event.answer?.id, event.answer);
+      return true;
+    }
+    if (event?.type === "vibeSteered") {
+      this.#steered(event.params);
+      return true;
+    }
+    return super.took(event);
+  }
+
+  #steered(params: Json) {
+    if (this.turn.closed || !this.turn.busy || this.stopAsked() || params?.sessionId !== this.sessionId) return;
+    const pending = this.#steers.get(params.deliveryId);
+    if (pending === undefined) return;
+    pending.read = true;
+    this.#readSteers();
+  }
+
+  /// The actor clears its steer batches in order. A later Read cannot clear an earlier, unread batch.
+  #readSteers() {
+    for (const [id, steer] of this.#steers) {
+      if (!steer.accepted || !steer.read) return;
+      this.#steers.delete(id);
+      this.events({ type: "steerRead" });
+    }
+  }
+
+  #endSteers() {
+    for (const id of this.#steers.keys()) this.waiting.fail(id, new Error("Vibe turn no longer accepts steering"));
+    this.#steers.clear();
+  }
+
+  protected override cancel() {
+    this.#endSteers();
+    super.cancel();
+  }
+
+  override async steer(text: string): Promise<boolean> {
+    if (this.turn.closed || !this.turn.busy || this.stopAsked()) return false;
+    const [isolation, script] = this.proc.info.args;
+    if (isolation !== "-I" || script === undefined || basename(script) !== BRIDGE_FILE) return false;
+    const id = `${STEER}${uuid()}`;
+    const owner = this.turn.owner;
+    const pending = { accepted: false, read: false };
+    this.#steers.set(id, pending);
+    const answer = this.waiting.wait(id, (reply) => {
+      if (reply?.error === undefined && reply?.result?.accepted === true &&
+          !this.turn.closed && this.turn.busy && !this.stopAsked() && this.turn.owner === owner) {
+        pending.accepted = true;
+        this.transcript?.keep(this.sessionId, { type: "user", text, steered: true });
+        this.#readSteers();
+      }
+      return null;
+    });
+    try {
+      this.proc.write(rpc(id, "_monoid/steer", { sessionId: this.sessionId, text, deliveryId: id }));
+    } catch {
+      this.waiting.fail(id, new Error("Vibe steering failed"));
+    }
+    try {
+      await answer;
+      return pending.accepted;
+    } catch {
+      return false;
+    } finally {
+      if (!pending.accepted && this.#steers.delete(id)) this.#readSteers();
+    }
+  }
+
   /// Its models and their thinking levels (VibeDriver `catalog`), no prompt given.
   async catalog(): Promise<VibeCatalog> {
     const said = vibeOptionCatalog(this.configOptions);
@@ -797,6 +892,7 @@ export class VibeSession extends AcpSession {
       context: this.context,
       signInUntil: this.signInUntil,
       signInOpenedAt: this.signInOpenedAt,
+      vibePendingReads: [...this.#steers].flatMap(([id, steer]) => steer.accepted ? [{ id, read: steer.read }] : []),
     };
   }
 
@@ -809,7 +905,16 @@ export class VibeSession extends AcpSession {
     this.context = { used: n(snapshot.context?.used), size: n(snapshot.context?.size) };
     this.signInUntil = typeof snapshot.signInUntil === "number" && Number.isFinite(snapshot.signInUntil) ? snapshot.signInUntil : null;
     this.signInOpenedAt = typeof snapshot.signInOpenedAt === "number" && Number.isFinite(snapshot.signInOpenedAt) ? snapshot.signInOpenedAt : null;
-    if (this.busy()) this.#armLiveRenew();
+    if (!this.busy()) return;
+    // The actor also keeps its pending batches. A Read after handover still belongs to its original batch.
+    if (!this.stopAsked() && Array.isArray(snapshot.vibePendingReads)) {
+      for (const pending of snapshot.vibePendingReads) {
+        if (typeof pending?.id === "string" && pending.id.startsWith(STEER)) {
+          this.#steers.set(pending.id, { accepted: true, read: pending.read === true });
+        }
+      }
+    }
+    this.#armLiveRenew();
   }
 
   protected updated(update: Json, _owner: string | null) {
@@ -820,6 +925,7 @@ export class VibeSession extends AcpSession {
   }
 
   protected ending(id: string, answer: Json) {
+    this.#endSteers();
     this.#stopLiveRenew();
     const usage = vibeTurnUsage(answer);
     if (usage === null) return;

@@ -313,7 +313,8 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   let codex_profiles : Map[String, String] = Map::new()
   for k in owner.accounts.keys() { codex_profiles.set(owner.accounts[k].id, codex_account_profile(k)) }
   let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner))
-  with_afresh_pending(db, out, owner.afresh_pending, now)
+  let out_vibe = with_vibe_handover_refs(db, owner, handed, out)
+  with_afresh_pending(db, out_vibe, owner.afresh_pending, now)
 }
 
 // The sessions an afresh is owed (`owner.afresh_pending`) said so in what is handed (`afreshPending`, as Node's
@@ -687,7 +688,17 @@ fn handed_agents(sessions : Array[base_codec::Json]) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
   for snap in sessions {
     match (base_codec::json_get(snap, "key"), base_codec::json_get(snap, "agent"), base_codec::json_get(snap, "codexRunner")) {
-      (Some(Str(k)), Some(Obj(fs)), _) if k != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj(fs)))
+      (Some(Str(k)), Some(Obj(fs)), _) if k != "" => {
+        match base_codec::json_get(snap, "vibeSteerBatches") {
+          Some(Arr(bs)) => {
+            let copy : Array[(String, base_codec::Json)] = []
+            for f in fs { if f.0 != "vibeSteerBatches" { copy.push(f) } }
+            copy.push(("vibeSteerBatches", base_codec::json_arr(bs)))
+            out.set(k, base_codec::json_stringify(base_codec::json_obj(copy)))
+          }
+          _ => out.set(k, base_codec::json_stringify(base_codec::json_obj(fs)))
+        }
+      }
       // (a Codex app-server's runner this host said: read as Node's snapshot says it, codex_runner.pion)
       (Some(Str(k)), _, Some(Str(id))) if k != "" && id != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj([("host", base_codec::json_obj([("runner", base_codec::json_str(id)), ("profile", prop(snap, "codexProfile"))])), ("turnId", prop(snap, "codexTurnId"))])))
       _ => ()
@@ -963,6 +974,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         _ => ()
       }
       Some(Read(key, turn)) => { let _ = handle_turn_read(db, owner, key, turn) }
+      Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(owner, key, turn)
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => runtime_session_opened(db, e, owner, key, id, r.profile, wall_now())
         _ => ()

@@ -478,6 +478,22 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
   }
 }
 
+// Keep the rejected deliveries queued for the next turn. Retrying this batch in the same turn could reject it again.
+fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) -> Unit {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      if r.direct_in_flight() {
+        r.direct_ack = 0
+      } else {
+        r.pending = None
+        r.clear_unread()
+      }
+      r.steerable = false
+    }
+    _ => ()
+  }
+}
+
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).

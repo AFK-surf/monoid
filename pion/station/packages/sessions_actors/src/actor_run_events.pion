@@ -694,7 +694,8 @@ pub fn ActorsGen::on_event_k(
       }
       k(effect::Exit::Succeeded(()))
     }
-    if opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "kind")), "phase") &&
+    if a.runtime != "vibe" &&
+    opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "kind")), "phase") &&
     opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "phase")), "requesting") {
       let keep = a.unread_preparing
       let removable = a.unread.length() - keep

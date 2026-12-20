@@ -200,6 +200,9 @@ pub enum Request {
   Written(String,String)
   Background(String,String)
   Read(String,String)
+  // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
+  // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.
+  SteerRejected(String,String)
   // Unified turn-end settlement: (key, turn, error, fail_kind).
   Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).

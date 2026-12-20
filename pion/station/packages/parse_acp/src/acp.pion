@@ -1191,12 +1191,29 @@ pub fn Session::line_with(
       match id {
         Some(_) => return Said::{ events: events, node: true }
         None => {
+          if self.flavor == "vibe" && live_wire::is_str(meth, "_monoid/steered") {
+            let params = match live_wire::field(m, "params") {
+              Some(p) => p
+              None => js_json::JValue::Null
+            }
+            events.push(live_wire::obj([("type", live_wire::jstr("vibeSteered")), ("params", params)]))
+            return Said::{ events: events, node: false }
+          }
           self.notified(m, events)
           return Said::{ events: events, node: false }
         }
       }
     }
     None => ()
+  }
+  if self.flavor == "vibe" {
+    match live_wire::str_u16(id) {
+      Some(s) if live_wire::u16_has_prefix(s, js_json::utf16_units("vibe:")) => {
+        events.push(live_wire::obj([("type", live_wire::jstr("vibeSteerReply")), ("answer", message)]))
+        return Said::{ events: events, node: false }
+      }
+      _ => ()
+    }
   }
   let answered = match self.ends_turn(id) {
     Some(a) => a
@@ -1861,6 +1878,18 @@ fn Session::user(
     fields.push(("steered", js_json::JValue::Bool(true)))
   }
   events.push(kept_event(live_wire::obj(fields)))
+}
+
+/// Records an already-accepted mid-turn steer (e.g. Vibe `_monoid/steer`) in the kept transcript without
+/// adding a prompt id to `turn.steering` or altering `turn.owner`.
+pub fn Session::steered(
+  self : Session,
+  text : Array[Int],
+) -> Array[js_json::JValue] {
+  let events : Array[js_json::JValue] = []
+  self.flush_staged(events)
+  self.user(text, true, events)
+  events
 }
 
 /// Its process went away during a turn (acp.ts `cutShort`).
