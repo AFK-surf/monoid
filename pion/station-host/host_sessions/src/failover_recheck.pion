@@ -192,6 +192,7 @@ fn wire_failover_profile_hooks(
   w_opt~ : Option[World] = None,
   now_fn~ : () -> Int64 = fn() -> Int64 { 0L },
 ) -> Unit {
+  owner.borrow.profile_door = Some(profiles)
   profiles.tokens.on_login_generation = Some(fn(id : String) -> Unit {
     // (its account as its limits were marked by, resolved as `spend_profile_commit` resolves it)
     owner.failover.reset_allowance(db, id, account_key=circuit_account(w_opt, db, owner, id, ""))
@@ -268,6 +269,7 @@ fn wire_failover_profile_hooks(
 // Lets go of what `wire_failover_profile_hooks` tied together: the owner's failover keeps hooks holding the profiles
 // door, and the door's tokens one holding the owner, so neither is freed while both are wired.
 fn unwire_failover_profile_hooks(owner : TurnOwner, profiles : ProfileDoor) -> Unit {
+  owner.borrow.profile_door = None
   owner.failover.on_refresh_models = None
   owner.failover.on_recheck_profile = None
   owner.failover.on_mark_borrow_unavailable = None

@@ -125,6 +125,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let get_fields : Array[(String,base_codec::Json)] = [
         ("version",version),("profile",borrow_profile_for(p, policy_capable(request))),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("status",self.status_answer(p)),
         ("allow",self.allow_now(p)),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
         ("otherActive",base_codec::json_int(other_active)),("hostCap",cap_j),("slotEpoch",base_codec::json_str(self.slots.epoch)),
       ]

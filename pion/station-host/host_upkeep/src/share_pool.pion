@@ -1285,6 +1285,7 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   let lent = obj_fields(borrow_profile_for(p, policy_capable(request))).copy()
   base_codec::json_obj_set(lent, "env", base_codec::json_obj([]))
   answer_json(req, base_codec::json_obj([
+    ("status", self.status_answer(p)),
     ("version", version), ("profile", base_codec::json_obj(lent)),
     ("email", match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
     ("allow", base_codec::json_null()), ("workspaces", station_common::json_str_arr([as_ws])), ("quotaRevision", quota),

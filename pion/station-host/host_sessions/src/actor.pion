@@ -224,6 +224,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> OverviewBuild {
       let _ = profiles.flush_status_writes(db, owner.mono_ms())
       let cfg = base_codec::json_obj(read_config_obj(w, data))
+      owner.borrow.drain_placed_statuses(w, db)
       let batch = overview_batch(w, db, data, cfg, machine_logins, remoting.events.overviews.emails)
       let view = build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer, elevation=ops.elevation, batch=Some(batch))
       if view is Ready(_) { remoting.events.overviews.emails = batch.emails.after_view(viewer.is_none()) }
@@ -779,6 +780,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
         }
+        if ev is Some(Sys(1L, _)) { owner.borrow.drain_placed_statuses(w, db) }
         watch.at(match ev {
           Some(Sys(id, _)) if id == MESH_WAKE => STEP_MESH
           Some(Sys(id, _)) if id != 1L => STEP_SYSTEM
