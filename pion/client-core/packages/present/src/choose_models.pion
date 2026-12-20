@@ -349,9 +349,17 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
 
 /// Account rows already include fallback levels. Only an empty picker needs the original reports.
 pub fn pick_effort_note(
-  runtime : String, model : Option[String], accounts : Array[base_codec::Json],
+  efforts : Array[String], none_picked : Bool, on : Option[String], option : Option[base_codec::Json],
+  borrow : base_codec::Json, overview : base_codec::Json, accounts : Array[base_codec::Json],
   allowed : (Option[String]) -> Bool, profile_of : (String) -> base_codec::Json, lang : String,
 ) -> String {
+  if !efforts.is_empty() || none_picked || !cj_none(borrow) { return "" }
+  let runtime = on.unwrap_or("")
+  if runtime == "" || !runtime_installed(overview, on) { return "" }
+  let model = match option {
+    Some(opt) if !cj_true(opt, "acpDefault") => cj_string(opt, "model")
+    _ => return ""
+  }
   let mut active = 0
   let mut any_nonempty = false
   let mut explicit_empty = false
@@ -378,6 +386,8 @@ pub fn pick_effort_note(
     i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported")
   } else if runtime == "acp" && !qoder_missing {
     i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported")
+  } else if runtime == "fx" || runtime == "vibe" {
+    i18n::tr(lang, "core-logic.choose.effort_why.unreported")
   } else if active == 1 {
     i18n::tr(lang, "core-logic.choose.effort_why.catalog_missing_one")
   } else {

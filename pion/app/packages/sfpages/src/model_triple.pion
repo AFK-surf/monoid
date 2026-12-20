@@ -2080,7 +2080,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
               let head_grow = sf::dmax(0.0, scale - 1.0) * line
               let gap_extra = sf::dmax(0.0, sf::lit_apart - 1.0) * (rows + sections).to_double()
-              let note_h = if show_note() { 4.0 * line * scale } else { 0.0 }
+              let note_h = if show_note() {
+                let note_size = sf::node_sp(col, sf::theme().t.meta)
+                let inner_w = sf::dmax(80.0, param_w() - 2.0 * ui::Space::px(.S2_5))
+                let est_lines = sf::dmax(2.0, (sf::node_words_w(effort_note(), note_size, weight=400) / inner_w).ceil() + 1.0)
+                est_lines * line * scale + ui::Space::px(.S1_5)
+              } else { 0.0 }
               triple_list_h + 44.0 + note_h + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
             }
             sf::capped_node(col, param_cap, bleed=false, fn(sc) {

@@ -699,5 +699,25 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   for rt in ["cursor", "hermes", "acp"] { runtime_check(rt, "", "", tool) }
   runtime_check("acp", "", ",\"modelEfforts\":{\"acp\":{\"example\":[]}}", unsupported)
   runtime_check("acp", ",\"acp\":{\"builtin\":\"qoder\"}", "", one)
-  ch_must(present::pick_effort_note("agy", Some("example"), [], fn(_) { true }, fn(_) { base_codec::Json::Null }, lang) == "", "no accounts")
+  let unreported = i18n::tr(lang, "core-logic.choose.effort_why.unreported")
+  for rt in ["fx", "vibe"] { runtime_check(rt, "", "", unreported) }
+  runtime_check("fx", "", ",\"modelEfforts\":{\"fx\":{\"example\":[]}}", unsupported)
+  runtime_check("kiro", "", "", one)
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st1", "{\"profiles\":[" + a + "]}")
+  sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"agy","model":"gemini-4-neon","profile":"a"}]}
+  )
+  let fixed = ch_pick(core, 1, ch_st("st1"), "session:s-1")
+  ch_must(ch_s(fixed, "effortNote") == one, "fixed session: " + base_codec::json_stringify(fixed))
+  ch_overview(core, "st1", "{\"profiles\":[" + a + "],\"updates\":[{\"id\":\"agy\",\"installed\":false}]}")
+  let blocked = ch_pick(core, 2, ch_st("st1"), "session:s-1")
+  ch_must(ch_s(blocked, "effortNote") == "absent", "runtime not installed")
+  let qoder = ch_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(qoder, "st1", #|{"profiles":[{"id":"q","name":"Qoder","runtime":"acp","runtimes":["acp"],"acp":{"builtin":"qoder"},"access":{"kind":"env"},"check":{"state":"ok"}}]}
+  )
+  let _ = ch_ok(qoder, 1, "pick.set", flow_pick_params("new", ",\"model\":\"\",\"runtime\":\"acp\",\"profile\":\"q\""))
+  let agent = ch_pick(qoder, 2, ch_st("st1"), "new")
+  ch_must(!present::cj_arr(agent, "accounts").is_empty() && ch_s(agent, "effortNote") == "absent", "agent chooses model: " + base_codec::json_stringify(agent))
+  let nil = base_codec::Json::Null
+  ch_must(present::pick_effort_note([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang) == "", "no accounts")
 }
