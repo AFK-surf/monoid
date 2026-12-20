@@ -12,7 +12,6 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { tr } from "../ops/i18n.ts";
-import { pageKeyOfBrowserUrl } from "../browser/url.ts";
 import { type ScreenHub, ScreenRefused, accessShown, viewOn } from "../screens/hub.ts";
 import { treeText } from "../screens/ui.ts";
 import type { Frame, ScreenInput, ScreenSource, ScreenView } from "../screens/source.ts";
@@ -37,6 +36,28 @@ export const SCROLL_UNIT_PX = 100;
 
 /// `mods` bits as the contract has them (CDP's order).
 export const MODS = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
+
+/// Canonical page identity for pre-action navigation checks: `scheme://host[:port]/path` for HTTP(S) (userinfo,
+/// query, fragment and default ports stripped), lowercase `about:<target>` without query/fragment, or `""` otherwise.
+export function pageKeyOfBrowserUrl(raw: string): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "") {
+      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname}`;
+    }
+  } catch {
+    // Fall through to `about:` handling.
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("about:")) {
+    const cut = lower.search(/[?#]/);
+    return cut < 0 ? lower : lower.slice(0, cut);
+  }
+  return "";
+}
 
 export const COMPUTER = {
   name: "computer",

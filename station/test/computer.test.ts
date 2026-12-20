@@ -7,11 +7,10 @@ import { createServer, type AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
 import { FarviewScreen, inputOf } from "../src/browser/farview-screen.ts";
-import { pageKeyOfBrowserUrl } from "../src/browser/url.ts";
 import { TabView } from "../src/browser/view.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import type { Frame, ScreenAccess, ScreenInput, ScreenSource, ScreenView, ViewOptions } from "../src/screens/source.ts";
-import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, clicking, computerTools, dragging, keyPresses, toUnit, typing } from "../src/tools/computer.ts";
+import { Computer, FIRST_MS, IDLE_MS, SETTLE_MS, type Timers, clicking, computerTools, dragging, keyPresses, pageKeyOfBrowserUrl, toUnit, typing } from "../src/tools/computer.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 
 /// Who is on a screen by name, its views aside.
