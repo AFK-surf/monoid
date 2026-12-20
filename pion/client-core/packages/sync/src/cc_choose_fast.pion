@@ -205,3 +205,20 @@ struct ChooseLikedMade {
   overviews : Array[base_codec::Json]
   keys : Array[String]
 }
+
+fn ClientCore::choose_ov_index_cached(self : ClientCore, station : String, overview : base_codec::Json) -> ChooseOvIndex {
+  let cache = self.overview_cache.ov_index_cache
+  match cache.get(station) {
+    Some(kept) if physical_equal(kept.0, overview) => return kept.1
+    _ => ()
+  }
+  let ix = choose_ov_index(overview)
+  if cache.length() >= 64 { cache.clear() }
+  cache.set(station, (overview, ix))
+  ix
+}
+
+fn pick_option_sig(opt : base_codec::Json, uf : Bool, can_uf : Bool, can_fb : Bool) -> String {
+  let bits = (if uf { 4 } else { 0 }) + (if can_uf { 2 } else { 0 }) + (if can_fb { 1 } else { 0 })
+  bits.to_string() + pick_choices_key(opt)
+}

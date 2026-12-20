@@ -502,10 +502,15 @@ fn ClientCore::choose_liked_first(
   for o in others {
     if station != Some(o.station) && present::cj_none(o.overview) { cold.push(o.station) }
   }
-  self.preload_profiled_overviews(cold, fit=true, own=station.unwrap_or(""))
+  let slim = self.profile_models.edits.length() == 0 && !self.profile_puts_shown() && !self.db.is_read_only() && self.db.verified_tables.contains("station_fit")
+  if slim {
+    self.preload_liked_profiles(cold, fit=true, own=station.unwrap_or(""))
+  } else {
+    self.preload_profiled_overviews(cold, fit=true, own=station.unwrap_or(""))
+  }
   let overviews : Array[base_codec::Json] = []
   match station {
-    Some(st) => overviews.push(self.overview_profiled_or_null(st))
+    Some(st) => overviews.push(if slim { self.overview_liked_or_null(st) } else { self.overview_profiled_or_null(st) })
     None => overviews.push(base_codec::Json::Null)
   }
   for i in 0..<others.length() {
@@ -516,7 +521,7 @@ fn ClientCore::choose_liked_first(
     if !present::cj_none(others[i].overview) {
       overviews.push(others[i].overview)
     } else if self.overview_readable_cached(st) != Some(false) {
-      overviews.push(self.overview_profiled_or_null(st))
+      overviews.push(if slim { self.overview_liked_or_null(st) } else { self.overview_profiled_or_null(st) })
     }
   }
   // (the same overview objects as it was made of last: what it made, each kept overview parsed once a row)
@@ -525,12 +530,22 @@ fn ClientCore::choose_liked_first(
     Some(m) => if same_liked_inputs(m.overviews, overviews) { return m.keys.copy() }
     None => ()
   }
+  // Profiles can share a catalog even when the sort puts other accounts between them.
+  let seen_arrs : Array[base_codec::Json] = []
   for i in 0..<overviews.length() {
     let raw_ps = present::cj_arr(overviews[i], "profiles")
     // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
     let ps = if i == 0 { raw_ps } else { present::sort_raw_overview_profiles(raw_ps) }
     for j in 0..<ps.length() {
-      let named = present::cj_arr_of(liked_models(ps[j]))
+      let named_v = liked_models(ps[j])
+      if present::cj_none(named_v) { continue }
+      let mut seen_same = false
+      for s in seen_arrs {
+        if physical_equal(named_v, s) { seen_same = true; break }
+      }
+      if seen_same { continue }
+      if seen_arrs.length() < 32 { seen_arrs.push(named_v) }
+      let named = present::cj_arr_of(named_v)
       for k in 0..<named.length() {
         match named[k] {
           base_codec::Json::Str(m) => {
@@ -761,7 +776,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // very value going out again; what of its station's accounts it does not show, a session's count, a check's time,
         // leaves it as it was, as `choose.ts` projects it)
         let c = self.made_clock_json("pick", key, v)
-        let out = present::as_shaped("PickView", present::present_times_siblings(v, c), tolerant=true)
+        let out = present::as_shaped("PickView", present::present_pick_times(v, c), tolerant=true)
         self.pick_keep(key, stable, out)
         Some(protocol::CoreEvent::Value(id, out, None))
       }

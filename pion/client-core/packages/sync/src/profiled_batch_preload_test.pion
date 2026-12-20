@@ -162,7 +162,7 @@ test "profiled batch: the starred defaults of twelve stations cold in two statem
   pbp_must(pbp_asked(dbs, from, to, PBP_FITS) == 1 && pbp_asked(dbs, from, to, PBP_BATCH, has="char(30)") == 1, "cold: one statement of each")
   pbp_must(pbp_asked(dbs, from, to, PBP_FIT) == 0 && pbp_asked(dbs, from, to, PBP_ONE) == 0, "cold: no point read, fit " +
     pbp_asked(dbs, from, to, PBP_FIT).to_string() + " profiled " + pbp_asked(dbs, from, to, PBP_ONE).to_string())
-  pbp_must(batched == alone && pbp_kept(core, n) == alone_kept, "the same defaults, the same kept")
+  pbp_must(batched == alone && core.overview_cache.liked_profiles.length() == n - 1 && core.overview_cache.profiled_overviews.length() == 0, "same defaults, only slim profiles kept")
   // (warm: nothing read)
   core.choose.liked_made.clear()
   let warm = dbs.ran.length()
@@ -253,5 +253,59 @@ test "profiled batch: a slot nested as deep as the whole part's parse takes read
     pbp_must(batch() == alone, depth.to_string() + ": read only")
     db.set_read_only(false)
   }
+  dbs.dispose()
+}
+
+test "profiled batch: invalid or non-object slots take the whole source for default stars" {
+  let (core, dbs) = pbp_open(4)
+  let addrs = [pcs_address(1), pcs_address(3), pcs_address(4)]
+  for i in 0..<3 {
+    let broken = ["{", "null", "[]"]
+    mt_run(core.db, "UPDATE station_profile SET json=? WHERE address=? AND ord=1", params=[base_codec::json_str(broken[i]), base_codec::json_str(addrs[i])])
+  }
+  let expected = pbp_alone(core, addrs)
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let got = pcb_ok(store::station_part_liked_batch(core.db, addrs))
+  pbp_must(pbp_asked(dbs, from, dbs.ran.length(), PBP_ONE) == 3, "each damaged station read alone")
+  for i in 0..<3 { pbp_must(pbp_text(got.get(addrs[i])) == expected[i], "whole source") }
+  dbs.dispose()
+}
+
+test "profiled batch: stations share parsed catalogs with escaped record and field separators" {
+  let (core, dbs) = pbp_open(3)
+  let addrs = [pcs_address(1), pcs_address(3)]
+  let name = "A\u{1e}B\u{1f}C"
+  let models = base_codec::json_arr([base_codec::json_str("model\u{1f}one\u{1e}two")])
+  let named = base_codec::json_arr([base_codec::json_str("star\u{1e}one\u{1f}two")])
+  for st in addrs {
+    mt_run(core.db, "UPDATE station_profile SET json=json_set(json,'$.name',?,'$.models',json(?),'$.named',json(?)) WHERE address=?",
+      params=[base_codec::json_str(name), base_codec::json_str(base_codec::json_stringify(models)), base_codec::json_str(base_codec::json_stringify(named)), base_codec::json_str(st)])
+  }
+  let whole = pbp_alone(core, addrs)
+  pbp_cold(core)
+  let alone = core.with_overview_read_scope(fn() -> String {
+    for i in 1..<4 { let _ = core.overview_profiled(pcs_address(i)) }
+    core.choose_liked_first(OPS_WS, Some(pcs_address(1))).join(",")
+  })
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let got = pcb_ok(store::station_part_liked_batch(core.db, addrs))
+  pbp_must(pbp_asked(dbs, from, dbs.ran.length(), PBP_ONE) == 0, "no separator fallback")
+  let first = present::cj_arr(got.get(addrs[0]).unwrap_or(base_codec::Json::Null), "profiles")[0]
+  for i in 0..<addrs.length() {
+    let rows = present::cj_arr(got.get(addrs[i]).unwrap_or(base_codec::Json::Null), "profiles")
+    let full = present::cj_arr(store::station_part_parsed(whole[i]), "profiles")
+    pbp_must(rows.length() == 6, "all accounts")
+    for j in 0..<rows.length() {
+      pbp_must(cj_string(rows[j], "name") == Some(name), "escaped name")
+      for key in ["named", "models"] {
+        let arr = present::cj_at(rows[j], key)
+        pbp_must(arr is base_codec::Json::Arr(_) && physical_equal(arr, present::cj_at(first, key)), "shared " + key)
+        pbp_must(base_codec::json_stringify(arr) == base_codec::json_stringify(present::cj_at(full[j], key)), "same catalog")
+      }
+    }
+  }
+  pbp_must(pbp_liked(core) == alone, "same defaults as each full read")
   dbs.dispose()
 }

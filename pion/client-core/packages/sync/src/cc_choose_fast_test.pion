@@ -326,8 +326,11 @@ test "choose fast: each station's profiled overview read once across panels, aga
   let first = cf_panel(core, addr)
   let again = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
   cfa_must(again == 0, "asked again: no station's profiles read again, read " + again.to_string())
+  // The panel read only default stars for the third station. The page needs its full profiles once.
   let page = reads(fn() -> Unit { let _ = cf_page(core) })
-  cfa_must(page == 0, "the page reads them as the panel left them, read " + page.to_string())
+  cfa_must(page == 1, "one station needs full profiles, read " + page.to_string())
+  let page_again = reads(fn() -> Unit { let _ = cf_page(core) })
+  cfa_must(page_again == 0, "second page reuses all profiles, read " + page_again.to_string())
   ce_send(core, pcs_address(2), "overview", cf_overview(5))
   let moved = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
   cfa_must(moved == 1, "one station's overview moved: its profiles read again alone, read " + moved.to_string())
