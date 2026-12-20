@@ -10,6 +10,11 @@ fn quick_strings_same(a : Array[String], b : Array[String]) -> Bool {
   true
 }
 
+// Compile-time check only. When Quick gains a field, update quick_same too.
+fn _quick_fields_checked(q : Quick) -> Quick {
+  Quick::{ labels: q.labels, details: q.details }
+}
+
 fn quick_same(a : Option[Quick], b : Option[Quick]) -> Bool {
   match (a, b) {
     (None, None) => true
@@ -22,6 +27,19 @@ fn quick_same(a : Option[Quick], b : Option[Quick]) -> Bool {
       }
     }
     _ => false
+  }
+}
+
+// Compile-time check only. When MarkedRow gains a field, update marked_row_same too.
+fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
+  MarkedRow::{
+    id: r.id, session: r.session, change_thread: r.change_thread, title: r.title,
+    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread,
+    ask_key: r.ask_key, decision_seq: r.decision_seq, login: r.login, quick: r.quick,
+    last_seq: r.last_seq, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
+    unread: r.unread, by_person: r.by_person, tone: r.tone, fallback_tone: r.fallback_tone,
+    failure: r.failure, what: r.what, said_raw: r.said_raw, said_parsed: r.said_parsed,
+    block: r.block, muted: r.muted,
   }
 }
 
