@@ -235,7 +235,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let at = match at { Some(_) => at; Option::None => t.message }
   // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
   // even if another device already marked it read before this click.
-  if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
+  let keep_params : Option[codec::Json] = if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
   signals::untracked(fn() { inbox_on(src) }) {
     let pairs : Array[(String, codec::Json)] = [
       ("workspace", codec::Json::String(t.workspace)),
@@ -245,7 +245,12 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       Some(seq) if seq >= 0.0 => pairs.push(("seq", codec::Json::Number(seq.floor(), Option::None)))
       _ => ()
     }
-    (src.call)("inbox.keep", codec::Json::Object(collections::ordered_map_from_array(pairs)), answer_unread)
+    Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+  } else {
+    None
+  }
+  let flush_keep = fn() {
+    if keep_params is Some(p) { after_page_opens(fn() { (src.call)("inbox.keep", p, answer_unread) }) }
   }
   // Open before any shell records history, changes workspace or brings its window forward.
   if notice && outside && t.workspace != "" && t.station != "" && t.service == "" &&
@@ -253,17 +258,23 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get() })
     if prefs.value is None && prefs.error is None && !workspace_is_revoked(t.workspace) && !window_has_chat(r.station, r.session) {
       notice_wait_for(t, at, claimed)
+      flush_keep()
       return true
     }
     let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
-      if chat_window_front_at(r, at) { return true }
+      if chat_window_front_at(r, at) { flush_keep(); return true }
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
       // the app, the system may bring the app forward first: the window goes to the display under the pointer.
       let made = signals::ref_new(false)
       ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true, at_cursor=true) })
       if made.v {
-        if chat_window_front_at(r, at) { return true }
+        if chat_window_front_at(r, at) {
+          // A new chat window builds its own reader next frame without changing the shell's top page.
+          if keep_params is Some(_) { declare_page_topic(src, "chat", chat_params(r)) }
+          flush_keep()
+          return true
+        }
         // Give the reader back before the regular route opens it in its workspace.
         window_hand_back(.Chat(r)) |> ignore
       }
@@ -273,6 +284,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
         // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
         notice_wait_for(t, at, claimed)
+        flush_keep()
         return true
       }
     }
@@ -281,6 +293,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let taken = claimed.unwrap_or(false)
   let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken) }) }
   if taken { ui::as_window(0, route) } else { route() }
+  flush_keep()
   opened.v
 }
 

@@ -504,6 +504,14 @@ pub fn opens_declared_now() -> Option[String] {
 // moved to 00_init_order.pion: opens_declared_said
 
 ///|
+/// The top-page reaction queues page_opens during the flush. Queue f again from the first
+/// callback so FIFO puts it after that declaration, before the next frame can mark the chat read.
+/// Outside a batch both callbacks run at once after navigation.
+pub fn after_page_opens(f : () -> Unit) -> Unit {
+  signals::after_flush(fn() { signals::after_flush(f) })
+}
+
+///|
 /// What the page on top reads as it is first built (page_opens), declared in node `v` at the moment it comes on top,
 /// however it came (a row pressed, a notification or a link opened, back to it, a pane landing on it), between frames,
 /// not as the frame that builds it runs; what the page on top before declared and no reader took let go of then.

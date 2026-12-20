@@ -523,6 +523,13 @@ fn attention_read_kept(i : codec::Json) -> Bool {
 }
 
 ///|
+fn attention_keep_on_open(src : sfbase::Source, i : codec::Json) -> Bool {
+  if !sfbase::inbox_on(src) || attention_read_kept(i) { return false }
+  let k = settings::text(Some(i), "kind")
+  k == "done" || k == "wait" || k == "alert"
+}
+
+///|
 /// A row of 待处理 (an unread chat's, `remove` false: read here, kept in the inbox read where it is; `remove`: taken out
 /// of the inbox) said to the core (`inbox.keep`, by chat or system item key): `ok`/`failed` as its answer comes.
 fn attention_keep(src : sfbase::Source, i : codec::Json, remove : Bool, ok? : () -> Unit, failed? : () -> Unit) -> Unit {
@@ -1828,14 +1835,9 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
         let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w, marks=marks).0 }), fn(x) {
           !attention_is_system(x.2)
         }), fn(x) { x.2 })
-        // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
-        if sfbase::inbox_on(src) && !attention_read_kept(it) {
-          let k = settings::text(Some(it), "kind")
-          if k == "done" || k == "wait" || k == "alert" {
-            attention_keep(src, it, false)
-          }
-        }
+        let keep = attention_keep_on_open(src, it)
         attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
+        if keep { sfbase::after_page_opens(fn() { attention_keep(src, it, false) }) }
       })
     }
     wrap.show(at_once=true, fn() { has_next_c.get() }, fn(sep) {

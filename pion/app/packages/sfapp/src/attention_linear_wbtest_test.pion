@@ -24,8 +24,45 @@ fn linear_index(names : Array[String], name : String) -> Int {
 }
 
 ///|
+fn linear_source(base : sfbase::Source, calls : Array[Made]) -> sfbase::Source {
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chat" {
+        calls.push(Made::{ name: "subscribe:chat", params: codec::Json::Object(params), bytes: None, done: fn(_) { } })
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name, params, bytes: None, done })
+      (base.call)(name, params, done)
+    },
+  }
+}
+
+///|
+fn linear_order(calls : Array[Made], session : String, thread : Double) -> Unit {
+  let mut sub_at = -1
+  let mut keep_at = -1
+  let mut read_at = -1
+  for k, c in calls {
+    let p = Some(c.params)
+    if sub_at < 0 && c.name == "subscribe:chat" && settings::text(p, "session") == session { sub_at = k }
+    if keep_at < 0 && c.name == "inbox.keep" && settings::text(p, "key") == "chat:ws1/st1/" + session && !settings::flag(p, "remove") { keep_at = k }
+    let chat = settings::field(p, "chat")
+    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == session && settings::flag(chat, "end")
+    if read_at < 0 && (shown_end || (c.name == "chat.read" && settings::number(p, "thread") == thread)) { read_at = k }
+  }
+  if !(sub_at >= 0 && keep_at > sub_at && read_at > keep_at) {
+    panic("\{session}: subscribe=\{sub_at}, keep=\{keep_at}, read=\{read_at}: " + linear_names(calls).join(","))
+  }
+}
+
+///|
 fn linear_open(calls : Array[Made]) -> ui::Tester {
-  let t = wide_tester(calls, mode="triage-linear", w=1280.0, h=800.0, platform=0)
+  new_run()
+  let src = linear_source(sffixture::fixture("triage-linear"), calls)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
   t.host_says_finger(Some(false))
   t.run_for(ui::move_most_ms)
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
@@ -77,15 +114,7 @@ test "attention_linear: an unread chat opened from the inbox is kept there read 
   if !(settings::text(Some(keep), "key") == "chat:ws1/st1/s-c4" && settings::number(Some(keep), "seq") == 30.0 && !settings::flag(Some(keep), "remove")) {
     panic("kept by its key, read up to its last: " + keep.stringify())
   }
-  // (read as its chat shows its end, `client.focus` its `end`, or `chat.read`: there, and after it was kept)
-  let mut read_at = -1
-  for k, c in calls {
-    let chat = settings::field(Some(c.params), "chat")
-    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == "s-c4" && settings::flag(chat, "end")
-    if read_at < 0 && (shown_end || (c.name == "chat.read" && settings::number(Some(c.params), "thread") == 11.0)) { read_at = k }
-  }
-  if read_at < 0 { panic("read as it opens: " + names.join(",")) }
-  if read_at < keep_at { panic("kept before it is read: " + names.join(",")) }
+  linear_order(calls, "s-c4", 11.0)
   // (still listed where it was, read: nothing gone from the list)
   if !(t.find("给设置页加一个深色模式开关") is Some(_)) { panic("the chat opened stays listed") }
   // (read as its chat shows its end, as the core reads what is shown: kept read, 清除已读 counting it)
@@ -186,33 +215,18 @@ test "attention_linear: phone 390x844 and 320x568 list the read row and 清除�
 test "attention_linear: a phone going through the inbox keeps each unread chat it goes on to read there, not only the first" {
   new_run()
   let calls : Array[Made] = []
-  let base = fixture_app("triage-linear")
-  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    calls.push(Made::{ name, params, bytes: Option::None, done })
-    (base.call)(name, params, done)
-  } }
+  let src = linear_source(fixture_app("triage-linear"), calls)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   // (the stream newest first: 周报的模板 (s-c10, 30 分钟) the first unread, 深色模式 (s-c4, 1 小时), B, after it)
+  calls.clear()
   t.tap_text("改好了：加了本周进展一栏")
   t.run_for(ui::move_most_ms)
-  sfbase::review_next()
+  linear_order(calls, "s-c10", 19.0)
+  calls.clear()
+  t.tap_text("下一条")
   t.run_for(ui::move_most_ms)
-  let keeps = collections::arr_map(collections::arr_filter(calls, fn(c) { c.name == "inbox.keep" && !settings::flag(Some(c.params), "remove") }), fn(c) { settings::text(Some(c.params), "key") })
-  if !(keeps.contains("chat:ws1/st1/s-c4") && keeps.contains("chat:ws1/st1/s-c10")) { panic("both kept read as gone through: " + keeps.join(",")) }
-  // (B kept, then read there: `client.focus` its `end` or `chat.read` of its thread, after its keep, as on the desktop)
-  let names = linear_names(calls)
-  let mut keep_b = -1
-  let mut read_b = -1
-  for k, c in calls {
-    if keep_b < 0 && c.name == "inbox.keep" && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c4" && !settings::flag(Some(c.params), "remove") { keep_b = k }
-    let chat = settings::field(Some(c.params), "chat")
-    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == "s-c4" && settings::flag(chat, "end")
-    if read_b < 0 && (shown_end || (c.name == "chat.read" && settings::number(Some(c.params), "thread") == 11.0)) { read_b = k }
-  }
-  if keep_b < 0 { panic("B kept: " + names.join(",")) }
-  if read_b < 0 { panic("B read as it opens: " + names.join(",")) }
-  if read_b < keep_b { panic("B kept before it is read: " + names.join(",")) }
+  linear_order(calls, "s-c4", 11.0)
   match sfbase::app.nav.top() {
     .Chat(r) => if !(r.session == "s-c4") { panic("gone on to B: " + r.session) }
     _ => panic("expected B's chat")
