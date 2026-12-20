@@ -14,7 +14,9 @@
 // - `away` < 0: no `client.wake`;
 // - an id read within the bytes the core handed alone (a buffer with no NUL after it: ASan reads past none);
 // - a push's core that said `fatal` after it started: the next push stops it, starts one anew and brings;
-// - a push begun after the last one ended but before that one's stop ran: the stop sees it counted, the core stays.
+// - a push begun after the last one ended but before that one's stop ran: the stop sees it counted, the core stays;
+// - `push.lang` (the person's language, for the notification extension): both values into a file of the app group's container, a
+//   later one replacing an earlier, nothing written for no group or bad input, read by its length.
 // cc -Wall -Wextra -Werror -fobjc-arc -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC \
 //   stillfail_host_pushed_apple_test.m -framework Foundation \
 //   [-fsanitize=address,undefined | -fsanitize=thread]
@@ -472,6 +474,50 @@ int main(void) {
     mb_core_pushed(@"ws", @"st", @"s11", @"3", -1, ^(BOOL x) { finished++, brought = x; });
     run_until(^BOOL { return finished > 0; });
     CHECK(finished == 1 && !brought, "notice.bring timeout error finishes NO (%d %d)", finished, brought);
+
+    // push.lang: the app's language into a file of the app group's container, for the notification extension
+    {
+      NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString] isDirectory:YES];
+      [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+      NSURL *file = [dir URLByAppendingPathComponent:SF_PUSH_LANG_FILE];
+      NSString * (^said)(NSString *) = ^NSString *(NSString *key) {
+        NSData *data = [NSData dataWithContentsOfURL:file];
+        id o = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        return [o isKindOfClass:NSDictionary.class] ? o[key] : nil;
+      };
+      NSString *none = @"{\"language\":\"system\",\"lang\":\"zh\"}";
+      push_lang_test_dir = nil;
+      CHECK(stillfail_push_lang_tell(none.UTF8String, none.length) == 0 && ![NSFileManager.defaultManager fileExistsAtPath:file.path],
+            "push.lang: no app group, nothing written");
+      push_lang_test_dir = dir;
+      CHECK(stillfail_push_lang_tell(none.UTF8String, none.length) == 1, "push.lang: told");
+      CHECK([said(SF_PUSH_LANGUAGE_KEY) isEqualToString:@"system"] && [said(SF_PUSH_LANG_KEY) isEqualToString:@"zh"], "push.lang: system sentinel and language written");
+      NSString *ja = @"{\"language\":\"ja\",\"lang\":\"ja\"}";
+      stillfail_push_lang_tell(ja.UTF8String, ja.length);
+      CHECK([said(SF_PUSH_LANGUAGE_KEY) isEqualToString:@"ja"] && [said(SF_PUSH_LANG_KEY) isEqualToString:@"ja"], "push.lang: a choice replaces the sentinel");
+      // the file is the one small JSON object, written whole (no half-written file to read), and nothing else is made
+      NSData *raw = [NSData dataWithContentsOfURL:file];
+      CHECK(raw.length > 0 && raw.length <= SF_PUSH_LANG_FILE_MAX, "push.lang: a small file (%lu)", (unsigned long)raw.length);
+      CHECK([NSFileManager.defaultManager contentsOfDirectoryAtPath:dir.path error:nil].count == 1, "push.lang: no other file left");
+      // bad input leaves what was written: not JSON, not an object, a value missing, not a string, too long, empty, no bytes
+      NSString *long_name = [@"{\"language\":\"" stringByAppendingFormat:@"%@\",\"lang\":\"en\"}", [@"" stringByPaddingToLength:65 withString:@"x" startingAtIndex:0]];
+      NSArray<NSString *> *bad_inputs = @[ @"{", @"[1]", @"{\"language\":\"en\"}", @"{\"language\":1,\"lang\":\"en\"}",
+                                           @"{\"language\":\"\",\"lang\":\"en\"}", long_name, @"" ];
+      for (NSString *input in bad_inputs) {
+        CHECK(stillfail_push_lang_tell(input.UTF8String, strlen(input.UTF8String)) == 0, "push.lang: refused %s", input.UTF8String);
+      }
+      CHECK(stillfail_push_lang_tell(NULL, 5) == 0, "push.lang: no bytes refused");
+      CHECK([said(SF_PUSH_LANGUAGE_KEY) isEqualToString:@"ja"] && [said(SF_PUSH_LANG_KEY) isEqualToString:@"ja"], "push.lang: bad input left what was written");
+      // (read by its length: the bytes are no NUL-terminated string)
+      char loose[] = {'{', '"', 'l', 'a', 'n', 'g', 'u', 'a', 'g', 'e', '"', ':', '"', 'k', 'o', '"', ',', '"', 'l', 'a', 'n', 'g', '"', ':', '"', 'k', 'o', '"', '}', 'X'};
+      stillfail_push_lang_tell(loose, sizeof loose - 1);
+      CHECK([said(SF_PUSH_LANGUAGE_KEY) isEqualToString:@"ko"], "push.lang: read by its length");
+      // an app group's directory that is not there: nothing written, no crash
+      push_lang_test_dir = [dir URLByAppendingPathComponent:@"missing/deeper"];
+      CHECK(stillfail_push_lang_tell(ja.UTF8String, ja.length) == 0, "push.lang: a directory that is not there");
+      push_lang_test_dir = nil;
+      [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+    }
 
     unlink(kept);
     rmdir(data_dir);

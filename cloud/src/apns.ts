@@ -117,6 +117,30 @@ export async function collapseId(tag: string): Promise<string> {
   return Array.from(digest.subarray(0, 24), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The most bytes APNs takes of an alert's JSON body (its payload): 4 KB. */
+export const APNS_MAX_BYTES = 4096;
+
+/**
+ * The JSON body of an alert push for `data`, exactly as `apnsPush` sends it, so that what `withCode` measures is what goes
+ * out. `mutable-content` sits only beside a station's code: it wakes the app's notification service extension to say
+ * the code in the reader's language (without the extension iOS shows the alert as it is).
+ */
+export function apnsAlertJson(data: Record<string, string>): string {
+  // (a notice's own slot, `#urgent` apart from the chat's done and messages, is its collapse id; the chat's notices
+  // stay one group in Notification Center by its base tag, `groupTag`)
+  const thread = data.groupTag ?? data.tag ?? "";
+  return JSON.stringify({
+    aps: {
+      alert: { title: data.title ?? "", body: data.body ?? "" },
+      sound: "default",
+      "content-available": 1,
+      ...(data.noticeCode ? { "mutable-content": 1 } : {}),
+      ...(thread ? { "thread-id": thread } : {}),
+    },
+    ...data,
+  });
+}
+
 /**
  * An alert to a device's token (`sandbox`: one of a development build's), its `data` (the notice, every value a
  * string) beside `aps`, where the app reads what a tap opens. `content-available` lets iOS wake the app behind to bring
@@ -125,18 +149,13 @@ export async function collapseId(tag: string): Promise<string> {
  */
 export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, data: Record<string, string>, told?: PushFailed, silent = false): Promise<Outcome | "other"> {
   const tag = data.tag ?? "";
-  // (a notice's own slot, `#urgent` apart from the chat's done and messages, is its collapse id; the chat's notices
-  // stay one group in Notification Center by its base tag, `groupTag`)
-  const thread = data.groupTag ?? tag;
   const host = sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const collapse = tag && !silent ? await collapseId(tag) : "";
-  const body = JSON.stringify(
-    silent
-      // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the
-      // app tells a dismissal by its `seq`, and one from before brings the chat, as for any notice)
-      ? { aps: { "content-available": 1 }, type: "notice", workspace: data.workspace, station: data.station, session: data.session, seq: "dismiss" }
-      : { aps: { alert: { title: data.title ?? "", body: data.body ?? "" }, sound: "default", "content-available": 1, ...(thread ? { "thread-id": thread } : {}) }, ...data },
-  );
+  // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the app tells a
+  // dismissal by its `seq`, and one from before brings the chat, as for any notice)
+  const body = silent
+    ? JSON.stringify({ aps: { "content-available": 1 }, type: "notice", workspace: data.workspace, station: data.station, session: data.session, seq: "dismiss" })
+    : apnsAlertJson(data);
   for (let attempt = 0; attempt < 2; attempt++) {
     const jwtPromise = providerToken(key);
     const jwt = await jwtPromise;

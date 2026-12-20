@@ -19,12 +19,17 @@
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //   - the iOS share extension's words (ios/share/<its language>.lproj/Share.strings, ios/ios_share.m): the catalog's
 //     `android-misc.shareIn.ext*`, each by what follows `ext`'s start (`extTaken`), in each of its five languages.
+//   - the iOS notification service extension's words (ios/notify/words/<lang>.json, ios/notify/ios_notify.m): what a push
+//     is said from (web/push-words.ts `pushWords`, the words of a station's codes and the cloud's wrappers, as the web's
+//     service worker gets them), each language's, one key a line. Checked in, since the iOS jobs' sparse checkouts have
+//     no web/. Each `station.*` key says the same placeholders in all five languages, and the five wrappers are there.
 //
 //   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog or the tables lack: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pushWords } from "../../../web/push-words.ts";
 
 const LANGS = [
   ["zh", "zh"],
@@ -340,6 +345,52 @@ export function generateCarried(ROOT, check, output = console) {
       const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
       if (now !== want.join("\n")) {
         problems.push(`${rel} is not what client/i18n/catalog/${dir} says`);
+        files.set(rel, want);
+      }
+    }
+  }
+
+  // the notification service extension's words (ios/notify reads its language's file, as web/src/push-notice.ts reads
+  // the service worker's)
+  {
+    const WRAPPERS = ["cloud.notice.block", "cloud.notice.failed", "cloud.notice.plain.link", "cloud.notice.plain.image", "cloud.notice.plain.file"];
+    const dir = path.join(ROOT, "client/i18n/catalog");
+    const all = new Map(LANGS.map(([, l]) => [l, pushWords(l, dir)]));
+    const holes = (v) => {
+      const forms = typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).filter((f) => typeof f === "string") : [];
+      return [...new Set(forms.flatMap((f) => [...f.matchAll(/\{(\w+)\}/g)].map((m) => m[1])))].sort().join(",");
+    };
+    for (const [, l] of LANGS) {
+      for (const k of WRAPPERS) {
+        const w = all.get(l)[k];
+        if (typeof w !== "string" || w.trim() === "") fatal.push(`client/i18n/catalog/${l}: ${k} is not words (the push's wrapper)`);
+      }
+      for (const k of ["cloud.notice.block", "cloud.notice.failed"]) {
+        if (!String(all.get(l)[k]).includes("{text}")) fatal.push(`client/i18n/catalog/${l}: ${k} lacks {text} (the push's line says nothing of the notice without it)`);
+      }
+      // (the extension shows nothing of an entry that is no words: a string, or a plural whose `other` (and `one`) is one)
+      const words = (v) => typeof v === "string" && v.trim() !== "";
+      for (const [k, v] of Object.entries(all.get(l))) {
+        const plural = v && typeof v === "object" && !Array.isArray(v) && words(v.other) && (v.one === undefined || words(v.one));
+        if (!words(v) && !plural) fatal.push(`client/i18n/catalog/${l}: ${k} is not words (a string, or a plural with \`other\`)`);
+      }
+    }
+    const en = all.get("en");
+    for (const [k, v] of Object.entries(en)) {
+      if (!k.startsWith("station.")) continue;
+      const want = holes(v);
+      for (const [, l] of LANGS) {
+        if (l !== "en" && holes(all.get(l)[k]) !== want) fatal.push(`client/i18n/catalog/${l}: ${k} says {${holes(all.get(l)[k])}}, en says {${want}}: the push's extension reads its placeholders from the language it says`);
+      }
+    }
+    for (const [, l] of LANGS) {
+      const entries = Object.entries(all.get(l));
+      const want = ["{", ...entries.map(([k, v], i) => `${JSON.stringify(k)}:${JSON.stringify(v)}${i < entries.length - 1 ? "," : ""}`), "}", ""];
+      const rel = `ios/notify/words/${l}.json`;
+      const at = path.join(A, rel);
+      const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+      if (now !== want.join("\n")) {
+        problems.push(`${rel} is not what web/push-words.ts says of client/i18n/catalog/${l}`);
         files.set(rel, want);
       }
     }

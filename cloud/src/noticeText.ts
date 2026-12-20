@@ -51,11 +51,21 @@ export function chatTag(base: string, kind: string): string {
   return URGENT_KINDS.has(kind) ? `${base}#urgent` : base;
 }
 
-/** What a registration says the device shows; null when it says nothing (an older app's: every kind, in full). */
+/** Whether a registration's `kinds` is what a device says: an object (not null, not a list). */
+export function kindsOk(k: unknown): k is Record<string, unknown> {
+  return !!k && typeof k === "object" && !Array.isArray(k);
+}
+
+/**
+ * What a registration says the device shows; null when it says nothing (an older app's, with neither `kinds` nor
+ * `preview`: every kind, in full). A `preview` said alone (a boolean, whatever it is) is a device that asked for its
+ * setting: kinds as defaults, and never a preview it turned off shown for want of the kinds.
+ */
 export function showsOf(input: Record<string, unknown>): Shows | null {
+  if (typeof input.preview !== "boolean") return null;
   const k = input.kinds;
-  if (!k || typeof k !== "object" || typeof input.preview !== "boolean") return null;
-  const kinds = k as Record<string, unknown>;
+  if (k !== undefined && !kindsOk(k) && input.preview) return null;
+  const kinds: Record<string, unknown> = kindsOk(k) ? k : {};
   const flag = (name: string) => kinds[name] !== false;
   const done = kinds.done === "off" || kinds.done === "always" ? kinds.done : "away";
   const muted = Array.isArray(input.muted) ? input.muted.filter((w): w is string => typeof w === "string") : [];

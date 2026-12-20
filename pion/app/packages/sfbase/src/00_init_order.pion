@@ -2927,6 +2927,10 @@ let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
 let push_texts_lang : signals::Ref[String] = signals::ref_new("")
 // monoid-process-global: a test's switch for push_texts_sync, one host for the process
 let push_texts_forced : signals::Ref[Bool] = signals::ref_new(false)
+// monoid-process-global: what iOS's host was last told of the person's language (notices.pion push_lang_sync), one host for the process
+let push_lang_told : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: a test's switch for push_lang_sync, one host for the process
+let push_lang_forced : signals::Ref[Bool] = signals::ref_new(false)
 
 // monoid-process-global: the native worker serves every window in this process.
 pub let core_stalled : signals::Signal[Bool] = signals::signal(false)

@@ -3,7 +3,8 @@
 # link-stillfail.sh with the core's Rust shell's .a alone (scripts/core.sh shell-apple: the simulator's
 # aarch64-apple-ios-sim, a device's aarch64-apple-ios), packed as still.fail's (ios/Info.plist), with its share extension
 # (ios/ios_share.m as PlugIns/Share.appex: what another app shares, kept for the app in the app group the two share,
-# group.<its id>, InvarAppGroup in both Info.plists) and its asset catalog: no engine, no framework, no core.hbc, nothing
+# group.<its id>, InvarAppGroup in both Info.plists) and its notification service extension (ios/notify as
+# PlugIns/Notify.appex, which reads the language the app puts in that group) and its asset catalog: no engine, no framework, no core.hbc, nothing
 # of Hermes, held to that by check-zero-hermes.sh. Its files are where the Hermes core kept its (Application
 # Support/<its id>/core: stillfail_host_apple.m), so an installed app's data, sign-in and keys stay put.
 #   scripts/ios.sh [build]
@@ -18,11 +19,14 @@
 # STILLFAIL_IOS_PRODUCT  stillfail (the default) or monoid: one monoid identity for TestFlight and the App Store (its names,
 #                   and the cloud and product its Info.plist's StillfailEnvironment says before the core starts)
 # STILLFAIL_IOS_ACTIVITY=0 omits the widget and its menu when a release lacks the extension profile.
+# STILLFAIL_IOS_NOTIFY=0 omits the notification service extension (ios/notify: a station's push said in the person's
+#                   language) when a release lacks its profile; the push then shows the text the cloud sent.
 # STILLFAIL_CORE    pion, the only core (anything else refused)
 set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
+. "$D/ios-notify-gate.sh"
 case ${1:-build} in build | run | log | stop) ;; *) echo "ios.sh: build, run, log or stop, not $1" >&2; exit 1 ;; esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "ios.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 export STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
@@ -151,11 +155,38 @@ for k in CFBundleVersion CFBundleShortVersionString; do
   plutil -replace $k -string "$(/usr/libexec/PlistBuddy -c "Print :$k" $APPDIR/Info.plist)" $EXT/Info.plist
 done
 for p in $APPDIR/Info.plist $EXT/Info.plist; do plutil -replace InvarAppGroup -string group.$BID $p; done
-[ $IOS_SDK != iphoneos ] || bash "$D/platform/ios-metadata.sh" "$APPDIR/Info.plist" "$EXT/Info.plist"
+# the notification service extension: ObjC and Foundation alone (no core, no SQLite), its words the bundle's
+NOTIFY=$APPDIR/PlugIns/Notify.appex
+if [ "${STILLFAIL_IOS_NOTIFY:-1}" = 1 ]; then
+  mkdir -p $NOTIFY
+  $CC -fobjc-arc -O2 -fapplication-extension -Wl,-e,_NSExtensionMain -Wl,-application_extension $SECT -Inative \
+    ios/notify/ios_notify.m ios/notify/notify_said.m -o $NOTIFY/Notify -framework Foundation -framework UserNotifications
+  # (what it is linked to is held to what it may refer to, and it carries no test seam)
+  if nm -u $NOTIFY/Notify | grep -Eq "$NOTIFY_FORBIDDEN"; then
+    echo "ios.sh: the notification extension refers to $(nm -u $NOTIFY/Notify | grep -E "$NOTIFY_FORBIDDEN" | head -3 | tr '\n' ' ')" >&2
+    exit 1
+  fi
+  if nm -gU $NOTIFY/Notify | grep -q 'sf_notify_[a-z_]*_hook'; then
+    echo "ios.sh: the notification extension carries test seams" >&2
+    exit 1
+  fi
+  cp ios/Notify-Info.plist $NOTIFY/Info.plist
+  plutil -replace CFBundleIdentifier -string $BID.notify $NOTIFY/Info.plist
+  for k in CFBundleVersion CFBundleShortVersionString; do
+    plutil -replace $k -string "$(/usr/libexec/PlistBuddy -c "Print :$k" $APPDIR/Info.plist)" $NOTIFY/Info.plist
+  done
+  plutil -replace InvarAppGroup -string group.$BID $NOTIFY/Info.plist
+fi
+if [ $IOS_SDK = iphoneos ]; then
+  META=("$APPDIR/Info.plist" "$EXT/Info.plist")
+  [ ! -d $NOTIFY ] || META+=("$NOTIFY/Info.plist")
+  bash "$D/platform/ios-metadata.sh" "${META[@]}"
+fi
 . "$D/ios-bundle.sh"
 app_bundle
 # nothing of Hermes in the bundle, its program (and its extension's) loading and naming none
 PROGRAMS=("$APPDIR/mbui" "$EXT/Share")
+[ ! -d $NOTIFY ] || PROGRAMS+=("$NOTIFY/Notify")
 if [ "${STILLFAIL_IOS_ACTIVITY:-1}" = 1 ]; then
   ACTIVITY=$APPDIR/PlugIns/ChatActivity.appex
   activity_bundle
@@ -165,6 +196,7 @@ sh "$D/check-zero-hermes.sh" ios "$APPDIR" "${PROGRAMS[@]}"
 # its extension signed first, then the app (ad hoc: the simulator asks no more; a device's: the packer's)
 if [ $IOS_SDK = iphonesimulator ]; then
   codesign -s - --force --entitlements $ENT $EXT >/dev/null 2>&1
+  [ ! -d $NOTIFY ] || codesign -s - --force --entitlements $ENT $NOTIFY >/dev/null 2>&1
   codesign -s - --force --entitlements $ENT $APPDIR >/dev/null 2>&1
 fi
 T1=$(python3 -c 'import time;print(time.time())')

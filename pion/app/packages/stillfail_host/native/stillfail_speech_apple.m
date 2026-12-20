@@ -343,8 +343,15 @@ static void sf_ios_said(const char *name, size_t n, invar_utf8_sink_fn reply, vo
   }
 }
 
+// (stillfail_host_pushed_apple.m: the person's language, into the app group's defaults for the notification extension)
+extern int stillfail_push_lang_tell(const char *arg, size_t len);
+
 static void sf_ios_tell(const char *name, size_t n, const char *arg, size_t len) {
   if (sf_speech_tell_utf8(name, n, arg, len)) return;
+  if (sf_speech_name_is(name, n, "push.lang")) {
+    stillfail_push_lang_tell(arg, len);
+    return;
+  }
   if (sf_speech_name_is(name, n, "chatActivity") && arg && len && len <= 65536 &&
       [[NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSupportsLiveActivities"] boolValue]) {
     sf_activity_receive((const uint8_t *)arg, (intptr_t)len, sf_activity_post);
