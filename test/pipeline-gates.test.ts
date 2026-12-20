@@ -199,13 +199,13 @@ test("planned-out: the web app planned (web_beta) and app-web skipped fails main
 // waiting for another part; deployed/beta (done) moves only once every client part the plan
 // said to release is out (station releases live in beta-station.yml).
 const COMMON = ["plan", "changelog-build", "api", "static", "monoid-api"];
-const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
-  "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
-  "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], deltas: ["deltas-desktop"], planned: "mac_beta" },
-  "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], deltas: ["deltas-desktop-win"], planned: "win_beta" },
-  "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
+const PUTS: Record<string, { parts: string[]; chain: string[]; planned: string }> = {
+  "put-android": { parts: ["android"], chain: ["android"], planned: "android_beta" },
+  "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], planned: "mac_beta" },
+  "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], planned: "win_beta" },
+  "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], planned: "win_beta" },
 };
-const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
+const PART_JOBS = Object.values(PUTS).flatMap((p) => p.chain);
 const needsOf = (block: string) =>
   block.match(/^    needs: (.+)$/m)?.[1]?.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()) ?? [];
 
@@ -319,20 +319,17 @@ test("put-*: each waits for its own part's chain alone, never for another part's
   assert.deepEqual([...pipeline.matchAll(/^  (put-[\w-]+):\n/gm)].map((m) => m[1]).sort(), Object.keys(PUTS).sort());
   for (const [name, p] of Object.entries(PUTS)) {
     const needs = needsOf(jobBlock(pipeline, name));
-    assert.deepEqual(needs.sort(), [...COMMON, ...p.chain, ...p.deltas].sort(), `${name}'s needs`);
-    for (const other of PART_JOBS.filter((j) => !p.chain.includes(j) && !p.deltas.includes(j))) {
+    assert.deepEqual(needs.sort(), [...COMMON, ...p.chain].sort(), `${name}'s needs`);
+    for (const other of PART_JOBS.filter((j) => !p.chain.includes(j))) {
       assert.ok(!needs.includes(other), `${name} waits for ${other}, another part's`);
     }
   }
 });
 
 test("put-*: a part whose own chain succeeded is put though another part is still running, failed or was cut", () => {
-  for (const [name, p] of Object.entries(PUTS)) {
+  for (const name of Object.keys(PUTS)) {
     // the others' results are not in its needs at all: what they do (running, failed, cancelled) cannot reach it
     assert.equal(evalJob(name, {}), true, `${name}: its chain succeeded`);
-    // its own deltas failing (continue-on-error) or skipped never hold its release back
-    for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "failure" }), true, `${name}: ${d} failed`);
-    for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "skipped" }), true, `${name}: ${d} skipped`);
     // an API or static not planned is no reason to wait
     assert.equal(evalJob(name, { api: "skipped", static: "skipped", "monoid-api": "skipped" }), true, `${name}: api, static skipped`);
   }
@@ -355,26 +352,22 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   assert.equal(steps.filter(([, s]) => s === "&put-steps").length, 1, "defined once");
   // the run artifacts the part jobs upload, and which put-* takes each
   const artifacts: Record<string, string> = {
-    "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win-arm64",
     "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win-arm64",
   };
   const uploads = [...pipeline.matchAll(/uses: actions\/upload-artifact@(\S+)\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)];
-  const delta = "deltas-${{ env.PART }}-SHA";
-  const expected = [...Object.keys(artifacts).filter((name) => name.startsWith("release-")), delta];
   const names = uploads.map(([, version, name]) => {
     assert.equal(version, "v7", `${name} must use actions/upload-artifact@v7`);
     return name!.replace("${{ github.sha }}", "SHA");
   });
-  assert.deepEqual(names.sort(), expected.sort(), "upload each release and the client delta declaration");
-  const glob = (g: string) => new RegExp(`^${g.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  assert.deepEqual(names.sort(), Object.keys(artifacts).sort());
+  assert.doesNotMatch(pipeline, /^  deltas-(?:android|desktop(?:-win(?:-arm64)?)?):|&deltas-steps/m);
+  assert.match(pipeline, /^  deltas-web:/m);
   for (const name of Object.keys(PUTS)) {
     const block = jobBlock(pipeline, name);
     const sha = (v: string) => v.replace("${{ github.sha }}", "SHA").replace(/^''$/, "");
-    const deltas = sha(block.match(/^      DELTAS: (.+)$/m)![1]!), releases = sha(block.match(/^      RELEASES: (.+)$/m)![1]!);
-    for (const [artifact, owner] of Object.entries(artifacts)) {
-      const takes = glob(deltas).test(artifact) || (releases !== "" && glob(releases).test(artifact));
-      assert.equal(takes, owner === name, `${name} ${takes ? "takes" : "misses"} ${artifact}`);
-    }
+    assert.doesNotMatch(block, /DELTAS:|env\.DELTAS/);
+    const release = sha(block.match(/^      RELEASES: (.+)$/m)![1]!);
+    assert.equal(release, Object.keys(artifacts).find((key) => artifacts[key] === name) ?? "");
     const hand = block.match(/^      HANDED: (.+)$/m)![1]!;
     for (const [other, p] of Object.entries(PUTS)) {
       if (other !== name) for (const j of p.chain) assert.ok(!hand.includes(`needs.${j}.`), `${name} unhands ${j}'s`);
@@ -389,6 +382,72 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   // (without the list release-put.sh deletes the staged copies it took back, inline)
   assert.match(putSteps, /run: STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"\n/);
 });
+
+function clientDeltaSteps() {
+  const steps = stepsOf(jobBlock(pipeline, "put-android"));
+  const index = steps.findIndex((step) => step.startsWith("      - id: deltas\n"));
+  assert.ok(index > 0);
+  const [make, put, release] = steps.slice(index, index + 3);
+  assert.ok(make && put && release);
+  assert.match(put, /^      - id: put-deltas\n/);
+  assert.match(release, /^      - id: put-release\n[\s\S]*STILLFAIL_STAGED_LIST=/);
+  return { make, put };
+}
+
+test("put-*: build deltas without credentials and upload all files before replacing the feed", () => {
+  const { make, put } = clientDeltaSteps();
+  for (const step of [make, put]) assert.match(step, /^        continue-on-error: true$/m);
+  assert.doesNotMatch(make, /CLOUDFLARE_API_TOKEN|secrets\.|^        env:/m);
+  assert.match(make, /node scripts\/release-deltas\.ts "\$RUNNER_TEMP\/release" --into "\$RUNNER_TEMP\/deltas" --deadline 150$/m);
+  assert.equal(stepIfOf(put), "steps.deltas.outcome == 'success'");
+  assert.match(put, /^        env:\n          CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}\n        run:/m);
+  assert.doesNotMatch(put, /MONOID_CLOUDFLARE_API_TOKEN/);
+  assert.match(put, /sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/deltas"[\s\S]*cp -a "\$RUNNER_TEMP\/deltas\/\." "\$RUNNER_TEMP\/release\/"/);
+});
+
+for (const mode of ["success", "make-fails", "upload-fails", "missing", "empty"]) {
+  test("put-*: inline deltas, " + mode, (t) => {
+    const { make, put } = clientDeltaSteps();
+    const dir = mkdtempSync(join(tmpdir(), "client-deltas-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "scripts"));
+    mkdirSync(join(dir, "release"));
+    const feed = join(dir, "release", "feed.json");
+    writeFileSync(feed, "original");
+    // Leave a complete-looking feed even on failure to detect a premature copy.
+    writeFileSync(join(dir, "node"), `#!/bin/sh
+set -eu
+[ "$MODE" != missing ] || exit 0
+mkdir "$4"
+[ "$MODE" != empty ] || exit 0
+echo patch > "$4/app.delta"
+printf amended > "$4/feed.json"
+[ "$MODE" != make-fails ] || exit 11
+`, { mode: 0o755 });
+    writeFileSync(join(dir, "scripts/release-put.sh"), `set -eu
+touch attempted
+[ "$1" = --files ]
+[ "$MODE" != upload-fails ] || exit 12
+if [ -f "$2/app.delta" ]; then mv "$2/app.delta" uploaded; fi
+`);
+    const run = (step: string) => {
+      const script = step.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: dir, env: { PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, MODE: mode }, encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, step === make ? (mode === "make-fails" ? 11 : 0) : (mode === "upload-fails" ? 12 : 0), result.stderr);
+      return result.status === 0 ? "success" : "failure";
+    };
+    const outcome = run(make);
+    assert.equal(readFileSync(feed, "utf8"), "original");
+    if (stepRuns(stepIfOf(put), {}, { "deltas.outcome": outcome })) run(put);
+    assert.equal(existsSync(join(dir, "attempted")), mode !== "make-fails" && mode !== "missing");
+    assert.equal(existsSync(join(dir, "uploaded")), mode === "success");
+    assert.deepEqual(readdirSync(join(dir, "release")), ["feed.json"]);
+    assert.equal(readFileSync(feed, "utf8"), mode === "success" ? "amended" : "original");
+  });
+}
 
 // A rerun of the run's failed jobs, as GitHub does it: each job that failed or was cancelled, and every job that needs
 // one of them, runs again; the rest keep their results and outputs (a build's hand key among them).

@@ -6656,103 +6656,6 @@ jobs:
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
 
-  # The deltas of each release (scripts/release-deltas.ts: from the builds before, at https://app.still.fail/releases),
-  # a job a part, beside the checks: 10 bases a feed (the owner, 2026-11-11; the station's 4 archives ×10), four makers
-  # at once on a runner's 4 cores, inside --deadline 200. Each part's job waits for its own build alone: one job for the
-  # four waited for the slowest (the Mac's notary), the others' idle 100-290 s after they were built (main 43843397408,
-  # 43840764192, 2026-11-16). Each takes its part's release as put will (its hand, its artifact; the station's archives
-  # taken back from staged/), puts the deltas (and the station's archives under their own names: nothing points at them
-  # until put writes the feed) and hands put the amended feeds (deltas-<part>-<sha>). Never a reason to hold a release
-  # back: put goes on without what this did not make. The four client delta jobs run the same steps (deltas-steps),
-  # their part in PART. Station deltas run in beta-station.yml.
-  deltas-android:
-    needs: [plan, android]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.android.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    env:
-      PART: android
-      HANDED: ${{ needs.android.outputs.hand }}
-    # (what it runs alone: scripts/release-deltas.ts and its delta.ts, release-put.sh through Cloudflare's API, javac
-    # on Delta.java and JZlib for Android's; no packages, no pnpm)
-    steps: &deltas-steps
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pipeline-deltas-android-paths |
-            /scripts/
-            /shared/delta.ts
-            /.node-version
-            /.github/actions/node/
-            /pion/app/android/delta/
-            /pion/app/android/jzlib/
-          sparse-checkout-cone-mode: false
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pipeline-deltas-android-paths
-          sparse-checkout-cone-mode: false
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - uses: ./.github/actions/node
-      - if: startsWith(env.PART, 'desktop-win')
-        uses: actions/download-artifact@v8
-        with: { name: "release-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/release" }
-      - name: Its release, as put will have it
-        if: ${{ !startsWith(env.PART, 'desktop-win') }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          # shellcheck disable=SC2086 # names, one word each
-          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
-          sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
-      # (a deadline of its own, inside the job's: what is not made by then is left out, the job green)
-      - name: Its deltas
-        run: node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 200
-      - name: Put them (nothing points at them until put writes the feeds)
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
-      - uses: actions/upload-artifact@v7
-        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
-  deltas-desktop:
-    needs: [plan, desktop]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.desktop.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    env:
-      PART: desktop
-      HANDED: ${{ needs.desktop.outputs.hand }}
-    steps: *deltas-steps
-  deltas-desktop-win:
-    needs: [plan, desktop-win]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.desktop-win.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    env:
-      PART: desktop-win
-    steps: *deltas-steps
-  deltas-desktop-win-arm64:
-    needs: [plan, desktop-win-arm64]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.desktop-win-arm64.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    env:
-      PART: desktop-win-arm64
-    steps: *deltas-steps
   deltas-web:
     needs: [plan, app-web, static]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.static.result) }}
@@ -6857,7 +6760,7 @@ jobs:
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.
   put-android:
-    needs: [plan, changelog-build, api, static, monoid-api, android, deltas-android]
+    needs: [plan, changelog-build, api, static, monoid-api, android]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.android.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
@@ -6870,12 +6773,18 @@ jobs:
       # what macos-ci's job handed through the bucket (scripts/release-put.sh --hand)
       HANDED: ${{ needs.android.outputs.hand }}
       RELEASES: ''
-      DELTAS: deltas-android-${{ github.sha }}
     steps: &put-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *put-paths
+          sparse-checkout: &put-client-paths |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+            /pion/app/android/delta/
+            /pion/app/android/jzlib/
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -6884,7 +6793,8 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *put-paths
+          sparse-checkout: *put-client-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: actions/download-artifact@v8
@@ -6903,10 +6813,27 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
-      # its feed with its deltas (its deltas job's), over the one handed; none, and it goes out without
-      - uses: actions/download-artifact@v8
+          sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
+      - id: deltas
+        name: Its deltas (best-effort; failures warn and release goes out without)
         continue-on-error: true
-        with: { pattern: "${{ env.DELTAS }}", path: "${{ runner.temp }}/release", merge-multiple: true }
+        run: |
+          set -eu
+          rm -rf "$RUNNER_TEMP/deltas"
+          node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 150
+      - id: put-deltas
+        name: Put its deltas (files, then amend feed; failures leave original feed intact)
+        if: steps.deltas.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -eu
+          [ -d "$RUNNER_TEMP/deltas" ] || exit 0
+          sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
+          if [ -n "$(find "$RUNNER_TEMP/deltas" -mindepth 1 -print -quit)" ]; then
+            cp -a "$RUNNER_TEMP/deltas/." "$RUNNER_TEMP/release/"
+          fi
       - id: put-release
         name: Put the release (its files, then its feed)
         env:
@@ -6940,7 +6867,7 @@ jobs:
         if: ${{ !cancelled() && steps.put-release.outcome == 'success' }}
         run: sh scripts/release-told.sh https://app.still.fail
   put-mac:
-    needs: [plan, changelog-build, api, static, monoid-api, desktop-build, desktop, deltas-desktop]
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-build, desktop]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
@@ -6952,10 +6879,9 @@ jobs:
       PART: mac
       HANDED: ${{ needs.desktop.outputs.hand }}
       RELEASES: ''
-      DELTAS: deltas-desktop-${{ github.sha }}
     steps: *put-steps
   put-win:
-    needs: [plan, changelog-build, api, static, monoid-api, desktop-win, deltas-desktop-win]
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-win]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
@@ -6967,13 +6893,12 @@ jobs:
       PART: win
       HANDED: ''
       RELEASES: release-desktop-win-${{ github.sha }}
-      DELTAS: deltas-desktop-win-${{ github.sha }}
     steps: *put-steps
   # (the clouds derive `released.windows` from win/beta/latest.json alone, cloud/src/changelog.ts, so between put-win and
   # this put, and for a whole round when one architecture fails, the changelog can say a version is out for Windows on an
   # ARM64 device whose feed does not have it yet; its installer always follows its own feed, win-arm64/…)
   put-win-arm64:
-    needs: [plan, changelog-build, api, static, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
+    needs: [plan, changelog-build, api, static, monoid-api, desktop-win-arm64]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win-arm64.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
@@ -6985,7 +6910,6 @@ jobs:
       PART: win-arm64
       HANDED: ''
       RELEASES: release-desktop-win-arm64-${{ github.sha }}
-      DELTAS: deltas-desktop-win-arm64-${{ github.sha }}
     steps: *put-steps
 
   # The changelog, when nothing was released (no put-*, each of which puts it after its release, ran): a fix in still.fail
