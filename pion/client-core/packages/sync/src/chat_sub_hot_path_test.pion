@@ -78,7 +78,7 @@ fn b5cj_seed_chat(core : ClientCore, st : String, th : Int, sess_key : String, m
     ("process", base_codec::json_str("running")),
     ("turns", base_codec::json_int(1)),
   ])
-  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[(String, Bool)]] {
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[SummaryPut] {
     evs.put_summary_in_burst(b, summary)
   })
   let _ = store::session_detail_put(core.db, st, sess_key, base_codec::json_obj([
@@ -119,7 +119,7 @@ test "S1: SSE session summary update skips JOBS_CARD_CHECK_ONE_arr and matches c
     ("process", base_codec::json_str("running")),
     ("turns", base_codec::json_int(2)),
   ])
-  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[(String, Bool)]] {
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[SummaryPut] {
     core.events.put_summary_in_burst(b, summary2)
   })
   // Refresh chat topic and assert 0 session_job / group_concat queries

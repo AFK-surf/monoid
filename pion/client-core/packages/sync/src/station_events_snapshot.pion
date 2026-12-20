@@ -1012,11 +1012,7 @@ pub fn StationEvents::apply_snapshot(
         for i in 0..<sessions.length() {
           match self.put_summary_in_burst(b, sessions[i], known=known) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(Some((skey, running))) => {
-              snap_events.push(CoreEvent::SessionChanged(self.station, skey, running))
-              count += 1
-            }
-            sql::SqlResult::Ok(None) => ()
+            sql::SqlResult::Ok(outcome) => count += outcome.tell(self.station, snap_events)
           }
         }
       }

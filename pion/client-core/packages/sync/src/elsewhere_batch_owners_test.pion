@@ -26,7 +26,7 @@ test "listed owners survive activity and detail writes but not owner changes or 
   ems_must(owner() == Some(""), "empty is a string")
   let _ = ems_ok(b.commit())
   let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
-  let _ = ems_ok(db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[Option[(String, Bool)]] {
+  let _ = ems_ok(db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[SummaryPut] {
     c.events.put_summary_in_burst(step, nr_json("{\"key\":\"a0\",\"workspace\":\"changed\"}"))
   }))
   ems_must(owner() == Some("changed"), "read in burst")

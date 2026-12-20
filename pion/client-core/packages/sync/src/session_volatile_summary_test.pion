@@ -1,0 +1,202 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "sql"
+import "protocol"
+import "store"
+import "wire"
+
+test "session volatile summaries advance running heads and persist the reconnect snapshot" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "volatile-summary", [])
+  let step = fn(len : Int, usage : Int, title : String, snapshot : Bool, writes : Int) -> Unit {
+    let raw = base_codec::json_stringify(base_codec::json_obj([
+      ("key", base_codec::json_str("k")),
+      ("title", base_codec::json_str(title)),
+      ("process", base_codec::json_str("running")),
+      ("transcriptLength", base_codec::json_int64(len.to_int64())),
+      ("usage", base_codec::json_int64(usage.to_int64())),
+    ]))
+    let from = sh.ran.length()
+    let gen = c.db.table_generation("session")
+    if snapshot {
+      let _ = ems_ok(c.events.apply_snapshot(base_codec::json_obj([("sessions", base_codec::json_arr([cue_json(raw)]))])))
+    } else {
+      let _ = ems_ok(c.events.apply_sse_batch([ssp_session(raw)]))
+    }
+    ssp_must(ssp_puts(sh, from).length() == writes, "session puts")
+    ssp_must((c.db.table_generation("session") == gen) == (writes == 0), "session generation")
+    for event in c.outbox.take(most=Some(1000)) {
+      let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+    }
+    ssp_must(c.transcript_head(TS_ST, "k") == len - 1, "live head")
+    if writes > 0 {
+      let rows = mt_rows(c.db, "SELECT summary FROM session WHERE key = 'k'")
+      ssp_must(sql::col_text(rows[0], 0) == raw, "durable row includes latest volatile fields")
+    }
+    let _ = ssh_audit(c, "volatile update")
+  }
+  step(2, 1, "one", false, 1)
+  step(3, 1, "one", false, 0)
+  step(3, 2, "one", false, 0)
+  step(5, 3, "one", false, 0)
+  step(6, 4, "two", false, 1)
+  step(7, 4, "two", false, 0)
+  step(8, 5, "two", true, 1)
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "snapshot clears live usage")
+  sh.dispose()
+}
+
+test "session volatile comparison fails open on ambiguous rows and durable changes" {
+  let live = cue_json("{\"key\":\"k\",\"usage\":2}")
+  for old in ["[]", "null", "{}", "{\"key\":\"k\",\"key\":\"k\"}", "{\"key\":\"k\",\"title\":null}"] {
+    ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable, old)
+  }
+  for field in ["pending", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
+    let changed = j_set_field(live, field, base_codec::Json::Null)
+    ssp_must(summary_volatile_diff("{\"key\":\"k\"}", changed) is VolatileDiff::Durable, field)
+  }
+}
+
+test "session volatile head wakes a watched reader and ignores a repeated length" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (c, _) = tr_core(rt, station)
+  let _ = tr_sub(c, 1, "history", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(0, 3, 3))
+  let _ = rt.run_ready()
+  let event = CoreEvent::SessionVolatile(tr_st(), "k1", 5, None)
+  let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+  let _ = rt.run_ready()
+  let path = "/sessions/k1/timeline?after=2&before=1000000000000000&limit=200&brief=1"
+  tr_must(station.count(path) == 1 && c.transcript_head(tr_st(), "k1") == 4, "tail requested")
+  let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+  tr_must(!c.transcripts.again.contains(tk(tr_st(), "k1")), "duplicate head queued no further read")
+  c.stop()
+}
+
+test "session volatile summary falls back to durable puts for changes, invalid stored JSON and pending" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "volatile-durable", [])
+  let put = fn(data : String) -> Unit {
+    let before = sh.ran.length()
+    let _ = ems_ok(c.events.apply_sse_batch([ssp_session(data)]))
+    let row = mt_rows(c.db, "SELECT summary FROM session WHERE key = 'k'")
+    ssp_must(ssp_puts(sh, before).length() == 1 && sql::col_text(row[0], 0) == data, data)
+  }
+  let seed = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"pending\":3,\"transcriptLength\":2,\"usage\":1}")
+  let raw = base_codec::json_stringify(seed)
+  put(raw)
+  for name in ["title", "workMs", "lastTurn", "model", "turns", "lastActiveAt", "process", "pending"] {
+    let with_field = j_set_field(j_set_field(seed, "transcriptLength", base_codec::json_int(7)), name, base_codec::json_int(42))
+    put(base_codec::json_stringify(with_field))
+    put(raw)
+  }
+  for bad in ["[]", "{\"key\":\"k\",\"key\":\"k\",\"usage\":3}"] {
+    mt_run(c.db, "UPDATE session SET summary = '" + bad + "' WHERE key = 'k'")
+    put(raw)
+  }
+  let before = sh.ran.length()
+  let _ = ems_ok(c.events.apply_sse_batch([ssh_pending("k", 1)]))
+  let row = mt_rows(c.db, "SELECT process, json_extract(summary, '$.pending') FROM session WHERE key = 'k'")
+  ssp_must(ssp_puts(sh, before).length() == 1 && sql::col_text(row[0], 0) == "running" && sql::col_int(row[0], 1) == 1, "pending taken")
+  sh.dispose()
+}
+
+fn vs_tally(c : ClientCore) -> Unit {
+  for event in c.outbox.take(most=Some(1000)) {
+    let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+  }
+}
+
+fn vs_summary(process : String, len : Int, used : Int, pending : Int = 0) -> base_codec::Json {
+  cue_json("{\"key\":\"k\",\"runtime\":\"codex\",\"process\":\"" + process + "\",\"pending\":" + pending.to_string() + ",\"transcriptLength\":" + len.to_string() + ",\"usage\":{\"modelCalls\":1,\"inputTokens\":" + used.to_string() + ",\"outputTokens\":9,\"cost\":" + used.to_string() + ",\"contextTokens\":" + used.to_string() + ",\"contextWindow\":100}}")
+}
+
+fn vs_apply(c : ClientCore, sh : sqlite_shell::SqliteShell, event : wire::Event, puts : Int) -> Unit {
+  let before = sh.ran.length()
+  let _ = ems_ok(c.events.apply_sse_batch([event]))
+  ssp_must(ssp_puts(sh, before).length() == puts, "puts for " + event.data)
+  vs_tally(c)
+}
+
+test "session volatile usage follows running SSE on card and history until snapshot or idle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "volatile-card", [])
+  let send = fn(proc : String, len : Int, usage : Int, writes : Int) -> Unit {
+    vs_apply(c, sh, ssp_session(base_codec::json_stringify(vs_summary(proc, len, usage))), writes)
+  }
+  send("running", 5, 10, 1)
+  let _ = store::session_detail_put(c.db, TS_ST, "k", cue_json("{\"session\":{\"key\":\"k\"},\"turns\":[],\"threads\":[]}"))
+  let topic = fn(name : String) -> protocol::Topic {
+    protocol::Topic::{ name, params: [("station", base_codec::json_str(TS_ST)), ("key", base_codec::json_str("k"))] }
+  }
+  let value = fn(name : String) -> base_codec::Json {
+    match c.evaluate_view_topic(21L, topic(name)) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("missing " + name)
+    }
+  }
+  let _ = tr_wire(c, "{\"id\":21,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"ws/a\",\"key\":\"k\"}}")
+  let _ = tr_wire(c, "{\"id\":22,\"subscribe\":{\"topic\":\"history\",\"station\":\"ws/a\",\"key\":\"k\"}}")
+  let _ = c.take_transcripts_touched()
+  let check = fn(n : Int, level : String) -> Unit {
+    let card = value("agentCard")
+    let cost = "$" + n.to_string() + ".00"
+    ssp_must(j_str(card, "cost") == cost && j_str(card, "tokens").contains(n.to_string()), "card tokens and cost " + base_codec::json_stringify(card))
+    ssp_must(j_str(base_codec::json_get(card, "context").unwrap_or(base_codec::Json::Null), "level") == level, "context level")
+    ssp_must(base_codec::json_stringify(value("history")).contains(cost), "history cost")
+  }
+  check(10, "ok")
+  send("running", 5, 80, 0)
+  let (touched, chats, stations) = c.take_transcripts_touched()
+  ssp_must(touched.length() == 1 && chats.length() == 0 && !stations, "only watched transcript topics refresh")
+  check(80, "amber")
+  send("running", 5, 95, 0)
+  check(95, "red")
+  vs_apply(c, sh, ssh_pending("k", 1), 1)
+  check(95, "red")
+  // Keep the pending-only fields exactly as the station row has them.
+  let full = fn(proc : String, len : Int, n : Int) -> base_codec::Json {
+    j_set_field(vs_summary(proc, len, n, pending=1), "startFailed", base_codec::json_bool(false))
+  }
+  let after_pending = fn(proc : String, len : Int, n : Int, writes : Int) -> Unit {
+    vs_apply(c, sh, ssp_session(base_codec::json_stringify(full(proc, len, n))), writes)
+  }
+  after_pending("running", 6, 10, 0)
+  check(10, "ok")
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "back to persisted usage")
+  after_pending("running", 6, 95, 0)
+  after_pending("idle", 6, 95, 1)
+  check(95, "red")
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "idle clears overlay")
+  after_pending("idle", 7, 40, 1)
+  let before = sh.ran.length()
+  let _ = ems_ok(c.events.apply_snapshot(base_codec::json_obj([("sessions", base_codec::json_arr([full("idle", 7, 40)]))])))
+  ssp_must(ssp_puts(sh, before).length() == 0, "snapshot already converged")
+  check(40, "ok")
+  sh.dispose()
+}
+
+test "session volatile cold head seeds from the stored length without waking a reader" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "volatile-cold-head", [])
+  vs_apply(c, sh, ssp_session(base_codec::json_stringify(vs_summary("running", 5, 1))), 1)
+  let k = tk(TS_ST, "k")
+  c.transcripts.heads.remove(k)
+  c.transcripts.running.set(k, 1L)
+  let _ = tr_wire(c, "{\"id\":21,\"subscribe\":{\"topic\":\"history\",\"station\":\"ws/a\",\"key\":\"k\"}}")
+  c.transcripts.again.remove(k)
+  let event = CoreEvent::SessionVolatile(TS_ST, "k", 5, Some(base_codec::json_int(2)))
+  let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+  ssp_must(c.transcripts.heads.get(k) == Some(4) && !c.transcripts.again.contains(k), "seeded without bring")
+  let before = sh.ran.length()
+  let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
+  ssp_must(sh.ran.length() == before && !c.transcripts.again.contains(k), "repeated length reads nothing")
+  sh.dispose()
+}

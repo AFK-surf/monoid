@@ -1228,8 +1228,7 @@ fn StationEvents::sessions_known_in_burst(self : StationEvents, b : sql::Burst, 
 /// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`). Its row, whether the sessions are listed
 /// and their least `ord` are read alone, or taken of `known` (`sessions_known_in_burst`, kept as it writes); `held` is
 /// its row as just read (`apply_sse_session_pending`), `Some(None)` where there is none; `hot`: through `HotSessionRows`.
-/// What it writes (`unchanged`), the columns it sets (`session_set_moved`) and `owners_unchanged` all stand on `existing`
-/// reading as SQLite holds the row now, as each of those three keeps it.
+/// Compare each update against the row SQLite holds, including after a volatile update.
 fn StationEvents::put_summary_in_burst(
   self : StationEvents,
   b : sql::Burst,
@@ -1237,10 +1236,10 @@ fn StationEvents::put_summary_in_burst(
   known : Option[SessionsKnown] = None,
   held : Option[Option[HotSessionRow]] = None,
   hot : Bool = false,
-) -> sql::SqlResult[Option[(String, Bool)]] {
+) -> sql::SqlResult[SummaryPut] {
   let key = match j_opt_str(summary, "key") {
-    Some(k) => if k.length() > 0 { k } else { return sql::SqlResult::Ok(None) }
-    None => return sql::SqlResult::Ok(None)
+    Some(k) => if k.length() > 0 { k } else { return sql::SqlResult::Ok(SummaryPut::Skipped) }
+    None => return sql::SqlResult::Ok(SummaryPut::Skipped)
   }
   let existing = match (known, held) {
     (Some(k), _) => k.rows.get(key)
@@ -1286,12 +1285,31 @@ fn StationEvents::put_summary_in_burst(
   let archived_at = j_opt_int64(summary, "archivedAt")
   let turns = j_opt_u64(summary, "turns")
   let running = match process { Some(p) => p == "running"; None => j_bool(summary, "running") }
+  let status = SessionStatus::{
+    key: key,
+    running: running,
+    listed: listed == 1,
+    last_active: last_active,
+    process: process,
+    connect: connect,
+    turns: turns,
+  }
   if !unchanged {
     let gens = hot_session_gens(b.db)
     let before_sess = b.db.table_generation("session")
     // (each column bound as its type: the row reads as `written` says however few the statement sets)
     let written = HotSessionRow::written(ord, raw_json, listed, last_active, process, connect, archived_at, turns)
-    let stmt = match existing { Some(old) => sql_session_put(session_set_moved(old, written)); None => sql_session_upsert() }
+    let stmt = match existing {
+      Some(old) => {
+        let moved = session_set_moved(old, written)
+        if running_summary_diff(old, written, moved, known.is_some(), summary) is VolatileDiff::VolatileOnly(usage) {
+          self.track_session(status)
+          return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage))
+        }
+        sql_session_put(moved)
+      }
+      None => sql_session_upsert()
+    }
     match b.run_typed(stmt, params=[
       sql::SqlParam::Text(self.station),
       sql::SqlParam::Text(key),
@@ -1306,17 +1324,7 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        let owners_unchanged = match existing {
-          Some(r) if r.listed == 0 && listed == 0 => true
-          Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
-          match base_codec::json_parse(r.summary) {
-            // SQLite may resolve duplicate or escaped keys differently.
-            base_codec::JsonParseResult::Ok(old) =>
-            j_opt_str(old, "key") == j_opt_str(summary, "key") && j_opt_str(old, "workspace") == j_opt_str(summary, "workspace") && base_codec::json_stringify(old) == r.summary
-            _ => false
-          }
-          _ => false
-        }
+        let owners_unchanged = summary_owners_unchanged(existing, listed, ord, summary)
         store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, owners_unchanged)
       }
     }
@@ -1333,16 +1341,8 @@ fn StationEvents::put_summary_in_burst(
       None => if hot { self.hot_session_settle(b.db, gens, key, written, existing) }
     }
   }
-  self.track_session(SessionStatus::{
-    key: key,
-    running: running,
-    listed: listed == 1,
-    last_active: last_active,
-    process: process,
-    connect: connect,
-    turns: turns,
-  })
-  sql::SqlResult::Ok(Some((key, running)))
+  self.track_session(status)
+  sql::SqlResult::Ok(SummaryPut::Written(key, running))
 }
 
 /// `set_read_in_burst` in this stream's burst: the rows' unread it clears counted as its writes of `chat`
