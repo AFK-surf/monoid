@@ -787,3 +787,103 @@ test "comma look: the send button follows the look switched at run time, made in
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
 }
+
+test "menu_submenu_of cascades on wide pointer Comma look and drills down in place on phone, default glass look, and sheet" {
+  // 1. Wide pointer Comma look: hover cascades beside parent
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let leaf_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_item_of("项目 A", fn() { chosen.push("A") }, icon="folder")), Some(menu_item_of("项目 B", fn() { chosen.push("B") }, icon="folder"))]
+  }
+  let nested_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_submenu_of("子层级", leaf_items, icon="folder"))]
+  }
+  let root_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_item_of("普通项", fn() { chosen.push("plain") }, icon="pin")), Some(menu_submenu_of("移至文件夹", nested_items, icon="folder"))]
+  }
+  let t1 = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t1.draw()
+  t1.tap_text("更多")
+  t1.run_for(200.0)
+  let move_p = match t1.find("移至文件夹") {
+    Some(p) => p
+    Option::None => panic("menu_submenu_of: root item missing")
+  }
+  t1.move_to(move_p.0, move_p.1)
+  t1.run_for(submenu_open_ms + 40.0)
+  let sub_p = match t1.find("子层级") {
+    Some(p) => p
+    Option::None => panic("menu_submenu_of: cascade submenu missing on wide pointer Comma look")
+  }
+  comma_look_must(sub_p.0 > move_p.0 + 40.0, "menu_submenu_of cascades to the right of parent")
+  t1.dispose()
+
+  // 2. Desktop default glass look (comma_look=false): drills down in place across 2 levels and pops back
+  presenters_reset()
+  chosen.clear()
+  let t2 = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(false)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t2.draw()
+  t2.tap_text("更多")
+  t2.run_for(200.0)
+  t2.tap_text("移至文件夹")
+  t2.run_for(200.0)
+  comma_look_must(t2.find("子层级") is Some(_), "default glass look drills down into level 1")
+  t2.tap_text("子层级")
+  t2.run_for(200.0)
+  comma_look_must(t2.find("项目 A") is Some(_), "default glass look drills down into level 2")
+  t2.back()
+  t2.run_for(200.0)
+  comma_look_must(t2.find("子层级") is Some(_), "back pops from level 2 to level 1")
+  t2.tap_text("子层级")
+  t2.run_for(200.0)
+  t2.tap_text("项目 B")
+  t2.run_for(ui::move_most_ms)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "B", "level 2 leaf executed in default glass look")
+  comma_look_must(t2.find("普通项") is Option::None && t2.find("项目 B") is Option::None, "menu closed after leaf chosen")
+  t2.dispose()
+
+  // 3. Phone touch AsPopover (top half) and AsSheet (lower half) both drill down and execute leaf
+  for open_y in [120.0, 700.0] {
+    presenters_reset()
+    chosen.clear()
+    let tp = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+      set_comma_look(true)
+      root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, open_y)) }, loc="src/comma_look_test.pion@ui") |> ignore
+      presented_nodes(root)
+    }, loc="src/comma_look_test.pion@ui")
+    tp.draw()
+    tp.tap_text("更多")
+    tp.run_for(ui::move_most_ms)
+    tp.tap_text("移至文件夹")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("子层级") is Some(_), "phone (y=\{open_y}) drills down into level 1")
+    tp.tap_text("子层级")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("项目 A") is Some(_), "phone (y=\{open_y}) drills down into level 2")
+    tp.back()
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("子层级") is Some(_), "phone (y=\{open_y}) back pops to level 1")
+    tp.tap_text("子层级")
+    tp.run_for(ui::move_most_ms)
+    tp.tap_text("项目 A")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(chosen.length() == 1 && chosen[0] == "A", "phone (y=\{open_y}) leaf executed")
+    comma_look_must(tp.find("普通项") is Option::None && tp.find("项目 A") is Option::None, "phone (y=\{open_y}) menu closed")
+    tp.dispose()
+  }
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}

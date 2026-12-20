@@ -842,7 +842,9 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
       sf::menu([
         Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toTab"), icon="window-dock", fn() {
           if sfbase::window_take_back(p) {
-            sfbase::remote_space_open(signals::untracked(ws), p) |> ignore
+            if !(sfbase::shell.v.tab)(p) {
+              sfbase::remote_space_open(signals::untracked(ws), p) |> ignore
+            }
           }
         })),
         Option::None,

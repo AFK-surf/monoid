@@ -1352,3 +1352,147 @@ test "大屏 远程, 一键整理 answered as another account is in view offers 
     sfbase::account_principal_set(was)
   }
 }
+
+///|
+/// Press an item inside the currently open menu overlay (popover MenuItem or topmost sheet Button),
+/// avoiding text matches on the underlying page behind the menu.
+fn fmenu_tap(t : ui::Tester, label : String) -> Unit {
+  let items = collections::arr_filter(t.all(.MenuItem), fn(b) { b.label == label && !b.hidden })
+  if !items.is_empty() {
+    let k = items[items.length() - 1]
+    t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    return
+  }
+  let btns = collections::arr_filter(t.all(.Button), fn(b) { b.label == label && !b.hidden })
+  if !btns.is_empty() {
+    let k = btns[btns.length() - 1]
+    t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    return
+  }
+  panic("no menu item saying " + label)
+}
+
+///|
+test "小屏 远程 Android touch: long-pressing an open tab or bookmark opens 移至文件夹 submenu in place and moves it; default glass look drills down too" {
+  new_run()
+  let src = fixture_app("place-remote-folders")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_folders_wbtest_test.pion:touch-move-submenu")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  // Long-press an open tab row (not in any folder)
+  let (tx, ty) = fat(t, "收件箱 - Proton Mail")
+  t.press_at(tx, ty)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.release(tx, ty)
+  t.run_for(ui::move_most_ms)
+  if t.find("移至文件夹") is Option::None || t.find("关闭标签") is Option::None { panic("open tab long-press menu") }
+  fmenu_tap(t, "移至文件夹")
+  t.run_for(ui::move_most_ms)
+  if t.find("发布值守") is Option::None || t.find("我的调试") is Option::None || t.find("新建文件夹") is Option::None {
+    panic("移至文件夹 submenu did not open on Android touch: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  fmenu_tap(t, "我的调试")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_any(frecords(src).1, fn(i) { i.screen == "browser:u_mail" && i.folder == "f-mine" }) {
+    panic("tab not moved into 我的调试 from Android submenu")
+  }
+  // Long-press the resulting bookmark row and move it to 发布值守
+  let (bx, by) = fat(t, "收件箱 - Proton Mail")
+  t.press_at(bx, by)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.release(bx, by)
+  t.run_for(ui::move_most_ms)
+  if t.find("移至文件夹") is Option::None || t.find("移出文件夹") is Option::None {
+    panic("bookmark long-press menu did not open on Android touch: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  fmenu_tap(t, "移至文件夹")
+  t.run_for(ui::move_most_ms)
+  if t.find("发布值守") is Option::None || t.find("新建文件夹") is Option::None {
+    panic("bookmark 移至文件夹 submenu did not open on Android touch")
+  }
+  fmenu_tap(t, "发布值守")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_any(frecords(src).1, fn(i) { i.screen == "browser:u_mail" && i.realm == "team" && i.folder == "f-team" }) {
+    panic("bookmark not moved into 发布值守 from Android submenu")
+  }
+  // Desktop default glass look (comma_look=false): right-clicking tab and clicking 移至文件夹 drills down in place
+  sf::set_comma_look(false)
+  let (dt, dsrc) = fdesk("place-remote-folders")
+  let (dx, dy) = fat(dt, "收件箱 - Proton Mail")
+  dt.right_click(dx, dy)
+  dt.run_for(ui::move_most_ms)
+  fmenu_tap(dt, "移至文件夹")
+  dt.run_for(ui::move_most_ms)
+  if dt.find("我的调试") is Option::None || dt.find("新建文件夹") is Option::None {
+    panic("desktop glass look 移至文件夹 submenu did not open")
+  }
+  fmenu_tap(dt, "我的调试")
+  dt.run_for(ui::move_most_ms)
+  if !collections::arr_any(frecords(dsrc).1, fn(i) { i.screen == "browser:u_mail" && i.folder == "f-mine" }) {
+    panic("tab not moved into 我的调试 on desktop default glass look")
+  }
+}
+
+///|
+test "小屏 远程 Android touch: 添加到此文件夹 with >4 online stations drills down into station submenu and adds item" {
+  new_run()
+  let base = fixture_app("place-remote-folders")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "stations" {
+      let tp = (base.topic_read)(name, params)
+      let rows = match tp.value {
+        Some(codec::Json::Array(a)) if !a.is_empty() => {
+          let out : Array[codec::Json] = []
+          match a[0] {
+            codec::Json::Object(proto) => {
+              for i in 1..<6 {
+                let c = proto.copy()
+                c.set("station", codec::Json::String("ws1/st1" + i.to_string()))
+                c.set("name", codec::Json::String("Node-" + i.to_string()))
+                c.set("online", codec::Json::True)
+                out.push(codec::Json::Object(c))
+              }
+            }
+            _ => ()
+          }
+          out
+        }
+        _ => []
+      }
+      return sfbase::Topic::{ ..tp, value: Some(codec::Json::Array(rows)) }
+    }
+    if name == "screens" && settings::text(Some(codec::Json::Object(params)), "station").starts_with("ws1/st1") {
+      return (base.topic_read)(name, collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))]))
+    }
+    (base.topic_read)(name, params)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_folders_wbtest_test.pion:touch-add-nested")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  let before = sfbase::remote_folder_items(src, "ws1", "personal", "f-mine").length()
+  let (fx, fy) = fat(t, "我的调试")
+  t.press_at(fx, fy)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.release(fx, fy)
+  t.run_for(ui::move_most_ms)
+  fmenu_tap(t, "添加到此文件夹")
+  t.run_for(ui::move_most_ms)
+  if t.find("Node-5") is Option::None {
+    panic("expected nested station Node-5 in 添加到此文件夹")
+  }
+  fmenu_tap(t, "Node-5")
+  t.run_for(ui::move_most_ms)
+  let term_here = sf::t("web-pages.remote.folders.addTerminalHere")
+  if t.find(term_here) is Option::None {
+    panic("expected station submenu item " + term_here + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  fmenu_tap(t, term_here)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_folder_items(src, "ws1", "personal", "f-mine").length() != before + 1 {
+    panic("expected bookmark added from nested station submenu")
+  }
+}

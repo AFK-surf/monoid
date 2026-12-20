@@ -1345,3 +1345,71 @@ test "小屏 远程: tabs panel 关闭此标签页 closes single tab and switche
   t.run_for(ui::move_most_ms)
   if t.find("Tab Two") is Option::None || t.find("Tab One") is Some(_) { panic("pill after back must show Tab Two") }
 }
+
+///|
+test "小屏 远程: reopening a tab from the floating pill after switching workspace keeps one canonical tab under its station's workspace" {
+  new_run()
+  let src = fixture_app("place-remote-home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:cross-ws-dedupe-small")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 || sfbase::remote_space_tabs("ws1").length() != 1 {
+    panic("initial single tab under ws1")
+  }
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="远程：Willow 的桌面") is Option::None {
+    panic("floating pill still visible after switching to ws2")
+  }
+  t.click(.Button, label="远程：Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 {
+    panic("expected 1 canonical tab across workspaces, got \{sfbase::remote_space_all().length()}")
+  }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected tab strictly under ws1 and none under ws2")
+  }
+  if sfpages::remote_strip_rows(src).length() != 1 {
+    panic("expected 1 row in active strip / 正在打开 sheet")
+  }
+  let tab_id = sfbase::remote_space_tabs("ws1")[0].id
+  sfbase::remote_space_close("ws1", tab_id)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_all().is_empty() || !sfpages::remote_strip_rows(src).is_empty() {
+    panic("closing the single tab clears remote_space_all completely")
+  }
+}
+
+///|
+test "大屏 远程: opening a remote tab belonging to another workspace switches to its workspace without duplicating it" {
+  let (t, src) = remote_live_desk()
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  sfbase::window_workspace_to("ws2", fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(desk)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_all().length() != 1 || !sfbase::remote_space_tabs("ws2").is_empty() {
+    panic("expected no duplicate tab under ws2: all=\{sfbase::remote_space_all().length()} ws2=\{sfbase::remote_space_tabs("ws2").length()}")
+  }
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "ws1" => ()
+    _ => panic("expected wide frame to switch back to ws1")
+  }
+  if sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") == "" {
+    panic("expected ws1 remote place showing the tab")
+  }
+  // Direct remote_space_open with mismatched ws also stores canonically under ws1
+  let bare_ok = sfbase::remote_space_open("ws2", .Terminal(sfbase::TerminalAt::{ station: "bare", terminal: "term-1", watch: false, cwd: "~" }))
+  if bare_ok == "" || sfbase::remote_space_tabs("ws2").length() != 1 {
+    panic("bare station without workspace prefix should fall back to caller ws")
+  }
+}

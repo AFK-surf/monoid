@@ -387,7 +387,7 @@ fn radd_menu_of(offers : Array[RaddOffer], go : (RaddOffer, String) -> Unit) -> 
       under.push(Some(sf::menu_item_of(sf::t("web-pages.remote.folders.addTerminalHere"), icon="terminal", fn() { go(o, "") })))
     }
     if nested {
-      out.push(Some(sf::menu_item_of(o.name, icon="monitor", fn() { () }, submenu=fn() { under })))
+      out.push(Some(sf::menu_submenu_of(o.name, fn() { under }, icon="monitor")))
     } else {
       for i in flat { out.push(Some(i)) }
     }
@@ -406,7 +406,7 @@ let remote_add_flat_most : Int = 4
 fn rfolder_menu(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder, adds? : sf::Beside) -> Array[Option[sf::MenuItem]] {
   let out : Array[Option[sf::MenuItem]] = []
   match adds {
-    Some(at) => out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.folders.add"), icon="plus", further=true, submenu=fn() { radd_menu(src, ws, f) }, fn() { sf::menu(radd_menu(src, ws, f), from=at) })))
+    Some(at) => out.push(Some(sf::menu_submenu_of(sf::t("web-pages.remote.folders.add"), fn() { radd_menu(src, ws, f) }, icon="plus", from=at)))
     Option::None => ()
   }
   for i in [
@@ -445,7 +445,7 @@ fn rmove_menu(src : sfbase::Source, ws : String, not : String, write_for : (core
 /// 移至文件夹 for tab `id` of workspace `ws` (its menu's), None where it can go in none (a sign-in waiting to end).
 pub fn remote_tab_move_item(src : sfbase::Source, ws : String, tab : sfbase::RemoteTabItem) -> Option[sf::MenuItem] {
   guard sfbase::remote_target_of(tab.page) is Some(_) else { return Option::None }
-  Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveTo"), icon="folder", fn() { }, submenu=fn() {
+  Some(sf::menu_submenu_of(sf::t("web-pages.remote.folders.moveTo"), fn() {
     // (the bookmark made holds this very tab)
     rmove_menu(src, ws, "", fn(f) {
       match rtab_item_ops(src, ws, tab.id, f.realm, f.id, "") {
@@ -453,16 +453,16 @@ pub fn remote_tab_move_item(src : sfbase::Source, ws : String, tab : sfbase::Rem
         Option::None => RWrite::{ ops: [], created: [] }
       }
     })
-  }))
+  }, icon="folder"))
 }
 
 ///|
 /// What bookmark `item`'s menu offers: 移至文件夹, 移出文件夹, and 断开 where its tab runs.
 fn ritem_menu(src : sfbase::Source, ws : String, item : core_bus::TypedRemoteItem) -> Array[Option[sf::MenuItem]] {
   let out : Array[Option[sf::MenuItem]] = [
-    Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveTo"), icon="folder", fn() { }, submenu=fn() {
+    Some(sf::menu_submenu_of(sf::t("web-pages.remote.folders.moveTo"), fn() {
       rmove_menu(src, ws, item.realm + "/" + item.folder, fn(f) { ritem_move_write(src, ws, item, f.realm, f.id, "") })
-    })),
+    }, icon="folder")),
     Some(sf::menu_item_of(sf::t(if item.folder == "" { "web-main.chat.unpin" } else { "web-pages.remote.folders.moveOut" }), icon="arrow-up-right", fn() { remote_item_out(src, ws, item) })),
   ]
   match signals::untracked(fn() { sfbase::remote_item_tab(src, ws, item) }) {
@@ -1053,11 +1053,14 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
       }
     }
     let keys_show = fn() { tab() is Some(_) && (finger || sf::lit_in_node(slot) || slot.focus_within()) }
+    let open_menu = fn(x : Double, y : Double) {
+      sf::menu(ritem_menu(src, signals::untracked(ws), signals::untracked(item)), from=sf::at_point(x, y))
+    }
     let row = arc_line_row_node(slot, at, ritem_icon(first), fn() { item().title }, fn() { if keys_show() { "" } else { item().station_name } }, on, fn() { tab() is Some(_) }, fn() {
       sfbase::remote_item_open(src, signals::untracked(ws), signals::untracked(item))
       on_pick()
-    }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { if first.folder == "" { 0.0 } else { folder_row_in } })
-    row.on_menu(fn(m) { sf::menu(ritem_menu(src, signals::untracked(ws), signals::untracked(item)), from=sf::at_point(m.wx, m.wy)) }) |> ignore
+    }, end_room=fn() { if keys_show() { rrow_keys_end_room(at) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, compact=true, indent=fn() { if first.folder == "" { 0.0 } else { folder_row_in } }, held=fn(d) { open_menu(d.wx, d.wy) })
+    row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
     rdrag_source_node(row, fn() { RDragged::Item(signals::untracked(ws), signals::untracked(item)) })
     rflip_node(row, "i/" + first.realm + "/" + first.id)
     slot.show(keys_show, fn(o) {
