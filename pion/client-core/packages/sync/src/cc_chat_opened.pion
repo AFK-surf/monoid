@@ -414,11 +414,13 @@ fn ClientCore::opened_chats_committed(
 ) -> Unit {
   self.inbox_memo.advance_kept_over_chat_writes(self.db, station, rows, archived, span.0, span.1)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, station, span.0, span.1)
+  let deleted : Map[String, Bool] = Map::new()
   let archived_all = archived.touched && archived.all
   let touched_keys = opened_touched_keys(rows)
   if archived.touched && !archived_all {
     for k in archived.keys {
       touched_keys.set(k, true)
+      for arch in [0, 1] { deleted.set(opened_raw_key(station, k, arch), true) }
     }
   }
   let agent = self.db.table_generation("chat_agent")
@@ -433,14 +435,13 @@ fn ClientCore::opened_chats_committed(
   }
   self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
   self.workspace_marks.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
-  let deleted : Map[String, Bool] = Map::new()
   // tell_row folds a delete and reinsert into one row. Restoring a split list writes chat_opened, so raw_current fails.
   for row in rows {
     if row.after.is_none() {
       for arch in [0, 1] { deleted.set(opened_raw_key(station, row.id, arch), true) }
     }
   }
-  self.advance_opened_lists(station, touched_keys, archived_all, span, (gen_before, gen_after), span.1 - span.0, deleted~, drop_raw_station=archived.touched)
+  self.advance_opened_lists(station, touched_keys, archived_all, span, (gen_before, gen_after), span.1 - span.0, deleted~, drop_raw_station=archived_all)
 }
 
 /// SQL and the search observer count writes independently. Both must cover exactly this commit.
@@ -549,10 +550,10 @@ fn ClientCore::opened_entry_valid(
   chat_gen : Int64,
   moved_gen : Int64,
   workspace_gen : Int64,
+  check_opened_gen : Bool = true,
 ) -> Bool {
-  if entry.opened_gen != self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db) || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen {
-    return false
-  }
+  if entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen { return false }
+  if check_opened_gen && entry.opened_gen != self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db) { return false }
   for auth in entry.dep_station_auth {
     let (at, was_read, was_chats, was_ws) = auth
     let ws = choose_scope_of(at)
@@ -948,8 +949,7 @@ fn ClientCore::chat_opened_cached(
   let key = if exact { previous.unwrap_or("") } else { prefix + opened_sig_of_sigs(raw_sigs) }
   let cached = if exact { prior } else { kept.entries.get(key) }
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
-  // (whether the list is mended of its persisted pack or the entry held before: where none is held under its key, or
-  // the one held was let go of by a write it was not told of, never by one it was told of (`dirty`))
+  // Fresh signatures can prove an incremental update across a split write. A dirty entry still requires a rebuild.
   let mut mend = cached.is_none()
   match cached {
     Some(entry) => {
@@ -977,7 +977,7 @@ fn ClientCore::chat_opened_cached(
       // since, told or not, so only those are read again)
       let pack_ok = match (cached, prior) {
         (Some(_), _) | (None, None) => true
-        (None, Some(e)) => !e.dirty && !self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen)
+        (None, Some(e)) => !e.dirty && !self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen, check_opened_gen=false)
       }
       let loaded = if pack_ok && raw.length() >= OPENED_PACK_MIN && self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
         self.timed_part("chat.opened", fn() -> Option[OpenedKeptEntry] {
@@ -987,11 +987,10 @@ fn ClientCore::chat_opened_cached(
       let source = match loaded { Some(e) => Some(e); None => if cached.is_some() { None } else { prior } }
       match previous {
         _ if loaded.is_some() || previous != Some(key) => match source {
-          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
+          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen, check_opened_gen=false) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
             // Incremental path (a title or `led` changed in place, 400 -> 401 sub-chats appended, or both): query
             // SQLite only for the appended tail and dirty targets, re-project only the items whose entry changed, and
             // reuse the other prior shaped items + ranks in O(N) bucket reassembly.
-            // (the chats whose title or `led` changed in place, by their place among those asked)
             let refresh = entry.dirty_targets.length() > 0 || entry.raw_prefix.length() != raw.length()
             let meta_changed : Array[Int] = []
             let mut asked_at = 0
@@ -1193,6 +1192,7 @@ fn ClientCore::chat_opened_cached(
               new_stations.length() > 0 || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY || entry.pack_tail >= OPENED_PACK_REWRITE_TAIL {
                 self.queue_opened_pack(entry, parent_id, lang, brand_name)
               }
+              entry.opened_gen = opened_table_gen(self.db)
               entry.split_raw = split_raw
               self.opened_kept.put(key, entry)
               self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=query_pairs, patch=patched_map[0])
