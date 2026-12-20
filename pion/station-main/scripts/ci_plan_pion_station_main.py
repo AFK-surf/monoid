@@ -1275,6 +1275,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/mac-natives-matrix.sh",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",
+    "scripts/mq-mac-station-pion.sh",
     "scripts/native-download-test.mjs",
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
