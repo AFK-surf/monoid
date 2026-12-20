@@ -309,3 +309,56 @@ test "the last good Pion is kept as a release holds it, so its --version reads t
   debug_assert(release_of("station/" + pion_file) == "", "no release directory")
   debug_assert(version_timed_out() == "stillfail-station-pion --version timed out after 10s", "timeout notice")
 }
+
+test "handoff failures identify the engine starting beside the current process" (w : World) {
+  check_handoff_label(w, "pion", "Pion")
+  check_handoff_label(w, "pion-prev", "Pion")
+  check_handoff_label(w, "node", "Node")
+}
+
+fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-label-" + kind + "-" + pid().to_string()
+  let run = base + "/"
+  debug_assert(fs_mkdir_p(w, base), "mkdir")
+  let cfg = Config::{
+    app : base,
+    data : base,
+    run : run,
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  let f = fixture()
+  let s = initial(cfg, f.ports, f.times, "", never)
+  let e = Engine::{
+    program : "",
+    script : "",
+    kind : kind,
+    version : "",
+    key : ""
+  }
+  let path = run + "handoff-failed"
+  s.current = child(20, -1, empty_engine(), never)
+  s.next = child(21, -1, e, never)
+  ended(w, s, s.next, 10L, 0)
+  let early = read(w, path)
+  forget(path)
+  if !win {
+    // The shell blocks on the control socket until tick kills this child.
+    let args = argv(["/bin/sh", "-c", "read line <&5"])
+    let id = spawn_station(args, 1, 2, "".as_cstr())
+    ptr_free(args)
+    debug_assert(id > 1, "spawn")
+    s.next = child(id, peer(), e, 20L)
+    tick(w, s, s.next, 20L, ptr_null())
+    let _ = close_fd(s.next.fd)
+    while reap(id) < 0 {}
+    let timeout = read(w, path)
+    forget(path)
+    debug_assert(timeout == label + " not ready\n", kind)
+  }
+  forget(run + "launcher-events.jsonl")
+  debug_assert(rotation_rmdir(base.as_cstr()) == 0, "rmdir")
+  debug_assert(early == "next " + label + " exited before it was ready\n", kind)
+}

@@ -243,7 +243,7 @@ start_station() {
   mkfifo "$RUN/station.ready"
   exec 9<> "$RUN/station.ready"
   (. $RUN/station-env.sh && slack_api $STATION && detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee "$RUN/station.log" \
-    --line 'Node [0-9]+ has taken over' --mark "$RUN/station.ready" -- \
+    --line '(Node|Pion) [0-9]+ has taken over' --mark "$RUN/station.ready" -- \
     "$launcher" run --app "$STATION/app" --data "$STATION/data" 9>&- & echo $! > "$RUN/station.pid")
   if ! IFS= read -r -t 60 ready <&9; then
     exec 9>&-
@@ -883,7 +883,7 @@ more_launch() {
   mkfifo "$RUN/$n.ready"
   exec 9<> "$RUN/$n.ready"
   (. $RUN/station-env.sh && export HOME=$B/home STILLFAIL_DATA=$B/data && slack_api $B && detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee "$RUN/$n.log" \
-    --line 'Node [0-9]+ has taken over' --mark "$RUN/$n.ready" -- \
+    --line '(Node|Pion) [0-9]+ has taken over' --mark "$RUN/$n.ready" -- \
     "$launcher" run --app $B/app --data $B/data 9>&- >/dev/null 2>&1 & echo $! > $RUN/$n.pid)
   if ! IFS= read -r -t 60 ready <&9; then
     exec 9>&-

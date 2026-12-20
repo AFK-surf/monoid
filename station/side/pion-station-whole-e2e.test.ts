@@ -2405,7 +2405,7 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   await assertPionFront(data);
   await until("DB open before blocking handover path", () => existsSync(join(data, "stillfail.db")), 10_000);
   // R5 Item 6: Wait until launcher logs confirm `pid1` has taken over before triggering `SIGUSR2`!
-  await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until(`launcher confirms PID ${pid1} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid1} has taken over`).test(logs), 15_000);
 
   // Block unified `run/handover.json` by creating a directory at that exact path so atomic handover write fails!
   mkdirSync(join(data, "run/handover.json"), { recursive: true });
@@ -2420,9 +2420,9 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
   const pid2Num = Number(pid2Match![1]);
   assert.notEqual(pid2Num, pid1);
-  assert.ok(logs.includes(`Node ${pid1} has taken over`), `expected pid1 taken over; logs:\n${logs}`);
-  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
-  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.ok(new RegExp(`(?:Node|Pion) ${pid1} has taken over`).test(logs), `expected pid1 taken over; logs:\n${logs}`);
+  assert.ok(new RegExp(`(?:Node|Pion) ${pid2Num} did not take over`).test(logs), `expected successor PID ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(new RegExp(`(?:Node|Pion) ${pid2Num} has taken over`).test(logs), false, `successor PID ${pid2Num} MUST NOT take over; logs:\n${logs}`);
 
   lc.kill("SIGTERM");
   await new Promise((r) => lc.once("exit", () => r(undefined)));
@@ -2523,7 +2523,7 @@ process.on("SIGTERM", () => process.exit(0));
     } catch { return null; }
   };
   const pid1 = await until("corrupt-read pred pid1 ready", () => readHubPid(), 15_000);
-  await until(`launcher confirms pred Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until(`launcher confirms predecessor PID ${pid1} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid1} has taken over`).test(logs), 15_000);
 
   // Switch engine to Pion and trigger SIGUSR2 handover; predecessor writes corrupt handover.json and exits.
   writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion" }) + "\n");
@@ -2538,8 +2538,8 @@ process.on("SIGTERM", () => process.exit(0));
   assert.ok(pid2Match, `expected Pion successor pid2 in launcher logs; logs:\n${logs}`);
   const pid2Num = Number(pid2Match![1]);
   assert.notEqual(pid2Num, pid1);
-  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
-  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.ok(new RegExp(`(?:Node|Pion) ${pid2Num} did not take over`).test(logs), `expected successor PID ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(new RegExp(`(?:Node|Pion) ${pid2Num} has taken over`).test(logs), false, `successor PID ${pid2Num} MUST NOT take over; logs:\n${logs}`);
   assert.equal(existsSync(join(data, "run/handover.json")), true, "corrupt handover.json must be preserved on disk");
   // Verify failed successor is NOT serving MCP on the launcher's remembered MCP port:
   if (existsSync(join(data, "run/mcp.json"))) {
@@ -2610,7 +2610,7 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
   const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
   await assertPionFront(data);
   await until("DB open before corrupting path", () => existsSync(join(data, "stillfail.db")), 10_000);
-  await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until(`launcher confirms PID ${pid1} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid1} has taken over`).test(logs), 15_000);
   await until("station.json written for pid1", () => existsSync(join(data, "run/station.json")), 10_000);
   const startedAt1 = JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt;
 
@@ -2623,8 +2623,8 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
 
   try {
     await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
-    await until("launcher logs clean pid1 handover exit", () => logs.includes(`Node ${pid1} handed over and exited with 0`), 5_000);
-    await until("launcher logs successor did not take over", () => /Node \d+ did not take over/.test(logs), 5_000);
+    await until("launcher logs clean pid1 handover exit", () => new RegExp(`(?:Node|Pion) ${pid1} handed over and exited with 0`).test(logs), 5_000);
+    await until("launcher logs successor did not take over", () => /(?:Node|Pion) \d+ did not take over/.test(logs), 5_000);
   } catch (err) {
     throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
   }
@@ -2632,10 +2632,10 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
   assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
   const pid2Num = Number(pid2Match![1]);
   assert.notEqual(pid2Num, pid1);
-  assert.ok(logs.includes(`Node ${pid1} handed over and exited with 0`), `expected clean pid1 exit; logs:\n${logs}`);
-  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
-  assert.equal(logs.includes(`Node ${pid2Num} serves mcp`), false, `successor Node ${pid2Num} MUST NOT announce serving mcp before DB open; logs:\n${logs}`);
-  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.ok(new RegExp(`(?:Node|Pion) ${pid1} handed over and exited with 0`).test(logs), `expected clean pid1 exit; logs:\n${logs}`);
+  assert.ok(new RegExp(`(?:Node|Pion) ${pid2Num} did not take over`).test(logs), `expected successor PID ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(new RegExp(`(?:Node|Pion) ${pid2Num} serves mcp`).test(logs), false, `successor PID ${pid2Num} MUST NOT announce serving mcp before DB open; logs:\n${logs}`);
+  assert.equal(new RegExp(`(?:Node|Pion) ${pid2Num} has taken over`).test(logs), false, `successor PID ${pid2Num} MUST NOT take over; logs:\n${logs}`);
   assert.equal(
     JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt,
     startedAt1,
@@ -2916,7 +2916,7 @@ setInterval(() => {}, 60000);
   };
   const pid1 = await until("r7 pid1 ready", () => readHubPid(), 15_000);
   await assertPionFront(data);
-  await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until(`launcher confirms PID ${pid1} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid1} has taken over`).test(logs), 15_000);
 
   const frontAddr = `127.0.0.1:${frontPort}`;
   const memberJwt = signMemberJwt({ ws, device: memberEp.id(), sub: "u-alice", email: "alice@example.com", name: "Alice", role: "owner" });
@@ -2967,7 +2967,7 @@ setInterval(() => {}, 60000);
     return p && p !== pid1 ? p : null;
   }, 20_000);
   await until("r7 pid1 exited", () => !isAlive(pid1), 15_000);
-  await until(`launcher confirms Node ${pid2} has taken over`, () => logs.includes(`Node ${pid2} has taken over`), 15_000);
+  await until(`launcher confirms PID ${pid2} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid2} has taken over`).test(logs), 15_000);
   assert.equal(isAlive(liveRunnerPid), true, "live runner must survive 1st SIGUSR2 handover");
   await until("handover.json unlinked after 1st takeover", () => !existsSync(join(data, "run", "handover.json")), 10_000);
 
@@ -2978,7 +2978,7 @@ setInterval(() => {}, 60000);
     return p && p !== pid2 ? p : null;
   }, 20_000);
   await until("r7 pid2 exited", () => !isAlive(pid2), 15_000);
-  await until(`launcher confirms Node ${pid3} has taken over`, () => logs.includes(`Node ${pid3} has taken over`), 15_000);
+  await until(`launcher confirms PID ${pid3} has taken over`, () => new RegExp(`(?:Node|Pion) ${pid3} has taken over`).test(logs), 15_000);
   assert.equal(isAlive(liveRunnerPid), true, "live runner must survive 2nd SIGUSR2 handover");
   await until("handover.json unlinked after 2nd takeover", () => !existsSync(join(data, "run", "handover.json")), 10_000);
 

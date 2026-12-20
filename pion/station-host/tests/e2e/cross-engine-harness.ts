@@ -335,7 +335,7 @@ export class Station {
 
   logs = () => this.said;
   tail = () => this.logs().slice(-6000);
-  takenOver = () => [...this.logs().matchAll(/(?:Node|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
+  takenOver = () => [...this.logs().matchAll(/(?:Node|Pion|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
   /// A process can bind again after startup fails. Its latest port is last.
   meshPorts = () => [...this.logs().matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].map((m) => Number(m[1]));
   /// How many Pion host instances installed `host_sessions`'s member queue on `host_mesh` (`Plane::install_members`).
