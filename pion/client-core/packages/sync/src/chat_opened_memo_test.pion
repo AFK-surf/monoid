@@ -355,8 +355,8 @@ test "chat_opened_memo_strict_invalidation_brand_workspace_archived_auth_drop_sw
   }
   core.membership.clear_pending_auth_confirm("ws")
 
-  // LRU cap stays bounded at OPENED_KEPT_MAX (16).
-  for n in 0..<20 {
+  // LRU cap stays bounded at OPENED_KEPT_MAX.
+  for n in 0..<(OPENED_KEPT_MAX + 4) {
     let row_n = base_codec::json_obj([
       ("opened", base_codec::json_arr([
         base_codec::json_obj([
@@ -367,7 +367,7 @@ test "chat_opened_memo_strict_invalidation_brand_workspace_archived_auth_drop_sw
     ])
     let _ = core.chat_opened(st, row_n, "zh")
   }
-  com_must(core.opened_kept.entries.length() <= OPENED_KEPT_MAX, "LRU cap holds at 16, got " + core.opened_kept.entries.length().to_string())
+  com_must(core.opened_kept.entries.length() == OPENED_KEPT_MAX, "LRU reaches its cap, got " + core.opened_kept.entries.length().to_string())
   com_must(core.opened_kept.order.length() == core.opened_kept.entries.length(), "LRU order matches entries")
 
   // Workspace drop purges all entries for `ws`.
@@ -769,4 +769,18 @@ test "chat_opened_memo_append_growth_queries_only_new_tail_and_matches_cold_rebu
   core.opened_kept.clear()
   let cold = core.chat_opened(st, parent2, "zh")
   com_must(protocol::json_equal(base_codec::json_arr(after), base_codec::json_arr(cold)), "append fast-path matches cold rebuild byte-for-byte")
+}
+
+test "opened keeps anonymous lists by signature apart from parent ids" {
+  let (_, _, c, _, _) = com_setup()
+  let a = w140_list(2)
+  let first = base_codec::json_obj([("opened", base_codec::json_arr(a))])
+  let second = base_codec::json_obj([("opened", base_codec::json_arr(w140_list(3)))])
+  let one = c.chat_opened(CO_ST, first, "en")
+  let two = c.chat_opened(CO_ST, second, "en")
+  let id = opened_sig_of_sigs(opened_raw_prefix_of(a, None))
+  let _ = c.chat_opened(CO_ST, co_parent(id, 7, w140_list(1)), "en")
+  com_must(one.length() == 2 && two.length() == 3, "distinct lists")
+  com_must(physical_equal(one, c.chat_opened(CO_ST, first, "en")), "first list held")
+  com_must(physical_equal(two, c.chat_opened(CO_ST, second, "en")), "second list held")
 }

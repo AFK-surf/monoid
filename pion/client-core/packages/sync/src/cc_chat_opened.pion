@@ -4,12 +4,11 @@
 // `cc_moved_cached.pion` holds), its chat found with the others' at once (`store::chat_named_many`, archived ones by
 // their columns alone), on a station this account may read; its station's name and mark of its workspace's stations
 // where that workspace may be read; shown as `present`'s `opened_item` says and in `opened_ordered`'s order. Memoized
-// by `(lang, brand, station, opened entries signature)` (LRU max 16) so parent streaming updates and parent row edits
+// by `(lang, brand, station, parent or anonymous list signature)` (LRU max 64) so parent streaming updates and parent row edits
 // leaving `opened` intact cost zero SQLite queries and preserve the exact `opened` array reference; a sub-chat's title
-// or `led` changed in place reuses a held record or reads it after restoring a pack. Chats appended or written
-// read those alone.
+// or `led` change reuses the held record. Only appended or changed chats need reading.
 
-let OPENED_KEPT_MAX : Int = 16
+let OPENED_KEPT_MAX : Int = 64
 
 struct OpenedKeptEntry {
   from_pack : Bool
@@ -45,6 +44,7 @@ struct OpenedKeptEntry {
 let OPENED_PARSED_MAX : Int = 2048
 
 struct OpenedKeptState {
+  raw_base : Map[String, (String, Array[base_codec::Json])]
   raw_rows : Map[String, Array[base_codec::Json]]
   mut raw_db_id : Int
   mut raw_opened_gen : Int64
@@ -54,25 +54,24 @@ struct OpenedKeptState {
   parsed_order : Array[String]
   mut parsed_head : Int
   entries : Map[String, OpenedKeptEntry]
-  by_parent : Map[String, String]
   order : Array[String]
   mut next_id : Int64
 }
 
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
-    raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
-    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), by_parent: Map::new(), order: [], next_id: 0L }
+    raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
+    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), order: [], next_id: 0L }
 }
 
 fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
   self.clear_parsed()
   self.entries.clear()
-  self.by_parent.clear()
   self.order.clear()
 }
 
 fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
+  self.raw_base.clear()
   self.raw_rows.clear()
   self.raw_db_id = 0
   self.raw_opened_gen = -1L
@@ -136,12 +135,6 @@ fn OpenedKeptState::shaped_item(
 }
 
 fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
-  match self.entries.get(key) {
-    Some(e) => if e.parent_key.length() > 0 && self.by_parent.get(e.parent_key) == Some(key) {
-      self.by_parent.remove(e.parent_key)
-    }
-    None => ()
-  }
   self.entries.remove(key)
   self.remove_from_order(key)
 }
@@ -164,9 +157,6 @@ fn OpenedKeptState::remove_from_order(self : OpenedKeptState, key : String) -> U
 
 fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKeptEntry) -> Unit {
   self.entries.set(key, entry)
-  if entry.parent_key.length() > 0 {
-    self.by_parent.set(entry.parent_key, key)
-  }
   self.touch(key)
   while self.order.length() > OPENED_KEPT_MAX {
     let oldest = self.order[0]
@@ -710,15 +700,18 @@ fn opened_raw_cache_key(station : String, row : base_codec::Json) -> String {
 
 // Read each key range once in the same snapshot. Sorting or looking up
 // the parent twice can read its overflow pages twice.
-fn opened_merged(db : sql::Sql, params : Array[sql::SqlParam], preferred : Int) -> Option[Array[base_codec::Json]] {
+fn opened_merged(db : sql::Sql, params : Array[sql::SqlParam], preferred : Int, kept : OpenedKeptState, station : String, id : String) -> Option[Array[base_codec::Json]] {
   let stmt = "SELECT archived, -2, json FROM chat_opened WHERE station=? AND id=? UNION ALL SELECT archived, ord, item FROM chat_opened_delta WHERE station=? AND id=?"
   match store::rows_typed(db, stmt, [params[0], params[1], params[0], params[1]], fn(r : sql::SqlRow) -> (Int, Int64, String) { (r.col_int(0), r.col_int64(1), r.col_text(2)) }) {
     sql::SqlResult::Err(_) => None
-    sql::SqlResult::Ok(rows) => opened_restore(rows, preferred)
+    sql::SqlResult::Ok(rows) => opened_restore(rows, preferred, bases=kept.raw_base, station=station, id=id)
   }
 }
 
-fn opened_restore(rows : Array[(Int, Int64, String)], preferred : Int) -> Option[Array[base_codec::Json]] {
+fn opened_restore(
+  rows : Array[(Int, Int64, String)], preferred : Int, bases : Map[String, (String, Array[base_codec::Json])] = Map::new(),
+  station : String = "", id : String = "",
+) -> Option[Array[base_codec::Json]] {
   if rows.length() == 0 { return Some([]) }
   let mut chosen = -1
   let mut seen = 0
@@ -733,7 +726,16 @@ fn opened_restore(rows : Array[(Int, Int64, String)], preferred : Int) -> Option
   }
   if chosen < 0 { return None }
   let (archive, _, wire) = rows[chosen]
-  let items = match parse_lineage_json(wire) { base_codec::Json::Arr(xs) => xs; _ => return None }
+  let rk = opened_raw_key(station, id, archive)
+  let base = match bases.get(rk) {
+    Some((text, xs)) if text == wire => xs
+    _ => {
+      let xs = match parse_lineage_json(wire) { base_codec::Json::Arr(xs) => xs; _ => return None }
+      if bases.length() >= 32 { bases.clear() }
+      bases.set(rk, (wire, xs))
+      xs
+    }
+  }
   let mut size = -1
   let mut edits : Option[Map[Int, base_codec::Json]] = None
   for row in rows {
@@ -753,6 +755,8 @@ fn opened_restore(rows : Array[(Int, Int64, String)], preferred : Int) -> Option
       _ => return None
     }
   }
+  if edits.is_none() && (size < 0 || size == base.length()) { return Some(base) }
+  let items = base.copy() // Edits and truncation apply only to this read.
   if size < 0 { size = items.length() }
   while items.length() > size { let _ = items.pop() }
   if edits is Some(map) {
@@ -790,7 +794,7 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
   }
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(j_str(row, "id")), sql::SqlParam::Int(chat_archive_key(row))]
   let result = if store::has_chat_opened_delta(db) {
-    match opened_merged(db, params, chat_archive_key(row)) { Some(xs) => xs; None => return [] }
+    match opened_merged(db, params, chat_archive_key(row), k, station, j_str(row, "id")) { Some(xs) => xs; None => return [] }
   } else {
     match store::row_typed(self.db, "SELECT json FROM chat_opened WHERE station=? AND id=? ORDER BY archived=? DESC LIMIT 1", params, fn(r : sql::SqlRow) -> base_codec::Json { parse_lineage_json(r.col_text(0)) }) {
       sql::SqlResult::Ok(Some(base_codec::Json::Arr(xs))) => xs
@@ -925,19 +929,17 @@ fn ClientCore::chat_opened_cached(
     }
   }
   let prefix = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}"
-  let parent_key = if parent_id.length() > 0 { prefix + parent_id } else { "" }
+  let parent_key = if parent_id.length() > 0 { prefix + "p:" + parent_id } else { "" }
   let kept = self.opened_kept
-  let previous = if parent_key.length() > 0 { kept.by_parent.get(parent_key) } else { None }
-  let prior = match previous { Some(k) => kept.entries.get(k); None => None }
+  let prior = if parent_key.length() > 0 { kept.entries.get(parent_key) } else { None }
   let split_raw = if inline.is_none() && store::row_cache_trusted(self.db) { opened_raw_cache_key(station, row) } else { "" }
   if split_raw != "" && prior is Some(e) && e.split_raw == split_raw && self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
-    let prev_key = previous.unwrap_or("")
     if e.dirty_targets.length() == 0 {
-      kept.touch(prev_key)
+      kept.touch(parent_key)
       self.opened_draw_hit(e, draw, cur_chat_gen)
       return (e.items, e.items_json)
     }
-    if self.patch_opened_entry(prev_key, e, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
+    if self.patch_opened_entry(parent_key, e, parent_id, lang, brand_name, cur_chat_gen, draw) is Some(patched) { return patched }
   }
   let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
   if raw.length() == 0 { return ([], base_codec::json_arr([])) }
@@ -946,8 +948,8 @@ fn ClientCore::chat_opened_cached(
     Some(e) => physical_equal(e.raw_prefix, raw_sigs)
     None => false
   }
-  let key = if exact { previous.unwrap_or("") } else { prefix + opened_sig_of_sigs(raw_sigs) }
-  let cached = if exact { prior } else { kept.entries.get(key) }
+  let key = if parent_key.length() > 0 { parent_key } else { prefix + opened_sig_of_sigs(raw_sigs) }
+  let cached = if parent_key == "" { kept.entries.get(key) } else if exact { prior } else { None }
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
   // Fresh signatures can prove an incremental update across a split write. A dirty entry still requires a rebuild.
   let mut mend = cached.is_none()
@@ -985,8 +987,8 @@ fn ClientCore::chat_opened_cached(
         })
       } else { None }
       let source = match loaded { Some(e) => Some(e); None => if cached.is_some() { None } else { prior } }
-      match previous {
-        _ if loaded.is_some() || previous != Some(key) => match source {
+      if loaded.is_some() || !exact {
+        match source {
           Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen, check_opened_gen=false) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
             // Incremental path (a title or `led` changed in place, 400 -> 401 sub-chats appended, or both): query
             // SQLite only for the appended tail and dirty targets, re-project only the items whose entry changed, and
@@ -1183,7 +1185,6 @@ fn ClientCore::chat_opened_cached(
             })
             if !patch_failed[0] {
               let old_id = entry.id
-              match previous { Some(prev_key) => self.opened_kept.drop_key(prev_key); None => () }
               for tk in query_seen.keys() { entry.pack_dirty.set(tk, true) }
               entry.pack_tail += tail_asked.length() + meta_changed.length()
               self.opened_kept.next_id += 1L
@@ -1206,7 +1207,6 @@ fn ClientCore::chat_opened_cached(
           }
           _ => ()
         }
-        _ => ()
       }
     }
   }
