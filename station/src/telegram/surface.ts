@@ -17,7 +17,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, tokenRefused } from "./client.ts";
-import { type AlbumWait, MAX_ALBUM_ITEMS, albumGroup, albumKey, albumStep, nextAlbumRun, forwardPrefix, mergeAlbum } from "./album.ts";
+import { type AlbumWait, albumGroup, albumKey, albumStep, nextAlbumRun, forwardPrefix, mergeAlbum } from "./album.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import { mediaGroupJson, postPlan } from "./plan.ts";
 import { ThreadReactions } from "./reaction.ts";

@@ -330,10 +330,12 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.deepEqual((await checked).json.reply_markup.inline_keyboard[0], [{ text: "☑ Red ⭐", callback_data: "sf:r:0:1" }]);
     assert.equal((await toldOf("m2")).json.text, undefined, "a box set is told nothing");
     const sentCard = bot.expect("editMessageText", (c) => c.json.message_id === multiId);
+    const m3Reply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-2"));
     multiPress("m3", "sf:ok", multi.reply_markup);
     assert.equal((await toldOf("m3")).json.text, "Sent");
     assert.ok((await sentCard).json.text.startsWith("Pick any\n\n"), "the answered card keeps its words");
     assert.ok((await sentCard).json.text.includes("Red"), "and shows the answer");
+    await m3Reply;
 
     // a question with no buttons (a text card) that a message then ends: its words are changed to say why, though
     // Telegram has no keyboard of it to take off
@@ -347,8 +349,10 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     const keyId = (await key).json;
     assert.equal(keyId.reply_markup, undefined, "a text card has no keyboard");
     const ended = bot.expect("editMessageText");
+    const keyReply = bot.expect("sendMessage", (c) => said(c).includes("tgreply-3"));
     bot.push({ update_id: 109, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
     assert.ok((await ended).json.text.length > 0, "the card's words were changed to say it ended");
+    await keyReply;
 
     // an album comes as an update for each item: the station keeps none of them, asks again from the first until the
     // album is whole, and gives the agent one message with all its files

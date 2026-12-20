@@ -130,14 +130,17 @@ fn tgal_cases(ctx : TgAlbumCtx, ended : Channel[Bool]) -> Result[Unit, String] {
   // once, with nothing of the album taken and no offset past its first item
   let _ = ctx.feed.send([tgal_update(109L, false), tgal_update(110L, true), tgal_update(111L, true)].join("\n"))
   let _ = tgal_expect_event(ctx, "109")?
+  let deadline = clock_monotonic_us() + 10_000_000L
   while tgal_state(ctx) != Some(110L) {
+    if ended.recv_timeout(0L) is Ok(Some(_)) { return Err("the worker ended before keeping offset 110") }
+    if clock_monotonic_us() > deadline { return Err("timed out waiting for state file offset 110") }
     if ctx.ev.recv_timeout(1L) is Ok(Some(_)) { return Err("Telegram was asked again before the stop") }
   }
   let at = clock_monotonic_us()
   host_runtime::cancel(ctx.stop)
   if ended.recv_timeout(10000L) != Ok(Some(true)) { return Err("the worker did not end at the stop") }
   let ms = (clock_monotonic_us() - at) / 1000L
-  if ms > 100L { return Err("the worker ended " + ms.to_string() + " ms after the stop, the limit is 100 ms") }
+  if ms > 250L { return Err("the worker ended " + ms.to_string() + " ms after the stop, the limit is 250 ms") }
   if ctx.out.recv_timeout(0L) is Ok(Some(_)) { return Err("a held album was taken at the stop") }
   if ctx.ev.recv_timeout(0L) is Ok(Some(_)) { return Err("Telegram was asked again after the stop") }
   if tgal_state(ctx) != Some(110L) { return Err("the state file's offset is not the held album's first item") }

@@ -2308,6 +2308,8 @@
             "a 409 while an album is held delivers nothing; reconnected, the album comes whole",
             "an album the hub does not keep comes again whole and is taken once",
             "an edited album caption changes the first item's message",
+            "cuts a batch as it goes: a person unbound by an earlier item in it has no album delivered",
+            "cuts a batch as it goes: a person who pairs in it and sends an album after is heard as one message",
             "groups, merges and waits for album items as the vectors say (shared with the Pion station)"
           ],
           "pion_refs": [
@@ -2322,7 +2324,8 @@
             "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album of ten is taken at once and an eleventh item begins another, which is asked of hold",
             "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a failed taking stops the batch with the offset kept before the album",
             "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album not held is taken at once, to its last item",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: with a state file that cannot be written a held album does not move the offset in memory either"
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: with a state file that cannot be written a held album does not move the offset in memory either",
+            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an update's album is read as the batch reaches it, after what came before it was handled"
           ]
         },
         {
