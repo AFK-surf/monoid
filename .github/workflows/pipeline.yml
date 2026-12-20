@@ -5115,6 +5115,7 @@ jobs:
         with: { slot: android, seed: pion-ui-cas-host-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Build and sign the beta Android app
         env:
+          ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh android
@@ -5133,7 +5134,7 @@ jobs:
             if [ "$used" -ge 220 ]; then
               echo "::warning::monoid's beta Android app left for the next release: this job has used ${used} s of its 300"
             else
-              (unset CLOUDFLARE_API_TOKEN; RELEASE_DIR="$RUNNER_TEMP/monoid" \
+              (unset CLOUDFLARE_API_TOKEN; ANDROID_PION_PREBUILT_JNI="$RUNNER_TEMP/android-jni" RELEASE_DIR="$RUNNER_TEMP/monoid" \
                 bash scripts/with-timeout.sh "@$(( JOB_BEGAN + 220 ))" sh .github/release.sh --product monoid android) \
                 > "$RUNNER_TEMP/monoid.log" 2>&1 &
               monoid=$!

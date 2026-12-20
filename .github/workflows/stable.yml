@@ -141,6 +141,7 @@ jobs:
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the stable Android app with its original signing key
         env:
+          ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh --stable android
@@ -165,6 +166,7 @@ jobs:
         id: monoid-build
         continue-on-error: true
         env:
+          ANDROID_PION_PREBUILT_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/monoid
         run: |
