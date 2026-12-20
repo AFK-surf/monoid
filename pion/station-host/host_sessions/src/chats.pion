@@ -297,14 +297,78 @@ fn local_shared_thread(db : sql_db::Db, key : String, caller_ws : String, target
   }
 }
 
+fn chat_list_in_tx(db : sql_db::Db, caller : base_codec::Json, args : base_codec::Json, home_ws : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  guard db.first("SELECT COALESCE(NULLIF(ws,''),?2) AS eff_ws,created_by FROM sessions WHERE key=?1",[caller,base_codec::json_str(home_ws)])? is Some(owner) else { return Ok("") }
+  let ws = sql_db::row_val(owner,"eff_ws")
+  let params = [ws]
+  let home = home_ws != "" && text_column(owner,"eff_ws") == home_ws
+  let mut pred = if home { "COALESCE(s.ws,'') IN ('',?)" } else { "COALESCE(s.ws,'')=?" }
+  let by = field(args,"created_by")
+  if by != "" {
+    let creator = if by == "me" { sql_db::row_val(owner,"created_by") } else { base_codec::json_str(by) }
+    match creator { Null => return Ok(""); _ => () }
+    pred = pred + " AND s.created_by=?"
+    params.push(creator)
+  }
+  let model = field(args,"model")
+  if model != "" {
+    pred = pred + " AND instr(lower(COALESCE(s.model,'')),lower(?))>0"
+    params.push(base_codec::json_str(model))
+  }
+  let archived = prop(args,"archived")
+  let live = match archived {
+    Bool(false) => true
+    Num(n,_) => n == 0.0
+    _ => false
+  }
+  if live {
+    pred = pred + " AND s.archived_at IS NULL"
+  } else {
+    match archived {
+      Null => ()
+      Bool(true) => pred = pred + " AND s.archived_at IS NOT NULL"
+      Num(n,_) if n == 1.0 => pred = pred + " AND s.archived_at IS NOT NULL"
+      _ => {
+        pred = pred + " AND (s.archived_at IS NOT NULL)=?"
+        params.push(archived)
+      }
+    }
+  }
+  // Let SQLite choose the creator or workspace index for more selective filters.
+  let stream = live && by == "" && text_column(owner,"eff_ws") == home_ws && db.has_schema("index","sessions_live")?
+  let source = if stream { " FROM sessions s INDEXED BY sessions_live WHERE " } else { " FROM sessions s WHERE " }
+  let order = " ORDER BY s.last_active_at DESC,s.key"
+  let title = "COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title) AS title"
+  let query = field(args,"query")
+  let sql = if query == "" {
+    // Keep the limit inside the ordered subquery so only the returned rows need a title.
+    "SELECT s.key," + title + " FROM (SELECT s.key,s.title,s.last_active_at" + source + pred + order + " LIMIT ?) s" + order
+  } else {
+    params.push(base_codec::json_str(query))
+    // LIMIT -1 prevents flattening. Resolve each title once, even when it matches.
+    // Only the live index can supply recent matches without sorting the whole input.
+    let inner = "SELECT s.key," + title + ",s.last_active_at" + source + pred
+    "SELECT s.key,s.title FROM (" + inner + (if stream { order } else { "" }) + " LIMIT -1) s WHERE instr(lower(COALESCE(s.title,s.key)),lower(?))>0" + (if stream { "" } else { order }) + " LIMIT ?"
+  }
+  params.push(count)
+  let lines = StringBuilder()
+  for r in db.all(sql,params)? { lines.write_string(text_column(r,"key")+" "+text_column(r,"title")+"\n") }
+  Ok(lines.to_string())
+}
+
 fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_codec::Json, caller_ws : String = "", home_ws : String = "", own_station : String = "", now : Int64 = 0L) -> Result[String,sql_db::SqlError] {
   let caller = base_codec::json_str(session)
   let limit = match prop(args,"limit") { Null => 30; Num(n,_) if n >= 1.0 && n <= 200.0 && sql_db::double_is_i64_integer(n) => n.to_int(); _ => return Err(reject("limit must be between 1 and 200")) }
   let count = base_codec::json_int(limit)
   let lines = StringBuilder()
   if tool == "chat_list" {
-    let rows = db.all("SELECT s.key,COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title) title FROM sessions c JOIN sessions s ON COALESCE(NULLIF(s.ws,''),?7) IS COALESCE(NULLIF(c.ws,''),?7) WHERE c.key=?1 AND (?2='' OR instr(lower(COALESCE(s.model,'')),lower(?2))>0) AND (?3='' OR instr(lower(COALESCE(COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title),s.key)),lower(?3))>0) AND (?4='' OR s.created_by=CASE ?4 WHEN 'me' THEN c.created_by ELSE ?4 END) AND (?5 IS NULL OR (s.archived_at IS NOT NULL)=?5) ORDER BY s.last_active_at DESC,s.key LIMIT ?6",[caller,base_codec::json_str(field(args,"model")),base_codec::json_str(field(args,"query")),base_codec::json_str(field(args,"created_by")),prop(args,"archived"),count,base_codec::json_str(home_ws)])?
-    for r in rows { lines.write_string(text_column(r,"key")+" "+text_column(r,"title")+"\n") }
+    // Read the caller and the list from the same snapshot, including across workspace moves.
+    if db.autocommit() {
+      return db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String,sql_db::SqlError] {
+        chat_list_in_tx(db,caller,args,home_ws,count)
+      })
+    }
+    return chat_list_in_tx(db,caller,args,home_ws,count)
   } else {
     let raw_name = field(args,if tool == "chat_read" { "chat" } else { "to" })
     let (name, link_ws) = if tool == "chat_read" {
