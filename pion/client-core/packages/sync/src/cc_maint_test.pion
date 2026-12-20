@@ -933,3 +933,75 @@ test "core.maint says whether a page was shown as the task's end was told" {
   }
   s.dispose()
 }
+
+fn mt_find_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, count : Int = 1, trim : Bool = false) -> ClientCore {
+  let core = cb_core(rt, s, MT_ACCT)
+  cb_fill(core, count)
+  core.maint.pending = []
+  core.maint_begin()
+  if trim { core.maint_add_trim(1L) }
+  core.maint_chat_find()
+  mt_must(core.maint_has("chat.find") && !core.station_searches.find_owed, "background work pending")
+  core
+}
+
+test "chat.find quiet window lets other tasks run and returns the exact delay" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, trim=true)
+  let q = maint_quiet_of(rt.now(), false, false)
+  let now = rt.now() + 713L
+  mt_must(core.maint_names()[0] == "chat.find", "trim queued behind the search index")
+  let _ = core.maint_turn(now, Some(q), true)
+  mt_must(core.maint_last_step_name() == "room.trim", "trim ran first")
+  mt_must(core.maint_turn(now, Some(q), true) == Some(1287L), "wake at two seconds")
+  mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "index still pending")
+  s.dispose()
+}
+
+test "chat.find quiet window ends at exactly two seconds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let q = maint_quiet_of(rt.now(), false, false)
+  mt_must(core.maint_turn(rt.now() + 1999L, Some(q), false) == Some(1L), "one millisecond left")
+  let _ = core.maint_turn(rt.now() + 2000L, Some(q), false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ready")
+  s.dispose()
+}
+
+test "chat.find quiet window lets a search that needs more rows proceed at once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, CHAT_FIND_INLINE + 1)
+  core.chat_find_settle()
+  mt_must(core.station_searches.find_owed && core.chat_find_left(), "search needs a refresh")
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find", "search stepped at once")
+  s.dispose()
+}
+
+test "chat.find quiet window does not delay a hidden app" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready while hidden")
+  s.dispose()
+}
+
+test "chat.find quiet window starts again after each request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let mut since = rt.now()
+  for _ in 0..<5 {
+    let q = maint_quiet_of(since, false, false)
+    mt_must(core.maint_turn(since + 900L, Some(q), true) == Some(1100L), "wait from the latest request")
+    mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "still pending")
+    since += 900L
+  }
+  let _ = core.maint_turn(since + 2000L, Some(maint_quiet_of(since, false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready after the last request")
+  s.dispose()
+}

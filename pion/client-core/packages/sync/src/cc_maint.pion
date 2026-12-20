@@ -63,6 +63,8 @@ pub struct MaintTask {
   mut stuck_outs : Int
 }
 
+let MAINT_CHAT_FIND_QUIET_MS : Int64 = 2000L
+
 /// A task of steps out of its budget at its least waits this long before it is tried again (`maint_stuck_backoff_ms`),
 /// twice as long each time, at most `MAINT_STUCK_MAX_MS`: one item larger than any step's budget, or a device whose
 /// CPU is held back, would otherwise roll the same step back at once again and again, each rollback letting go of every
@@ -648,6 +650,15 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       continue
     }
     if !spec.whole {
+      match (t.job, quiet) {
+        (MaintJob::ChatFind, Some(q)) if !self.station_searches.find_owed && !q.hidden && now - q.since < MAINT_CHAT_FIND_QUIET_MS => {
+          let when = q.since + MAINT_CHAT_FIND_QUIET_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
+        _ => ()
+      }
       pick = Some(t)
       break
     }
