@@ -380,7 +380,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
   let chat = sfbase::chat_head_json(src, r)
   let jobs = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r)), collections::opt_map(view, fn(v) {
-    (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), sfpages::led_subchats(v.opened).length(), sfpages::opened_summary_tone(v.opened))
+    (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), v.led_subchats_count(), v.opened_summary_tone())
   }), (chat, whole.value, jobs))
 }
 

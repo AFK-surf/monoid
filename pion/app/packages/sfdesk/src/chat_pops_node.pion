@@ -89,7 +89,7 @@ fn chat_subchats_pop_node(host : view::View, src : sfbase::Source, r : sfbase::C
     let room = subchats_pop_room(host, own)
     sfpages::subchats_list_node(v, fn() {
       match view() {
-        Some(cv) => cv.opened
+        Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
         Option::None => []
       }
     }, src=src, chat=r, close=fn() { own_.subchats_open.set(false) }, in_panel=fn() {

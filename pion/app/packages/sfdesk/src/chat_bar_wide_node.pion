@@ -1202,14 +1202,14 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let led_subchats = fn() {
     match view() {
-      Some(v) => sfpages::led_subchats(v.opened)
-      Option::None => []
+      Some(v) => v.led_subchats_count()
+      Option::None => 0
     }
   }
-  let has_subchats = fn() { led_subchats().length() > 0 }
+  let has_subchats = fn() { led_subchats() > 0 }
   let subchats_tone = fn() {
     match view() {
-      Some(v) => sfpages::opened_summary_tone(v.opened)
+      Some(v) => v.opened_summary_tone()
       Option::None => ""
     }
   }
@@ -1388,7 +1388,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           sf::hover_ground_node(btn, extra=fn() { own_.subchats_open.get() })
           let hot = fn() { sf::lit_node(btn) || own_.subchats_open.get() }
           sf::icon_node(btn, "spawned", 14.0, .By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-          sf::words_node(btn, fn() { led_subchats().length().to_string() }, fn() {
+          sf::words_node(btn, fn() { led_subchats().to_string() }, fn() {
             if hot() {
               wide_subchats_count_hot
             } else {

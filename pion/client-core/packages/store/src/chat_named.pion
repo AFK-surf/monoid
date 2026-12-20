@@ -1125,3 +1125,61 @@ pub fn chat_named_of_agents_many(db : sql::Sql, station : String, sessions : Arr
   }
   sql::SqlResult::Ok(out)
 }
+
+/// Return requested ids or session aliases that can name a listed chat. Avoid reading archived records.
+pub fn chat_listed_active_matches(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Array[(String, String)]] {
+  let wanted : Map[String, Bool] = Map::new()
+  let unique : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let stations : Array[base_codec::Json] = []
+  for t in targets {
+    let k = t.0 + "\u{1}" + t.1
+    if wanted.contains(k) { continue }
+    wanted.set(k, false)
+    unique.push(t)
+    if !seen.contains(t.0) {
+      seen.set(t.0, true)
+      stations.push(base_codec::json_str(t.0))
+    }
+  }
+  let out : Array[(String, String)] = []
+  if unique.length() == 0 { return sql::SqlResult::Ok(out) }
+  let take = fn(st : String, id : String) -> Unit {
+    let key = st + "\u{1}" + id
+    if wanted.get(key) is Some(false) {
+      wanted.set(key, true)
+      out.push((st, id))
+    }
+  }
+  if unique.length() >= 8 && chat_running_listed_ready(db) {
+    let cap = if unique.length() < 128 { 256 } else { unique.length() * 2 }
+    let mut n = 0
+    let stmt = "SELECT c.station, c.id, c.session FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 LIMIT ?2"
+    let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations))), sql::SqlParam::Int(cap + 1)]
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      n += 1
+      if n > cap { return false }
+      take(r.col_text(0), r.col_text(1))
+      take(r.col_text(0), r.col_text(2))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if n <= cap { return sql::SqlResult::Ok(out) }
+  }
+  let pairs : Array[base_codec::Json] = []
+  for t in unique {
+    if wanted.get(t.0 + "\u{1}" + t.1) is Some(true) { continue }
+    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
+  let stmt = "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.session FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.archived = 0 AND c.id <> c.session"
+  match db.query_each(job_creator_sql(db, stmt, false), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    take(r.col_text(0), r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}

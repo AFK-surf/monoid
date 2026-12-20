@@ -1104,6 +1104,44 @@ fn move_clamp01(x : Double) -> Double {
 }
 
 ///|
+#derive(Eq)
+pub struct OpenedSummary {
+  pub count : Int
+  pub led_count : Int
+  pub tone : String
+}
+
+///|
+pub fn ChatView::opened_count(self : ChatView) -> Int {
+  match self.opened_summary { Some(s) => s.count; None => self.opened.length() }
+}
+
+///|
+pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
+  if self.opened_summary is Some(s) { return s.led_count }
+  let mut n = 0
+  for o in self.opened { if o.led { n += 1 } }
+  n
+}
+
+///|
+pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
+  if self.opened_summary is Some(s) { return s.tone }
+  let mut tone = ""
+  for o in self.opened {
+    if !o.led || o.archived { continue }
+    match opened_tone(o) {
+      "alert" => return "fail"
+      "wait" => tone = "need"
+      "busy" if tone != "need" => tone = "run"
+      "waiting" if tone == "" => tone = "waiting"
+      _ => ()
+    }
+  }
+  tone
+}
+
+///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
 #derive(Eq)
@@ -1161,6 +1199,7 @@ pub struct ChatView {
   pub opener : Option[Opener]
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
+  pub opened_summary : Option[OpenedSummary]
   pub opened_text : String
   pub projects : Bool
   pub projects_writable : Bool
@@ -1367,6 +1406,14 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       }
     },
     opened: chat_part(v, was, "opened", fn(w) { w.opened }, fn() { opened_of(s) }),
+    opened_summary: match settings::field(s, "openedSummary") {
+      summary if summary is Some(codec::Json::Object(_)) => Some(OpenedSummary::{
+        count: settings::number(summary, "count").to_int(),
+        led_count: settings::number(summary, "ledCount").to_int(),
+        tone: settings::text(summary, "tone"),
+      })
+      _ => Option::None
+    },
     opened_text: settings::text(s, "openedText"),
     projects: settings::flag(s, "projects"),
     projects_writable: settings::flag(s, "projectsWritable"),

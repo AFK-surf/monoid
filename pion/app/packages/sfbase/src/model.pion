@@ -229,6 +229,22 @@ pub fn subchats_search_params(r : ChatRef, q : String) -> collections::OrderedMa
 }
 
 ///|
+pub fn subchats_all_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] {
+  let m = subchats_search_params(r, "")
+  m.set("places", codec::Json::True)
+  m
+}
+
+///|
+pub fn opened_list_now(src : Source, r : ChatRef, fallback : Array[OpenedChat]) -> Array[OpenedChat] {
+  if fallback.length() > 0 { return fallback }
+  match subchats_search_view(src.topic("chatSubchats", subchats_all_params(r)).get().value) {
+    Some(sv) => collections::arr_map(sv.items, fn(h) { h.opened })
+    None => []
+  }
+}
+
+///|
 /// Parses a `chatSubchats` topic value into `SubchatsSearchView`.
 pub fn subchats_search_view(v : Option[codec::Json]) -> Option[SubchatsSearchView] {
   match v {

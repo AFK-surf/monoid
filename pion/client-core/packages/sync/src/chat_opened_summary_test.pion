@@ -1,0 +1,101 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sqlite_shell"
+import "store"
+
+fn summary_chat(c : ClientCore, summary : Bool) -> base_codec::Json {
+  let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("compact", base_codec::json_bool(true))]
+  if summary { params.push(("openedSummary", base_codec::json_bool(true))) }
+  match c.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params }, c.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("missing chat")
+  }
+}
+
+fn summary_list(c : ClientCore, q : String = "") -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "chatSubchats", params: [
+    ("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)),
+    ("q", base_codec::json_str(q)), ("places", base_codec::json_bool(true)),
+  ] }
+  match c.evaluate_chat_subchats_topic(2L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_get(v, "items").unwrap_or(base_codec::Json::Null)
+    _ => panic("missing subchats")
+  }
+}
+
+test "opened summary: led active marks follow the bar priority and old-core fallbacks" {
+  let items : Array[base_codec::Json] = [b6a_q("{'led':true,'archived':true,'tone':'alert'}"), b6a_q("{'mark':'failed'}")]
+  om_must(opened_summary_tone_of_items(items) == "", "archived and not led")
+  for pair in [
+    ("'tone':'busy','stateLead':'wait'", "waiting"), ("'mark':'run','stateLead':'wait'", "waiting"),
+    ("'mark':'run'", "run"), ("'tone':'busy'", "run"), ("'stateLead':'need'", "need"),
+    ("'stateLead':'decision'", "need"), ("'mark':'block'", "need"), ("'tone':'wait'", "need"),
+    ("'mark':'failed'", "fail"), ("'tone':'alert'", "fail"),
+  ] {
+    let o = b6a_q("{'led':true," + pair.0 + "}")
+    items.push(o)
+    om_must(opened_item_tone(o) == pair.1 && opened_summary_tone_of_items(items) == pair.1, pair.0)
+  }
+}
+
+test "opened summary: compact and full subscriptions, live changes and placed results" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-live", 0, fresh_schema=true)
+  let raw = [pack_child(2, led=true), pack_child(3)]
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
+  let _ = c.db.flush_soon()
+  let small = summary_chat(c, true)
+  om_must(present::cj_arr(small, "opened").length() == 0, "empty list")
+  let expected = b6a_q("{'count':2,'ledCount':1,'tone':'run'}")
+  om_must(protocol::json_equal(base_codec::json_get(small, "openedSummary").unwrap_or(base_codec::Json::Null), expected), "summary " + b6a_json(small).slice(0, 120))
+  let placed = summary_list(c)
+  let legacy = summary_chat(c, false)
+  om_must(!j_has(legacy, "openedSummary") && j_str(legacy, "openedText") == j_str(small, "openedText"), "old clients")
+  om_must(b6a_json(placed) == b6a_json(base_codec::json_get(legacy, "opened").unwrap_or(base_codec::Json::Null)), "full field order")
+  om_must(b6a_json(placed).contains("Station A") && b6a_json(placed).contains("agents"), "marks and agents")
+  om_must(b6a_json(summary_list(c, q="子会话")).contains("Station A"), "placed search")
+  let draw = DrawReads::new()
+  let _ = c.with_opened_summary(base_codec::json_obj([]), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
+  let names : Map[String, Bool] = Map::new()
+  names.set("sub-2", true)
+  om_must(draw.summary_touched(CO_ST + "\u{1}", names, false), "led dependency")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE id='sub-2'")
+  let archived = summary_chat(c, true)
+  om_must(protocol::json_equal(base_codec::json_get(archived, "openedSummary").unwrap_or(base_codec::Json::Null), b6a_q("{'count':2,'ledCount':1}")), "archive clears tone")
+  om_run(c.db, "UPDATE chat SET archived=0 WHERE id='sub-2'")
+  om_must(protocol::json_equal(base_codec::json_get(summary_chat(c, true), "openedSummary").unwrap_or(base_codec::Json::Null), expected), "restore tone")
+  sh.dispose()
+}
+
+test "opened summary: harmless workspace writes preserve a pending pack, changed places discard it" {
+  for arm in ["before", "after", "rename"] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = co_open(rt, sh, "summary-pack", 0, fresh_schema=true)
+    let _ = pack_show(c, pack_children(32))
+    let doc = if arm == "rename" { co_workspace().replace("Station A", "Another") } else { co_workspace().replace("WS", "Other") }
+    let _ = pcb_ok(store::upsert_workspace(c.db, CO_WS, doc, confirmed=Some(1002L)))
+    if arm == "before" { c.opened_pack.flush(c.db) } else { c.flush_all_md_stores() }
+    let n = om_int(c.db, "SELECT count(*) FROM chat_opened_pack")
+    om_must(n == (if arm == "after" { 1 } else { 0 }), arm + " packs " + n.to_string())
+    sh.dispose()
+  }
+}
+
+test "opened summary: restoring an archived session alias by id touches its parent" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-alias", 0, fresh_schema=true)
+  let raw = [b6a_q("{'session':'s-alias','led':true}")]
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
+  om_run(c.db, "UPDATE chat SET id='child-alias', session='s-alias', archived=1 WHERE station='ws/a' AND id='sub-2'")
+  let _ = c.db.flush_soon()
+  let _ = summary_chat(c, true)
+  om_run(c.db, "UPDATE chat SET archived=0 WHERE id='child-alias'")
+  let touched = c.forget_drawn_chats_pages(CO_ST, ["child-alias"])
+  om_must(touched.contains(chat_page_key(CO_ST, 7)), "alias restored by id")
+  sh.dispose()
+}
