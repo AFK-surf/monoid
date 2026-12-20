@@ -22,7 +22,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { isCopilotAuthError } from "../agents/copilot.ts";
 import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
-import { agyVerify } from "./agy-quota.ts";
+import { agyClosed, agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { isVibeAuthFailure, vibeHome, VibeTooOld } from "../agents/vibe.ts";
@@ -471,6 +471,8 @@ export type AccountsDeps = {
   quota?: ((profile: Profile) => Promise<ProfileQuota>) | null;
   /// Tests: what a probe of a `claude setup-token` login's allowance tells (claude-probe.ts).
   claudeProbe?: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
+  /// Tests: what a short turn on an Antigravity login says of Google closing the account (agy-quota.ts `agyClosed`).
+  agyClosed?: (profile: Profile) => Promise<string | null>;
   resetQuota?: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   discover?: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
   /// The machine's logins (null: none to read); read in `env` with their allowances by default.
@@ -739,6 +741,7 @@ export class Accounts {
   private readonly checkFn: (request: CheckRequest, lang: Lang) => Promise<ProfileCheck>;
   private readonly quotaFn: ((profile: Profile) => Promise<ProfileQuota>) | null;
   private readonly probeFn: (profile: Profile, timeoutMs?: number) => Promise<ClaudeProbe>;
+  private readonly agyClosedFn: (profile: Profile) => Promise<string | null>;
   private readonly resetFn: ((profile: Profile, key: string, kind: string | null) => Promise<Json>) | null;
   private readonly discoverFn: (profile: Profile, check: ProfileCheck) => Promise<Capability>;
 
@@ -785,6 +788,13 @@ export class Accounts {
           const { token } = await this.claudeToken(profile);
           return claudeProbe(this.env, profile.home, token, timeoutMs, profile);
         };
+        return pid !== "" ? withProfileEgress(pid, run) : run();
+      });
+    this.agyClosedFn =
+      deps.agyClosed ??
+      ((profile) => {
+        const pid = typeof profile?.id === "string" ? profile.id : "";
+        const run = () => agyClosed(profile.home, { ...this.env, ...(isObject(profile.env) ? profile.env : {}) }, this.urls);
         return pid !== "" ? withProfileEgress(pid, run) : run();
       });
     this.resetFn =
@@ -2850,6 +2860,19 @@ export class Accounts {
     this.keepCheck(id, { ...(before ?? { models: null, checkedAt: 0 }), state: "login", detail, ...(profile.runtime === "codex" ? { codexRevoked: true } : {}) }, notify);
   }
 
+  /// Whether a restricted Antigravity login asked again by hand (`askedCheck`, `askedQuota`) is still closed by Google
+  /// for its terms: only a turn is told so (its models and `/usage` answer as ever), so a short one is run, and where it
+  /// says so the restriction stands, read now. A borrowed one's is its host's to ask.
+  private async agyStillClosed(profile: Profile): Promise<boolean> {
+    if (profile.runtime !== "agy" || accessKind(profile) !== "subscription" || borrowed(profile)) return false;
+    const generation = this.loginGeneration.get(profile.id) ?? 0;
+    const said = await this.agyClosedFn(profile).catch(() => null);
+    // (signed in anew meanwhile: what was asked is of the login before)
+    if (said === null || (this.loginGeneration.get(profile.id) ?? 0) !== generation || this.quotas.get(profile.id)?.restricted !== true) return false;
+    this.blockRestricted(profile.id, said, false);
+    return true;
+  }
+
   /// A borrowed profile's host said its login is over (share/index.ts LOGIN_OVER): the host tells its own managers.
   markLoginExpired(id: string) {
     this.borrowFailed.delete(id);
@@ -3020,7 +3043,7 @@ export class Accounts {
     }
     this.#checkRetryBackoff.delete(id);
     this.clearQuotaBackoff(id);
-    const wasRestricted = this.quotas.get(id)?.restricted === true;
+    const wasRestricted = this.quotas.get(id)?.restricted === true && !(await this.agyStillClosed(profile));
     if (byPerson || anew || wasRestricted) this.#outsideRestrictedProbeAt.delete(id);
     if (wasRestricted) {
       this.quotas.delete(id);
@@ -3699,6 +3722,7 @@ export class Accounts {
     const profile = this.profile(id);
     this.clearQuotaBackoff(id);
     this.#outsideRestrictedProbeAt.delete(id);
+    if (profile && this.quotas.get(id)?.restricted === true && (await this.agyStillClosed(profile))) return this.quotas.get(id) ?? null;
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);

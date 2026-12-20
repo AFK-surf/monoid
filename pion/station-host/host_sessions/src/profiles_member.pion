@@ -607,7 +607,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       if is_borrowed(p) && field(prop(p,"access"),"kind") == "subscription" {
         return Some(if self.submit_ask_host(id,true,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) })
       }
-      Some(self.ask_check(db,id,p,body,ask))
+      Some(self.ask_check(db,id,restricted_before(p, stored_is_restricted_blocked(prev_q_check)),body,ask))
     }
     "quota" => {
       self.tokens.clear_quota_backoff(id)
@@ -621,7 +621,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) {
         match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(_)) => return Some(self.token_quota(w,db,owner,id,true,Some(ask))); _ => () }
       }
-      if self.submit_quota(id,p,Some(ask)) { return Some(None) }
+      if self.submit_quota(id,restricted_before(p, stored_is_restricted_blocked(prev_q_check)),Some(ask)) { return Some(None) }
       Some(Some(said_json(503,"the station is busy; try again shortly")))
     }
     "retry-limit" => self.team_try_asked(w,db,owner,id,p,words,ask)
@@ -1414,6 +1414,23 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       match self.tokens.quota_in_flight.get(id) {
         Some(t) if t == ticket => { let _ = self.tokens.quota_in_flight.remove(id) }
         _ => ()
+      }
+      // (Google still closing an Antigravity account asked by hand: the restriction stands, read now, and is the answer)
+      let still_closed = match base_codec::json_parse(text) { Ok(j) => field(j, "_restricted"); Err(_) => "" }
+      if still_closed != "" {
+        let _ = self.block_local_restricted(Some(w), db, id, still_closed, clock_now_ms(w))
+        self.release_agy(db,token,owner.wall_ms(w),None)
+        self.settle_lent_health_for(db, id, false, owner.wall_ms(w))
+        let out = match status_of(db, id) { (_, Some(q)) => q; _ => base_codec::json_null() }
+        answer_json(ask, out)
+        match self.tokens.quota_waiters.get(ticket) {
+          Some(ws) => {
+            let _ = self.tokens.quota_waiters.remove(ticket)
+            for w_ask in ws { answer_json(Some(w_ask), out) }
+          }
+          None => ()
+        }
+        return (true, true)
       }
       let prof_opt = config_profile(w,self.data,id)
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }

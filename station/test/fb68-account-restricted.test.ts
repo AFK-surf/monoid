@@ -39,6 +39,7 @@ function accountsRig(o: {
   check?: AccountsDeps["check"];
   quota?: AccountsDeps["quota"];
   claudeProbe?: AccountsDeps["claudeProbe"];
+  agyClosed?: AccountsDeps["agyClosed"];
   shared?: AccountsDeps["shared"];
   clock?: AccountsDeps["clock"];
 }) {
@@ -59,6 +60,7 @@ function accountsRig(o: {
     check: o.check ?? (async () => ({ state: "ok", detail: "fake", models: [], checkedAt: 0 })),
     quota: o.quota ?? (async () => okQuota(0)),
     claudeProbe: o.claudeProbe,
+    agyClosed: o.agyClosed,
     resetQuota: null,
     discover: async () => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: "" }) as any,
     hub: { accounts: { setHealth: () => {}, healthOf: () => ({}), setRecheck: (f) => { recheck = f; } } },
@@ -153,6 +155,54 @@ test("FB-68: a local restricted subscription stays blocked across background quo
     assert.deepEqual(statusPushed, ["diana", "diana"]);
   } finally {
     await r2.close();
+  }
+});
+
+const AGY_CLOSED =
+  "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal";
+
+test("an Antigravity account Google closed for its terms is blocked on its first turn and stays so through a check by hand until a turn works again", async () => {
+  let closed = true;
+  let asked = 0;
+  const r = accountsRig({
+    profiles: [{ id: "agy-a", name: "a@gmail.com", runtime: "agy", home: "homes/agy-a", access: { kind: "subscription" } }],
+    // (its models and `/usage` answer as ever: only a turn is told)
+    agyClosed: async () => {
+      asked++;
+      return closed ? AGY_CLOSED : null;
+    },
+  });
+  try {
+    await r.accounts.check("agy-a");
+    await r.accounts.refreshQuota("agy-a");
+    assert.equal(r.accounts.health("agy-a").quota?.state, "ok");
+    const back = r.back.length;
+
+    // A turn failing on the notice (actor's `recheck` with its words): blocked at once, managers told once.
+    await r.recheck("agy-a", false, AGY_CLOSED);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(r.accounts.health("agy-a").quota?.restricted, true);
+    assert.match(r.accounts.health("agy-a").quota?.detail ?? "", /antigravity\.google\.com\/appeal/);
+    assert.equal(r.lost.length, 1);
+    assert.equal(asked, 0, "a turn's words need no turn of its own");
+
+    // A check and an allowance asked by hand run a turn, which still says so: blocked, not told again.
+    await r.accounts.askedCheck("agy-a", "en", true);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(r.accounts.health("agy-a").quota?.restricted, true);
+    await r.accounts.askedQuota("agy-a");
+    assert.equal(r.accounts.health("agy-a").quota?.state, "blocked");
+    assert.equal(asked, 2);
+    assert.equal(r.lost.length, 1);
+    assert.equal(r.back.length, back, "not let back");
+
+    // The appeal granted: the next check by hand finds a turn working and lets it back.
+    closed = false;
+    await r.accounts.askedCheck("agy-a", "en", true);
+    assert.equal(r.accounts.health("agy-a").quota?.state, "ok");
+    assert.deepEqual(r.back.slice(back), ["agy-a"]);
+  } finally {
+    await r.close();
   }
 });
 

@@ -416,6 +416,11 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
         }
         None => ()
       }
+      // (Google closing the account for its terms, where `/usage` says so: a turn always does)
+      match parse_acp::agy_closed_notice(said) {
+        Some(notice) => return base_codec::json_obj(make_quota("blocked", [], Some(words.tr("station.quota.accountRestrictedSaying", [("said", notice)])), now))
+        None => ()
+      }
       if agy_location_ineligible(said) {
         return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocationUnavailable", [])), now))
       }
@@ -460,8 +465,9 @@ fn agy_company_sign_in(w : World, home : String) -> Bool {
 }
 
 // `agy -p /usage --output-format json` as profile `home`'s subscription login, ended once `agy_usage_stop_when` says
-// so or after `deadline_ms`. `prompt`: one of a person's words instead, a real request to `model` ("": its own).
-fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy", data~ : String = "", profile_id~ : String = "", prompt~ : String = "/usage", model~ : String = "") -> Option[(Int, String, String)] {
+// so or after `deadline_ms`. `prompt`: one of a person's words instead, a real request to `model` ("": its own);
+// `json_out`: false omits `--output-format json` (used by `agy_closed_probe`).
+fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy", data~ : String = "", profile_id~ : String = "", prompt~ : String = "/usage", model~ : String = "", json_out~ : Bool = true) -> Option[(Int, String, String)] {
   let env_set : Map[String, String] = Map::new()
   env_set.set("HOME", home + "/agy")
   // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
@@ -481,7 +487,8 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
   }
   if account_child_env(w, data, profile_id, env_set, unset).is_err() { return None }
   let devnull = if station_sys::os_name() == "win32" { "NUL" } else { "/dev/null" }
-  let argv = [cmd, "--log-file", devnull, "-p", prompt, "--output-format", "json"]
+  let argv = [cmd, "--log-file", devnull, "-p", prompt]
+  if json_out { argv.push("--output-format"); argv.push("json") }
   if model != "" { argv.push("--model"); argv.push(model) }
   run_status_cmd(w, stop, argv, env_set, unset, home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
@@ -505,6 +512,59 @@ fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, h
     None => quota_unreachable(words, now)
   }
 }
+
+// What `agy_closed_probe` asks (agy-quota.ts `AGY_CLOSED_PROMPT`): as little as a turn can be.
+let AGY_CLOSED_PROMPT : String = "Reply with OK and nothing else."
+
+// agy-quota.ts `agyClosed`: what a short turn on profile `home`'s login (`agy -p`, no tools approved) says of Google
+// closing the account for its terms (parse_acp `agy_closed_notice`); None where it does not say so or cannot be run.
+// Only a turn is told so: the account's models and its `/usage` answer as ever.
+fn agy_closed_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "") -> Option[String] {
+  if host_runtime::cancelled(stop) || !fs_exists(w, agy_oauth_token_path(home)) { return None }
+  match agy_usage_run(w, stop, home, 30000L, data=data, profile_id=profile_id, prompt=AGY_CLOSED_PROMPT, json_out=false) {
+    Some((_, stdout, stderr)) if !host_runtime::cancelled(stop) && !agy_usage_stop_when(stdout, stderr) => parse_acp::agy_closed_notice(stdout + "\n" + stderr)
+    _ => None
+  }
+}
+
+// Whether profile JSON `profile` (handed to a check or an allowance read by hand while it stood restricted:
+// `AGY_CLOSED_BEFORE`) is a local Antigravity subscription that a short turn says Google still closes: its notice.
+fn agy_still_closed(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Option[String] {
+  if !(prop(profile, AGY_CLOSED_BEFORE) is Bool(true)) || field(profile, "runtime") != "agy" || is_borrowed(profile) || field(prop(profile, "access"), "kind") != "subscription" {
+    return None
+  }
+  agy_closed_probe(w, stop, data, home_of_profile(data, profile), profile_id=field(profile, "id"))
+}
+
+// A check that says (`_restricted`, profiles_member.pion `Checked`) the account stands restricted for `closed`.
+fn with_restricted(check : base_codec::Json, closed : Option[String]) -> base_codec::Json {
+  match (closed, check) {
+    (Some(notice), Obj(fs)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push(kv) }
+      out.push(("_restricted", base_codec::json_str(notice)))
+      base_codec::json_obj(out)
+    }
+    _ => check
+  }
+}
+
+// Profile JSON `p` marked `AGY_CLOSED_BEFORE` for its worker where it stands `restricted` and runs on Antigravity.
+fn restricted_before(p : base_codec::Json, restricted : Bool) -> base_codec::Json {
+  match p {
+    Obj(fs) if restricted && field(p, "runtime") == "agy" => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push(kv) }
+      out.push((AGY_CLOSED_BEFORE, base_codec::json_bool(true)))
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
+// The mark the door puts on a profile's JSON for its worker (accounts/index.ts `agyStillClosed`): a check or an
+// allowance asked by hand of a local Antigravity subscription that stands restricted, which runs `agy_closed_probe` first.
+let AGY_CLOSED_BEFORE : String = "_restrictedBefore"
 
 // How long an opening that offered no models waits for `agy -p /usage` to refuse its login (agy.ts
 // `AGY_NO_CATALOG_PROBE_MS`) before it is retried as the network's failure.

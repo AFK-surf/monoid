@@ -426,6 +426,15 @@ test "parse_acp: agy closed account notice with its appeal link fails the turn o
     "closed account message is the notice and its link",
   )
   lr_assert(notice_message("partial\n⚠ Verification Required\n") == "⚠ Verification Required", "other notices keep their last line")
+  let one_line = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal"
+  lr_assert_opt_eq(agy_closed_notice(said), Some(one_line), "agy_closed_notice: the notice and its link")
+  lr_assert_opt_eq(agy_closed_notice(said + "\nThen I fixed the test."), Some(one_line), "agy_closed_notice: anywhere in what agy -p said")
+  lr_assert_opt_eq(
+    agy_closed_notice("Error: This service has been disabled in this account for violation of Terms of Service."),
+    Some("Error: This service has been disabled in this account for violation of Terms of Service."),
+    "agy_closed_notice: without its warning sign",
+  )
+  lr_assert_opt_eq(agy_closed_notice("OK"), None, "agy_closed_notice: a turn's answer")
   lr_assert_opt_eq(notice_failure(said + "\nThen I fixed the test."), None, "model text after the notice is the model's")
   lr_assert_opt_eq(
     notice_failure("⚠ This service has been disabled in this account for violation of Terms of Service.\nsomething else"),

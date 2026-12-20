@@ -4,7 +4,7 @@
 // profile's file rather than an OS keyring) without reading or embedding OAuth client credentials in the station.
 import { mkdir, readFile } from "node:fs/promises";
 import { devNull } from "node:os";
-import { AGY_FILE_TOKENS, AGY_NO_UPDATES, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, geminiDir } from "../agents/agy.ts";
+import { AGY_FILE_TOKENS, AGY_NO_UPDATES, agyClosedNotice, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, geminiDir } from "../agents/agy.ts";
 import type { Env } from "../platform/index.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
@@ -350,11 +350,12 @@ async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: bo
   return q;
 }
 
-async function runAgyUsage(command: string, env: Env, cwd: string): Promise<{ code: number | null; stdout: string; stderr: string; authPrompted: boolean }> {
+/// `agy -p <prompt>` (`/usage` by default, as JSON) run in `env` at `cwd`.
+async function runAgyUsage(command: string, env: Env, cwd: string, prompt: string[] = ["/usage", "--output-format", "json"]): Promise<{ code: number | null; stdout: string; stderr: string; authPrompted: boolean }> {
   return new Promise((resolve, reject) => {
     // A group of its own (on Windows under `stillfail-runner --job`, which finds a .cmd and runs it through cmd itself),
     // ended whole: what `agy` starts (its updater) never outlives it nor shows a window.
-    const cgroup = wrapCgroupSpawn(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], env);
+    const cgroup = wrapCgroupSpawn(command, ["--log-file", devNull, "-p", ...prompt], env);
     const child = startCommand(cgroup.program, cgroup.args, {
       cwd,
       env: cgroup.env,
@@ -373,7 +374,7 @@ async function runAgyUsage(command: string, env: Env, cwd: string): Promise<{ co
     };
     const abort = AbortSignal.timeout(TIMEOUT_MS);
     const onAbort = () => {
-      const e = new Error("agy /usage timed out");
+      const e = new Error(`agy ${prompt[0]} timed out`);
       e.name = "TimeoutError";
       done(e);
     };
@@ -436,20 +437,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   if (!(await agyTakeBack(home))) {
     throw new Said(noticeCode("station.quota.signInExpired"), lang);
   }
-  const baseEnv: Record<string, string> = {};
-  for (const [k, v] of Object.entries(sourceEnv)) {
-    if (v !== undefined && !SCRUBBED.includes(k)) baseEnv[k] = v;
-  }
-  // HOME isolated to `<home>/agy` and the sign-in kept in the file alone (`AGY_FILE_TOKENS`), so `agy` reads only the
-  // profile's token file, never the OS keyring item, which is the machine's last account.
-  // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
-  baseEnv.HOME = agyHome(home);
-  baseEnv.USERPROFILE = agyHome(home);
-  Object.assign(baseEnv, AGY_FILE_TOKENS, AGY_NO_UPDATES);
-  baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(home);
-  if (urls.agyQuota) baseEnv.CLOUD_CODE_URL = urls.agyQuota;
-  const egressEnv = await childEgressEnv(baseEnv);
-  const runEnv = await withShellCommand(command, egressEnv, sourceEnv);
+  const runEnv = await agyRunEnv(home, sourceEnv, urls, command);
   await mkdir(home, { recursive: true });
   const { code, stdout, stderr, authPrompted } = await runAgyUsage(command, runEnv, home);
   if (authPrompted) {
@@ -503,6 +491,9 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
     const detail = verify !== "" ? tr(lang, "station.quota.agyVerifyAt", { url: verify }) : tr(lang, "station.quota.agyVerify");
     return { state: "blocked", windows: [], detail, checkedAt: 0 };
   }
+  // Google closing the account for its terms, where `/usage` says so (a turn always does: accounts/index.ts).
+  const closed = agyClosedNotice(said);
+  if (closed !== null) return { state: "blocked", windows: [], detail: tr(lang, "station.quota.accountRestrictedSaying", { said: closed }), checkedAt: 0 };
   const location = /not currently available in your location|unsupported_location/i.test(said);
   if (direct && agyLocationIneligible(said)) {
     const read = await agyDirectQuota(home, urls, lang, location);
@@ -531,3 +522,36 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   }
   throw new Error(detail !== "" ? detail : `agy exited (${code})`);
 }
+
+/// The environment `agy` is run in for a profile: HOME isolated to `<home>/agy` and the sign-in kept in the file alone
+/// (`AGY_FILE_TOKENS`), so `agy` reads only the profile's token file, never the OS keyring item, which is the machine's
+/// last account.
+async function agyRunEnv(home: string, sourceEnv: Env, urls: Urls, command: string): Promise<Env> {
+  const baseEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v !== undefined && !SCRUBBED.includes(k)) baseEnv[k] = v;
+  }
+  // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+  baseEnv.HOME = agyHome(home);
+  baseEnv.USERPROFILE = agyHome(home);
+  Object.assign(baseEnv, AGY_FILE_TOKENS, AGY_NO_UPDATES);
+  baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(home);
+  if (urls.agyQuota) baseEnv.CLOUD_CODE_URL = urls.agyQuota;
+  const egressEnv = await childEgressEnv(baseEnv);
+  return await withShellCommand(command, egressEnv, sourceEnv);
+}
+
+/// What a short turn on the profile's login (`agy -p`, no tools approved) says of Google closing the account for its
+/// terms (agy.ts `agyClosedNotice`); null where it does not say so or cannot be run. Only a turn is told so: the
+/// account's models and its `/usage` answer as ever (accounts/index.ts `agyStillClosed`).
+export async function agyClosed(home: string, sourceEnv: Env, urls: Urls, command = "agy"): Promise<string | null> {
+  if (!(await agyTakeBack(home))) return null;
+  const runEnv = await agyRunEnv(home, sourceEnv, urls, command);
+  await mkdir(home, { recursive: true });
+  const ran = await runAgyUsage(command, runEnv, home, [AGY_CLOSED_PROMPT]).catch(() => null);
+  if (ran === null || ran.authPrompted) return null;
+  return agyClosedNotice(`${ran.stdout}\n${ran.stderr}`);
+}
+
+/// What `agyClosed` asks: as little as a turn can be.
+const AGY_CLOSED_PROMPT = "Reply with OK and nothing else.";
