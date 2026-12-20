@@ -122,3 +122,51 @@ test("AGY renew and account-lease single-flight route through childEgressEnv and
   const sfBody = leaseCode.slice(sfIdx, sfIdx + 600);
   assert.ok(/\bwithProfileEgress\s*\(/.test(sfBody), "#renewAgySingleFlight must wrap renewFn in withProfileEgress()");
 });
+
+const AGENTS_DIR = fileURLToPath(new URL("../src/agents/", import.meta.url));
+const SESSIONS_DIR = fileURLToPath(new URL("../src/sessions/", import.meta.url));
+const EGRESS_ENV_CONSUMER_RE = /\b(?:childEgressEnv|profileEnv|withPoolEgressProfile)\s*\(/g;
+const WRAP_CGROUP_SPAWN_RE = /\bwrapCgroupSpawn\s*\(/g;
+
+// Files in accounts/agents/sessions that consume pool egress env and spawn child processes MUST pair with wrapCgroupSpawn.
+// Explicit allowlist of non-egress spawns inside files that also consume profile egress env:
+// - `agents/agy.ts`: 4 spawns total -> 2 egress spawns (agyRenew, probeAgyNoCatalog) both wrapped; 2 local-only (`agy --version`, macOS `security`).
+const EXPECTED_CGROUP_SPAWN_SITES: Record<string, { minWrapCalls: number }> = {
+  "accounts/agy-quota.ts": { minWrapCalls: 1 },
+  "accounts/claude-probe.ts": { minWrapCalls: 1 },
+  "accounts/kiro-quota.ts": { minWrapCalls: 1 },
+  "accounts/profiles.ts": { minWrapCalls: 1 },
+  "accounts/quota.ts": { minWrapCalls: 1 },
+  "agents/agy.ts": { minWrapCalls: 2 },
+  "agents/copilot.ts": { minWrapCalls: 1 },
+};
+
+test("accounts/agents/sessions files consuming pool egress env and spawning children pair with wrapCgroupSpawn", async () => {
+  const dirs: Array<[string, string]> = [
+    ["accounts", ACCOUNTS_DIR],
+    ["agents", AGENTS_DIR],
+    ["sessions", SESSIONS_DIR],
+  ];
+  const violations: string[] = [];
+  for (const [prefix, dir] of dirs) {
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".ts")).sort();
+    for (const file of files) {
+      if (prefix === "accounts" && SPAWN_ALLOWLIST.has(file)) continue;
+      const rel = `${prefix}/${file}`;
+      const code = stripCommentsAndStrings(await readFile(join(dir, file), "utf8"));
+      const egressConsumers = [...code.matchAll(EGRESS_ENV_CONSUMER_RE)].length;
+      const spawns = [...code.matchAll(CLI_SPAWN_RE)].length;
+      const wraps = [...code.matchAll(WRAP_CGROUP_SPAWN_RE)].length;
+      if (egressConsumers === 0 || spawns === 0) continue;
+      const expected = EXPECTED_CGROUP_SPAWN_SITES[rel];
+      if (expected === undefined) {
+        violations.push(`${rel}: consumes pool egress env and spawns (${spawns}) but is not registered in EXPECTED_CGROUP_SPAWN_SITES`);
+        continue;
+      }
+      if (wraps < expected.minWrapCalls) {
+        violations.push(`${rel}: wrapCgroupSpawn count=${wraps} (expected >= ${expected.minWrapCalls})`);
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+});

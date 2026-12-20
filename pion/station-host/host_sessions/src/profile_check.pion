@@ -237,8 +237,12 @@ fn run_status_cmd(
   stop_when~ : Option[(String, String) -> Bool] = None,
   deadline_ms~ : Int64 = 20000L,
 ) -> Option[(Int, String, String)] {
+  let run_argv = match pool_cgroup_prepare_spawn(w, argv, env_set, env_unset) {
+    Ok(a) => a
+    Err(_) => return None
+  }
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
-  let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(_) => return None }
+  let child = match proc::child_spawn(w, run_argv, options) { Ok(c) => c; Err(_) => return None }
   proc::child_close_stdin(w, child)
   let ended : Array[Bool] = [false]
   let deadline = clock_monotonic_us() / 1000L + deadline_ms

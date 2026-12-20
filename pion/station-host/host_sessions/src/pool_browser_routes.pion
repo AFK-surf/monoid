@@ -37,7 +37,7 @@ fn ProfileLogins::pool_browser_access(self : ProfileLogins, q : host_upkeep::Sha
   p.page.arm_url_wake(1)
   // (a pool's sign-in is of this station's own lendable subscription alone, pool_logins.pion: never this machine's
   // login nor a borrowed copy, so its home is all that says it signs in in its own Chrome)
-  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port,own:login_page_own(p.home,base_codec::json_null()),egress_source_ip:e.egress_source_ip,egress_dns:e.egress_dns,egress_proxy_url:e.egress_proxy_url,egress_strict:host_upkeep::pool_egress_is_strict(None,self.data)}
+  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port,own:login_page_own(p.home,base_codec::json_null()),egress_source_ip:e.egress_source_ip,egress_dns:e.egress_dns,egress_proxy_url:e.egress_proxy_url,egress_timezone:e.egress_timezone,egress_lang:e.egress_lang,egress_expected_ip:e.egress_expected_ip,egress_strict:host_upkeep::pool_egress_is_strict(None,self.data)}
   Ok(PoolBrowserAccess::{page,open:browser})
 }
 

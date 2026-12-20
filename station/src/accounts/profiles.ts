@@ -25,7 +25,7 @@ import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
-import { childEgressEnv, profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
@@ -315,8 +315,9 @@ async function statusOf(
   env = await childEgressEnv(env, profile);
   env = await withShellCommand(command, env, lookup);
   const r = await platform.runnableSoon(command, args, env as NodeJS.ProcessEnv);
+  const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
-    execFile(r.file, r.args, { env: env as NodeJS.ProcessEnv, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
+    execFile(cgroup.program, cgroup.args, { env: cgroup.env, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === "ENOENT") return reject(new Error(`${command}: ${error.message}`));
       if (error && error.killed) return reject(new Error(`${command} ${args.join(" ")} timed out`));
       const code = error ? (typeof (error as any).code === "number" ? (error as any).code : null) : 0;

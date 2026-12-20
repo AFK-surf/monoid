@@ -267,10 +267,13 @@ pub struct LoginPageAsk {
   /// A local account's own sign-in: opened in its own Chrome on `<home>/.stillfail-browser-profile`
   /// (chrome_account.pion); false: the station's browser (a machine login, a borrowed copy).
   pub own : Bool
-  /// Optional egress proxy URL or transparent `pool-netns` egress IP/DNS carried on a pool sign-in directive.
+  /// Optional egress proxy URL or transparent `pool-netns` egress IP/DNS and browser environment carried on a pool sign-in directive.
   pub egress_source_ip : Option[String]
   pub egress_dns : Option[String]
   pub egress_proxy_url : Option[String]
+  pub egress_timezone : Option[String]
+  pub egress_lang : Option[String]
+  pub egress_expected_ip : Option[String]
   pub egress_strict : Bool
 }
 

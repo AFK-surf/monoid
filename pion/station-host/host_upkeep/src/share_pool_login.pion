@@ -86,13 +86,50 @@ pub fn pool_callback_error_word(refused : Option[String]) -> Option[String] {
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
 pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "vibe" || r == "copilot" }
 
-// Strict IPv4 or IPv6 literal check (pool-login.ts `isPoolIpLiteral`): rejects whitespace, brackets, zone IDs,
-// CIDR, ports, and shell metacharacters.
+/// Strict IPv4 or IPv6 literal check (pool-login.ts `isPoolIpLiteral`): rejects whitespace, brackets, zone IDs,
+/// CIDR, ports, and shell metacharacters.
 pub fn pool_is_ip_literal(s : String) -> Bool {
   let n = s.length()
   if n < 2 || n > 45 { return false }
   if s.contains(":") { return pl_is_ipv6(s) }
   pl_is_ipv4(s)
+}
+
+/// Validates an IANA timezone identifier (`^[A-Za-z0-9_+./-]{1,64}$`, no control chars or whitespace).
+pub fn pool_is_timezone(s : String) -> Bool {
+  let n = s.length()
+  if n < 1 || n > 64 { return false }
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 43 || c == 46 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+/// Validates a BCP-47 language tag (`^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$`, max 32 chars, e.g. `en-US`, `vi-VN`).
+pub fn pool_is_lang(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 32 { return false }
+  let parts = s.split("-")
+  if parts.length() < 1 { return false }
+  let first = parts[0]
+  if first.length() < 2 || first.length() > 3 { return false }
+  for i in 0..<first.length() {
+    let c = first.code_unit_at(i)
+    let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if !alpha { return false }
+  }
+  for idx in 1..<parts.length() {
+    let seg = parts[idx]
+    if seg.length() < 2 || seg.length() > 8 { return false }
+    for i in 0..<seg.length() {
+      let c = seg.code_unit_at(i)
+      let alnum = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+      if !alnum { return false }
+    }
+  }
+  true
 }
 
 fn pl_is_ipv4(s : String) -> Bool {
@@ -334,6 +371,9 @@ pub struct PoolLoginAsk {
   pub egress_source_ip : Option[String]
   pub egress_dns : Option[String]
   pub egress_proxy_url : Option[String]
+  pub egress_timezone : Option[String]
+  pub egress_lang : Option[String]
+  pub egress_expected_ip : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -422,13 +462,28 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
     Str(u) if pool_is_proxy_url(u) => Some(u)
     _ => return Err(what + ": egress_proxy_url must be a valid private/loopback http:// proxy URL with port")
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url })
+  let egress_timezone = match pl_get(o, "egress_timezone") {
+    Null => None
+    Str(tz) if pool_is_timezone(tz) => Some(tz)
+    _ => return Err(what + ": egress_timezone must be a valid IANA timezone identifier")
+  }
+  let egress_lang = match pl_get(o, "egress_lang") {
+    Null => None
+    Str(lg) if pool_is_lang(lg) => Some(lg)
+    _ => return Err(what + ": egress_lang must be a valid BCP-47 language tag")
+  }
+  let egress_expected_ip = match pl_get(o, "egress_expected_ip") {
+    Null => None
+    Str(ip) if pool_is_ip_literal(ip) => Some(ip)
+    _ => return Err(what + ": egress_expected_ip must be a valid IPv4 or IPv6 literal")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -446,10 +501,10 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "login")?
   match pl_get(v, "action") {
     Str("cancel") => match pl_get(v, "id") {
-      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None })
+      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None })
       _ => Err("login: id must be an id of at most 128 characters")
     }
     Str("run") => pl_start_of(v, "login", true)
@@ -468,6 +523,9 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   match a.egress_source_ip { Some(ip) => f.push(("egress_source_ip", base_codec::json_str(ip))); None => () }
   match a.egress_dns { Some(dns) => f.push(("egress_dns", base_codec::json_str(dns))); None => () }
   match a.egress_proxy_url { Some(u) => f.push(("egress_proxy_url", base_codec::json_str(u))); None => () }
+  match a.egress_timezone { Some(tz) => f.push(("egress_timezone", base_codec::json_str(tz))); None => () }
+  match a.egress_lang { Some(lg) => f.push(("egress_lang", base_codec::json_str(lg))); None => () }
+  match a.egress_expected_ip { Some(ip) => f.push(("egress_expected_ip", base_codec::json_str(ip))); None => () }
   base_codec::json_obj(f)
 }
 

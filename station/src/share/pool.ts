@@ -58,11 +58,16 @@ export const POOL_APPLIED_OPS_STATE_MOST = 64;
 export const POOL_ACCOUNT_EGRESS_MOST = 512;
 export const POOL_ACCOUNT_EGRESS_HOSTS_MOST = 32;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
-export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string };
+export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string; cgroup_path?: string };
 
 const EGRESS_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 export const isPoolEgressHost = (v: unknown): v is string =>
   typeof v === "string" && v.length >= 1 && v.length <= 253 && EGRESS_HOST.test(v) && !v.includes("..");
+
+/// Strict Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_.@/-]{1,200}$`, allowing systemd `user@<uid>.service`, no `..`).
+const EGRESS_CGROUP_PATH = /^\/sys\/fs\/cgroup\/[A-Za-z0-9_.@/-]{1,200}$/;
+export const isPoolCgroupPath = (v: unknown): v is string =>
+  typeof v === "string" && EGRESS_CGROUP_PATH.test(v) && !v.includes("..");
 
 /// The desired state the machine's agent puts (DESIGN-CONTRACT §2.2): `trusted_hosts` this station's own alone,
 /// `workspace_trusted_hosts` (none: not said) those its whole workspace trusts as console
@@ -472,7 +477,7 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     for (const [pid, raw] of entries) {
       if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
       if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
-      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url"], "account_egress");
+      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url", "cgroup_path"], "account_egress");
       let sourceIp: string | undefined;
       if (raw.source_ip !== undefined && raw.source_ip !== null) {
         if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
@@ -482,6 +487,11 @@ export function parsePoolConfig(body: unknown): PoolConfig {
       if (raw.proxy_url !== undefined && raw.proxy_url !== null) {
         if (!isPoolProxyUrl(raw.proxy_url)) throw new PoolConfigError("account_egress: proxy_url must be a valid http:// private or loopback IP literal URL with port");
         proxyUrl = raw.proxy_url;
+      }
+      let cgroupPath: string | undefined;
+      if (raw.cgroup_path !== undefined && raw.cgroup_path !== null) {
+        if (!isPoolCgroupPath(raw.cgroup_path)) throw new PoolConfigError("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path");
+        cgroupPath = raw.cgroup_path;
       }
       if (sourceIp === undefined && proxyUrl === undefined) {
         throw new PoolConfigError("account_egress: source_ip or proxy_url is required");
@@ -513,6 +523,7 @@ export function parsePoolConfig(body: unknown): PoolConfig {
       parsed[pid] = {
         ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
         ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
+        ...(cgroupPath !== undefined ? { cgroup_path: cgroupPath } : {}),
         ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}),
         ...(hosts !== undefined ? { hosts } : {}),
       };
