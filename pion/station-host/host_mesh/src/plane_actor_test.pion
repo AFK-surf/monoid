@@ -11,8 +11,9 @@ fn check_actor_refusal(inbox : PlaneInbox, why : String) -> Unit {
   let q = ReplyQueue::new()
   let to = Reply::{ queue: q, token: 1L, wake: 0L }
   debug_assert(!inbox.try_roster_to(None, to), "roster refused")
+  debug_assert(!inbox.try_rosters_to(to), "all rosters refused")
   debug_assert(!inbox.try_enqueue_ask_to(None, "peer", base_codec::json_obj([]), None, to), "ask refused")
-  for _ in 0..<2 {
+  for _ in 0..<3 {
     match q.try_recv() {
       Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == why, "refusal reason"); _ => panic("expected error") }
       _ => panic("missing immediate refusal")
@@ -89,4 +90,51 @@ test "a lost Hub event resets the stream before the next batch" (w : World) {
   debug_assert(!p.hub.members.contains(st.token) && !p.hub.streams.contains(st.id), "hub stream removed")
   debug_assert(p.hub.outbox.length() == 1 && (hub_test_last(p).payload is Reset(_, _)), "only a reset went out")
   mac_take_gone(q, st.token)
+}
+
+test "terminal member replies and keyed waiters drain in one burst ahead of a full inbox" (w : World) {
+  station_sys::set_world(w)
+  let inbox = PlaneInbox::new()
+  fill_actor_input(inbox)
+  let ask = fn(token : Int64) -> MemberAsk {
+    MemberAsk::new(mac_viewer(), "POST", "/vault/items", "{\"idempotency-key\":\"k7\"}", "{}", token, inbox)
+  }
+  ask(1L).answer(200, "text/plain", "first")
+  let book = OnceBook::new()
+  let owner = match book.take(ask(2L), "/vault/items") { Some(a) => a; None => panic("missing owner") }
+  debug_assert(book.take(ask(3L), "/vault/items").is_none(), "wait for owner")
+  owner.answer_projected(201, "text/plain", "item", fn(_, _, _, status, kind, body) { (status, kind, body + "!") })
+  ask(4L).answer_headers(202, [("X-Test", "yes")], "last")
+  let tokens : Array[Int64] = []
+  let _ = take_burst(inbox.recv_next(0L), fn() { inbox.burst_next() }, fn(msg : PlaneMessage) -> Bool {
+    match msg {
+      Told(t, status, kind, body) => {
+        tokens.push(t)
+        if t == 1L { debug_assert(status == 200 && kind == "text/plain" && body == "first", "plain") }
+        else if t == 4L { debug_assert(status == 202 && kind == "{\"x-test\":\"yes\"}" && body == "last", "headers") }
+        else { debug_assert(status == 201 && kind == "text/plain" && body == "item!", "project for owner and waiter") }
+      }
+      Own(_) => debug_assert(tokens.length() == 4, "terminal replies first")
+      _ => panic("unexpected frame")
+    }
+    false
+  })
+  debug_assert(tokens == [1L, 2L, 3L, 4L], "each reply delivered once")
+}
+
+test "a failed read request cuts the stream before a queued readiness notification" (w : World) {
+  station_sys::set_world(w)
+  let p = stream_test_plane("/stream-read-gap", "", false)
+  let (door, q) = mac_setup_door(p, 77L)
+  p.member_ask(door, 101L, mac_frame("GET", "/admin/api/events"), 1000L)
+  let ask = mac_take_ask(q)
+  p.stream_open(ask.token(), 200, "{}", "")
+  debug_assert(p.members.streams.contains(ask.token()), "open stream")
+  fill_actor_input(p.inbox)
+  debug_assert(!ask.try_read_more(), "read refused")
+  debug_assert(p.inbox.drop_streams.with_lock(fn(drops) { drops.contains(ask.token()) }), "cut recorded")
+  let _ = p.take_message(w, p.client.store, PlaneMessage::ReadyForMore(ask.token()), 1001L, 1L)
+  debug_assert(!p.members.streams.contains(ask.token()), "cut before ready")
+  mac_take_gone(q, ask.token())
+  debug_assert(q.try_take().is_none(), "no ready")
 }

@@ -194,6 +194,12 @@ pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {
   self.inbox.input.send(PlaneMessage::ReadyForMore(self.token))
 }
 
+pub fn MemberAsk::try_read_more(self : MemberAsk) -> Bool {
+  if self.inbox.input.try_send(PlaneMessage::ReadyForMore(self.token)) { return true }
+  self.inbox.mark_drop_streams([self.token])
+  false
+}
+
 // A batch page reads with the original member and headers, through the same scope checks as a single GET.
 pub fn member_batch_read(ask : MemberAsk, path : String) -> MemberAsk {
   MemberAsk::{ ..ask, method: "GET", path, body: "", once: None }

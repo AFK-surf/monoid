@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_native"
+import "host_runtime"
 import "host_shim"
 
 fn fill_sessions_plane(plane : host_mesh::PlaneInbox) -> Unit {
@@ -91,6 +92,100 @@ test "scheduling retries busy rosters and peers and answers a policy on the same
   let key = sched_key("ws1", "station-B")
   ds_must(!r.sched.roster_retry.contains("ws1") && !r.sched.flying.contains(key), "roster cleared, peer released")
   ds_must(r.sched.retry[key].0 == SCHED_RETRY_MS, "retry peer")
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "batch reads release their state when the plane fills before a frame or its read request" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("batch-full-plane")
+  let db = events_db(dir)
+  let hand = inline_hand(db, 1000L, fn() { "" })
+  for mode in ["open", "open-ready", "eof", "line", "line-ready", "refused"] {
+    let plane = host_mesh::PlaneInbox::new()
+    let notes = host_mesh::MemberQueue::new()
+    let batches : Map[Int64, MemberBatch] = Map::new()
+    let body = if mode == "eof" { "{\"gets\":[]}" } else if mode == "refused" { "{\"gets\":[\"/a\"]}" } else { "{\"gets\":[\"/a\",\"/b\"]}" }
+    let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "POST", "/batch", "{\"accept\":\"application/x-ndjson\"}", body, 1L, plane)
+    let opening = mode == "open" || mode == "open-ready"
+    if opening {
+      fill_sessions_plane(plane)
+      if mode == "open-ready" { let _ = plane.input.try_recv() }
+    }
+    ds_must(batch_open_at(batches, dir, Map::new(), ask, hand, notes=Some(notes)).is_none(), "streaming batch")
+    if !opening {
+      ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "opened")
+      ds_must(plane.input.try_recv() is Ok(Some(ReadyForMore(_))), "asked for first line")
+      let batch = batches[1L]
+      fill_sessions_plane(plane)
+      if mode == "line-ready" { let _ = plane.input.try_recv() }
+      if mode == "refused" {
+        batch_next_at(batches, dir, Map::new(), 1L, fn(job) { job.refuse(lane_stopping()) })
+        ds_must(host_runtime::cancelled(batch.cancel), "refused line cancelled")
+      } else {
+        batch_next_at(batches, dir, Map::new(), 1L, hand)
+        if mode != "eof" {
+          ds_must(host_runtime::cancelled(batch.cancel), "line cancelled")
+          match notes.try_take() {
+            Some(Gone(token)) => batch_gone(batches, token)
+            _ => panic("missing batch cancellation")
+          }
+        }
+      }
+    }
+    ds_must(!batches.contains(1L), "released " + mode)
+    ds_must(plane.recv_next(0L) is Ok(Some(ProbeWake)), "cut " + mode)
+    if mode == "open-ready" || mode == "line-ready" {
+      for _ in 0..<255 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "old work") }
+      if opening { ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "head fit") }
+      else { ds_must(plane.input.try_recv() is Ok(Some(More(_, _, false))), "line fit") }
+    }
+    plane.stop(0L)
+  }
+  db.close()
+}
+
+test "remote asks fail fast and roster revocation retries a busy mesh on the actor clock" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("revoke-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let clock = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let r = st.remoting
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let errors : Array[String] = []
+  r.ask(Some("ws1"), "station-B", base_codec::json_obj([]), None, fn(result) {
+    match result { Err(e) => errors.push(e); Ok(_) => panic("unexpected answer") }
+  })
+  ds_must(DsHarness::pump_replies(st) && errors == ["station mesh busy"], "busy callback once")
+  // Isolate the roster deadline from the first cleanup and the hosts' own timers.
+  r.back_tidy.next_at = Some(clock[0] + 3600000L)
+  let hosts = r.hosts
+  r.hosts = None
+  r.revoke_from_rosters()
+  let delays = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 128000L, 256000L, 300000L, 300000L]
+  for i in 0..<delays.length() {
+    let wait = delays[i]
+    ds_must(DsHarness::pump_replies(st), "busy roster")
+    ds_must(r.delay(clock[0]) == wait && r.revoke_retry_at == clock[0] + wait, "exponential delay")
+    r.revoke_from_rosters()
+    r.fire(clock[0] + wait - 1L)
+    ds_must(!DsHarness::pump_replies(st), "no early retry")
+    clock[0] = clock[0] + wait
+    if i + 1 == delays.length() {
+      for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work") }
+    }
+    ds_must(r.delay(clock[0]) == 0L, "due")
+    r.fire(clock[0])
+  }
+  r.hosts = hosts
+  let to = match plane.input.try_recv() { Ok(Some(Rosters(reply))) => reply; _ => panic("missing retry") }
+  to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  ds_must(DsHarness::pump_replies(st) && r.revoke_retry_wait == 0L && r.revoke_retry_at == -1L, "success resets retry")
   while plane.input.try_recv() is Ok(Some(_)) {}
   st.close()
   host_native::release_shell()

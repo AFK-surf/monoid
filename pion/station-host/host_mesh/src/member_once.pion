@@ -621,8 +621,7 @@ fn OnceBook::answered(
   })
   for waiter in waiting {
     let (ps, pk, pb) = project_once_reply(project, waiter.path, waiter.headers, waiter.body, status, kind, body)
-    let message = PlaneMessage::Told(waiter.token, ps, pk, pb)
-    let _ = inbox.input.send(move message)
+    inbox.send_told(waiter.token, ps, pk, pb)
   }
 }
 
