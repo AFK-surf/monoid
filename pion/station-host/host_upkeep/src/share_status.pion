@@ -268,6 +268,28 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool 
   }
 }
 
+fn hosted_models_hashes(data : String, profile_ids : Array[String]) -> Map[String, String] {
+  let hashes : Map[String, String] = Map::new()
+  if profile_ids.length() == 0 { return hashes }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(_) => return hashes }
+  let params : Array[String] = []
+  let args : Array[base_codec::Json] = []
+  for id in profile_ids {
+    args.push(base_codec::json_str(id))
+    params.push("?" + args.length().to_string())
+  }
+  let rows = db.all("SELECT profile, check_json FROM profile_status WHERE profile IN (" + params.join(",") + ")", args)
+  db.close()
+  let records = match rows { Ok(rs) => rs; Err(_) => return hashes }
+  for row in records {
+    if row.get("profile") is Some(Str(id)) && row.get("check_json") is Some(Str(raw)) && base_codec::json_parse(raw) is Ok(check) {
+      let hash = check_models_hash(check)
+      if hash != "" { hashes.set(id, hash) }
+    }
+  }
+  hashes
+}
+
 // Profile `profile` (this station's own) changed so that its copies are to ask its host again: its share's version
 // raised and its borrowers told (index.ts `statusUpdated`, `loginUpdated`).
 fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
@@ -279,6 +301,9 @@ fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) 
     Some(h) => {
       let v = match version_of(h) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(h,"version",base_codec::json_int((v + 1.0).to_int()))
+      if hosted_models_hashes(self.data, [profile]).get(profile) is Some(hash) {
+        base_codec::json_obj_set(h, "modelsHash", base_codec::json_str(hash))
+      }
       match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }
     }
     None => ()

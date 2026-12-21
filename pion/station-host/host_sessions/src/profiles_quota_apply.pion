@@ -215,7 +215,10 @@ fn ProfileDoor::apply_quota_checked(
       )
     }
     if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
-    if quota_moved(stored, clean_quota) { self.status_moved(id) }
+    if self.share.is_some() && quota_moved(stored, clean_quota) {
+      if defer_write { let _ = self.flush_status_writes(db, now_mono, only=Some(id)) }
+      self.status_moved(id)
+    }
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
   let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)

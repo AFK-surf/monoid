@@ -25,8 +25,8 @@ fn refresh_ask(s : Sharing, method : String) -> base_codec::Json {
   panic("missing " + method)
 }
 
-fn refresh_copy(host : Sharing, consumer : Sharing, id : String, v : Int, model : String) -> Unit {
-  debug_assert(host.again, "requested another pass")
+fn refresh_copy(host : Sharing, consumer : Sharing, id : String, v : Int, model : String, notified~ : Bool = true) -> Unit {
+  if notified { debug_assert(host.again, "requested another pass") }
   host.again = false
   host.tell_pool(None, host.sync_hosted(None))
   let notice = refresh_ask(host, "share.changed")
@@ -80,6 +80,45 @@ test "pool status changes refresh models and quota on an existing copy without a
   debug_assert(jstr(jget(sa_prof(host.data, "local"), "share"), "id") == id, "kept lease identity")
   let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "pool reconciliation updates a copy acknowledged before model fingerprints" (w : World) {
+  station_sys::set_world(w)
+  let (root, me, consumer) = spc_setup("upgrade")
+  debug_assert(consumer.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws\",\"name\":\"Pool\"}").status == 200, "trusted host")
+  let (host, id) = refresh_host("claude", me)
+  let db = match sql_db::Db::create(host.data + "/stillfail.db") { Ok(d) => d; Err(_) => panic("db") }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO profile_status VALUES ('local','{\"models\":[\"claude-opus-5-5\"]}',NULL)").is_ok(), "old models")
+  refresh_copy(host, consumer, id, 1, "claude-opus-5-5", notified=false)
+  let hosted = host.state.hosted[id]
+  debug_assert(jstr(base_codec::json_obj(hosted), "modelsHash") != "", "first pass fingerprint")
+  remove_key(hosted, "modelsHash")
+  debug_assert(host.state.save(None, host.data).is_ok(), "legacy state")
+  debug_assert(db.exec("UPDATE profile_status SET check_json='{\"models\":[\"claude-opus-5-5\",\"claude-opus-5-6\"]}'").is_ok(), "current host models")
+  db.close()
+  refresh_copy(host, consumer, id, 2, "claude-opus-5-6", notified=false)
+  host.tell_pool(None, host.sync_hosted(None))
+  debug_assert(version_of(host.state.hosted[id]) is Num(v, _) && v == 2.0, "stable version")
+  for msg in spc_drain_asks(host) { debug_assert(jstr(msg.2, "method") != "share.changed", "duplicate notice") }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "pool share id follows only local profiles and current leases" (w : World) {
+  station_sys::set_world(w)
+  let (host, id) = refresh_host("claude", SP_C)
+  let local = sa_prof(host.data, "local")
+  debug_assert(host.share_id_of(local) == id, "current lease")
+  debug_assert(host.share_id_of(share_json("{}")) == "", "missing local id")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"other\"}")) == "", "different profile")
+  host.pool = share_json("{\"role\":\"consumer\",\"leases\":[{\"profile_id\":\"local\",\"share_id\":\"stale\"}]}")
+  debug_assert(host.share_id_of(local) == "", "not a pool")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"local\",\"share\":{\"id\":\"direct\"}}")) == "direct", "direct share")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"local\",\"share\":{\"id\":\"direct\",\"borrowed\":true}}")) == "", "borrowed")
+  host.pool = share_json("{\"role\":\"pool\",\"leases\":[]}")
+  debug_assert(host.share_id_of(local) == "", "removed lease")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
 }
 
 test "pool login update invalidates Copilot leases and announces a new version" (w : World) {

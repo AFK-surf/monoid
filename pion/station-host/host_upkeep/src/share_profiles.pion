@@ -590,6 +590,18 @@ fn email_of(w : Option[World], data : String, p : base_codec::Json, cache~ : Opt
   email_of_disk_with(cache, data, p)
 }
 
+// Only the model catalogue changes this fingerprint. Check timestamps and quota readings do not.
+fn check_models_hash(check : base_codec::Json) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  for key in ["models", "modelEfforts", "modelEffortDefaults", "acpModelNames", "modelEffortErrors", "codexUltrafastModels"] {
+    let value = jget(check, key)
+    let empty = match value { Null => true; Arr(a) => a.length() == 0; Obj(f) => f.length() == 0; Str(s) => s == ""; _ => false }
+    if !empty { fields.push((key, value)) }
+  }
+  if fields.length() == 0 { return "" }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+}
+
 // What a shared profile is, hashed: changed, its version is raised and its borrowers told (index.ts `profileHash`).
 fn profile_hash(w : Option[World], data : String, p : base_codec::Json, workspaces : Array[String]) -> String {
   let fields = obj_fields(share_portable(p))
