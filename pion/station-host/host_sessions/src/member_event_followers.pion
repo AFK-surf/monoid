@@ -72,6 +72,12 @@ fn MemberEvents::register_member(self : MemberEvents, token : Int64, c : EventCl
   let old = self.clients.get(token)
   if let Some(before) = old { self.samples.followers.remove_member(token, before) }
   self.clients.set(token, c)
+  let key = overview_key(c.ask.viewer, c.lang)
+  let _ = self.overviews.gone_at.remove(key)
+  if let Some(before) = old {
+    let previous = overview_key(before.ask.viewer, before.lang)
+    if previous != key { self.overview_disconnected(previous, events_now()) }
+  }
   let f = self.samples.followers
   if !c.noping { f.ping.add(token) }
   if c.host { f.host.add(token) }
@@ -97,6 +103,7 @@ fn MemberEvents::clear_streams(self : MemberEvents) -> Unit {
     for unsub in self.clients[token].live_subs { stops.push(unsub) }
   }
   self.clients.clear()
+  self.clear_told_overviews()
   self.local_clients.clear()
   self.samples.followers = EventFollowers::new()
   for unsub in stops { unsub() }

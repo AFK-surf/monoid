@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { changedKeysFromMemos, Events, type EventsDeps, mergeOverviewPatchJson, OVERVIEW_VIEWER_BATCH, overviewChangedKeys, overviewComparable, overviewComparableMemo, serializeRawOverview } from "../src/api/events.ts";
+import { changedKeysFromMemos, Events, type EventsDeps, mergeOverviewPatchJson, OVERVIEW_VIEWER_BATCH, overviewChangedKeys, overviewComparable, overviewComparableMemo, overviewProjectedTag, serializeRawOverview } from "../src/api/events.ts";
 import { log } from "../src/ops/log.ts";
 import { KEPT_MS } from "../src/api/event-log.ts";
 import type { StoreChange } from "../src/store/rows.ts";
@@ -4332,5 +4332,149 @@ test("a whole stream beside a stream coming back takes the drifted rows too, so 
   } finally {
     await whole.close();
     await away.close();
+  }
+});
+
+test("overview resume opt-in merges missed changes above replay without advancing the device", async () => {
+  const { events, change } = setup(testClock().clock);
+  const state = { counts: { running: 0 }, stable: "x".repeat(500), profiles: [{ id: "p1", value: 0 }, { id: "p2" }] };
+  events.follow({ overview: async () => structuredClone(state) });
+  const v = { ...viewer("lin@example.com"), device: "resume" };
+  const open = async (since: string | null) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+    { profilePatch: true, overviewResumePatch: true })).body as AsyncIterable<Buffer>);
+  const sibling = await open(null);
+  events.overviewChanged();
+  await settle();
+  const heard = sibling.got.findLast(e => e.id)!.id!;
+  state.profiles[0]!.value = 1;
+  events.overviewChanged();
+  await settle();
+  state.counts.running++;
+  events.overviewChanged();
+  await settle();
+  change({ type: "thread", id: 9, entries: [{ n: 1 } as any] });
+  await settle();
+  const back = await open(heard);
+  await settle();
+  const frames = back.got.filter(e => e.event === "overview" || e.event === "overview-patch");
+  assert.deepEqual(frames.map(e => e.event), ["overview-patch"]);
+  assert.deepEqual(frames[0]!.data.set.counts, state.counts);
+  assert.deepEqual(frames[0]!.data.profilesPatch.set, [state.profiles[0]]);
+  assert.ok(Number(frames[0]!.id!.split(".")[1]) > Number(back.got.find(e => e.event === "thread")!.id!.split(".")[1]));
+  await back.close();
+  await sibling.close();
+});
+
+test("overview resume opt-in validates projected tags, preserves siblings and expires history", async () => {
+  const { runtimeCompatible } = await import("../src/api/runtime-compat.ts");
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const v = viewer("lin@example.com");
+  const state = {
+    counts: { running: 0 },
+    disk: { freeBytes: 500 * 2 ** 30, totalBytes: 1000 * 2 ** 30 },
+    processes: [{ pid: 7, rssMb: 100 }],
+    profiles: [{ id: "p", runtime: "claude", check: { checkedAt: 10 } }, { id: "q", runtime: "hermes" }],
+  };
+  const drift = () => {
+    state.disk.freeBytes -= 2 ** 30;
+    state.processes[0]!.rssMb++;
+    state.profiles[0]!.check!.checkedAt++;
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const headers = { "stillfail-runtimes": "codex,claude", "stillfail-profile-services": "1" };
+  const tag = () => {
+    const projected = runtimeCompatible({ method: "GET", path: "/overview", viewer: v, lang: "zh", query: [], headers, body: Buffer.alloc(0) },
+      { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(state)) });
+    assert.ok(Buffer.isBuffer(projected.body));
+    return overviewProjectedTag(v, headers, projected.body);
+  };
+  const open = async (since: string | null, overviewTag = tag()) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+    { overviewResumePatch: true, overviewTag, headers })).body as AsyncIterable<Buffer>);
+  const initial = tag();
+  drift();
+  const first = await open("old.1", initial);
+  await settle();
+  const heard = events.eventHead()!;
+  const change = async () => {
+    state.counts.running++;
+    events.overviewChanged();
+    await settle();
+  };
+  await change();
+  assert.equal(first.got.findLast(e => e.id)?.event, "overview-patch");
+  const second = await open(null);
+  const current = tag();
+  drift();
+  const back = await open(heard, current);
+  await settle();
+  assert.ok(!back.got.some(e => e.event?.startsWith("overview")));
+  const older = await open(heard, "old");
+  await settle();
+  assert.equal(older.got.findLast(e => e.id)?.event, "overview-patch");
+  await change();
+  assert.equal(second.got.findLast(e => e.id)?.event, "overview-patch");
+  state.counts.running++;
+  const different = await open(null);
+  await change();
+  assert.equal(different.got.findLast(e => e.id)?.event, "overview");
+  const wrong = await open(null, "wrong");
+  await change();
+  assert.equal(wrong.got.findLast(e => e.id)?.event, "overview");
+  for (const stream of [first, second, back, older, different, wrong]) await stream.close();
+  const healthy = tag();
+  state.disk.freeBytes = 9 * 2 ** 30;
+  const low = await open(null, healthy);
+  await change();
+  assert.equal(low.got.findLast(e => e.id)?.event, "overview");
+  await low.close();
+  assert.equal(events["overviewPatchLog"].size, 1);
+  await time.adjust(KEPT_MS + 1000);
+  assert.equal(events["overviewPatchLog"].size, 0);
+});
+
+test("overview resume opt-in tells siblings only the current change and falls back across gaps", async () => {
+  for (const reason of ["changed", "table", "eviction", "oversize", "invalid"]) {
+    const { events } = setup(testClock().clock);
+    const state = { counts: { running: 0 }, stable: "x".repeat(500), profiles: [{ id: "a", v: 1 }, { id: "b", v: 1 }] };
+    events.follow({ overview: async () => structuredClone(state) });
+    const v = viewer("lin@example.com");
+    const open = async (since: string | null, profilePatch = true) => reader((await events.open(v, "zh", false, [], [], since, false, [], false, null,
+      { profilePatch, overviewResumePatch: true })).body as AsyncIterable<Buffer>);
+    const sibling = await open(null);
+    const publish = async () => { events.overviewChanged(); await settle(); };
+    await publish();
+    const heard = sibling.got.findLast(e => e.id)!.id!;
+    state.profiles[0]!.v++;
+    await publish();
+    const ring = [...events["overviewPatchLog"].values()][0]!;
+    if (reason === "eviction") {
+      for (let i = 0; i < 32; i++) { state.counts.running++; await publish(); }
+      assert.equal(ring.entries.length, 32);
+    } else if (reason === "oversize") {
+      state.stable = "雪".repeat(22000);
+      await publish();
+      assert.equal([...events["overviewPatchLog"].values()][0]!.entries.length, 0);
+    } else if (reason === "invalid") {
+      state.counts.running++;
+      await publish();
+      ring.entries[0]!.patchJson = JSON.stringify({ del: ["profiles"] });
+      ring.entries[1]!.patchJson = JSON.stringify({ profilesPatch: { set: state.profiles } });
+    } else if (reason === "changed") state.counts.running++;
+    const back = await open(heard, reason !== "table");
+    await settle();
+    const caught = back.got.filter(e => e.event === "overview" || e.event === "overview-patch");
+    assert.deepEqual(caught.map(e => e.event), [reason === "changed" ? "overview-patch" : "overview"], reason);
+    if (reason === "changed") {
+      assert.deepEqual(caught[0]!.data.profilesPatch.set, [state.profiles[0]]);
+      assert.deepEqual(caught[0]!.data.set.counts, state.counts);
+      const latest = sibling.got.findLast(e => e.event === "overview-patch")!;
+      assert.deepEqual(latest.data.set.counts, state.counts);
+      assert.equal(latest.data.profilesPatch, undefined);
+      assert.equal(ring.entries.length, 2);
+      assert.equal(ring.entries[1]!.usesProfilesPatch, false);
+    }
+    await back.close();
+    await sibling.close();
   }
 });

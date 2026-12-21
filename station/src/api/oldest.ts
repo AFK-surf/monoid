@@ -16,6 +16,7 @@ export const BUILD_HEADER = "stillfail-build";
 /// grants with no cap on how long one lasts: the `adb` stream's `lasts` op, and `lasts` beside the owner's grants, are
 /// answered no more. 11846 (#9020) takes `overview-patch` deltas after its baseline (`overviewPatch=1`): api/events.ts
 /// tells every stream so since, with no whole overview again on each change nor a counts-only one held back for 30 s.
+/// Optional overviewResumePatch=1 and overviewTag on /events leave older cores on full catch-up.
 export const OLDEST_CORE = 11846;
 
 /// A build under this is no release's count of commits, and is not held to the floor: a development build's (`0.1.0`,

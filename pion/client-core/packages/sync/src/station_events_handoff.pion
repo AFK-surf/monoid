@@ -185,15 +185,20 @@ fn sse_event_establishes_stream(
   }
 }
 
-/// What a stream's path asks for, its `since` left out (it is the last of its query, `events_path`).
+/// What a stream's path asks for, without the baseline and cursor used only at open.
 fn wants_of_path(path : String) -> String {
+  let baseline = path.index_of("&overviewResumePatch=")
+  if baseline >= 0 { return path.slice(0, baseline) }
+  let tag = path.index_of("&overviewTag=")
+  if tag >= 0 { return path.slice(0, tag) }
   let i = path.index_of("&since=")
   if i >= 0 { path.slice(0, i) } else { path }
 }
 
 /// What a stream opened now would ask for.
 fn StationEvents::wants_now(self : StationEvents) -> String {
-  self.subscription_path(None)
+  let open = if self.wants_rates && self.legacy_rates { None } else { self.wants_open }
+  events_path(self.wants_host, open, None, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates)
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it

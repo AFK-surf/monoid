@@ -215,7 +215,13 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
   let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
   let since = query_param(ask.path,"since")
-  let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of)
+  let compat = runtime_compat_from_headers(ask.headers)
+  // (every stream takes `overview-patch` after its baseline: every core answered does, host_mesh `OLDEST_CORE`, and
+  // its `overviewPatch=1` chooses nothing; routes/events.ts)
+  let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
+  let resume_patch = query_param(ask.path, "overviewResumePatch") == Some("1")
+  let tag = query_param(ask.path, "overviewTag")
+  let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   let running = query_param(ask.path,"running") == Some("1")
@@ -229,10 +235,6 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
     if rates { headers.push(("stillfail-spare-rates","1")) }
     if spare { headers.push(("stillfail-spared","1")) }
   }
-  let compat = runtime_compat_from_headers(ask.headers)
-  // (every stream takes `overview-patch` after its baseline: every core answered does, host_mesh `OLDEST_CORE`, and
-  // its `overviewPatch=1` chooses nothing; routes/events.ts)
-  let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, rates, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
@@ -241,7 +243,10 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let opening = StringBuilder::new()
   opening.write_string(first)
   self.opening_live(client, opening)
-  if !ask.try_stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
+  if !ask.try_stream(200,headers,project_sse_piece(compat, opening.to_string())) {
+    self.overview_disconnected(overview_key(ask.viewer, lang), events_now())
+    return false
+  }
   let tok = ask.token()
   self.register_member(tok, client)
   self.listened = events_now()
@@ -468,7 +473,7 @@ fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_co
 
 // What a member's stream opening is told first, and whether it goes on from where it was. Fails closed (`None`)
 // if the initial shared baseline read fails; otherwise returns the initial SSE block and resumed flag.
-fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String]) -> (String,Bool) {
+fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
   let first = StringBuilder::new()
   first.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
   let resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
@@ -478,11 +483,19 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
   // `stillfail-head` with `replay-end` where the replay ended (events.ts `open`).
   if !resumes {
     first.write_string("id: " + self.log.at() + "\n\n")
-    // Afresh: its device's overview is told whole to all its streams as it next is (events.ts `open`: `overviewMemo`
-    // dropped), never a patch against what this one was never told.
-    self.remove_told_overview(overview_key(viewer,lang))
+    let key = overview_key(viewer, lang)
+    let keep = if overview_resume_patch && overview_tag.unwrap_or("") != "" {
+      match overview_of(viewer) {
+        Some(payload) => overview_tag_hit(viewer, headers, payload, overview_tag) && self.seed_overview(key, payload)
+        None => false
+      }
+    } else { false }
+    if !keep { self.remove_told_overview(key) }
+  } else {
+    if let Some(frame) = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers) {
+      first.write_string(frame)
+    }
   }
-  if resumes { match self.overview_on_resume(viewer,lang,since.unwrap_or(""),overview_of) { Some(frame) => first.write_string(frame); None => () } }
   (first.to_string(),resumes)
 }
 
@@ -501,9 +514,18 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   self.overviews.due = -1L
   // (one number for each thing told, however many devices are told the same: events.ts `emitOverviewBatch`)
   let numbered : Map[String,Int64] = Map::new()
-  let with_id = fn(key : String, body : String) -> String {
+  let recorded : Map[String, Bool] = Map::new()
+  let with_id = fn(key : String, body : String, patch : Option[String], record : Bool) -> String {
     let n = match numbered.get(body) { Some(n) => n; None => { let n = self.log.next_seq(); numbered.set(body,n); n } }
-    self.overviews.seqs.set(key,n)
+    if record && !recorded.contains(key) {
+      recorded.set(key, true)
+      let prev = self.overviews.seqs.get(key).unwrap_or(n)
+      match patch {
+        Some(json) => self.record_overview_patch(key, prev, n, json, json.contains("\"profilesPatch\":"))
+        None => self.reset_overview_patch_ring(key, n)
+      }
+      self.overviews.seqs.set(key,n)
+    }
     "id: " + self.log.run + "." + n.to_string() + "\n" + body
   }
   let made : Map[String,Option[String]] = Map::new()
@@ -536,7 +558,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           let change = overview_change(changes, before, payload, now)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
-              let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n"))
+              let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
               let _ = c.ask.try_more(frame, false)
               next_baseline.set(key, applied)
             }
@@ -544,7 +566,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           }
         }
         _ => {
-          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload + "\n\n"))
+          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload + "\n\n", None, true))
           let _ = c.ask.try_more(frame, false)
           next_baseline.set(key, payload)
         }
@@ -552,7 +574,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       None => ()
     }
   }
-  // Keep only active keys; record the exact baseline delivered to clients (keeping partial-patch baselines intact so
+  // Record the exact baseline delivered to clients (keeping partial-patch baselines intact so
   // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
   let next_told : Map[String, String] = Map::new()
   for key in made.keys() {
@@ -567,10 +589,11 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       None => ()
     }
   }
-  self.clear_told_overviews()
   for key in next_told.keys() {
     self.set_told_overview(key, next_told[key])
+    let _ = self.overviews.gone_at.remove(key)
   }
+  self.prune_stale_overviews(events_now())
 }
 
 // Invalidates shared chat rows on config edits only when `rows_made_with(raw)` changes (connects),
@@ -598,6 +621,7 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
     Some(c) => {
       let _ = self.clients.remove(token)
       self.samples.followers.remove_member(token, c)
+      self.overview_disconnected(overview_key(c.ask.viewer, c.lang), events_now())
       for unsub in c.live_subs { unsub() }
       self.listened = events_now()
     }
@@ -658,7 +682,13 @@ fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
 // How long until the streams are due a ping, a rate to be told quiet or idle log linger expires (-1: idle and nothing
 // kept).
 fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
-  let streams = self.streams_delay(now)
+  let mut streams = self.streams_delay(now)
+  // A remaining stream may have opted out of heartbeats.
+  for key in self.overviews.gone_at.keys() {
+    let expiry = self.overviews.gone_at[key] + host_http::EVENTS_KEPT_MS
+    let left = if expiry <= now { 0L } else { expiry - now }
+    if streams < 0L || left < streams { streams = left }
+  }
   let rates = self.rates_delay(now)
   let both = if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
   if self.overviews.due < 0L { return both }
@@ -684,11 +714,11 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
     self.clear_told_overviews()
-    self.overviews.seqs.clear()
     self.reset_shared()
     self.listened = 0L
     return
   }
+  self.prune_stale_overviews(now)
   self.flush_shared()
   if !self.wants_ping() || now < self.next_ping { return }
   self.next_ping = now + PING_MS

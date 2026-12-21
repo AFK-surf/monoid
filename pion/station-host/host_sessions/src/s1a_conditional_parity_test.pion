@@ -200,3 +200,32 @@ test "parity(s1a-conditional): PUT /inbox-state is tagged as its GET, so the ech
   let (st_echo, _, body_echo) = s1a_take_reply(inbox)
   debug_assert(st_echo == 304 && body_echo == "", "the echo read is a 304 with no body")
 }
+
+fn s1a_telemetry(free : Int64, tick : Int = 10, sessions : Int = 1, used : Int = 42) -> String {
+  let t = tick.to_string()
+  let copies = "{\"to\":" + t + ",\"chats\":3,\"keepers\":[{\"id\":\"k\",\"to\":" + t + ",\"at\":6000" + t + "}]}"
+  let raw = oc_overview(free * OC_GIB, 1000L * OC_GIB, rss=tick, machine=t, copies=copies, sessions=sessions)
+  let profiles = rc_json("[{\"id\":\"p\",\"runtime\":\"claude\",\"check\":{\"checkedAt\":" + t + "},\"quota\":{\"windows\":[{\"usedPercent\":" + used.to_string() + "}]}}]")
+  base_codec::json_stringify(with_key(rc_json(raw), "profiles", profiles))
+}
+
+test "parity(s1a-conditional): overview telemetry keeps validators but warnings and data invalidate them" {
+  let viewer = s1a_viewer("u", "lin@example.com")
+  let inbox = host_mesh::PlaneInbox::new()
+  let get = fn(raw : String, tag : String) -> (Int, String, String) {
+    let headers = "{\"stillfail-runtimes\":\"claude\",\"if-none-match\":" + base_codec::json_stringify(base_codec::json_str(tag)) + "}"
+    answer_overview_compat(host_mesh::MemberAsk::new(viewer, "GET", "/overview", headers, "", 1L, inbox), Direct, rc_json(raw))
+    s1a_take_reply(inbox)
+  }
+  let (status, tag, body) = get(s1a_telemetry(500L), "")
+  orz_assert(status == 200 && tag != "" && body.contains("536870912000") && body.contains("\"rssMb\":10"), "exact telemetry")
+  let (hit, same, empty) = get(s1a_telemetry(499L, tick=11), tag)
+  orz_assert(hit == 304 && same == tag && empty == "", "telemetry drift should return 304")
+  for raw in [s1a_telemetry(500L, sessions=2), s1a_telemetry(500L, used=43)] {
+    let (changed, next, payload) = get(raw, tag)
+    orz_assert(changed == 200 && next != "" && next != tag && payload != "", "data changed")
+  }
+  let (_, before, _) = get(s1a_telemetry(11L), "")
+  let (low, after, exact) = get(s1a_telemetry(9L), before)
+  orz_assert(low == 200 && after != before && after != "" && exact.contains("9663676416"), "low space")
+}

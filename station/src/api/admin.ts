@@ -1,7 +1,7 @@
 // The admin API (the Rust station's admin/mod.rs `route`): a table of routes, each a method, a path pattern and what answers
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
-import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
+import { clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
 import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aGetTag, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
@@ -53,7 +53,7 @@ import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
-import type { Events } from "./events.ts";
+import { type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
@@ -167,8 +167,7 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
     return headers;
   };
   if (r.method === "GET" && r.path === "/overview") {
-    const compat = `${sortedRuntimesCsv(clientRuntimes(r.headers))}|${clientProfileServices(r.headers) ? "1" : "0"}`;
-    const tag = s1aTag("overview", r.viewer, compat, projected.body);
+    const tag = overviewProjectedTag(r.viewer, r.headers, projected.body);
     if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
     return { ...projected, headers: { ...projected.headers, etag: tag } };
   }

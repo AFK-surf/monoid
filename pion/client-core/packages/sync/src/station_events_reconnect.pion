@@ -445,10 +445,17 @@ fn StationEvents::accept_rates(self : StationEvents, path : String, headers : Ar
 /// events of the sessions shown alone (`spare=1` and each `open=`), from the last event heard (`since=`).
 fn StationEvents::subscription_path(self : StationEvents, since : Option[String]) -> String {
   let open = if self.wants_rates && self.legacy_rates { None } else { self.wants_open }
-  events_path(self.wants_host, open, since, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates)
+  let has_ov = self.has_overview_doc()
+  let ov_tag = if has_ov {
+    match self.read_sync_tag("overview") {
+      Some((etag, tag_scope)) if etag.length() > 0 && tag_scope == self.overview_sync_scope() => Some(etag)
+      _ => None
+    }
+  } else { None }
+  events_path(self.wants_host, open, since, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates, overview_resume_patch=has_ov, overview_tag=ov_tag)
 }
 
-pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = [], rates : Bool = false) -> String {
+pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = [], rates : Bool = false, overview_resume_patch : Bool = false, overview_tag : Option[String] = None) -> String {
   let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]
   if host {
     query.push("host=1")
@@ -469,6 +476,10 @@ pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[Str
       }
     }
     None => ()
+  }
+  if overview_resume_patch { query.push("overviewResumePatch=1") }
+  if let Some(tag) = overview_tag {
+    if tag.length() > 0 { query.push("overviewTag=" + encode_uri_component(tag)) }
   }
   match since {
     Some(eid) => query.push("since=" + encode_uri_component(eid))

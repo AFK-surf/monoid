@@ -51,8 +51,10 @@ export const routes = ({ events, sessionExists, store }: Tools): Route[] => [
       // api/oldest.ts; `overviewPatch=1`, which cores still say, chooses nothing), `runtime-compat.ts` projecting them
       // with the same `Overview` rules as a whole `overview`. `profilePatch=1`: the stream also takes per-profile
       // `profilesPatch.set` deltas inside `overview-patch` when the profile list order and IDs are unchanged.
+      const overviewResumePatch = param(r, "overviewResumePatch") === "1";
+      const overviewTag = param(r, "overviewTag") ?? null;
       const profilePatch = param(r, "profilePatch") === "1";
-      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, { rates: param(r, "rates") === "1", noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch });
+      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, { rates: param(r, "rates") === "1", noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch, overviewResumePatch, overviewTag, headers: r.headers });
     },
   },
 ];
