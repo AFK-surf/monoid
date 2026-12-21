@@ -1074,6 +1074,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",

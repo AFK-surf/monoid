@@ -449,7 +449,7 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
   let root = match station_sys::realpath(text_column(row,"workspace")) { Some(p) => p; None => return Err("session workspace unavailable") }
   let under = field(args,"cwd")
   if under.contains("\x00") { return Err("invalid command directory") }
-  let where = if under == "" { root } else if under.starts_with("/") { under } else { root + "/" + under }
+  let where = resolve_vault_cwd_for(station_sys::os_name() == "win32", root, under)
   let cwd = match station_sys::realpath(where) { Some(p) if p == root || p.starts_with(root + "/") => p; _ => return Err("cwd must be under the session workspace") }
   let seconds = match base_codec::json_get(args,"timeout_seconds") {
     None => 600L
@@ -474,4 +474,8 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
 
 fn decides_request(rest : String) -> Bool {
   ["/grants","/denials","/saves","/described","/removed","/browses","/plain/grants","/plain/denials","/plain/saves","/plain/described","/plain/removed"].contains(rest)
+}
+
+fn resolve_vault_cwd_for(is_win : Bool, root : String, under : String) -> String {
+  station_sys::resolve_under_for(is_win, root, under)
 }
