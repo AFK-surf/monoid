@@ -239,6 +239,7 @@ const PROTECTED_READ_CALLS = new Set([
   "vault.openItem",
   "vault.export",
   "vault.setup",
+  "org.createProvisionKey",
   "workspace.createProvisionKey",
   "workspace.enroll",
   "station.file",
