@@ -531,6 +531,7 @@ fn chat_body_gap_room(gap : ChatBodyGap, w : Double) -> Double {
 fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyKind, Int) {
   let kind = chat_body_kind(r.entry)
   match r.entry {
+    sfbase::Entry::Said(m) if kind == .KAgent && m.joined && agent_card_kind(m) != "" => (kind, -2)
     sfbase::Entry::Said(m) if kind == .KAgent && (!m.said || chat_piece_after_first(piece)) => (kind, chat_body_piece_code(piece, agent_piece_needs_tail(m)))
     _ => (kind, -1)
   }
@@ -657,7 +658,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
     let after_first = chat_piece_after_first(piece)
     if is_last {
       if m.card is Some(card) {
-        guard card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
+        guard !m.joined && card.kind == "options" && m.attachments.is_empty() && here.picture is None else { return Option::None }
         // Only choice buttons. Do not keep an editor or a sign-in flow off screen.
         guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
         // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.

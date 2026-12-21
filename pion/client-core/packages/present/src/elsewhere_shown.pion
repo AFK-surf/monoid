@@ -600,11 +600,56 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
     }
     i -= 1
   }
+  let card_joined : Array[Bool] = []
+  for _ in all {
+    card_joined.push(false)
+  }
+  let mut head_prose_seq : Option[Int64] = None
+  for k in 1..<messages.length() {
+    let cur = all[k]
+    if !views::is_standalone_approval_card(cur) {
+      head_prose_seq = None
+      continue
+    }
+    let author = hw_s(cur, "author")
+    let prev = all[k - 1]
+    let same_agent = author != "" &&
+    hw_s(prev, "authorKind") == "agent" &&
+    !hw_flag(prev, "system") &&
+    hw_s(prev, "author") == author &&
+    base_codec::json_get(prev, "notice").is_none() &&
+    base_codec::json_get(prev, "elsewhere").is_none()
+    if !same_agent {
+      head_prose_seq = None
+      continue
+    }
+    let prev_is_card = views::is_standalone_approval_card(prev)
+    if prev_is_card && !card_joined[k - 1] {
+      head_prose_seq = None
+      continue
+    }
+    let prose_seq = if prev_is_card { head_prose_seq } else { es_u64(base_codec::json_get(prev, "seq")) }
+    let reordered = match (es_u64(base_codec::json_get(cur, "seq")), prose_seq) {
+      (Some(sk), Some(hp)) => sk < hp
+      _ => false
+    }
+    let close_after = match (es_u64(base_codec::json_get(cur, "createdAt")), es_u64(base_codec::json_get(prev, "createdAt"))) {
+      (Some(tk), Some(tp)) => tk >= tp && tk - tp <= FOLLOWED_MS
+      _ => false
+    }
+    if reordered || close_after {
+      card_joined[k] = true
+      head_prose_seq = prose_seq
+      any = true
+    } else {
+      head_prose_seq = None
+    }
+  }
   if any {
     let marked : Array[base_codec::Json] = []
     for k in 0..<all.length() {
       let f = followed[k]
-      let j = k > 0 && followed[k - 1]
+      let j = (k > 0 && followed[k - 1]) || card_joined[k]
       let mut m = all[k]
       if f {
         m = es_set(m, "followed", base_codec::json_bool(true))

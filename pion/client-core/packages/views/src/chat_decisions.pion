@@ -101,6 +101,122 @@ fn is_shown_system_card(s : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(s, "folderOrganizeAsk"))
 }
 
+/// Whether `m` is a standalone system approval card posted by an agent (rendered in place of prose, not attached under
+/// a prose reply like `options`/`text`/`login`).
+pub fn is_standalone_approval_card(m : base_codec::Json) -> Bool {
+  if j_str(m, "authorKind") != "agent" || j_bool(m, "system") {
+    return false
+  }
+  match base_codec::json_get(m, "card") {
+    Some(card) => {
+      if j_str(card, "vault") != "" {
+        return true
+      }
+      for spec in SYSTEM_ASKS {
+        if j_is_obj(base_codec::json_get(card, spec.1)) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Whether a raw `edit` entry moves any system approval card out of its pending state (including `signin`'s first
+/// `done` transition, which already wakes the agent before saving to the vault).
+fn edit_settles_system_ask(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "card") {
+    Some(card) => {
+      for spec in SYSTEM_ASKS {
+        if let Some(outcome) = vc_get(base_codec::json_get(card, spec.0), "outcome") {
+          let status = j_str(outcome, "status")
+          if status != "" && status != "pending" {
+            return true
+          }
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Places standalone system approval cards after the same-agent prose reply posted in the same turn (before the card
+/// was settled), matching `options`/`text`/`login` cards and external IM order. Cards already settled before the
+/// following reply stay ahead of it; a pending card pairs only with the single immediately following prose reply.
+fn place_approval_cards_after_reply(messages : Array[base_codec::Json], settled_at : Map[Int, Int]) -> Array[base_codec::Json] {
+  let n = messages.length()
+  let mut has_standalone = false
+  for m in messages {
+    if is_standalone_approval_card(m) {
+      has_standalone = true
+      break
+    }
+  }
+  if !has_standalone {
+    return messages
+  }
+  let out : Array[base_codec::Json] = []
+  let mut i = 0
+  while i < n {
+    if !is_standalone_approval_card(messages[i]) {
+      out.push(messages[i])
+      i += 1
+      continue
+    }
+    let author = j_str(messages[i], "author")
+    if author == "" {
+      out.push(messages[i])
+      i += 1
+      continue
+    }
+    let mut j = i + 1
+    while j < n && is_standalone_approval_card(messages[j]) && j_str(messages[j], "author") == author {
+      j += 1
+    }
+    let followed_by_prose = j < n &&
+    j_str(messages[j], "authorKind") == "agent" &&
+    !j_bool(messages[j], "system") &&
+    j_str(messages[j], "author") == author &&
+    !is_standalone_approval_card(messages[j]) &&
+    base_codec::json_get(messages[j], "notice").is_none()
+    if !followed_by_prose {
+      for k in i..<j {
+        out.push(messages[k])
+      }
+      i = j
+      continue
+    }
+    let prose = messages[j]
+    let prose_seq = j_opt_int(prose, "seq").unwrap_or(0)
+    let before : Array[base_codec::Json] = []
+    let after : Array[base_codec::Json] = []
+    for k in i..<j {
+      let c = messages[k]
+      let c_seq = j_opt_int(c, "seq").unwrap_or(0)
+      let pending_at_prose = match settled_at.get(c_seq) {
+        Some(edit_seq) => prose_seq < edit_seq
+        None => !shown_card_settled(base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null))
+      }
+      if pending_at_prose {
+        after.push(c)
+      } else {
+        before.push(c)
+      }
+    }
+    for c in before {
+      out.push(c)
+    }
+    out.push(prose)
+    for c in after {
+      out.push(c)
+    }
+    i = j + 1
+  }
+  out
+}
+
 /// Parses a quoted reply to a multi-select options card against `options` (in card order), 1:1 with `decisions.ts`
 /// `matchMultiAnswer`.
 fn match_multi_answer(options : Array[base_codec::Json], said : String) -> Option[Array[String]] {

@@ -262,3 +262,120 @@ test "system ask identity and pending sign-in steps" {
     cd_must(j_bool(cd_decision(messages[0]), "resolved") == over, status)
   }
 }
+
+fn cd_seqs(msgs : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for m in msgs {
+    out.push(j_opt_int(m, "seq").unwrap_or(0).to_string())
+  }
+  out.join(",")
+}
+
+fn cd_rig_msg(seq : Int, author : String = "k", status : String = "pending") -> base_codec::Json {
+  cd_json(
+    "{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"\",\"card\":{\"type\":\"options\",\"rigAsk\":{\"request\":\"rg-" + seq.to_string() + "\",\"rig\":\"mac-mini\",\"status\":\"" + status + "\"}}}",
+  )
+}
+
+fn cd_prose_msg(seq : Int, author : String = "k", text : String = "已发送申请") -> base_codec::Json {
+  cd_json(
+    "{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + "}",
+  )
+}
+
+test "place_approval_cards_after_reply orders same-turn approval cards after the reply and keeps pre-settled cards ahead" {
+  // Pending card followed by same-agent prose moves after the prose.
+  let pending = place_approval_cards_after_reply([cd_rig_msg(10), cd_prose_msg(11)], Map::new())
+  cd_must(cd_seqs(pending) == "11,10", "pending card after reply: " + cd_seqs(pending))
+
+  // Settled after same-turn prose (card 10, prose 11, edit 12, next-turn prose 13): keeps [11, 10, 13].
+  let settled_after : Map[Int, Int] = Map::new()
+  settled_after.set(10, 12)
+  let two_turns = place_approval_cards_after_reply(
+    [cd_rig_msg(10, status="granted"), cd_prose_msg(11, text="请批准"), cd_prose_msg(13, text="已完成")],
+    settled_after,
+  )
+  cd_must(cd_seqs(two_turns) == "11,10,13", "settled after turn-1 prose: " + cd_seqs(two_turns))
+
+  // Settled before prose (card 10, edit 11, post-approval prose 12): stays [10, 12].
+  let settled_before : Map[Int, Int] = Map::new()
+  settled_before.set(10, 11)
+  let no_turn1_prose = place_approval_cards_after_reply(
+    [cd_rig_msg(10, status="granted"), cd_prose_msg(12, text="已跑完")],
+    settled_before,
+  )
+  cd_must(cd_seqs(no_turn1_prose) == "10,12", "settled before prose stays ahead: " + cd_seqs(no_turn1_prose))
+
+  // Multiple same-turn cards preserve order after prose; mixed run splits around prose.
+  let multi = place_approval_cards_after_reply([cd_rig_msg(10), cd_rig_msg(11), cd_prose_msg(12)], Map::new())
+  cd_must(cd_seqs(multi) == "12,10,11", "multiple cards after prose: " + cd_seqs(multi))
+  let mixed_map : Map[Int, Int] = Map::new()
+  mixed_map.set(10, 11)
+  let mixed = place_approval_cards_after_reply(
+    [cd_rig_msg(10, status="granted"), cd_rig_msg(12), cd_prose_msg(13)],
+    mixed_map,
+  )
+  cd_must(cd_seqs(mixed) == "10,13,12", "mixed settled+pending run: " + cd_seqs(mixed))
+
+  // Pending card pairs only with the single immediately following prose reply (never jumps a second reply).
+  let two_replies = place_approval_cards_after_reply([cd_rig_msg(10), cd_prose_msg(11), cd_prose_msg(12)], Map::new())
+  cd_must(cd_seqs(two_replies) == "11,10,12", "only pairs with first reply: " + cd_seqs(two_replies))
+
+  // Person message or different agent breaks adjacency.
+  let split_person = place_approval_cards_after_reply([cd_rig_msg(10), cd_person(11, "等下"), cd_prose_msg(12)], Map::new())
+  cd_must(cd_seqs(split_person) == "10,11,12", "person message breaks adjacency: " + cd_seqs(split_person))
+  let split_agent = place_approval_cards_after_reply([cd_rig_msg(10, author="a"), cd_prose_msg(11, author="b")], Map::new())
+  cd_must(cd_seqs(split_agent) == "10,11", "different agent breaks adjacency: " + cd_seqs(split_agent))
+
+  // Options card attached to prose is not a standalone approval card.
+  cd_must(!is_standalone_approval_card(cd_card(1)), "options card is not standalone")
+}
+
+test "project_chat places same-turn approval card after reply across settle edits and keeps unreadLine accurate" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let station = "ws/st-1"
+  let now = 1700000000000L
+  fake.threads.set(station + ":7", FakeThreadRow::{
+    id: 7, last: Some(5), read: Some(1), unread: Some(1), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
+    json: "{\"title\":\"Approval\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":7,\"session\":\"k\"}]}",
+  })
+  let pending = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}],\"rig\":{\"request\":\"rg1\",\"rig\":\"mac-mini\"}}"
+  let decided = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}],\"rig\":{\"request\":\"rg1\",\"rig\":\"mac-mini\",\"outcome\":{\"status\":\"granted\"}}}"
+  fake.entries.set(station + ":7", [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}"),
+    (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"\",\"at\":2000,\"card\":" + pending + "}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"已发送申请，请批准。\",\"at\":2500}"),
+    (4, "{\"kind\":\"edit\",\"target\":2,\"text\":\"\",\"at\":3000,\"card\":" + decided + "}"),
+    (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"批准已生效。\",\"at\":3500}"),
+  ])
+  let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}]}")
+  let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let msgs = j_arr(view, "messages")
+  cd_must(cd_seqs(msgs) == "1,3,2,5", "reordered around turn-1 prose: " + cd_seqs(msgs))
+  cd_must(j_opt_int(view, "unreadLine") == Some(3), "unreadLine lands on turn-1 prose (first unread in display order): " + base_codec::json_stringify(view))
+
+  // Two-stage signin settle: `status == "done"` with pending `save` still marks the turn boundary for Turn 2 prose.
+  let signin_pending = "{\"type\":\"options\",\"signin\":{\"id\":\"si1\",\"screen\":\"a\",\"site\":\"github.com\"}}"
+  let signin_done = "{\"type\":\"options\",\"signin\":{\"id\":\"si1\",\"screen\":\"a\",\"site\":\"github.com\",\"save\":\"save\",\"outcome\":{\"status\":\"done\"}}}"
+  fake.entries.set(station + ":8", [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"\",\"at\":1000,\"card\":" + signin_pending + "}"),
+    (2, "{\"kind\":\"edit\",\"target\":1,\"text\":\"\",\"at\":2000,\"card\":" + signin_done + "}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"已登录，继续执行。\",\"at\":2500}"),
+  ])
+  fake.threads.set(station + ":8", FakeThreadRow::{
+    id: 8, last: Some(3), read: Some(0), unread: Some(1), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
+    json: "{\"title\":\"SignIn\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":8,\"session\":\"k\"}]}",
+  })
+  let view2 = match project_chat(db, store::MdStore::new(db, station), station, 8, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  cd_must(cd_seqs(j_arr(view2, "messages")) == "1,3", "signin settled before Turn 2 prose stays ahead: " + cd_seqs(j_arr(view2, "messages")))
+}
