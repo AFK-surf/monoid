@@ -41,7 +41,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, readFileSync, readdirSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { createZstdDecompress } from "node:zlib";
-import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Store } from "../store/store.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
@@ -50,6 +50,7 @@ import type { Fibers } from "../ops/fibers.ts";
 import { clonesAt } from "../ops/clone.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
+import { windowsPaths } from "../platform/paths.ts";
 import { knownOf, localOf } from "../connects/remote.ts";
 import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, type RuntimeTranscriptEntry, carriedPlace, deriveAllowedTranscripts, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
 import { keptDir } from "./copies.ts";
@@ -1801,8 +1802,8 @@ export class Retire {
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
 export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null; localAdmin?: string; localCommon?: string; localPtrs?: string[]; localDirs?: string[] };
 
-export const pathKey = (p: string, win = process.platform === "win32"): string =>
-  win ? win32.resolve(p).toLowerCase() : resolve(p);
+export const pathKey = (p: string, win = platform.os === "windows"): string =>
+  win ? windowsPaths.key(windowsPaths.clean(p)) : resolve(p);
 
 export function mergeMadeGitRecords(records: readonly MadeGit[]): Map<string, MadeGit> {
   const gits = new Map<string, MadeGit>();
@@ -1838,7 +1839,7 @@ const isWinDrivePath = (s: string): boolean =>
   s.length >= 3 && s.charCodeAt(1) === 58 && /^[A-Za-z]$/.test(s[0]!) && (s.charCodeAt(2) === 47 || s.charCodeAt(2) === 92);
 
 export const strictWithinReal = (p: string, roomReal: string): boolean => {
-  const win = process.platform === "win32" || isWinDrivePath(p) || isWinDrivePath(roomReal) || p.includes("\\") || roomReal.includes("\\");
+  const win = platform.os === "windows" || isWinDrivePath(p) || isWinDrivePath(roomReal) || p.includes("\\") || roomReal.includes("\\");
   const norm = (s: string) => {
     let out = win ? s.replace(/\\/g, "/").toLowerCase() : s;
     const minLen = win && isWinDrivePath(out) ? 3 : 1;
