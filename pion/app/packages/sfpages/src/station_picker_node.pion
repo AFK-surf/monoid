@@ -1283,7 +1283,7 @@ fn sp_folder_chip_node(row : view::View, label : String, icon : String, mark : S
       }
       pill.row(.Is(true)).height(.Is(Some(30.0))).lines_up(.Is(Some(.Middle)))
       .padding(.Is((if icon == "" && mark == "" { 12.0 } else { 10.0 }, 0.0, 12.0, 0.0)))
-      .gap(.Is(6.0)).radius(.By(fn() { ui::tree_theme().corner(.Full) }))
+      .gap(.Is(6.0)).radius(.By(fn() { sf::word_key_corner(30.0) }))
       .ground(.By(fn() {
         let t = sf::theme()
         let on = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
@@ -1300,8 +1300,8 @@ fn sp_folder_chip_node(row : view::View, label : String, icon : String, mark : S
       if count != "" {
         sf::words_node(pill, fn() { count }, fn() { folder_count_quiet }).words_optical_ink(.Is(true)) |> ignore
       }
-    }) |> ignore
-  }) |> ignore
+    }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
 }
 
 fn sp_folder_filters_node(body : view::View, list : StationPickList, before_pick? : (String) -> Unit) -> Unit {

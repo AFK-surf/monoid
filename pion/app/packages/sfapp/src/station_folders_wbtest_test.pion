@@ -87,6 +87,18 @@ test "station folders: layouts and touch targets in both themes" {
           t.host_says_finger(Some(w < 600.0))
           if dark { t.set_font_scale(1.3) }
           t.run_for(first_page_ms + ui::move_most_ms)
+          if scene == "place-stations-folders" && (w == 1280.0 || w == 390.0) {
+            let words = t.words()
+            let left = fn(label : String) {
+              collections::opt_unwrap(collections::arr_find_first(words, fn(v) { v.0 == label && v.5 > 0.5 })).1
+            }
+            let starts = [left("生产节点"), left("GPU 执行集群"), left("我的调试")]
+            for x in starts {
+              for other in starts {
+                if x - other > 0.5 { panic("station folder titles misaligned: " + x.to_string() + " vs " + other.to_string()) }
+              }
+            }
+          }
           if w == 1280.0 && scene.starts_with("place-stations-folders") {
             let tree = collections::opt_unwrap(ui::view_tree())
             let drawn = tree.drawn()
