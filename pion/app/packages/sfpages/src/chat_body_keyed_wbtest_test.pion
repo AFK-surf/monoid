@@ -616,6 +616,37 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
 }
 
 ///|
+test "chat_read_whole_seq and chat_open_place account for higher-seq prose ahead of a trailing joined card" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let prose = scale_message(11, "已发送批准申请")
+  let card = keyed_with(scale_message(10, ""), collections::ordered_map_from_array([("joined", codec::Json::True)]))
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([scale_message(9, "go"), prose, card]))]))
+  let head = sfbase::chat_view_made(chat_json)
+  let list = keyed_of(chat_json)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:627@stillfail")
+  let rows = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(list), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    let rs = rows.read()
+    if !(chat_read_whole_seq(rs, "m:t10", 0) == 11.0) {
+      panic("chat_read_whole_seq must include higher-seq prose ahead of trailing joined card")
+    }
+    if !(chat_read_max_seq_through(rs, rs.keys.length() - 1) == 11.0) {
+      panic("chat_read_max_seq_through must include higher-seq prose ahead of trailing joined card")
+    }
+    let kept_bottom = Some(sfbase::KeptPlace::{ top: 9.0, offset: 0.0, piece: -1, piece_offset: 0.0, bottom: 11.0 })
+    if !(chat_open_place(rows, head, kept_bottom, 1.0, 0.0, 0.0, 0.0, 390.0) is Option::None) {
+      panic("bottom-pinned reopen on trailing [prose(11), card(10)] must stay at bottom")
+    }
+  })
+  watch.stop()
+  era.dispose()
+}
+
+///|
 test "keyed chat_page_body_node renders collapsed notice group, keeps openedChat and actionable notice standalone, and expands cleanly" {
   sfbase::reset()
   reset()

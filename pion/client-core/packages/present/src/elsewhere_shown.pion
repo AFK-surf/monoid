@@ -165,8 +165,14 @@ pub fn ThreadPlaces::elsewhere(self : ThreadPlaces, to : String, lang : String) 
 /// the message it followed (`after`, its seq; 0 before the first), in the window shown, sorted by time.
 pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> Array[base_codec::Json] {
   let out : Array[(Double, base_codec::Json)] = []
-  let first = if cx.messages.length() > 0 { es_u64(base_codec::json_get(cx.messages[0], "createdAt")) } else { None }
-  let last = if cx.messages.length() > 0 { es_u64(base_codec::json_get(cx.messages[cx.messages.length() - 1], "createdAt")) } else { None }
+  let mut first : Option[Int64] = None
+  let mut last : Option[Int64] = None
+  for m in cx.messages {
+    if es_u64(base_codec::json_get(m, "createdAt")) is Some(at) {
+      first = match first { Some(f) => if at < f { Some(at) } else { Some(f) }; None => Some(at) }
+      last = match last { Some(l) => if at > l { Some(at) } else { Some(l) }; None => Some(at) }
+    }
+  }
   if (cx.more || cx.newer) && (first.is_none() || last.is_none()) {
     return []
   }

@@ -327,8 +327,10 @@ test "place_approval_cards_after_reply orders same-turn approval cards after the
   let split_agent = place_approval_cards_after_reply([cd_rig_msg(10, author="a"), cd_prose_msg(11, author="b")], Map::new())
   cd_must(cd_seqs(split_agent) == "10,11", "different agent breaks adjacency: " + cd_seqs(split_agent))
 
-  // Options card attached to prose is not a standalone approval card.
+  // Options card attached to prose and legacy vault cards without `vaultAsk` are not standalone approval cards.
   cd_must(!is_standalone_approval_card(cd_card(1)), "options card is not standalone")
+  let legacy_vault = cd_json("{\"seq\":2,\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"use secret\",\"card\":{\"type\":\"options\",\"vault\":\"r1\"}}")
+  cd_must(!is_standalone_approval_card(legacy_vault), "legacy vault card without vaultAsk is not standalone")
 }
 
 test "project_chat places same-turn approval card after reply across settle edits and keeps unreadLine accurate" {
@@ -378,4 +380,53 @@ test "project_chat places same-turn approval card after reply across settle edit
     sql::SqlResult::Err(e) => panic(e.message)
   }
   cd_must(cd_seqs(j_arr(view2, "messages")) == "1,3", "signin settled before Turn 2 prose stays ahead: " + cd_seqs(j_arr(view2, "messages")))
+}
+
+test "AttendState::chat handles reordered leading and trailing approval-card pairs" {
+  let station = "ws/st-1"
+  let now = 10000L
+
+  // 1. Leading reordered pair [prose(3), card(2)] with more=true and read=1 must preserve unreadLine=3.
+  let leading_view = cd_json(
+    "{\"thread\":{\"id\":7,\"read\":1},\"more\":true,\"newer\":false,\"messages\":[{\"seq\":3,\"createdAt\":2500,\"mine\":false},{\"seq\":2,\"createdAt\":2000,\"mine\":false}]}",
+  )
+  let att_unshown = AttendState::new()
+  let (_, out_leading) = att_unshown.chat(station, Some("s-1"), leading_view, now)
+  cd_must(j_opt_int(out_leading, "unreadLine") == Some(3), "leading reordered pair must keep unreadLine=3: " + base_codec::json_stringify(out_leading))
+
+  // 2. Trailing reordered pair [prose(11), card(10)] must compute newest=11 for visit.top, said, and markRead.
+  let trailing_view = cd_json(
+    "{\"thread\":{\"id\":8,\"read\":9},\"more\":false,\"newer\":false,\"lastEntry\":11,\"messages\":[{\"seq\":9,\"createdAt\":1000,\"mine\":true},{\"seq\":11,\"createdAt\":2500,\"mine\":false},{\"seq\":10,\"createdAt\":2000,\"mine\":false}]}",
+  )
+  let att = AttendState::new()
+  att.focus("c1", AttendFocusCall::{
+    visible: Some(true),
+    focused: Some(true),
+    has_chat: true,
+    chat: Some(AttendChatOf::{ station, thread: Some(8), session: Some("s-2"), end: true, end_seq: Some(11), seen: Some(11) }),
+    left: None,
+    workspace: None,
+  })
+  let (due1, out1) = att.chat(station, Some("s-2"), trailing_view, now)
+  cd_must(due1.length() == 1 && due1[0].seq == 11, "markRead must reach 11 across trailing [11, 10]")
+  cd_must(!j_bool(j_arr(out1, "messages")[1], "said"), "initial open must not mark prose(11) said")
+  // Re-emitting the same trailing view must not falsely mark prose(11) as live `said: true`.
+  let (_, out2) = att.chat(station, Some("s-2"), trailing_view, now + 100L)
+  cd_must(!j_bool(j_arr(out2, "messages")[1], "said"), "re-emit must not mark prose(11) said when visit.top is 11")
+
+  // 3. With newer=true and seen=11 on a trailing reordered pair [prose(11), card(10)], markRead must reach 11.
+  let trailing_newer = cd_json(
+    "{\"thread\":{\"id\":9,\"read\":9},\"more\":false,\"newer\":true,\"messages\":[{\"seq\":9,\"createdAt\":1000,\"mine\":true},{\"seq\":11,\"createdAt\":2500,\"mine\":false},{\"seq\":10,\"createdAt\":2000,\"mine\":false}]}",
+  )
+  let att_newer = AttendState::new()
+  att_newer.focus("c1", AttendFocusCall::{
+    visible: Some(true),
+    focused: Some(true),
+    has_chat: true,
+    chat: Some(AttendChatOf::{ station, thread: Some(9), session: Some("s-3"), end: false, end_seq: None, seen: Some(11) }),
+    left: None,
+    workspace: None,
+  })
+  let (due_newer, _) = att_newer.chat(station, Some("s-3"), trailing_newer, now)
+  cd_must(due_newer.length() == 1 && due_newer[0].seq == 11, "newer=true seen=11 must not cap markRead at card(10)")
 }

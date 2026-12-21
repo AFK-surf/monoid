@@ -109,9 +109,6 @@ pub fn is_standalone_approval_card(m : base_codec::Json) -> Bool {
   }
   match base_codec::json_get(m, "card") {
     Some(card) => {
-      if j_str(card, "vault") != "" {
-        return true
-      }
       for spec in SYSTEM_ASKS {
         if j_is_obj(base_codec::json_get(card, spec.1)) {
           return true
