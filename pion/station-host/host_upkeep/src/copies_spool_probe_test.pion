@@ -3,6 +3,36 @@ import "crypto"
 import "host_mesh"
 import "station_sys"
 
+test "replica spool paths match Windows drive and UNC roots only on Windows" {
+  let root = "C:/Users/u/.stillfail/replicas"
+  for path in [
+    "\\\\?\\C:\\Users\\u\\.stillfail/replicas/.spool/1-2.part",
+    "C:\\Users\\u\\.stillfail/replicas/.spool/1-2.part",
+    "C:\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "c:\\Users\\u\\.stillfail/replicas/.spool/1-2.part"
+  ] {
+    debug_assert(spool_part_name(root,path,true) == Some("1-2.part"),path)
+    debug_assert(spool_part_name(root,path,false) is None,path)
+  }
+  let unc = "\\\\?\\UNC\\srv\\share\\data/replicas/.spool/1-2.part"
+  debug_assert(spool_part_name("//srv/share/data/replicas",unc,true) == Some("1-2.part"),unc)
+  debug_assert(spool_part_name("//srv/share/data/replicas",unc,false) is None,unc)
+  let path = "c:/users/u/.stillfail/replicas/.spool/Ab.part"
+  debug_assert(spool_part_name(root,path,true) == Some("Ab.part"),"keep filename case")
+  debug_assert(spool_part_name(root,path,false) is None,"POSIX root case")
+}
+
+test "replica spool paths require one named part under the expected root" {
+  let root = "/data/replicas"
+  for win in [true,false] {
+    debug_assert(spool_part_name(root,root + "/.spool/1-2.part",win) == Some("1-2.part"),"direct child")
+    debug_assert(spool_part_name(root,"/other/replicas/.spool/1-2.part",win) is None,"wrong root")
+    for file in ["","../1-2.part","sub/1-2.part","sub\\1-2.part","1-2.tmp","1-2.PART",".part"] {
+      debug_assert(spool_part_name(root,root + "/.spool/" + file,win) is None,"invalid part " + file)
+    }
+  }
+}
+
 test "replica spooled CAS and batches publish once, reject bad input and remove every part" (w : World) {
   station_sys::set_world(w)
   let (parent,data) = rw3_tmp("copies-spool")
