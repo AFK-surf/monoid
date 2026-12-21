@@ -162,6 +162,7 @@ test "move-plan-bounded parity: worktree_remote discovers linked git worktree or
     "write git config",
   )
   debug_assert(station_sys::write_file_atomic(wt_dir + "/.git", ("gitdir: " + wt_meta + "\n").to_bytes()), "write linked .git")
+  debug_assert(station_sys::write_file_atomic(wt_meta + "/gitdir", (wt_dir + "/.git\n").to_bytes()), "write worktree gitdir")
   // Positive control: relative gitdir points at the real existing bare_git/worktrees/wt1 config on disk,
   // proving worktree_remote rejects relative paths by rule rather than missing-file ENOENT.
   debug_assert(station_sys::lstat_raw(rel_dir + "/../../../../../repos/myrepo/.git/worktrees/wt1").is_some(), "relative gitdir target exists")

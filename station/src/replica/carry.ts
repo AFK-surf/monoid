@@ -39,7 +39,7 @@ export type CarriedFile = { path: string; hash: string; size: number; mode: numb
 /// A linked git worktree of a working directory (its `.git` a file naming its repository elsewhere): where it is, the
 /// remote it came from, its branch (null: detached), its commit, and its commits no remote has (a bundle's hash; null:
 /// none).
-export type CarriedGit = { dir: string; remote: string; branch: string | null; head: string; bundle: string | null };
+export type CarriedGit = { dir: string; remote: string; branch: string | null; head: string; bundle: string | null; localAdmin?: string; localCommon?: string };
 /// A session whose things go along: its key, its working directory, its room (null: not in the station's layout, so
 /// nothing of its directory goes); its list (the hash of its file, the name it is sent by), how many files and bytes
 /// it names; `at`: where the list is on the station it was gathered on.
