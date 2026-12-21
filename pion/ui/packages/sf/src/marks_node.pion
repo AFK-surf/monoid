@@ -149,10 +149,14 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 ///|
 /// The mark of the company that made a model (maker_mark's) as a node, `size` across: the core's `maker` where there
-/// is a mark for it, else its runtime's maker's; the one-colour ones in the page's ink as it is now. The node.
+/// is a mark for it, else its runtime's maker's, else the neutral `other` icon; the one-colour ones in the page's ink
+/// as it is now. The node.
 
 pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
   let id = maker_of(maker, runtime)
+  if id == "" {
+    return icon_node(parent, "other", size, .By(fn() { theme().p.text }), loc=loc)
+  }
   if id == "mar" { return place_mark_node(parent, place_mark_name("stillfail", theme().dark), size, loc=loc) }
   if id == "acp" && !has_drawable("maker_acp") {
     return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
@@ -179,6 +183,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .sets_together(fn() {
       let id = maker_of(maker(), runtime())
+      if id == "" { return ("", theme().p.text, 0.0) }
       if id == "mar" { return (place_mark_name("stillfail", theme().dark), 0L, 0.0) }
       if mono_makers.contains(id) {
         (id, theme().p.text, v.pixel_scale())
@@ -187,6 +192,20 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
       }
     }, fn(w) {
       let (id, ink, scale) = w
+      if id == "" {
+        let shapes = match icon_numbers("other") {
+          Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
+          Option::None => []
+        }
+        v
+        .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
+        .shapes(.Is(shapes), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is("/icon/other/"), loc="src/controls/marks_node.pion@ui")
+        .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        return
+      }
       let mono = mono_makers.contains(id)
       let key = if id == "stillfail_mark" || id == "stillfail_mark_dark" { id } else { "maker_" + id.replace("-", "_") }
       match drawable_vector(key) {
@@ -196,11 +215,13 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
             v
             .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
             .shapes(.Is(paint::vector_shapes(d, size, scale, tint=0x000000FFL)), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
             |> ignore
           } else {
             v
             .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
             .picture(.Is(Some(d)), loc="src/controls/marks_node.pion@ui")
             |> ignore
@@ -210,6 +231,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
         v
         .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
         .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
         .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
         .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
         |> ignore
@@ -223,12 +245,14 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
 
 ///|
 /// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
+/// Returns "" when neither names a known maker mark so callers draw the neutral `other` icon instead of another maker's.
 fn maker_of(maker : String, runtime : String) -> String {
   if runtime == "mar" { return "mar" }
   if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
   } else {
     match runtime {
+      "claude" => "anthropic"
       "codex" => "openai"
       "dsh" => "dsh"
       "grok" => "xai"
@@ -242,7 +266,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "fx" => "fx"
       "vibe" => "mistral"
       "acp" => "acp"
-      _ => "anthropic"
+      _ => ""
     }
   }
 }
