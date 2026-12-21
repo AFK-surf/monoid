@@ -164,10 +164,8 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     }
   }
   // (what is picked now: a chat made with other picks, nothing sent to it, let go)
-  v.reacts(fn() { if going() { None } else { topic().value } }, fn(now) {
-    if settings::field(now, "station") is Some(codec::Json::Object(_)) && settings::field(now, "stations") is Some(codec::Json::Array(_)) {
-      sfbase::fresh_picked(now, of=new_frame_fresh(frame))
-    }
+  v.reacts(fn() { new_chat_pick(going(), fn() { topic().value }) }, fn(now) {
+    if now is Some(sig) { sfbase::fresh_picked_sig(sig, of=new_frame_fresh(frame)) }
   })
   let kind = fn() {
     let now = view()
@@ -1591,4 +1589,13 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
       ui::after_frame(fn() { sfbase::fresh_back.v = false })
     }
   })
+}
+
+///|
+fn new_chat_pick(going : Bool, read : () -> Option[codec::Json]) -> Option[String] {
+  guard !going else { return None }
+  let now = read()
+  guard settings::field(now, "station") is Some(codec::Json::Object(_)) &&
+  settings::field(now, "stations") is Some(codec::Json::Array(_)) else { return None }
+  Some(sfbase::picked_sig(now))
 }

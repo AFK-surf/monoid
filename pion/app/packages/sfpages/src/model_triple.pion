@@ -1054,7 +1054,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let tips = sf::panel_tips_of(b)
   // Read the arrays separately so a new draft or quota keeps each unchanged list and its projections.
   let items = fn(key : String) {
-    signals::computed(fn(_) { settings::items(v(), key) }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
+    signals::computed(fn(was) { triple_keep_items(was, settings::items(v(), key)) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   let options_c = items("options")
   let options = fn() { options_c.get() }
@@ -1667,17 +1667,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       sf::style_node(room, fn() { triple_room() }, loc="src/sfpages/model_triple.pion@stillfail")
       // (one taken out: leaving where it was till leave_ms past the change that took it out, the next come at that
       // change held back as long)
-      let keyed = fn() -> collections::OrderedMap[String, codec::Json] {
-        let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        for x in combos() {
-          m.set(triple_combo_key(Some(x)), x)
-        }
-        m
-      }
-      let seen : signals::Ref[collections::OrderedMap[String, codec::Json]] = signals::ref_new(signals::untracked(keyed))
-      room.reacts(at_start=false, keyed, fn(now) {
-        let was = seen.v
-        seen.v = now
+      let (keyed, previous, latest) = triple_combo_changes(combos)
+      room.reacts(at_start=false, keyed, fn(_) {
+        let was = previous.v
+        let now = latest.v
+        previous.v = now
         let gone : Array[(String, codec::Json)] = []
         { let it = collections::ordered_map_iter_lazy(was); while true { match (it.next)() { Some((k, x)) => {
           if !collections::ordered_map_contains_mapkey(now, k) {
@@ -4109,4 +4103,44 @@ fn triple_foot_stack() -> ui::Style { css_kept("w=Full gap=S2_5") }
 ///|
 fn triple_under_rule() -> ui::Style {
   style_kept("triple_under_rule", fn() { ui::style(w=.Full, pt=sf::room_of(sf::panel_pad)) })
+}
+
+///|
+/// A full snapshot has new JSON objects even where a delta would keep the old ones.
+/// Copy only after the first difference, without writing into either snapshot.
+fn triple_keep_items(was : Option[Array[codec::Json]], next : Array[codec::Json]) -> Array[codec::Json] {
+  guard was is Some(old) && !old.is_empty() && !next.is_empty() && !physical_equal(old, next) else {
+    return match was { Some(a) if a.is_empty() && next.is_empty() => a; _ => next }
+  }
+  let mut i = 0
+  while i < old.length() && i < next.length() && (physical_equal(old[i], next[i]) || settings::json_same(old[i], next[i])) {
+    i += 1
+  }
+  if i == old.length() && i == next.length() { return old }
+  let out = next.copy()
+  for j in 0..<i { out[j] = old[j] }
+  for j in (i + 1)..<next.length() {
+    if j < old.length() && settings::json_same(old[j], next[j]) { out[j] = old[j] }
+  }
+  out
+}
+
+///|
+/// Keep the latest payload even when no combo came or went. Only keys enter the view's equality check.
+fn triple_combo_changes(combos : () -> Array[codec::Json]) -> (() -> Array[String], signals::Ref[collections::OrderedMap[String, codec::Json]], signals::Ref[collections::OrderedMap[String, codec::Json]]) {
+  let previous : signals::Ref[collections::OrderedMap[String, codec::Json]] = signals::ref_new(collections::ordered_map_new())
+  let latest = signals::ref_new(previous.v)
+  let read = fn() {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    let keys : Array[String] = []
+    for x in combos() {
+      let k = triple_combo_key(Some(x))
+      if !collections::ordered_map_contains_mapkey(m, k) { keys.push(k) }
+      m.set(k, x)
+    }
+    previous.v = latest.v
+    latest.v = m
+    keys
+  }
+  (read, previous, latest)
 }

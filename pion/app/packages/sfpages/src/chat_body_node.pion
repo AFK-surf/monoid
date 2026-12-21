@@ -1561,15 +1561,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
     stage.visible_keys()
   }
-  // (the same keys the same object as before: worked out anew as its page is woken from rest, what lays them out finds
-  // them as it left them)
-  let keys = signals::computed(fn(was) {
-    let ks = staged_keys()
-    match was {
-      Some(prev) if physical_equal(prev, ks) || prev == ks => prev
-      _ => ks
+  let meta = fn(k : String) {
+    let lk = stage.unalias(k)
+    match row_meta_of_listed(lk) {
+      Some(m) => Some(m)
+      None => collections::opt_map(collections::ordered_map_get_mapkey(linger_rows, lk), fn(r) { chat_row_meta_of_entry(r.entry) })
     }
-  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  }
+  let staged = chat_stage_rows(stage, staged_keys, meta, comma_after_mine)
+  let keys = staged.keys
   // (what was sent from here not among the list's keys a while after it was sent, by the key it was sent as or as the
   // core's row of the viewer's own said after it: told as a fault (on a device a ui_fault report, chat_sent_unseen_said),
   // saying which step lost it, never its words)
@@ -1676,7 +1676,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.pion@stillfail"),)
     }
   })
-  let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
   let rest_sight : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let seqs = ChatSeqs::new(fn() {
     keys.get() |> ignore
@@ -1686,64 +1685,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let lk = stage.unalias(k)
     if lk == "feedback" || stage.is_lingering(lk) { None } else { (listed.seqs.read)(lk) }
   })
-  // (Comma's look: a row apart from one of the viewer's own just over it (one of its messages, or what is on its way)
-  // stands ApartAfterMine's room under it, the row before as the list's keys say it now; any other look as it was)
-  let chat_body_after_mine = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
-    guard comma_after_mine else { return r }
-    let ks = keys.get()
-    let (first, dup_last) = list_keys_index(ks)
-    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
-      Some(i) => i
-      Option::None => collections::ordered_map_get_mapkey(first, k).unwrap_or(0)
-    }
-    guard at > 0 else { return r }
-    let pk = stage.unalias(ks[at - 1])
-    let before = match row_of_listed(pk) {
-      Some(p) => Some(p)
-      Option::None => collections::ordered_map_get_mapkey(linger_rows, pk)
-    }
-    match before {
-      Some(p) =>
-      match p.entry {
-        sfbase::Entry::Said(m) if m.mine => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
-        sfbase::Entry::Out(_) => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
-        _ => r
-      }
-      Option::None => r
-    }
-  }
-  // (Comma's look: one of the viewer's own the row after which is joined to it across what is held back (bridged,
-  // recompute_bridged_pairs) is followed while it is, as it will be once what is held comes in: nothing said under it
-  // off the flow in the joined gap between them)
-  let chat_body_bridged_followed = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
-    guard comma_after_mine else { return r }
-    let unfollowed_mine = match r.entry {
-      sfbase::Entry::Said(m) => m.mine && !m.followed
-      sfbase::Entry::Out(o) => !o.followed
-      _ => false
-    }
-    guard unfollowed_mine else { return r }
-    // (told as a hold comes, by the keys it changes, and as it goes, by held_told: read before has_held, which is no
-    // signal, or a row read while nothing is held would never hear of the next hold)
-    held_told.get() |> ignore
-    let ks = keys.get()
-    guard stage.has_held() else { return r }
-    let (first, dup_last) = list_keys_index(ks)
-    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
-      Some(i) => i
-      Option::None =>
-      match collections::ordered_map_get_mapkey(first, k) {
-        Some(i) => i
-        Option::None => return r
-      }
-    }
-    guard at + 1 < ks.length() && stage.is_bridged(ks[at + 1]) else { return r }
-    match r.entry {
-      sfbase::Entry::Said(m) => ChatBodyRow::{ ..r, entry: .Said(sfbase::Message::{ ..m, followed: true }) }
-      sfbase::Entry::Out(o) => ChatBodyRow::{ ..r, entry: .Out(sfbase::Outgoing::{ ..o, followed: true }) }
-      _ => r
-    }
-  }
   let list : ChatBodyList = ChatBodyList::{
     rest_unwatched: fn() {
       place.rest_unwatched()
@@ -1751,37 +1692,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     },
     taken: listed.taken,
     keys: fn() { keys.get() },
-    keys_index: list_keys_index,
-    row_meta: fn(k) {
-      let lk = stage.unalias(k)
-      match row_meta_of_listed(lk) {
-        Some(m) => Some(m)
-        None => collections::opt_map(collections::ordered_map_get_mapkey(linger_rows, lk), fn(r) { chat_row_meta_of_entry(r.entry) })
-      }
-    },
+    keys_index: staged.index,
+    row_meta: meta,
     row: fn(k) {
       let lk = stage.unalias(k)
       let r = match row_of_listed(lk) {
         Some(r) => Some(r)
         Option::None => collections::ordered_map_get_mapkey(linger_rows, lk)
       }
-      let out = match r {
-        // (joined while bridged, read of what is let in only then: it goes back apart in the same transition)
-        Some(r) if r.gap == .Apart =>
-        if stage.is_bridged(k) {
-          held_told.get() |> ignore
-          if stage.is_bridged(k) {
-            Some(ChatBodyRow::{ ..r, gap: .Joined })
-          } else {
-            Some(chat_body_after_mine(r, k))
-          }
-        } else {
-          Some(chat_body_after_mine(r, k))
-        }
-        _ => r
-      }
-      // (whatever room is over it: one of the viewer's own the next of which is bridged to it, followed meanwhile)
-      collections::opt_map(out, fn(row) { chat_body_bridged_followed(row, k) })
+      collections::opt_map(r, fn(row) { (staged.present)(row, k) })
     },
     seqs,
     slices: fn(k) {
@@ -1810,13 +1729,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   rest_body.v = fn() {
     (rest_sight.v)()
     seqs.clear()
-    if !keys.watched() {
-      keys.dispose()
-    }
+    (staged.rest)()
     if !taken_over.watched() {
       taken_over.dispose()
     }
-    clear_list_keys_index()
     listed.seqs.clear()
     (listed.rest_unwatched)()
   }
@@ -3128,4 +3044,115 @@ fn chat_key_came(before : Array[String], k : String, index : signals::Ref[collec
     indexed.v = before
   }
   !collections::ordered_map_contains_mapkey(counts, k)
+}
+
+///|
+struct ChatStageRows {
+  keys : signals::Computed[Array[String]]
+  index : (Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])
+  present : (ChatBodyRow, String) -> ChatBodyRow
+  rest : () -> Unit
+}
+
+///|
+/// Holding a row between two visible rows can change their bridge without changing the visible keys.
+fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String], meta : (String) -> Option[ChatRowMeta], comma : Bool) -> ChatStageRows {
+  let stage_run = signals::computed(fn(was : Option[(Int, Array[String], Bool)]) {
+    let ks = staged_keys()
+    let held = stage.has_held()
+    match was {
+      Some((n, prev, _)) => (n + 1, if physical_equal(prev, ks) || prev == ks { prev } else { ks }, held)
+      None => (0, ks, held)
+    }
+  }, same=fn(a, b) { a.0 == b.0 }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let keys = signals::computed(fn(_) { stage_run.get().1 }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let has_held_c = signals::computed(fn(_) { stage_run.get().2 }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
+  let gaps : collections::OrderedMap[String, signals::Computed[Bool]] = collections::ordered_map_new()
+  let prune = fn() {
+    let drop : Array[String] = []
+    for i in 0..<gaps.slot_len() {
+      if gaps.slot_live(i) && !gaps.slot_val(i).watched() {
+        gaps.slot_val(i).dispose()
+        drop.push(gaps.slot_key(i))
+      }
+    }
+    for k in drop { gaps.remove(k) }
+  }
+  let before = fn(k : String) -> Bool {
+    let ks = keys.get()
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None => collections::ordered_map_get_mapkey(first, k).unwrap_or(0)
+    }
+    guard at > 0 else { return false }
+    match meta(ks[at - 1]) {
+      Some(m) => m.is_mine_or_out
+      None => false
+    }
+  }
+  // Untracked layout reads also use this cache. Drop idle entries as the window moves.
+  let sweep_at = signals::ref_new(64)
+  let after_mine = fn(k : String) {
+    if collections::ordered_map_get_mapkey(gaps, k) is Some(c) { return c.get() }
+    if gaps.length() >= sweep_at.v {
+      prune()
+      sweep_at.v = gaps.length() + 64
+    }
+    let c = signals::computed(fn(_) { before(k) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    gaps.set(k, c)
+    c.get()
+  }
+  let chat_body_bridged_followed = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
+    let unfollowed_mine = match r.entry {
+      sfbase::Entry::Said(m) => m.mine && !m.followed
+      sfbase::Entry::Out(o) => !o.followed
+      _ => false
+    }
+    guard unfollowed_mine else { return r }
+    guard has_held_c.get() else { return r }
+    let (_, ks, _) = stage_run.get()
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None =>
+      match collections::ordered_map_get_mapkey(first, k) {
+        Some(i) => i
+        Option::None => return r
+      }
+    }
+    guard at + 1 < ks.length() && stage.is_bridged(ks[at + 1]) else { return r }
+    match r.entry {
+      sfbase::Entry::Said(m) => ChatBodyRow::{ ..r, entry: .Said(sfbase::Message::{ ..m, followed: true }) }
+      sfbase::Entry::Out(o) => ChatBodyRow::{ ..r, entry: .Out(sfbase::Outgoing::{ ..o, followed: true }) }
+      _ => r
+    }
+  }
+  let present = fn(r : ChatBodyRow, k : String) {
+    let mut row = r
+    if r.gap == .Apart {
+      let held = has_held_c.get()
+      if held { stage_run.get() |> ignore }
+      if held && stage.is_bridged(k) {
+        row = ChatBodyRow::{ ..r, gap: .Joined }
+      } else if comma && after_mine(k) {
+        row = ChatBodyRow::{ ..r, gap: .ApartAfterMine }
+      }
+    }
+    if comma { chat_body_bridged_followed(row, k) } else { row }
+  }
+  ChatStageRows::{
+    keys,
+    index: list_keys_index,
+    present,
+    rest: fn() {
+      prune()
+      sweep_at.v = gaps.length() + 64
+      if !keys.watched() { keys.dispose() }
+      if !has_held_c.watched() { has_held_c.dispose() }
+      if !stage_run.watched() { stage_run.dispose() }
+      clear_list_keys_index()
+    },
+  }
 }
