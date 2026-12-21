@@ -206,6 +206,15 @@ static int contains_substr(const char *hay, size_t hay_len, const char *needle) 
     return 0;
 }
 
+static void assert_disk_space(const char *path) {
+    int64_t len = 0;
+    char *disk = (char *)sts_disk_of(path, &len);
+    assert(disk != NULL && len > 0);
+    assert(contains_substr(disk, (size_t)len, "\"free\":"));
+    assert(contains_substr(disk, (size_t)len, "\"total\":"));
+    sts_free(disk);
+}
+
 #ifdef _WIN32
 // ===========================================================================
 //                         WINDOWS NATIVE TEST SUITE
@@ -391,6 +400,22 @@ static void test_win_info(void) {
     char *usage = (char *)sts_process_usage(pids, 1, &len);
     assert(usage != NULL && contains_substr(usage, (size_t)len, "\"footprint\":"));
     sts_free(usage);
+
+    char dir[256], path[320];
+    win_make_temp_dir(dir, sizeof(dir));
+    assert_disk_space(dir);
+    snprintf(path, sizeof(path), "%s\\spool.part", dir);
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(file != INVALID_HANDLE_VALUE);
+    assert_disk_space(path);
+    for (char *p = path; *p; p++) {
+        if (*p == '\\') *p = '/';
+    }
+    assert_disk_space(path);
+    assert(CloseHandle(file));
+    assert(DeleteFileA(path));
+    assert(sts_disk_of(path, &len) == NULL && len == 0);
+    assert(RemoveDirectoryA(dir));
 
     assert(sts_signal_watch(401) == 1);
     assert(sts_signal_unwatch() == 1);
@@ -1298,11 +1323,14 @@ static void test_machine_and_os_info(void) {
     assert(sts_is_executable("/tmp") == 0);
     assert(sts_is_executable("/nonexistent_sts_path_xyz") == 0);
 
-    char *disk = (char *)sts_disk_of("/tmp", &len);
-    assert(disk != NULL && len > 0);
-    assert(contains_substr(disk, (size_t)len, "\"free\":"));
-    assert(contains_substr(disk, (size_t)len, "\"total\":"));
-    sts_free(disk);
+    assert_disk_space("/tmp");
+    char path[] = "/tmp/sts_disk_XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert_disk_space(path);
+    assert(close(fd) == 0);
+    assert(unlink(path) == 0);
+    assert(sts_disk_of(path, &len) == NULL && len == 0);
 
     char *ms = (char *)sts_machine_stats(&len);
     assert(ms != NULL && len > 0);

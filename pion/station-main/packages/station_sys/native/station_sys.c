@@ -2462,6 +2462,23 @@ void *sts_disk_of(const char *path, int64_t *out_len) {
     wchar_t *w = utf8_to_wide(path);
     ULARGE_INTEGER avail, total, free_b;
     int ok = (w != NULL && GetDiskFreeSpaceExW(w, &avail, &total, &free_b)) ? 1 : 0;
+    // GetDiskFreeSpaceExW needs a directory. Only use the parent if the file exists.
+    if (!ok && w != NULL) {
+        DWORD attrs = GetFileAttributesW(w);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            DWORD need = GetFullPathNameW(w, 0, NULL, NULL);
+            wchar_t *full = need > 0 ? malloc(sizeof(wchar_t) * (size_t)need) : NULL;
+            if (full != NULL) {
+                wchar_t *file_part = NULL;
+                DWORD got = GetFullPathNameW(w, need, full, &file_part);
+                if (got > 0 && got < need && file_part != NULL && file_part > full) {
+                    *file_part = L'\0';
+                    ok = GetDiskFreeSpaceExW(full, &avail, &total, &free_b);
+                }
+                free(full);
+            }
+        }
+    }
     free(w);
     if (!ok) {
         if (out_len != NULL) *out_len = 0;
