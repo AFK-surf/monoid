@@ -718,7 +718,13 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let id = new_id(w)
   let failure = [TurnFailKind::Other]
   match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep,failure~) {
-    Err(err) => { match finish_compaction(Some(w),e,db,key,Some(err),owner.wall_ms(w),fail_kind=failure[0],owner=Some(owner),data=owner.data) { Ok(_) => (); Err(f) => return Err(Other(f)) }; Err(Other(err)) }
+    Err(err) => {
+      let user_err = if is_missing_or_disabled_profile_error(err) {
+        format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+      } else { err }
+      match finish_compaction(Some(w),e,db,key,Some(user_err),owner.wall_ms(w),fail_kind=failure[0],owner=Some(owner),data=owner.data) { Ok(_) => (); Err(f) => return Err(Other(f)) }
+      Err(Other(user_err))
+    }
     Ok(_) => Ok(())
   }
 }
@@ -1014,16 +1020,39 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
   }
-  let planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+  let mut active_srow = srow
+  let mut planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
   let failure = [TurnFailKind::Other]
-  let (planned_spec, planned_home, planned_instructions) = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row), console_only=is_console_only_mode(owner.borrow.share)) {
+  let mut plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row), console_only=is_console_only_mode(owner.borrow.share))
+  match plan_res {
+    Err(err) if is_missing_or_disabled_profile_error(err) => {
+      // Unpinned sessions whose bound profile was removed/disabled auto-failover to a healthy local profile before failing.
+      match try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, owner.wall_ms(w)) {
+        Some(switched) => {
+          active_srow = switched
+          let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
+          planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
+          failure[0] = TurnFailKind::Other
+          plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row2, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row2), console_only=is_console_only_mode(owner.borrow.share))
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  let (planned_spec, planned_home, planned_instructions) = match plan_res {
     Ok(p) => p
-    Err(err) => if fail_on_plan_err {
-      return Err((500, err))
-    } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data))) {
-        Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
-        Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+    Err(err) => {
+      let user_err = if is_missing_or_disabled_profile_error(err) {
+        format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
+      } else { err }
+      if fail_on_plan_err {
+        return Err((500, user_err))
+      } else {
+        return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data))) {
+          Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+          Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+        }
       }
     }
   }
@@ -1037,7 +1066,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
-  let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
+  let by = base_codec::json_obj([("profile", sql_db::row_val(active_srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
   match e.start_turn_for(owner.wall_ms(w), turn_id, target, "resume", by, quiet=true) {
     Ok(_) => ()
     Err(err) => {
@@ -1050,7 +1079,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       return Err((500, err))
     }
   }
-  match start_runner(w, s, e, db, owner, srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep) {
+  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep) {
     Err(err) => {
       let now = owner.wall_ms(w)
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
@@ -1060,7 +1089,10 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         let _ = t.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target], key)?
         let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)", [target])?
         if !fail_on_plan_err {
-          post_retry_failure_notice_in_tx(t, key, thread, err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)))?
+          let user_err = if is_missing_or_disabled_profile_error(err) {
+            format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
+          } else { err }
+          post_retry_failure_notice_in_tx(t, key, thread, user_err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)))?
           if let Some((ak, seq_idx)) = settle_action {
             station_store::hub_inbox_mark_action_status_tx(t, ak, "done", now, seq_idx~)?
           }

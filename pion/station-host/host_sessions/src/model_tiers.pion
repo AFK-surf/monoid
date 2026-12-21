@@ -230,10 +230,15 @@ fn local_bind_pick(
   }
   if runtime == "acp" { return acp_connect_run(db,cfg,owner.data,ws,home,bind) }
   let model = optional(field(bind, "model"))
+  let snap = ProfileStatusSnapshot::load(db)
   let fits : Array[CmftAccount] = []
   for raw in values(prop(cfg, "profiles")) {
     let id = field(raw, "id")
     if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !copy_serves(raw, ws, home) { continue }
+    match snap.status(id).check {
+      Some(c) if c.state == "login" => continue
+      _ => ()
+    }
     let runtimes = string_items(prop(raw, "runtimes"))
     if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
     if !runtimes.contains(runtime) { continue }
@@ -241,7 +246,6 @@ fn local_bind_pick(
   }
   if fits.length() == 0 { return None }
   let bound_fits : Array[String] = []
-  let snap = ProfileStatusSnapshot::load(db)
   for a in fits {
     if bound_ids.contains(a.id) && cmft_serves(snap, cfg, owner.data, a, runtime, model) {
       bound_fits.push(a.id)
@@ -258,7 +262,7 @@ fn local_bind_pick(
     bound_fits[0]
   } else {
     match w {
-      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true) { Ok(p) => p.id; Err(_) => pool[0] }
+      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true) { Ok(p) => p.id; Err(_) => return None }
       None => pool[0]
     }
   }

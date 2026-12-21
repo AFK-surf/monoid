@@ -346,11 +346,91 @@ fn is_kimi_sign_in_again_error(err : String) -> Bool {
   false
 }
 
-// Handles an open-time failure from `start_runner` (`ShareNotLent`, `ProfileLoginOver`, `RenewRefused`):
+fn is_missing_or_disabled_profile_error(err : String) -> Bool {
+  err == "unknown session profile" || err == "session profile disabled" || err == "missing station profiles"
+}
+
+fn format_missing_profile_user_error(
+  w_opt : Option[World],
+  data : String,
+  key : String,
+  rt : String,
+  prof_id : String,
+  err : String,
+) -> String {
+  match w_opt {
+    Some(w) => io_eprintln(w, "sessions: profile unavailable (key=" + key + ", profile=" + prof_id + ", runtime=" + rt + ", reason=" + err + ")")
+    None => ()
+  }
+  let lang = match w_opt {
+    Some(w) => host_upkeep::config_lang(w, data).lang
+    None => station_ops::Lang::En
+  }
+  let rt_title = runtime_title_of(if rt != "" { rt } else { "claude" })
+  let base = station_ops::tr(lang, "station.session.noProfile", [("runtime", rt_title)])
+  match lang {
+    station_ops::Lang::Zh => base + "：当前无可用账号，请检查账号登录或切换模型/runtime"
+    station_ops::Lang::ZhTw => base + "：目前無可用帳號，請檢查帳號登入或切換模型/runtime"
+    _ => base + ": no available account for this runtime; check account sign-in or switch model/runtime"
+  }
+}
+
+// Handles an open-time failure from `start_runner` (`ShareNotLent`, `ProfileLoginOver`, `RenewRefused`, or missing/disabled profile):
 // - On `ShareNotLent`: marks the borrowed profile unavailable (`state="failed"`, no `loginLost`) and fails over
 //   to a healthy profile if one exists (stopping cleanly once when none remains).
+// - On missing/disabled profile (`unknown session profile` / `session profile disabled` / `missing station profiles`)
+//   for an unpinned session (`profile_pinned == 0`): first tries to select another healthy local profile of the same
+//   runtime/model and persist the switch; if none is available locally, attempts cross-station handoff when eligible.
 // - On auth/login open failure: runs `handle_auth_failure_ended` so the refused profile is rechecked and the
 //   turn continues on the next healthy profile (or suspends in `AuthAwaitCheck`).
+// Attempts to switch an unpinned session whose current profile is missing/disabled to any healthy
+// local profile of the same runtime/model (moving=false: no extra load-balancing headroom required
+// since the current profile is completely unusable). Returns the updated session row on success.
+fn try_switch_missing_profile_locally(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  row : Map[String, base_codec::Json],
+  key : String,
+  now_ms : Int64,
+  tried~ : Array[String] = [],
+) -> Option[Map[String, base_codec::Json]] {
+  let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+  if pinned { return None }
+  let prof_id = text_column(row, "profile")
+  let eff_tried : Array[String] = []
+  for t in tried { eff_tried.push(t) }
+  if !has_name(eff_tried, prof_id) { eff_tried.push(prof_id) }
+  if eff_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
+  let rt = text_column(row, "runtime")
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let listed = parse_session_profiles(row)
+  let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
+  let home = failover_home_ws(w_opt, owner.data)
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false) {
+    Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
+      if next_rt != rt {
+        match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
+          Ok(1) => {
+            row_switched(db, key, row, next_rt, next_p.id)
+            told_session(owner, key)
+            Some(row)
+          }
+          _ => None
+        }
+      } else {
+        match commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms) {
+          Some((updated, _)) => Some(updated)
+          None => None
+        }
+      }
+    }
+    _ => None
+  }
+}
+
 fn handle_open_failure_failover(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -375,6 +455,26 @@ fn handle_open_failure_failover(
   let tried : Array[String] = []
   for t in prior_tried { tried.push(t) }
   if !has_name(tried, prof_id) { tried.push(prof_id) }
+  if is_missing_or_disabled_profile_error(err) {
+    match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~) {
+      Some(updated) => {
+        let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
+        return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
+      }
+      None => ()
+    }
+    let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+    if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
+    let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+    if skip_mark != "skip" && handoff_auto_eligible(db, owner, row, key, false, now_ms) {
+      if try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None).is_ok() {
+        owner.release_slot(key)
+        settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+        return true
+      }
+    }
+    return false
+  }
   if is_share_not_lent_error(err) {
     match owner.failover.on_mark_borrow_unavailable {
       Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
