@@ -22,6 +22,8 @@ pub struct VizWidget {
   title : String
   subtitle : String
   icon : String
+  source : String
+  observed_at : String
   init_state : collections::OrderedMap[String, codec::Json]
   root : codec::Json
   wasm_bytes : Option[Bytes]
@@ -31,8 +33,30 @@ pub struct VizWidget {
 ///|
 struct VizWidgetStore {
   key : String
+  // The keys its state has now (what is kept, sent and counted against its bounds), each by the signal it is shown by.
   signals : collections::OrderedMap[String, signals::Signal[codec::Json]]
+  // Every signal a key was ever shown by, never let go while the store is: a key let go of its state keeps its signal,
+  // so what shows it, mounted, follows it as it comes back (viz_state_keep).
+  shown : collections::OrderedMap[String, signals::Signal[codec::Json]]
   mut synced_raw : codec::Json
+  pending_echoes : Array[codec::Json]
+  edited_keys : collections::OrderedMap[String, Bool]
+  // Keys written here since its state was last sent: what a snapshot from elsewhere does not overwrite while it waits
+  // to be sent.
+  unsent : collections::OrderedMap[String, Bool]
+  // The most its state is, as UTF-8 JSON, and the most keys it has: a chat's widget's 16 KiB and 128 keys, a plugin's
+  // view's 64 KiB of state with no count of keys (plugin_view_host.pion).
+  state_most : Int
+  keys_most : Int
+  // A state said elsewhere too large for these bounds, whole: nothing written from here over it (what is kept there
+  // never overwritten by less).
+  mut held : Bool
+  // What each key is before anything is kept of it (its `state`, else the default its control is mounted with): what a
+  // key let go of shows again (viz_state_replace).
+  defaults : collections::OrderedMap[String, codec::Json]
+  mut dirty_persist : Bool
+  mut flush_cancel : Option[() -> Unit]
+  mut schedule_flush : Option[() -> Unit]
   mut wasm : Option[VizWasmInstance]
   // The module, for a mini-program let go of to begin again. None: a widget of JSON alone.
   wasm_bytes : Option[Bytes]
@@ -433,6 +457,8 @@ pub fn viz_widget_parse_bytes(name : String, bytes : Bytes) -> Option[VizWidget]
       title: viz_widget_stem(name),
       subtitle: "",
       icon: "sparks",
+      source: "",
+      observed_at: "",
       init_state: collections::ordered_map_new(),
       root: codec::Json::Object(collections::ordered_map_new()),
       wasm_bytes: Some(bytes),
@@ -489,12 +515,27 @@ pub fn viz_widget_parse(name : String, raw : String) -> Option[VizWidget] {
       let title = viz_json_str(obj, "title", "")
       let subtitle = viz_json_str(obj, "subtitle", "")
       let icon = viz_widget_valid_icon(viz_json_str(obj, "icon", ""))
+      let source = viz_json_str(obj, "source", "")
+      let observed_at = viz_json_str(obj, "observedAt", viz_json_str(obj, "observed_at", ""))
       let init_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       match collections::ordered_map_get_mapkey(obj, "state") {
-        Some(codec::Json::Object(st)) =>
-        { { let it = collections::ordered_map_iter_lazy(st); while true { match (it.next)() { Some((k, v)) => {
-          init_state.set(k, v)
-        }, None => break } } } }
+        Some(codec::Json::Object(st)) => {
+          let it = collections::ordered_map_iter_lazy(st)
+          while true {
+            match (it.next)() {
+              Some((k, v)) => {
+                if init_state.length() >= viz_max_state_keys {
+                  break
+                }
+                init_state.set(k, v)
+                if utf16::encode_utf8(codec::Json::Object(init_state).stringify()).length() > viz_max_state {
+                  init_state.remove(k) |> ignore
+                }
+              }
+              None => break
+            }
+          }
+        }
         _ => ()
       }
       let wasm_b64 = viz_json_str(obj, "wasm", viz_json_str(obj, "wasm_base64", viz_json_str(obj, "wasmBase64", "")))
@@ -513,7 +554,7 @@ pub fn viz_widget_parse(name : String, raw : String) -> Option[VizWidget] {
         Option::None
       }
       let gas_limit = collections::int_clamp(viz_json_int(obj, "gas_limit", viz_wasm_default_gas), min=1_000, max=10_000_000)
-      let root = match collections::ordered_map_get_mapkey(obj, "root") {
+      let raw_root = match collections::ordered_map_get_mapkey(obj, "root") {
         Some(r) => r
         Option::None =>
         match collections::ordered_map_get_mapkey(obj, "body") {
@@ -521,7 +562,8 @@ pub fn viz_widget_parse(name : String, raw : String) -> Option[VizWidget] {
           Option::None => parsed
         }
       }
-      Some(VizWidget::{ title: title, subtitle: subtitle, icon: icon, init_state: init_state, root: root, wasm_bytes: wasm_bytes, gas_limit: gas_limit })
+      let root = viz_cap_tree(raw_root, viz_max_nodes)
+      Some(VizWidget::{ title: title, subtitle: subtitle, icon: icon, source: source, observed_at: observed_at, init_state: init_state, root: root, wasm_bytes: wasm_bytes, gas_limit: gas_limit })
     }
     _ => Option::None
   }
@@ -585,7 +627,7 @@ fn viz_sync_state_to_wasm(store : VizWidgetStore, inst : VizWasmInstance) -> Uni
 }
 
 ///|
-fn viz_apply_wasm_json_output(store : VizWidgetStore, hears : Option[VizHears], json_str : String) -> Unit {
+fn viz_apply_wasm_json_output(store : VizWidgetStore, hears : Option[VizHears], json_str : String, incoming : collections::OrderedMap[String, codec::Json]) -> Unit {
   let parsed : codec::Json = match codec::parse_json(json_str) { Ok(x) => x, Err(_) => return }
   match parsed {
     codec::Json::Object(obj) => {
@@ -606,14 +648,7 @@ fn viz_apply_wasm_json_output(store : VizWidgetStore, hears : Option[VizHears], 
       }
       match collections::ordered_map_get_mapkey(obj, "state") {
         Some(codec::Json::Object(st)) =>
-        { { let it = collections::ordered_map_iter_lazy(st); while true { match (it.next)() { Some((k, v)) => {
-          let sig = viz_state_sig(store, k, v)
-          sig.set(v)
-          match store.wasm {
-            Some(inst) => inst.host.state_map.set(k, v)
-            Option::None => ()
-          }
-        }, None => break } } } }
+        { { let it = collections::ordered_map_iter_lazy(st); while true { match (it.next)() { Some((k, v)) => incoming.set(k, v), None => break } } } }
         _ => ()
       }
       match collections::ordered_map_get_mapkey(obj, "follow_up") {
@@ -639,15 +674,14 @@ fn viz_apply_wasm_json_output(store : VizWidgetStore, hears : Option[VizHears], 
             Option::None => parsed
           }
         }
+        // (a tree it makes held to the same bounds as one written: viz_widget_parse's)
+        let next_root = viz_cap_tree(next_root, viz_max_nodes)
         if store.root_sig.untracked() != next_root {
           store.root_sig.set(next_root)
           store.tree_ver.set(store.tree_ver.untracked() + 1)
         }
       } else if !collections::ordered_map_contains_mapkey(obj, "state") && !collections::ordered_map_contains_mapkey(obj, "follow_up") {
-        { let it = collections::ordered_map_iter_lazy(obj); while true { match (it.next)() { Some((k, v)) => {
-          let sig = viz_state_sig(store, k, v)
-          sig.set(v)
-        }, None => break } } }
+        { let it = collections::ordered_map_iter_lazy(obj); while true { match (it.next)() { Some((k, v)) => incoming.set(k, v), None => break } } }
       }
     }
     _ => ()
@@ -657,8 +691,11 @@ fn viz_apply_wasm_json_output(store : VizWidgetStore, hears : Option[VizHears], 
 
 ///|
 fn viz_sync_from_wasm(store : VizWidgetStore, inst : VizWasmInstance, ret_vals : Array[Int64], hears : Option[VizHears]) -> Unit {
+  // (everything it says of its state gathered, then taken at once: whole where it fits the store's bounds, not at all
+  // where not, the mini-program then told the state as it stays)
+  let incoming : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   match viz_wasm_extract_string(inst, ret_vals) {
-    Ok(Some(s)) => viz_apply_wasm_json_output(store, hears, s)
+    Ok(Some(s)) => viz_apply_wasm_json_output(store, hears, s, incoming)
     Ok(Option::None) => ()
     Err(e) => store.wasm_error.set(e)
   }
@@ -666,17 +703,10 @@ fn viz_sync_from_wasm(store : VizWidgetStore, inst : VizWasmInstance, ret_vals :
     match viz_wasm_call(inst, "mbui_state", [], gas_limit=store.gas_limit) {
       Ok(st_ret) =>
       match viz_wasm_extract_string(inst, st_ret) {
-        Ok(Some(st_str)) => {
-          let parsed : codec::Json = match codec::parse_json(st_str) { Ok(x) => x, Err(_) => codec::Json::Null }
-          match parsed {
-            codec::Json::Object(m) =>
-            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
-              let sig = viz_state_sig(store, k, v)
-              sig.set(v)
-              inst.host.state_map.set(k, v)
-            }, None => break } } } }
-            _ => ()
-          }
+        Ok(Some(st_str)) =>
+        match codec::parse_json(st_str) {
+          Ok(codec::Json::Object(m)) => { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => incoming.set(k, v), None => break } } }
+          _ => ()
         }
         _ => ()
       }
@@ -686,10 +716,7 @@ fn viz_sync_from_wasm(store : VizWidgetStore, inst : VizWasmInstance, ret_vals :
   match inst.host.out_state {
     Some(codec::Json::Object(m)) => {
       inst.host.out_state = Option::None
-      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
-        let sig = viz_state_sig(store, k, v)
-        sig.set(v)
-      }, None => break } } }
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => incoming.set(k, v), None => break } } }
     }
     Some(_) => inst.host.out_state = Option::None
     Option::None => ()
@@ -697,45 +724,39 @@ fn viz_sync_from_wasm(store : VizWidgetStore, inst : VizWasmInstance, ret_vals :
   if inst.host.state_dirty {
     inst.host.state_dirty = false
     { let it = collections::ordered_map_iter_lazy(inst.host.state_map); while true { match (it.next)() { Some((k, v)) => {
-      let sig = viz_state_sig(store, k, v)
-      if sig.untracked() != v {
-        sig.set(v)
+      if viz_state_now(store, incoming, k) != Some(v) {
+        incoming.set(k, v)
       }
     }, None => break } } }
   }
   { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
-    if viz_wasm_has_export(inst, "get_" + k) {
+    let read = if viz_wasm_has_export(inst, "get_" + k) {
       match viz_wasm_call(inst, "get_" + k, [], gas_limit=store.gas_limit) {
-        Ok(vals) if vals.length() > 0 => {
-          let cur = sig.untracked()
-          let next_v = match cur {
-            codec::Json::True | codec::Json::False => (if (vals[0].to_int() != 0) { codec::Json::True } else { codec::Json::False })
-            _ => codec::Json::Number(vals[0].to_int().to_double(), Option::None)
-          }
-          if cur != next_v {
-            sig.set(next_v)
-            inst.host.state_map.set(k, next_v)
-          }
-        }
-        _ => ()
+        Ok(vals) if vals.length() > 0 => Some(vals[0])
+        _ => Option::None
       }
     } else {
-      match viz_wasm_get_global_i64(inst, k) {
-        Some(gv) => {
-          let cur = sig.untracked()
-          let next_v = match cur {
-            codec::Json::True | codec::Json::False => (if (gv.to_int() != 0) { codec::Json::True } else { codec::Json::False })
-            _ => codec::Json::Number(gv.to_int().to_double(), Option::None)
-          }
-          if cur != next_v {
-            sig.set(next_v)
-            inst.host.state_map.set(k, next_v)
-          }
+      viz_wasm_get_global_i64(inst, k)
+    }
+    match read {
+      Some(gv) => {
+        let cur = viz_state_now(store, incoming, k).unwrap_or(sig.untracked())
+        let next_v = match cur {
+          codec::Json::True | codec::Json::False => (if (gv.to_int() != 0) { codec::Json::True } else { codec::Json::False })
+          _ => codec::Json::Number(gv.to_int().to_double(), Option::None)
         }
-        Option::None => ()
+        if cur != next_v {
+          incoming.set(k, next_v)
+        }
       }
+      Option::None => ()
     }
   }, None => break } } }
+  if viz_state_apply(store, incoming, fn(_) { false }) {
+    { let it = collections::ordered_map_iter_lazy(incoming); while true { match (it.next)() { Some((k, v)) => inst.host.state_map.set(k, v), None => break } } }
+  } else {
+    viz_sync_state_to_wasm(store, inst)
+  }
   match inst.host.follow_up_draft {
     Some(draft) => {
       inst.host.follow_up_draft = Option::None
@@ -752,6 +773,15 @@ fn viz_sync_from_wasm(store : VizWidgetStore, inst : VizWasmInstance, ret_vals :
       }
     }
     Option::None => ()
+  }
+}
+
+///|
+/// Key `k`'s value as it is to be: what a mini-program said of it so far (`incoming`), else the store's.
+fn viz_state_now(store : VizWidgetStore, incoming : collections::OrderedMap[String, codec::Json], k : String) -> Option[codec::Json] {
+  match collections::ordered_map_get_mapkey(incoming, k) {
+    Some(v) => Some(v)
+    Option::None => collections::opt_map(collections::ordered_map_get_mapkey(store.signals, k), fn(sig) { sig.untracked() })
   }
 }
 
@@ -927,29 +957,302 @@ fn viz_notify_wasm_event(store : VizWidgetStore, hears : VizHears, ev_json : cod
 }
 
 ///|
-fn VizWidgetStore::sync_state(s : VizWidgetStore, external_state : codec::Json) -> Unit {
-  if s.synced_raw != external_state {
-    s.synced_raw = external_state
-    let ext = viz_extract_state_map(external_state)
-    { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
-      match collections::ordered_map_get_mapkey(s.signals, k) {
-        Some(sig) => sig.set(v)
-        Option::None => s.signals.set(k, signals::signal(v))
-      }
-    }, None => break } } }
-    match viz_wasm_live(s) {
-      Some(inst) => {
-        viz_sync_state_to_wasm(s, inst)
-        if viz_wasm_has_export(inst, "mbui_update") {
-          match viz_wasm_call(inst, "mbui_update", [], gas_limit=s.gas_limit) {
-            Ok(ret) => viz_sync_from_wasm(s, inst, ret, Option::None)
-            Err(e) => s.wasm_error.set(e)
-          }
-        }
-      }
-      Option::None => ()
+/// The first of `keys` `obj` has nodes in, as viz_children_of reads them: an array with any in it, or for `body` and
+/// `children` one node (an object) alone; "" where none has.
+fn viz_first_filled(obj : collections::OrderedMap[String, codec::Json], keys : Array[String]) -> String {
+  for k in keys {
+    match collections::ordered_map_get_mapkey(obj, k) {
+      Some(codec::Json::Array(a)) if a.length() > 0 => return k
+      Some(codec::Json::Object(_)) if k == "body" || k == "children" => return k
+      _ => ()
     }
   }
+  ""
+}
+
+///|
+/// Whether a node of type `kind` (as written) draws its `items`/`options` as nodes (viz_children_of's): a container's,
+/// one of no type (a column) or of a type this app does not draw; every other type's are its data.
+fn viz_kind_holds_nodes(kind : String) -> Bool {
+  match viz_widget_canonical(kind) {
+    "" | "col" | "row" | "grid" | "card" | "show" | "details" => true
+    k => !viz_widget_known_type(k)
+  }
+}
+
+///|
+/// `node` with at most `rem` nodes in all, counted as they are drawn: a node's `children` and `body`, a container's
+/// `items`/`options`, a tab's the same and a fallback, never what is a node's data (a table's rows, a chart's series,
+/// a segmented's options); none deeper than 24.
+fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -> Option[codec::Json] {
+  if depth > 24 || rem.v <= 0 {
+    return Option::None
+  }
+  rem.v = rem.v - 1
+  let kids = fn(v : codec::Json) -> Option[codec::Json] {
+    match v {
+      codec::Json::Array(arr) => {
+        let kept : Array[codec::Json] = []
+        for item in arr {
+          if rem.v <= 0 {
+            break
+          }
+          match viz_cap_tree_walk(item, depth + 1, rem) {
+            Some(c) => kept.push(c)
+            Option::None => ()
+          }
+        }
+        Some(codec::Json::Array(kept))
+      }
+      codec::Json::Object(_) | codec::Json::String(_) => viz_cap_tree_walk(v, depth + 1, rem)
+      other => Some(other)
+    }
+  }
+  match node {
+    codec::Json::Array(_) => kids(node)
+    codec::Json::Object(obj) => {
+      let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "" })))
+      let is_tabs = viz_widget_canonical(kind) == "tabs"
+      // (the one list it draws as nodes, as viz_children_of picks it: its first of `body`, `children`, `items`,
+      // `options` with any in it; a tabs' tabs, its `items` else its `options`; a fallback; a callout's `body` of words
+      // never a node)
+      let drawn = if is_tabs {
+        viz_first_filled(obj, ["items", "options"])
+      } else if viz_kind_holds_nodes(kind) {
+        viz_first_filled(obj, ["body", "children", "items", "options"])
+      } else {
+        ""
+      }
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      let it = collections::ordered_map_iter_lazy(obj)
+      while true {
+        match (it.next)() {
+          Some((k, v)) =>
+          // (a fallback drawn only where it is a node: words such as "drop" are none)
+          if (k == "fallback" && v is codec::Json::Object(_)) || (k == drawn && !is_tabs) {
+            match kids(v) {
+              Some(c) => out.set(k, c)
+              Option::None => ()
+            }
+          } else if k == drawn && is_tabs {
+            match v {
+              codec::Json::Array(tabs) => {
+                let kept_tabs : Array[codec::Json] = []
+                for tab in tabs {
+                  match tab {
+                    codec::Json::Object(tobj) => {
+                      let tab_drawn = viz_first_filled(tobj, ["body", "children", "items", "options"])
+                      let tout : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+                      let tit = collections::ordered_map_iter_lazy(tobj)
+                      while true {
+                        match (tit.next)() {
+                          Some((tk, tv)) =>
+                          if tk == tab_drawn {
+                            match kids(tv) {
+                              Some(c) => tout.set(tk, c)
+                              Option::None => ()
+                            }
+                          } else {
+                            tout.set(tk, tv)
+                          }
+                          None => break
+                        }
+                      }
+                      kept_tabs.push(codec::Json::Object(tout))
+                    }
+                    _ => kept_tabs.push(tab)
+                  }
+                }
+                out.set(k, codec::Json::Array(kept_tabs))
+              }
+              _ => out.set(k, v)
+            }
+          } else {
+            out.set(k, v)
+          }
+          None => break
+        }
+      }
+      Some(codec::Json::Object(out))
+    }
+    _ => Some(node)
+  }
+}
+
+///|
+pub fn viz_cap_tree(node : codec::Json, max_nodes : Int) -> codec::Json {
+  let rem = signals::ref_new(max_nodes)
+  match viz_cap_tree_walk(node, 0, rem) {
+    Some(n) => n
+    Option::None => codec::Json::Null
+  }
+}
+
+///|
+fn viz_record_sent(store : VizWidgetStore, snap : codec::Json) -> Unit {
+  store.synced_raw = snap
+  store.pending_echoes.push(snap)
+  if store.pending_echoes.length() > viz_echo_queue_cap {
+    let keep = collections::array_slice_clamp(store.pending_echoes, store.pending_echoes.length() - viz_echo_queue_cap, store.pending_echoes.length())
+    store.pending_echoes.clear()
+    for item in keep {
+      store.pending_echoes.push(item)
+    }
+  }
+}
+
+///|
+fn viz_is_known_echo(store : VizWidgetStore, external_state : codec::Json) -> Bool {
+  for i in 0..<store.pending_echoes.length() {
+    if store.pending_echoes[i] == external_state {
+      let rest = collections::array_slice_clamp(store.pending_echoes, i + 1, store.pending_echoes.length())
+      store.pending_echoes.clear()
+      for item in rest {
+        store.pending_echoes.push(item)
+      }
+      if store.pending_echoes.length() == 0 {
+        store.synced_raw = external_state
+      }
+      return true
+    }
+  }
+  if store.synced_raw == external_state {
+    return true
+  }
+  false
+}
+
+///|
+fn VizWidgetStore::sync_state(s : VizWidgetStore, external_state : codec::Json) -> Unit {
+  if viz_is_known_echo(s, external_state) || s.synced_raw == external_state {
+    return
+  }
+  s.synced_raw = external_state
+  // (said elsewhere while what was written here waits to be sent: its other keys taken, the keys written here kept, all
+  // sent together as it is sent; taken whole or not at all)
+  let dirty = s.dirty_persist
+  if !viz_state_take(s, viz_extract_state_map(external_state), fn(k) { dirty && collections::ordered_map_contains_mapkey(s.unsent, k) }) {
+    return
+  }
+  match viz_wasm_live(s) {
+    Some(inst) => {
+      viz_sync_state_to_wasm(s, inst)
+      if viz_wasm_has_export(inst, "mbui_update") {
+        match viz_wasm_call(inst, "mbui_update", [], gas_limit=s.gas_limit) {
+          Ok(ret) => viz_sync_from_wasm(s, inst, ret, Option::None)
+          Err(e) => s.wasm_error.set(e)
+        }
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn viz_merge_first_read(store : VizWidgetStore, remote_state : codec::Json) -> Unit {
+  viz_state_take(store, viz_extract_state_map(remote_state), fn(k) { collections::ordered_map_contains_mapkey(store.edited_keys, k) }) |> ignore
+  store.synced_raw = remote_state
+}
+
+///|
+/// A state said elsewhere (kept as it is mounted, read first, synced after) taken into the store, the one rule for all
+/// of them: with this one's own keys (`kept`) where both fit together; where not, it whole in this one's place, the
+/// changes here let go of (viz_state_replace); where even it alone is too large, this one held from writing. Whether
+/// it was taken with this one's own.
+fn viz_state_take(store : VizWidgetStore, remote : collections::OrderedMap[String, codec::Json], kept : (String) -> Bool) -> Bool {
+  if viz_state_apply(store, remote, kept) {
+    store.held = false
+    return true
+  }
+  viz_state_replace(store, remote) |> ignore
+  false
+}
+
+///|
+/// The store's state made `remote` whole, in one step: its keys none other, nothing waiting to be sent. Where even
+/// `remote` alone is past the store's bounds, the state stays as it was and the store is held from writing, so a
+/// state kept elsewhere is never overwritten by less. Whether it was taken.
+fn viz_state_replace(store : VizWidgetStore, remote : collections::OrderedMap[String, codec::Json]) -> Bool {
+  store.edited_keys.clear()
+  store.unsent.clear()
+  store.dirty_persist = false
+  match store.flush_cancel {
+    Some(cancel) => {
+      cancel()
+      store.flush_cancel = Option::None
+    }
+    Option::None => ()
+  }
+  let whole : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  { let it = collections::ordered_map_iter_lazy(remote); while true { match (it.next)() { Some((k, v)) => if k != "__error" { whole.set(k, v) }, None => break } } }
+  if !viz_state_map_fits(whole, store.state_most, store.keys_most, "") {
+    store.held = true
+    return false
+  }
+  store.held = false
+  let gone = collections::arr_filter(collections::ordered_map_iter_lazy(store.signals).to_array(), fn(p : (String, signals::Signal[codec::Json])) { !collections::ordered_map_contains_mapkey(whole, p.0) })
+  for p in gone {
+    // (let go of the state alone: its signal, still what shows it, back to its default)
+    p.1.set(collections::ordered_map_get_mapkey(store.defaults, p.0).unwrap_or(codec::Json::Null))
+    store.signals.remove(p.0) |> ignore
+  }
+  { let it = collections::ordered_map_iter_lazy(whole); while true { match (it.next)() { Some((k, v)) => viz_state_keep(store, k, v) |> ignore, None => break } } }
+  store.tree_ver.set(store.tree_ver.untracked() + 1)
+  true
+}
+
+///|
+/// Whether state `m` (with `err`, the app's words of why its mini-program stopped, as its snapshot says it) is at most
+/// `most` bytes of UTF-8 JSON and `keys_most` keys.
+fn viz_state_map_fits(m : collections::OrderedMap[String, codec::Json], most : Int, keys_most : Int, err : String) -> Bool {
+  if m.length() > keys_most {
+    return false
+  }
+  let whole = if err == "" {
+    m
+  } else {
+    let c = m.copy()
+    c.set("__error", codec::Json::String(err))
+    c
+  }
+  utf16::encode_utf8(codec::Json::Object(whole).stringify()).length() <= most
+}
+
+///|
+/// The store's state now, key by key (never `__error`).
+fn viz_state_values(store : VizWidgetStore) -> collections::OrderedMap[String, codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => if k != "__error" { out.set(k, sig.untracked()) }, None => break } } }
+  out
+}
+
+///|
+/// `incoming`'s values put into the store at once, but those of keys `kept` says are its own: all of them where what
+/// it then is fits the store's bounds (viz_state_map_fits), none where not, so a snapshot is never kept or sent cut
+/// short. Whether they were put.
+fn viz_state_apply(store : VizWidgetStore, incoming : collections::OrderedMap[String, codec::Json], kept : (String) -> Bool) -> Bool {
+  let next = viz_state_values(store)
+  let taken : Array[(String, codec::Json)] = []
+  { let it = collections::ordered_map_iter_lazy(incoming); while true { match (it.next)() { Some((k, v)) => {
+    if k != "__error" && !kept(k) {
+      next.set(k, v)
+      taken.push((k, v))
+    }
+  }, None => break } } }
+  if taken.length() == 0 {
+    return true
+  }
+  if !viz_state_map_fits(next, store.state_most, store.keys_most, store.wasm_error.untracked()) {
+    return false
+  }
+  let mut added = false
+  for pair in taken {
+    if viz_state_keep(store, pair.0, pair.1) { added = true }
+  }
+  if added {
+    store.tree_ver.set(store.tree_ver.untracked() + 1)
+  }
+  true
 }
 
 ///|
@@ -960,18 +1263,28 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
       return s
     }
   }
+  // (its defaults first; what it keeps then taken as any state said elsewhere is: viz_state_take)
   let signals : collections::OrderedMap[String, signals::Signal[codec::Json]] = collections::ordered_map_new()
   { let it = collections::ordered_map_iter_lazy(widget.init_state); while true { match (it.next)() { Some((k, v)) => {
-    signals.set(k, signals::signal(v))
-  }, None => break } } }
-  let ext = viz_extract_state_map(external_state)
-  { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
-    signals.set(k, signals::signal(v))
+    if signals.length() < viz_max_state_keys {
+      signals.set(k, signals::signal(v))
+    }
   }, None => break } } }
   let store : VizWidgetStore = VizWidgetStore::{
     key: key,
     signals: signals,
+    shown: signals.copy(),
     synced_raw: external_state,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    state_most: viz_max_state,
+    keys_most: viz_max_state_keys,
+    held: false,
+    defaults: widget.init_state.copy(),
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
     wasm: Option::None,
     wasm_bytes: widget.wasm_bytes,
     released: false,
@@ -985,6 +1298,7 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
     wasm_error: signals::signal(""),
     on_event: Option::None,
   }
+  viz_state_take(store, viz_extract_state_map(external_state), fn(_) { false }) |> ignore
   match widget.wasm_bytes {
     Some(bytes) => viz_wasm_start(store, bytes, true)
     Option::None => ()
@@ -998,9 +1312,46 @@ fn viz_state_sig(store : VizWidgetStore, key : String, fallback : codec::Json) -
   match collections::ordered_map_get_mapkey(store.signals, key) {
     Some(sig) => sig
     Option::None => {
-      let sig = signals::signal(fallback)
-      store.signals.set(key, sig)
-      sig
+      // (the default its control is mounted with, where its `state` says none: what it shows again as let go of)
+      if !collections::ordered_map_contains_mapkey(store.defaults, key) {
+        store.defaults.set(key, fallback)
+      }
+      // (kept in its state where that still fits its bounds; shown by its one signal either way)
+      let fits = store.signals.length() < store.keys_most &&
+      utf16::encode_utf8(viz_state_snapshot_with(store, key, fallback).stringify()).length() <= store.state_most
+      if fits {
+        viz_state_keep(store, key, fallback) |> ignore
+      } else if !collections::ordered_map_contains_mapkey(store.shown, key) {
+        store.shown.set(key, signals::signal(fallback))
+      }
+      collections::opt_unwrap(collections::ordered_map_get_mapkey(store.shown, key))
+    }
+  }
+}
+
+///|
+/// Key `k` put in the store's state as `v`, by the one signal it is ever shown by (VizWidgetStore's `shown`): the
+/// same as before where it was let go of. Whether it is new to the state.
+fn viz_state_keep(store : VizWidgetStore, k : String, v : codec::Json) -> Bool {
+  match collections::ordered_map_get_mapkey(store.signals, k) {
+    Some(sig) => {
+      if sig.untracked() != v { sig.set(v) }
+      false
+    }
+    Option::None => {
+      let sig = match collections::ordered_map_get_mapkey(store.shown, k) {
+        Some(sig) => {
+          if sig.untracked() != v { sig.set(v) }
+          sig
+        }
+        Option::None => {
+          let sig = signals::signal(v)
+          store.shown.set(k, sig)
+          sig
+        }
+      }
+      store.signals.set(k, sig)
+      true
     }
   }
 }
@@ -1019,12 +1370,26 @@ fn viz_state_get(store : VizWidgetStore, key : String) -> codec::Json {
 
 ///|
 fn viz_state_snapshot(store : VizWidgetStore) -> codec::Json {
+  let obj = viz_state_values(store)
+  // (why its mini-program stopped, where the state still fits its bounds with it: never past them)
+  let err = store.wasm_error.untracked()
+  if err != "" && viz_state_map_fits(obj, store.state_most, store.keys_most, err) {
+    obj.set("__error", codec::Json::String(err))
+  }
+  codec::Json::Object(obj)
+}
+
+///|
+fn viz_state_snapshot_with(store : VizWidgetStore, key : String, value : codec::Json) -> codec::Json {
   let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
     if k != "__error" {
       obj.set(k, sig.untracked())
     }
   }, None => break } } }
+  if key != "__error" {
+    obj.set(key, value)
+  }
   let err = store.wasm_error.untracked()
   if err != "" {
     obj.set("__error", codec::Json::String(err))
@@ -1038,7 +1403,12 @@ fn viz_persist_diagnostics(store : VizWidgetStore, hears : VizHears, err : Strin
     return
   }
   let snap = viz_state_snapshot(store)
-  if store.synced_raw != snap {
+  // (kept only where the state still fits with it, and nothing kept over a state held as too large)
+  let said = match snap {
+    codec::Json::Object(m) => collections::ordered_map_contains_mapkey(m, "__error")
+    _ => false
+  }
+  if !store.held && said && store.synced_raw != snap {
     store.synced_raw = snap
     match hears.keep {
       Some(keep) => keep(snap)
@@ -1066,25 +1436,112 @@ fn viz_inline_change(chat : Option[VizInline], run : () -> Unit) -> Unit {
 }
 
 ///|
-fn viz_write(store : VizWidgetStore, chat : Option[VizInline], key : String, value : codec::Json) -> Unit {
-  if chat is Some(c) && !c.load.state_read.untracked() {
-    c.load.edits.set(key, value)
-  }
-  viz_state_sig(store, key, value).set(value)
+fn viz_write(store : VizWidgetStore, chat : Option[VizInline], key : String, value : codec::Json) -> Bool {
+  viz_write_many(store, chat, [(key, value)])
 }
 
 ///|
-fn viz_state_set(store : VizWidgetStore, hears : VizHears, chat : Option[VizInline], key : String, val_ : codec::Json) -> Unit {
+/// `pairs` written at once where what the state then is fits its bounds (its `__error` with it), none of them where
+/// not; nothing while a state too large is held (VizWidgetStore's `held`). Whether they were.
+fn viz_write_many(store : VizWidgetStore, chat : Option[VizInline], pairs : Array[(String, codec::Json)]) -> Bool {
+  if store.held || pairs.length() == 0 {
+    return false
+  }
+  let next = viz_state_values(store)
+  for pair in pairs {
+    if pair.0 != "__error" { next.set(pair.0, pair.1) }
+  }
+  if !viz_state_map_fits(next, store.state_most, store.keys_most, store.wasm_error.untracked()) {
+    return false
+  }
+  let mut added = false
+  for pair in pairs {
+    let (key, value) = pair
+    if key == "__error" { continue }
+    if viz_state_keep(store, key, value) { added = true }
+    store.edited_keys.set(key, true)
+    store.unsent.set(key, true)
+    if chat is Some(c) && !c.load.state_read.untracked() {
+      c.load.edits.set(key, value)
+    }
+  }
+  if added {
+    store.tree_ver.set(store.tree_ver.untracked() + 1)
+  }
+  true
+}
+
+///|
+fn viz_state_flush(store : VizWidgetStore, hears : VizHears) -> Unit {
+  match store.flush_cancel {
+    Some(cancel) => {
+      cancel()
+      store.flush_cancel = Option::None
+    }
+    Option::None => ()
+  }
+  if !store.dirty_persist || store.held {
+    store.dirty_persist = false
+    return
+  }
+  store.dirty_persist = false
+  // (never more than its bounds: every write to it is taken whole or refused, viz_state_apply and viz_write)
+  let snap = viz_state_snapshot(store)
+  store.unsent.clear()
+  viz_record_sent(store, snap)
+  match hears.keep {
+    Some(keep) => keep(snap)
+    Option::None => ()
+  }
+}
+
+///|
+fn viz_state_set_debounced(store : VizWidgetStore, hears : VizHears, chat : Option[VizInline], key : String, val_ : codec::Json) -> Unit {
   viz_inline_change(chat, fn() {
-    viz_write(store, chat, key, val_)
+    if !viz_write(store, chat, key, val_) {
+      return
+    }
     let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
       ("type", codec::Json::String("change")),
       ("key", codec::Json::String(key)),
       ("value", val_),
     ])
     viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
+    store.dirty_persist = true
+    match store.schedule_flush {
+      Some(sched) => sched()
+      Option::None => viz_state_flush(store, hears)
+    }
+  })
+}
+
+///|
+fn viz_state_set(store : VizWidgetStore, hears : VizHears, chat : Option[VizInline], key : String, val_ : codec::Json) -> Unit {
+  viz_inline_change(chat, fn() {
+    if !viz_write(store, chat, key, val_) {
+      return
+    }
+    let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("type", codec::Json::String("change")),
+      ("key", codec::Json::String(key)),
+      ("value", val_),
+    ])
+    viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
+    match store.flush_cancel {
+      Some(cancel) => {
+        cancel()
+        store.flush_cancel = Option::None
+      }
+      Option::None => ()
+    }
+    store.dirty_persist = false
+    // (nothing sent over a state held as too large: viz_state_replace)
+    if store.held {
+      return
+    }
     let snap = viz_state_snapshot(store)
-    store.synced_raw = snap
+    store.unsent.clear()
+    viz_record_sent(store, snap)
     match hears.keep {
       Some(keep) => keep(snap)
       Option::None => ()
@@ -1093,10 +1550,24 @@ fn viz_state_set(store : VizWidgetStore, hears : VizHears, chat : Option[VizInli
 }
 
 ///|
+/// What a table's object cell shows (its `text`, else its `value`, else its `label`): what its column is judged
+/// numeric by and what is drawn, the one same field.
+fn viz_cell_said(cobj : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  for k in ["text", "value", "label"] {
+    match collections::ordered_map_get_mapkey(cobj, k) {
+      Some(codec::Json::Null) | Option::None => ()
+      Some(v) => return v
+    }
+  }
+  codec::Json::Null
+}
+
+///|
 fn viz_json_val_str(v : codec::Json) -> String {
   match v {
     codec::Json::String(s) => s
-    codec::Json::Number(n, _) => viz_fmt_num(n, "")
+    // (as an expression says it: `0.001` never `0`, so a `when` compares what is shown)
+    codec::Json::Number(n, _) => if viz_is_finite(n) { viz_fmt_clean_double(viz_sig12(n)) } else { "" }
     codec::Json::True => "true"
     codec::Json::False => "false"
     codec::Json::Null => ""
@@ -1118,7 +1589,7 @@ fn viz_json_truthy(v : codec::Json) -> Bool {
 
 ///|
 fn viz_interp(store : VizWidgetStore, template : String) -> String {
-  if !template.contains("{") {
+  if !template.contains("{") && !template.contains("}") {
     return template
   }
   let chars = utf16::scalars(template)
@@ -1127,25 +1598,42 @@ fn viz_interp(store : VizWidgetStore, template : String) -> String {
   let mut i = 0
   while i < n {
     let ch = chars[i]
+    if ch == '{' && i + 1 < n && chars[i + 1] == '{' {
+      buf.write_char('{')
+      i = i + 2
+      continue
+    }
+    if ch == '}' && i + 1 < n && chars[i + 1] == '}' {
+      buf.write_char('}')
+      i = i + 2
+      continue
+    }
     if ch == '$' && i + 1 < n && chars[i + 1] == '{' {
       let mut j = i + 2
-      while j < n && chars[j] != '}' {
+      while j < n && chars[j] != '}' && chars[j] != '\n' {
         j = j + 1
       }
-      if j < n {
-        let key = utf16::from_chars(collections::array_slice_clamp(chars, i + 2, j))
-        buf.write_string(viz_json_val_str(viz_state_get(store, key)))
+      if j < n && chars[j] == '}' {
+        let tok = utf16::from_chars(collections::array_slice_clamp(chars, i + 2, j))
+        match viz_resolve_placeholder(store, tok) {
+          Some(said) => buf.write_string(said)
+          // (no expression: written as it is)
+          None => buf.write_string(utf16::from_chars(collections::array_slice_clamp(chars, i, j + 1)))
+        }
         i = j + 1
         continue
       }
     } else if ch == '{' {
       let mut j = i + 1
-      while j < n && chars[j] != '}' && chars[j] != ' ' && chars[j] != '\n' {
+      while j < n && chars[j] != '}' && chars[j] != '{' && chars[j] != '\n' {
         j = j + 1
       }
       if j < n && chars[j] == '}' && j > i + 1 {
-        let key = utf16::from_chars(collections::array_slice_clamp(chars, i + 1, j))
-        buf.write_string(viz_json_val_str(viz_state_get(store, key)))
+        let tok = utf16::from_chars(collections::array_slice_clamp(chars, i + 1, j))
+        match viz_resolve_placeholder(store, tok) {
+          Some(said) => buf.write_string(said)
+          None => buf.write_string(utf16::from_chars(collections::array_slice_clamp(chars, i, j + 1)))
+        }
         i = j + 1
         continue
       }
@@ -1225,15 +1713,25 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
   match collections::ordered_map_get_mapkey(obj, "set") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
-      { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, v)) => {
-        viz_write(store, chat, k, v)
-      }, None => break } } }
+      // (all of them or none: viz_write_many)
+      viz_write_many(store, chat, collections::ordered_map_iter_lazy(pairs).to_array()) |> ignore
     }
     _ => ()
+  }
+  let has_inc_min = collections::ordered_map_contains_mapkey(obj, "min")
+  let has_inc_max = collections::ordered_map_contains_mapkey(obj, "max")
+  let inc_min = viz_json_num(obj, "min", 0.0)
+  let inc_max = viz_json_num(obj, "max", 0.0)
+  let clamp_inc = fn(v : Double) -> Double {
+    let mut r = viz_sig12(v)
+    if has_inc_min && r < inc_min { r = inc_min }
+    if has_inc_max && r > inc_max { r = inc_max }
+    viz_sig12(r)
   }
   match collections::ordered_map_get_mapkey(obj, "inc") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
+      let nexts : Array[(String, codec::Json)] = []
       { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, delta_json)) => {
         let delta = match delta_json {
           codec::Json::Number(n, _) => n
@@ -1244,9 +1742,9 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
           codec::Json::String(s) => viz_parse_num(s, 0.0)
           _ => 0.0
         }
-        let next = codec::Json::Number(cur + delta, Option::None)
-        viz_write(store, chat, k, next)
+        nexts.push((k, codec::Json::Number(clamp_inc(cur + delta), Option::None)))
       }, None => break } } }
+      viz_write_many(store, chat, nexts) |> ignore
     }
     Some(codec::Json::String(inc_key)) if inc_key != "" => {
       mutated = true
@@ -1256,17 +1754,24 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
         codec::Json::String(s) => viz_parse_num(s, 0.0)
         _ => 0.0
       }
-      let next = codec::Json::Number(cur + delta, Option::None)
-      viz_write(store, chat, inc_key, next)
+      let next = codec::Json::Number(clamp_inc(cur + delta), Option::None)
+      viz_write(store, chat, inc_key, next) |> ignore
     }
     _ => ()
+  }
+  let open_url_raw = viz_json_str(obj, "openUrl", viz_json_str(obj, "open_url", ""))
+  if open_url_raw != "" {
+    match viz_is_safe_https_url(viz_interp(store, open_url_raw)) {
+      Some(safe_u) => ui::open_url(safe_u) |> ignore
+      Option::None => ()
+    }
   }
   let state_key = viz_json_str(obj, "state_key", viz_json_str(obj, "bind", viz_json_str(obj, "key", "")))
   if state_key != "" {
     match collections::ordered_map_get_mapkey(obj, "value") {
       Some(v) => {
         mutated = true
-        viz_write(store, chat, state_key, v)
+        viz_write(store, chat, state_key, v) |> ignore
       }
       Option::None => ()
     }
@@ -1275,7 +1780,7 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
   if toggle_key != "" {
     mutated = true
     let cur = viz_json_truthy(viz_state_get(store, toggle_key))
-    viz_write(store, chat, toggle_key, (if (!cur) { codec::Json::True } else { codec::Json::False }))
+    viz_write(store, chat, toggle_key, (if (!cur) { codec::Json::True } else { codec::Json::False })) |> ignore
   }
   let wasm_fn = viz_json_str(obj, "wasm_call", viz_json_str(obj, "wasmCall", viz_json_str(obj, "call", "")))
   if wasm_fn != "" {
@@ -1302,9 +1807,9 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
             let into_key = viz_json_str(obj, "into", viz_json_str(obj, "result_key", ""))
             if into_key != "" && ret.length() > 0 {
               let v = codec::Json::Number(ret[0].to_int().to_double(), Option::None)
-              let sig = viz_state_sig(store, into_key, v)
-              sig.set(v)
-              inst.host.state_map.set(into_key, v)
+              if viz_state_apply(store, collections::ordered_map_from_array([(into_key, v)]), fn(_) { false }) {
+                inst.host.state_map.set(into_key, v)
+              }
             }
             viz_sync_from_wasm(store, inst, ret, Some(hears))
           }
@@ -1332,11 +1837,23 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
       }
       viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
     }
-    let snap = viz_state_snapshot(store)
-    store.synced_raw = snap
-    match hears.keep {
-      Some(keep) => keep(snap)
+    match store.flush_cancel {
+      Some(cancel) => {
+        cancel()
+        store.flush_cancel = Option::None
+      }
       Option::None => ()
+    }
+    store.dirty_persist = false
+    // (nothing sent over a state held as too large: viz_state_replace)
+    if !store.held {
+      let snap = viz_state_snapshot(store)
+      store.unsent.clear()
+      viz_record_sent(store, snap)
+      match hears.keep {
+        Some(keep) => keep(snap)
+        Option::None => ()
+      }
     }
   }
   let act_kind = sf::lower(viz_json_str(obj, "kind", viz_json_str(obj, "type", "")))
@@ -1481,33 +1998,46 @@ fn viz_chart_of(store : VizWidgetStore, obj : collections::OrderedMap[String, co
   let title = viz_interp(store, viz_json_str(obj, "title", ""))
   let subtitle = viz_interp(store, viz_json_str(obj, "subtitle", ""))
   let center = viz_interp(store, viz_json_str(obj, "center", viz_json_str(obj, "center_value", "")))
-  let labels = viz_json_str_arr(obj, "labels")
-  let values = viz_json_num_arr(obj, "values")
+  let labels = collections::arr_map(viz_json_str_arr(obj, "labels"), fn(l) { viz_interp(store, l) })
+  let eval_num_arr = fn(m : collections::OrderedMap[String, codec::Json], k : String) -> Array[Double] {
+    let out : Array[Double] = []
+    for v in viz_json_arr(m, k) {
+      out.push(viz_eval_num_json(store, Some(v), 0.0))
+    }
+    out
+  }
+  let values = eval_num_arr(obj, "values")
   let series : Array[VizSeries] = []
   for item in viz_json_arr(obj, "series") {
     match item {
       codec::Json::Object(sobj) => {
         let name = viz_interp(store, viz_json_str(sobj, "name", viz_json_str(sobj, "label", "")))
-        let vals = viz_json_num_arr(sobj, "values")
+        let vals = eval_num_arr(sobj, "values")
+        let xs : Array[Double] = []
         let color = viz_json_str(sobj, "tone", viz_json_str(sobj, "color", ""))
-        for pt in viz_json_arr(sobj, "points") {
-          match pt {
+        let pts = viz_json_arr(sobj, "points")
+        let mut has_explicit_x = false
+        for pi in 0..<pts.length() {
+          match pts[pi] {
             codec::Json::Array(pair) =>
             if pair.length() >= 2 {
-              let y = match pair[1] {
-                codec::Json::Number(n, _) => n
-                _ => 0.0
-              }
-              vals.push(y)
+              xs.push(viz_eval_num_json(store, Some(pair[0]), pi.to_double()))
+              vals.push(viz_eval_num_json(store, Some(pair[1]), 0.0))
+              has_explicit_x = true
             }
             codec::Json::Object(pobj) => {
-              let y = viz_json_num(pobj, "y", 0.0)
-              vals.push(y)
+              let x_opt = collections::ordered_map_get_mapkey(pobj, "x")
+              if x_opt is Some(_) {
+                has_explicit_x = true
+              }
+              xs.push(viz_eval_num_json(store, x_opt, pi.to_double()))
+              vals.push(viz_eval_num_json(store, collections::ordered_map_get_mapkey(pobj, "y"), 0.0))
             }
             _ => ()
           }
         }
-        series.push(VizSeries::{ name: name, values: vals, color: color })
+        let series_xs = if has_explicit_x && xs.length() == vals.length() { xs } else { [] }
+        series.push(VizSeries::{ name: name, values: vals, xs: series_xs, color: color })
       }
       _ => ()
     }
@@ -1516,6 +2046,7 @@ fn viz_chart_of(store : VizWidgetStore, obj : collections::OrderedMap[String, co
     series.push(VizSeries::{
       name: viz_interp(store, viz_json_str(obj, "label", "")),
       values: values,
+      xs: [],
       color: viz_json_str(obj, "tone", viz_json_str(obj, "color", "")),
     })
   }
@@ -1525,7 +2056,7 @@ fn viz_chart_of(store : VizWidgetStore, obj : collections::OrderedMap[String, co
     match item {
       codec::Json::Object(iobj) => {
         let label = viz_interp(store, viz_json_str(iobj, "label", viz_json_str(iobj, "name", "")))
-        let value = viz_json_num(iobj, "value", 0.0)
+        let value = viz_eval_num_json(store, collections::ordered_map_get_mapkey(iobj, "value"), 0.0)
         let color = viz_json_str(iobj, "tone", viz_json_str(iobj, "color", ""))
         let text = viz_interp(store, viz_json_str(iobj, "note", viz_json_str(iobj, "text", "")))
         items.push(VizHBarItem::{ label: label, value: value, text: text, color: color })
@@ -1542,16 +2073,16 @@ fn viz_chart_of(store : VizWidgetStore, obj : collections::OrderedMap[String, co
     }
   }
   let min = match collections::ordered_map_get_mapkey(obj, "min") {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
+    Some(v) => Some(viz_eval_num_json(store, Some(v), 0.0))
+    Option::None => Option::None
   }
   let max = match collections::ordered_map_get_mapkey(obj, "max") {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
+    Some(v) => Some(viz_eval_num_json(store, Some(v), 0.0))
+    Option::None => Option::None
   }
   let reference = match collections::ordered_map_get_mapkey(obj, "reference") {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
+    Some(v) => Some(viz_eval_num_json(store, Some(v), 0.0))
+    Option::None => Option::None
   }
   let reference_label = viz_interp(store, viz_json_str(obj, "reference_label", ""))
   let unit = viz_interp(store, viz_json_str(obj, "unit", ""))
@@ -1636,6 +2167,22 @@ fn viz_node_is_text(n : codec::Json) -> Bool {
 }
 
 ///|
+/// Whether `children` hold a button, or a row of them, among them.
+fn viz_holds_keys(children : Array[codec::Json]) -> Bool {
+  collections::arr_any(children, fn(c) {
+    match c {
+      codec::Json::Object(o) =>
+      match viz_widget_canonical(sf::lower(viz_json_str(o, "type", viz_json_str(o, "kind", "")))) {
+        "button" => true
+        "row" => viz_holds_keys(viz_children_of(o))
+        _ => false
+      }
+      _ => false
+    }
+  })
+}
+
+///|
 fn viz_last_text_index(children : Array[codec::Json]) -> Int {
   let mut last = -1
   for let mut i = 0; i < children.length(); i = i + 1 {
@@ -1649,10 +2196,11 @@ fn viz_last_text_index(children : Array[codec::Json]) -> Int {
 ///|
 /// What a widget says to be read is picked with the pointer as its message's words are (@sf.read_words_node); what is
 /// pressed (a button, a tab, a switch's row, a details' head) and a flow's arrows are not.
-fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears, node : codec::Json, path : String, depth : Int, chat? : VizInline, in_row? : Bool, in_row_grow? : Bool, in_card? : Bool) -> Unit {
+fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears, node : codec::Json, path : String, depth : Int, chat? : VizInline, in_row? : Bool, in_row_grow? : Bool, in_card? : Bool, fill_h? : Bool) -> Unit {
   let in_row = match in_row { Some(x) => x, None => false }
   let in_row_grow = match in_row_grow { Some(x) => x, None => false }
   let in_card = match in_card { Some(x) => x, None => false }
+  let fill_h = match fill_h { Some(x) => x, None => false }
 
   if depth > 24 {
     return
@@ -1687,7 +2235,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         }, None => break } } }
         parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
           sf::style_node(s, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
-          viz_render_node(s, store, hears, codec::Json::Object(stripped), path + "/w", depth + 1, chat?=chat, in_row_grow=in_row_grow, in_card=in_card)
+          viz_render_node(s, store, hears, codec::Json::Object(stripped), path + "/w", depth + 1, chat?=chat, in_row_grow=in_row_grow, in_card=in_card, fill_h=fill_h)
         }, loc="src/sfbase/viz_widget_node.pion@stillfail")
         return
       }
@@ -1698,11 +2246,12 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
       }
       // (a fallback with a `when` of its own: drawn as any node, its `when` judged first)
       if viz_has_when(codec::Json::Object(obj)) {
-        viz_render_node(parent, store, hears, codec::Json::Object(obj), path + "/f", depth + 1, chat?=chat, in_row=in_row, in_row_grow=in_row_grow, in_card=in_card)
+        viz_render_node(parent, store, hears, codec::Json::Object(obj), path + "/f", depth + 1, chat?=chat, in_row=in_row, in_row_grow=in_row_grow, in_card=in_card, fill_h=fill_h)
         return
       }
       // (one name a type: viz_widget_vocabulary says its others)
-      let kind = viz_widget_canonical(sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" }))))
+      let raw_kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" })))
+      let kind = viz_widget_canonical(raw_kind)
       match kind {
         "show" => {
           let cond_json = match collections::ordered_map_get_mapkey(obj, "cond") {
@@ -1736,7 +2285,9 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let children = viz_admitted_children(viz_children_of(obj))
           let last_text = viz_last_text_index(children)
           let has_text = last_text >= 0
-          let wrap = viz_json_bool(obj, "wrap", !in_row && !has_text)
+          // (keys never pushed past the card's edge: a row of them, words of its own aside, folds where it has not the
+          // room, whatever it asks)
+          let wrap = viz_json_bool(obj, "wrap", !in_row && !has_text) || (!has_text && viz_holds_keys(children))
           let align = viz_align_of(viz_json_str(obj, "align", if has_text { "start" } else { "center" }))
           let justify_raw = viz_json_str(obj, "justify", "start")
           let justify = viz_justify_of(justify_raw)
@@ -1747,7 +2298,9 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             }
             sf::style_node(r, fn() { ui::style(row=true, w=row_w, gap=sf::room_of(gap), align=align, justify=justify) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             for let mut i = 0; i < children.length(); i = i + 1 {
-              let grow_text = !wrap && i == last_text && justify == .JStart
+              // (its last words take what the row leaves and wrap in it, so what follows them (a button at the row's
+              // end) is never pushed past the card's edge)
+              let grow_text = !wrap && i == last_text && (justify == .JStart || justify == .JBetween)
               viz_render_node(r, store, hears, children[i], path + "/r\{i}", depth + 1, chat?=chat, in_row=true, in_row_grow=grow_text, in_card=in_card)
             }
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
@@ -1755,30 +2308,50 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         }
         "grid" => {
           let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=4)
-          let gap = viz_json_num(obj, "gap", 10.0)
+          // (columns flat on a card stand further apart, as nothing else parts them)
+          let gap = viz_json_num(obj, "gap", if in_card { 16.0 } else { 10.0 })
           let children = viz_admitted_children(viz_children_of(obj))
-          parent.box(fn(grid_col) {
-            sf::style_node(grid_col, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
-            let mut idx = 0
-            while idx < children.length() {
-              let row_start = idx
-              let row_end = if idx + cols < children.length() { idx + cols } else { children.length() }
-              grid_col.box(fn(r) {
-                sf::style_node(r, fn() { ui::style(row=true, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                for let mut c_idx = row_start; c_idx < row_end; c_idx = c_idx + 1 {
-                  let child = children[c_idx]
-                  let ci = c_idx
-                  r.box(fn(cell) {
-                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    viz_render_node(cell, store, hears, child, path + "/g\{ci}", depth + 1, chat?=chat, in_card=in_card)
-                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                  |> ignore
-                }
-              }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-              |> ignore
-              idx = row_end
+          parent.by_room(loc="src/sfbase/viz_widget_node.pion@stillfail", fn(grid_col, given) {
+            // (narrower than 480: one column, its cells one under another, stats too)
+            let narrow = fn() -> Bool {
+              let w = given.width()
+              cols > 1 && w > 0.0 && w < viz_grid_narrow
             }
-          }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            sf::style_node(grid_col, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            // (made again as it goes narrow or wide: side by side its cells as tall as their row, one under another
+            // each as tall as it is)
+            grid_col.pick(narrow, fn(rows, is_narrow) {
+              sf::style_node(rows, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+              let mut idx = 0
+              while idx < children.length() {
+                let row_start = idx
+                let row_end = if idx + cols < children.length() { idx + cols } else { children.length() }
+                rows.box(fn(r) {
+                  sf::style_node(r, fn() { ui::style(row=!is_narrow, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  for let mut c_idx = row_start; c_idx < row_end; c_idx = c_idx + 1 {
+                    let child = children[c_idx]
+                    let ci = c_idx
+                    r.box(fn(cell) {
+                      sf::style_node(cell, fn() {
+                        if is_narrow {
+                          ui::style(w=.Full, min_w=viz_zero_len)
+                        } else {
+                          ui::style(w=sf::grow, min_w=viz_zero_len, align=.AStretch)
+                        }
+                        // (in a row only where it is one: one under another none grows to share the column's height)
+                      }, in_row=!is_narrow, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      // (side by side, each as tall as its row; one under another, each its own height)
+                      cell.fills_across(.Is(!is_narrow), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                      viz_render_node(cell, store, hears, child, path + "/g\{ci}", depth + 1, chat?=chat, in_card=in_card, fill_h=!is_narrow)
+                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    |> ignore
+                  }
+                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                |> ignore
+                idx = row_end
+              }
+            }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+          })
           |> ignore
         }
         "card" => {
@@ -1786,33 +2359,42 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let subtitle = viz_json_str(obj, "subtitle", "")
           let badge = viz_json_str(obj, "badge", "")
           let badge_tone = viz_json_str(obj, "badge_tone", viz_json_str(obj, "tone", ""))
+          let source = viz_json_str(obj, "source", "")
+          let observed_at = viz_json_str(obj, "observedAt", viz_json_str(obj, "observed_at", ""))
           let children = viz_children_of(obj)
-          let card_style = if in_card { viz_inner_card_box() } else { viz_card_box() }
+          let base_card_style = if in_card { viz_inner_card_box() } else { viz_card_box() }
+          let card_style = if fill_h { base_card_style.then(ui::style(h=sf::grow)) } else { base_card_style }
           parent.box(fn(card) {
             sf::style_node(card, fn() { card_style }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             if title != "" || subtitle != "" || badge != "" {
-              card.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_start_s2() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                head.box(fn(titles) {
-                  sf::style_node(titles, fn() { viz_col_s0_5().then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                  if title != "" {
-                    titles.box(fn(w) {
-                      sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { sf::card_title }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    |> ignore
-                  }
-                  if subtitle != "" {
-                    titles.box(fn(w) {
-                      sf::read_words_node(w, fn() { viz_interp(store, subtitle) }, fn() { sf::caption }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    |> ignore
-                  }
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                |> ignore
-                if badge != "" {
-                  head.box(fn(pr) {
-                    sf::style_node(pr, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(badge_tone), read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+              // (its title, its badge right after it on its line, never away in the card's corner; its subtitle under)
+              card.box(fn(titles) {
+                sf::style_node(titles, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                // (a section's title, a card's in a card, a part's head; the card's its one strong line)
+                let title_words = if in_card { viz_head_words } else { viz_title_words }
+                if title != "" || badge != "" {
+                  titles.box(fn(line) {
+                    sf::style_node(line, fn() { viz_title_line() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    if title != "" {
+                      line.box(fn(w) {
+                        sf::style_node(w, fn() { ui::style(min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                        sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { title_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      |> ignore
+                    }
+                    if badge != "" {
+                      line.box(fn(pr) {
+                        sf::style_node(pr, fn() { viz_head_mark() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(badge_tone), read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      |> ignore
+                    }
+                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  |> ignore
+                }
+                if subtitle != "" {
+                  titles.box(fn(w) {
+                    sf::read_words_node(w, fn() { viz_interp(store, subtitle) }, fn() { viz_subtitle_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
                   }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                   |> ignore
                 }
@@ -1822,6 +2404,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             for let mut i = 0; i < children.length(); i = i + 1 {
               viz_render_node(card, store, hears, children[i], path + "/cd\{i}", depth + 1, chat?=chat, in_card=true)
             }
+            viz_render_meta_footer(card, store, source, observed_at)
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           |> ignore
         }
@@ -1829,15 +2412,21 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", ""))
           let val_raw = viz_json_str(obj, "value", "")
           let unit = viz_json_str(obj, "unit", "")
-          let delta = viz_json_str(obj, "delta", viz_json_str(obj, "note", ""))
+          let delta_obj : Option[collections::OrderedMap[String, codec::Json]] = match collections::ordered_map_get_mapkey(obj, "delta") {
+            Some(codec::Json::Object(d)) => Some(d)
+            _ => Option::None
+          }
+          let delta = if delta_obj is Some(_) { "" } else { viz_json_str(obj, "delta", viz_json_str(obj, "note", "")) }
           let tone = viz_json_str(obj, "tone", "")
           let spark = viz_json_num_arr(obj, "spark")
-          let stat_style = if in_card { viz_inner_stat_box() } else { viz_stat_box() }
+          let base_stat_style = if in_card { viz_inner_stat_box() } else { viz_stat_box() }
+          // (as tall as the others of its grid's row)
+          let stat_style = if fill_h { base_stat_style.then(ui::style(h=.Full)) } else { base_stat_style }
           parent.box(fn(card) {
             sf::style_node(card, fn() { stat_style }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             if label != "" {
               card.box(fn(w) {
-                sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::caption }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { viz_label_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
               }, loc="src/sfbase/viz_widget_node.pion@stillfail")
               |> ignore
             }
@@ -1857,24 +2446,21 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
               }
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             |> ignore
-            if delta != "" || spark.length() >= 2 {
+            if delta != "" || delta_obj is Some(_) || spark.length() >= 2 {
               let tone_l = sf::lower(tone)
-              let delta_style = fn() {
-                match tone_l {
-                  "green" | "ok" | "good" | "success" => sf::caption.then(viz_good())
-                  "red" | "bad" | "danger" | "error" => sf::caption.then(sf::bad)
-                  "yellow" | "amber" | "warn" | "warning" => sf::caption.then(sf::lacking)
-                  _ => sf::caption
-                }
-              }
+              // (its change a capsule in its tone, its spark right after it: both read with the number over them)
               card.box(fn(foot_row) {
-                sf::style_node(foot_row, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                if delta != "" {
-                  foot_row.box(fn(w) {
-                    sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    sf::read_words_node(w, fn() { viz_interp(store, delta) }, delta_style, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                  |> ignore
+                sf::style_node(foot_row, fn() { viz_stat_foot() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                match delta_obj {
+                  Some(dobj) => viz_render_stat_delta_obj(foot_row, store, dobj)
+                  Option::None =>
+                  if delta != "" {
+                    foot_row.box(fn(w) {
+                      sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      sf::pill_node(w, fn() { viz_interp(store, delta) }, tone=viz_pill_tone(viz_delta_tone(tone_l)), read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    |> ignore
+                  }
                 }
                 if spark.length() >= 2 {
                   viz_spark_node(foot_row, path + "/spark", fn() { spark }, tone, 36.0, 16.0, in_row=true)
@@ -1970,57 +2556,135 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           |> ignore
         }
         "kv" => {
-          let items = viz_json_arr(obj, "items")
+          // (each key and its value a row, a hairline between rows and none before the first or after the last)
+          let items = collections::arr_filter(viz_json_arr(obj, "items"), fn(it) { it is codec::Json::Object(_) })
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
-            for item in items {
-              match item {
-                codec::Json::Object(iobj) => {
-                  let k = viz_json_str(iobj, "label", viz_json_str(iobj, "key", ""))
-                  let v = viz_json_str(iobj, "value", "")
-                  let badge = viz_json_str(iobj, "badge", "")
-                  let tone = viz_json_str(iobj, "tone", "")
-                  let is_mono = viz_json_bool(iobj, "mono", false)
-                  col.box(fn(r) {
-                    sf::style_node(r, fn() { viz_row_between_start_s2() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    r.box(fn(w) {
-                      sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                      sf::read_words_node(w, fn() { viz_interp(store, k) }, fn() { sf::caption }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+            sf::style_node(col, fn() { viz_w_full() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            for idx, item in items {
+              guard item is codec::Json::Object(iobj) else { continue }
+              let k = viz_json_str(iobj, "label", viz_json_str(iobj, "key", ""))
+              let v = viz_json_str(iobj, "value", "")
+              let badge = viz_json_str(iobj, "badge", "")
+              let tone = viz_json_str(iobj, "tone", "")
+              let is_mono = viz_json_bool(iobj, "mono", false)
+              if idx > 0 {
+                col.box(fn(d) { sf::style_node(d, fn() { viz_hairline() }, loc="src/sfbase/viz_widget_node.pion@stillfail") }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+              }
+              let row_style = viz_list_row(idx == 0, idx == items.length() - 1)
+              col.box(fn(r) {
+                sf::style_node(r, fn() { row_style }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                r.box(fn(w) {
+                  sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  sf::read_words_node(w, fn() { viz_interp(store, k) }, fn() { viz_key_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                |> ignore
+                if badge != "" {
+                  r.box(fn(pr) {
+                    sf::style_node(pr, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  |> ignore
+                } else {
+                  r.box(fn(w) {
+                    sf::style_node(w, fn() { ui::style(max_w=.Fixed(viz_kv_value_most)) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    sf::read_words_node(w, fn() { viz_interp(store, v) }, fn() {
+                      if is_mono { sf::code } else { viz_value_words.then(viz_text_style_of(iobj)) }
                     }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                     |> ignore
-                    if badge != "" {
-                      r.box(fn(pr) {
-                        sf::style_node(pr, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                        sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                      |> ignore
-                    } else {
-                      r.box(fn(w) {
-                        sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                        sf::read_words_node(w, fn() { viz_interp(store, v) }, fn() {
-                          if is_mono { sf::code } else { viz_text_style_of(iobj) }
-                        }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                        |> ignore
-                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                      |> ignore
-                    }
                   }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                   |> ignore
                 }
-                _ => ()
-              }
+              }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+              |> ignore
             }
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           |> ignore
         }
         "table" => {
-          let cols = {
-            let c = viz_json_str_arr(obj, "columns")
-            if c.length() > 0 { c } else { viz_json_str_arr(obj, "headers") }
+          let raw_cols = {
+            let c = viz_json_arr(obj, "columns")
+            if c.length() > 0 { c } else { viz_json_arr(obj, "headers") }
+          }
+          let top_aligns = viz_json_str_arr(obj, "align")
+          let cols : Array[String] = []
+          let explicit_aligns : Array[String] = []
+          for idx, item in raw_cols {
+            match item {
+              codec::Json::String(s) => {
+                cols.push(s)
+                explicit_aligns.push(if idx < top_aligns.length() { top_aligns[idx] } else { "" })
+              }
+              codec::Json::Object(co) => {
+                cols.push(viz_json_str(co, "label", viz_json_str(co, "title", "")))
+                let ca = viz_json_str(co, "align", "")
+                explicit_aligns.push(if ca != "" { ca } else if idx < top_aligns.length() { top_aligns[idx] } else { "" })
+              }
+              _ => {
+                cols.push(viz_json_val_str(item))
+                explicit_aligns.push(if idx < top_aligns.length() { top_aligns[idx] } else { "" })
+              }
+            }
           }
           let rows = viz_json_arr(obj, "rows")
+          let is_sm = viz_json_bool(obj, "sm", false)
+          let mut col_count = cols.length()
+          for row_j in rows {
+            match row_j {
+              codec::Json::Array(cells) if cells.length() > col_count => col_count = cells.length()
+              _ => ()
+            }
+          }
+          let col_aligns : Array[ui::Align] = []
+          let col_numeric : Array[Bool] = []
+          for c_idx in 0..<col_count {
+            let exp = if c_idx < explicit_aligns.length() { explicit_aligns[c_idx] } else { "" }
+            let mut all_num = rows.length() > 0
+            let mut saw_non_empty = false
+            for row_j in rows {
+              match row_j {
+                codec::Json::Array(cells) if c_idx < cells.length() => {
+                  let cell_j = cells[c_idx]
+                  let empty = match cell_j {
+                    codec::Json::Null => true
+                    codec::Json::String(s) => s.trim() == ""
+                    _ => false
+                  }
+                  if !empty {
+                    saw_non_empty = true
+                    // (judged as it is shown: a cell written `{qty}` is the number it says)
+                    let said = fn(j : codec::Json) -> codec::Json {
+                      match j {
+                        codec::Json::String(t) if t.contains("{") => codec::Json::String(viz_interp(store, t))
+                        _ => j
+                      }
+                    }
+                    let shown = match cell_j {
+                      codec::Json::Object(co) => said(viz_cell_said(co))
+                      _ => said(cell_j)
+                    }
+                    if !viz_cell_looks_numeric(shown) {
+                      all_num = false
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+            let is_num = all_num && saw_non_empty
+            col_numeric.push(is_num)
+            if exp != "" {
+              col_aligns.push(viz_table_col_align_style(exp))
+            } else if is_num {
+              col_aligns.push(.AEnd)
+            } else {
+              col_aligns.push(.AStart)
+            }
+          }
+          let tbl_style = viz_table_box()
+          // (its head over a hairline; each row between hairlines, none over the first nor under the last)
+          let head_style = viz_table_row(false, true, is_sm, head=true)
           parent.box(fn(tbl) {
-            sf::style_node(tbl, fn() { viz_table_box() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            sf::style_node(tbl, fn() { tbl_style }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             // (a cell's words picked from anywhere in it, copied with tabs between a row's: table_node's)
             let table_id = view::Scroll::new().serial()
             let cell_read = fn(cell : view::View, row : Int, col : Int, head : Bool) {
@@ -2029,14 +2693,16 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             }
             if cols.length() > 0 {
               tbl.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                sf::style_node(head, fn() { head_style }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                 for c_idx, col_name in cols {
                   let cn = col_name
                   let at = c_idx
+                  let ca = if at < col_aligns.length() { col_aligns[at] } else { .AStart }
                   head.box(fn(cell) {
                     cell_read(cell, 0, at, true)
-                    sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    sf::read_words_node(cell, fn() { viz_interp(store, cn) }, fn() { sf::caption.then(sf::strong) }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                    let cnum = if at < col_numeric.length() { col_numeric[at] } else { false }
+                    sf::style_node(cell, fn() { viz_table_cell(ca, cnum) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    sf::read_words_node(cell, fn() { viz_interp(store, cn) }, fn() { viz_note_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
                   }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                   |> ignore
                 }
@@ -2046,46 +2712,67 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             }
             for let mut r_idx = 0; r_idx < rows.length(); r_idx = r_idx + 1 {
               match rows[r_idx] {
-                codec::Json::Array(cells) =>
-                tbl.box(fn(r) {
-                  sf::style_node(r, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                  for let mut c_idx = 0; c_idx < cells.length(); c_idx = c_idx + 1 {
-                    let cell_json = cells[c_idx]
-                    let cell_path = path + "/t\{r_idx}_\{c_idx}"
-                    let at = (r_idx + 1, c_idx)
-                    r.box(fn(cell) {
-                      cell_read(cell, at.0, at.1, false)
-                      sf::style_node(cell, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                      match cell_json {
-                        codec::Json::Object(cobj) => {
-                          let c_kind = sf::lower(viz_json_str(cobj, "type", viz_json_str(cobj, "kind", "")))
-                          if collections::ordered_map_contains_mapkey(cobj, "badge") || c_kind == "badge" || c_kind == "pill" {
-                            let b_txt = viz_json_str(cobj, "badge", viz_json_str(cobj, "text", viz_json_str(cobj, "label", "")))
-                            let b_tone = viz_pill_tone(viz_json_str(cobj, "tone", ""))
-                            cell.box(fn(pr) {
-                              sf::style_node(pr, fn() { viz_row_s1_5() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                              sf::pill_node(pr, fn() { viz_interp(store, b_txt) }, tone=b_tone, read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                            }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                            |> ignore
-                          } else if collections::ordered_map_contains_mapkey(cobj, "spark") {
-                            let sp = viz_json_num_arr(cobj, "spark")
-                            let sp_tone = viz_json_str(cobj, "tone", "")
-                            viz_spark_node(cell, cell_path, fn() { sp }, sp_tone, 72.0, 20.0)
-                          } else {
-                            let txt = viz_json_str(cobj, "text", viz_json_str(cobj, "value", viz_json_str(cobj, "label", "")))
-                            sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { viz_text_style_of(cobj) }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                codec::Json::Array(cells) => {
+                  if r_idx > 0 {
+                    tbl.box(fn(d) { sf::style_node(d, fn() { viz_hairline() }, loc="src/sfbase/viz_widget_node.pion@stillfail") }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                  }
+                  let row_style = viz_table_row(r_idx == 0 && cols.length() == 0, r_idx == rows.length() - 1, is_sm)
+                  tbl.box(fn(r) {
+                    sf::style_node(r, fn() { row_style }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    for let mut c_idx = 0; c_idx < cells.length(); c_idx = c_idx + 1 {
+                      let cell_json = cells[c_idx]
+                      let cell_path = path + "/t\{r_idx}_\{c_idx}"
+                      let at = (r_idx + 1, c_idx)
+                      let ca = if c_idx < col_aligns.length() { col_aligns[c_idx] } else { .AStart }
+                      let c_num = if c_idx < col_numeric.length() { col_numeric[c_idx] } else { false }
+                      r.box(fn(cell) {
+                        cell_read(cell, at.0, at.1, false)
+                        sf::style_node(cell, fn() { viz_table_cell(ca, c_num) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                        match cell_json {
+                          codec::Json::Object(cobj) => {
+                            let c_kind = sf::lower(viz_json_str(cobj, "type", viz_json_str(cobj, "kind", "")))
+                            if collections::ordered_map_contains_mapkey(cobj, "badge") || c_kind == "badge" || c_kind == "pill" {
+                              let b_txt = viz_json_str(cobj, "badge", viz_json_str(cobj, "text", viz_json_str(cobj, "label", "")))
+                              let b_tone = viz_pill_tone(viz_json_str(cobj, "tone", ""))
+                              cell.box(fn(pr) {
+                                sf::style_node(pr, fn() { viz_row_s1_5() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                                sf::pill_node(pr, fn() { viz_interp(store, b_txt) }, tone=b_tone, read=true, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                              }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                              |> ignore
+                            } else if collections::ordered_map_contains_mapkey(cobj, "spark") {
+                              let sp = viz_json_num_arr(cobj, "spark")
+                              let sp_tone = viz_json_str(cobj, "tone", "")
+                              viz_spark_node(cell, cell_path, fn() { sp }, sp_tone, 72.0, 20.0)
+                            } else {
+                              let txt = match viz_cell_said(cobj) {
+                                codec::Json::Number(n, _) => viz_fmt_num(n, "")
+                                j => viz_json_val_str(j)
+                              }
+                              sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() {
+                                let base = viz_text_style_of(cobj)
+                                if c_num { base.then(ui::text_style(tabular=true)) } else { base }
+                              }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                            }
+                          }
+                          _ => {
+                            let txt = viz_json_val_str(cell_json)
+                            sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() {
+                              if is_sm {
+                                if c_num { viz_tabular_caption() } else { sf::caption }
+                              } else if c_num {
+                                viz_tabular_body()
+                              } else {
+                                sf::body
+                              }
+                            }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
                           }
                         }
-                        _ => {
-                          let txt = viz_json_val_str(cell_json)
-                          sf::read_words_node(cell, fn() { viz_interp(store, txt) }, fn() { sf::body }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                        }
-                      }
-                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    |> ignore
-                  }
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                |> ignore
+                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      |> ignore
+                    }
+                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  |> ignore
+                }
                 _ => ()
               }
             }
@@ -2156,22 +2843,22 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         }
         "progress" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", ""))
-          let val_raw = viz_json_str(obj, "value", "0")
-          let max_raw = viz_json_str(obj, "max", "100")
+          let val_json = collections::ordered_map_get_mapkey(obj, "value")
+          let max_json = collections::ordered_map_get_mapkey(obj, "max")
           let tone = viz_json_str(obj, "tone", "")
           let val_txt_raw = viz_json_str(obj, "value_text", "")
           let calc_frac = fn() -> Double {
-            let v = viz_parse_num(viz_interp(store, val_raw), 0.0)
-            let m = sf::dmax(1.0, viz_parse_num(viz_interp(store, max_raw), 100.0))
+            let v = viz_eval_num_json(store, val_json, 0.0)
+            let m = sf::dmax(1.0, viz_eval_num_json(store, max_json, 100.0))
             sf::dclamp(v / m, 0.0, 1.0)
           }
           let calc_txt = fn() -> String {
             if val_txt_raw != "" {
               viz_interp(store, val_txt_raw)
             } else {
-              let v = viz_parse_num(viz_interp(store, val_raw), 0.0)
-              let m = sf::dmax(1.0, viz_parse_num(viz_interp(store, max_raw), 100.0))
-              viz_fmt_num(v, "") + " / " + viz_fmt_num(m, "")
+              let v = viz_eval_num_json(store, val_json, 0.0)
+              let m = sf::dmax(1.0, viz_eval_num_json(store, max_json, 100.0))
+              viz_fmt_clean_double(v) + " / " + viz_fmt_clean_double(m)
             }
           }
           parent.box(fn(col) {
@@ -2329,12 +3016,25 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let sig = viz_state_sig(store, key, (if def_val { codec::Json::True } else { codec::Json::False }))
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", key))
           let note = viz_json_str(obj, "note", viz_json_str(obj, "subtitle", ""))
+          let disabled = viz_json_bool(obj, "disabled", false)
+          let is_check = raw_kind == "check" || raw_kind == "checkbox"
           parent.box(fn(b) {
-            sf::style_node(b, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
-            sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, in_words=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            // (a check's row keeps room of its own around its box: in a card, its box stands in line with the card's words)
+            sf::style_node(b, fn() { if in_card && is_check { viz_control_row() } else { ui::style(w=.Full) } }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            if is_check {
+              sf::check_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, disabled=fn() { disabled }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            } else {
+              sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, disabled=fn() { disabled }, in_words=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            }
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           |> ignore
         }
+        "slider" => viz_render_slider(parent, store, hears, obj, path, chat, in_row)
+        "stepper" => viz_render_stepper(parent, store, hears, obj, path, chat, in_row)
+        "segmented" => viz_render_segmented(parent, store, hears, obj, path, chat, in_row)
+        "diff" => viz_render_diff(parent, store, obj, in_row)
+        "range_bar" => viz_render_range_bar(parent, store, obj, in_row)
+        "link" => viz_render_link(parent, store, obj, in_row)
         "button" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "text", ""))
           let label_given = viz_json_given(obj, "label") || viz_json_given(obj, "text")
@@ -2362,11 +3062,15 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           viz_spark_node(parent, path + "/spark", fn() { vals }, tone, w, h, in_row=in_row)
         }
         "svg" => {
-          let raw = viz_json_str(obj, "svg", viz_json_str(obj, "xml", ""))
           let w_fallback = viz_json_num(obj, "width", 400.0)
           let h_fallback = viz_json_num(obj, "height", 120.0)
           let (vb_w, vb_h) = viz_parse_viewbox(viz_json_str(obj, "viewBox", ""), w_fallback, h_fallback)
-          viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)
+          if collections::ordered_map_contains_mapkey(obj, "shapes") || collections::ordered_map_contains_mapkey(obj, "texts") {
+            viz_render_structured_svg(parent, store, obj, path + "/svg", vb_w, vb_h, in_row)
+          } else {
+            let raw = viz_json_str(obj, "svg", viz_json_str(obj, "xml", ""))
+            viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)
+          }
         }
         "divider" =>
         parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail") }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
@@ -2401,12 +3105,49 @@ fn viz_root_has_title(root_json : codec::Json, title : String) -> Bool {
 }
 
 ///|
+fn viz_root_has_meta(root_json : codec::Json, source : String, observed_at : String) -> Bool {
+  match root_json {
+    codec::Json::Object(ro) => {
+      let raw_kind = sf::lower(viz_json_str(ro, "type", viz_json_str(ro, "kind", "")))
+      if viz_widget_canonical(raw_kind) != "card" {
+        return false
+      }
+      let rs = viz_json_str(ro, "source", "")
+      let robs = viz_json_str(ro, "observedAt", viz_json_str(ro, "observed_at", ""))
+      (source == "" || rs == source) && (observed_at == "" || robs == observed_at)
+    }
+    _ => false
+  }
+}
+
+///|
 pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, state : () -> codec::Json, hears : VizHears, inline_load? : VizLoad) -> Unit {
   let store = viz_store_of(place, widget, state())
   let in_shell = place.starts_with("beside/") || place.starts_with("viewer/")
+  // (placed in a chat's words: as wide as it reads well, not across a wide window; its own page's and a plugin's as
+  // wide as they are)
+  let root_style = if inline_load is Some(_) { viz_inline_root() } else { viz_root_col() }
   parent.box(fn(root) {
     store.mounts += 1
-    root.owns(fn() { store.mounts -= 1 }) |> ignore
+    let root_schedule = fn() {
+      match store.flush_cancel {
+        Some(cancel) => cancel()
+        Option::None => ()
+      }
+      let due = root.cause_at() + viz_persist_debounce_ms
+      // (what was said elsewhere since, another view's change sent at this same moment too, taken first: what is sent
+      // is all of it, this view's changes over it)
+      store.flush_cancel = Some(root.at_moment(due, fn() {
+        store.sync_state(signals::untracked(state))
+        viz_state_flush(store, hears)
+      }, later=true, loc="src/sfbase/viz_widget_node.pion@stillfail"))
+    }
+    store.schedule_flush = Some(root_schedule)
+    root.owns(fn() {
+      viz_state_flush(store, hears)
+      store.schedule_flush = Option::None
+      store.mounts -= 1
+    }) |> ignore
     root.reacts(fn() { store.wasm_error.get() }, fn(err) {
       viz_persist_diagnostics(store, hears, err)
     })
@@ -2414,28 +3155,56 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
     // Keep its controls mounted through a press while saved values arrive.
     let on_defaults = widget.wasm_bytes is None && inline_load is Some(l) && !l.state_read.untracked()
     if on_defaults && inline_load is Some(file) {
-      let waiting = signals::ref_new(true)
+      // (waiting for its first read only while it is not read yet: one read before, mounted again, takes what the
+      // station says later as a change, never as the first read)
+      let waiting = signals::ref_new(!file.state_read.untracked())
       root.reacts(fn() { (file.state_read.get(), state()) }, fn(now) {
         let first = waiting.v && now.0
-        if now.0 { waiting.v = false }
-        guard store.synced_raw != now.1 else { return }
-        let sync = fn() {
-          store.sync_state(now.1)
-          if first && now.1 is .Object(_) {
-            store.tree_ver.set(store.tree_ver.untracked() + 1)
+        if first {
+          waiting.v = false
+          let apply_first = fn() {
+            viz_merge_first_read(store, now.1)
+            // (what was changed before it was read is sent once: by the read's own merge (viz_file.pion's ask_state)
+            // where the state read holds every change made here already, by its own flush only where it does not)
+            let read = viz_extract_state_map(now.1)
+            let edited = collections::ordered_map_iter_lazy(store.edited_keys).to_array()
+            let read_holds = !collections::arr_any(edited, fn(pair : (String, Bool)) {
+              collections::ordered_map_get_mapkey(read, pair.0) != viz_state_now(store, collections::ordered_map_new(), pair.0)
+            })
+            store.edited_keys.clear()
+            if !read_holds {
+              store.dirty_persist = true
+              root_schedule()
+            } else {
+              store.unsent.clear()
+              store.dirty_persist = false
+              match store.flush_cancel {
+                Some(cancel) => {
+                  cancel()
+                  store.flush_cancel = Option::None
+                }
+                Option::None => ()
+              }
+            }
+            if now.1 is .Object(_) {
+              store.tree_ver.set(store.tree_ver.untracked() + 1)
+            }
           }
+          if root.seen_place() is Some(p) && p.seen is Some(_) {
+            root.hold_position(apply_first)
+          } else {
+            apply_first()
+          }
+          return
         }
-        if first && root.seen_place() is Some(p) && p.seen is Some(_) {
-          root.hold_position(sync)
-        } else {
-          sync()
-        }
+        // (said while what was written here waits to be sent: its other keys taken, sync_state)
+        store.sync_state(now.1)
       }, at_start=false)
-      sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+      sf::style_node(root, fn() { root_style }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     } else {
       sf::style_node(root, fn() {
         store.sync_state(state())
-        viz_root_col()
+        root_style
       }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     }
     root.show(fn() {
@@ -2445,10 +3214,10 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
     }, fn(head) {
       sf::style_node(head, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       head.show(fn() { !in_shell && store.title_sig.get() != "" }, fn(w) {
-        sf::read_words_node(w, fn() { viz_interp(store, store.title_sig.get()) }, fn() { sf::title }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+        sf::read_words_node(w, fn() { viz_interp(store, store.title_sig.get()) }, fn() { viz_title_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       head.show(fn() { store.subtitle_sig.get() != "" }, fn(w) {
-        sf::read_words_node(w, fn() { viz_interp(store, store.subtitle_sig.get()) }, fn() { sf::caption }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+        sf::read_words_node(w, fn() { viz_interp(store, store.subtitle_sig.get()) }, fn() { viz_subtitle_words }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     // (its mini-program refused or stopped: said in the reader's words, with the way on (begun again from its
@@ -2476,6 +3245,9 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
       sf::style_node(p, fn() { viz_root_col() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       viz_render_node(p, store, hears, store.root_sig.untracked(), place, 0, chat?=chat)
     }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+    if !viz_root_has_meta(store.root_sig.untracked(), widget.source, widget.observed_at) {
+      viz_render_meta_footer(root, store, widget.source, widget.observed_at)
+    }
   }, loc="src/sfbase/viz_widget_node.pion@stillfail")
   |> ignore
 }

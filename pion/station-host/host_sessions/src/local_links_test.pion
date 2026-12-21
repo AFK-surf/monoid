@@ -255,12 +255,13 @@ test "inline preview in staged and direct chat posts reaches thread events and p
   let owner = wt_test_owner(root, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { ev.changed(rows) }))
   let places = host_connects::Places::new(false, "")
   let first = "\u{feff}<p>原文</p>\r\n"
-  let last = mb_core_repeat("🦊", 4091) + "ok"
+  let last = "{\"type\":\"text\",\"text\":\"" + mb_core_repeat("🦊", 4085) + "a\"}"
+  let big_mbui = "{\"type\":\"text\",\"text\":\"" + mb_core_repeat("x", 16360) + "\"}"
   let bad = Bytes::new(1)
   bad[0] = 255.to_byte()
   let files = [
     ("bad.html", bad), ("zero.htm", "".to_bytes()), ("nul.html", "a\u{0}b".to_bytes()), ("demo.wasm", "module".to_bytes()),
-    ("shot.png", "png".to_bytes()), ("big.mbui", mb_core_repeat("x", 16385).to_bytes()), ("page.HTmL", first.to_bytes()),
+    ("shot.png", "png".to_bytes()), ("big.mbui", big_mbui.to_bytes()), ("page.HTmL", first.to_bytes()),
     ("skip.htm", (last + "!").to_bytes()), ("last.MBUI", last.to_bytes()), ("extra.html", "x".to_bytes()),
   ]
   let names : Array[String] = []

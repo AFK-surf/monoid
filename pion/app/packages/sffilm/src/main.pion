@@ -14,6 +14,7 @@ import "sfapp_assets_native"
 import "sfnoel"
 import "sfnoel_threep"
 import "signals"
+import "svg"
 import "ui"
 import "utf16"
 import "view"
@@ -129,6 +130,14 @@ fn main() -> Unit {
     // Restore the native GPU mesh batch hook that `ui::Tester`'s `set_host_ext` resets
     // (`invar/packages/film` restores shader/layer hooks at film.pion:133 but omits mesh).
     hostapi::set_mesh_hook(host::mesh_draw_batch)
+    // In-memory SVG pictures (a widget's charts, a Mermaid chart) drawn by Invar's own SVG renderer, as the app installs
+    // it at start (stillfail's main): `Tester::tree`'s `reset_globals()` lets the renderer go, so it is put back here.
+    ui::set_vector_pictures_parsed(fn(data : Bytes) {
+      match svg::SvgDoc::parse(data, opt=svg::Options::default()) {
+        Some(doc) => Some(fn(px : Int) { doc.rasterize_premul(px) })
+        None => None
+      }
+    })
     // Only forward the fixture-scoped env keys read directly via `ui::env(...)` inside
     // `sffixture` so `src_fn()` evaluates lazily after `Tester::tree`'s `reset_globals()`
     // without leaking arbitrary shell `STILLFAIL_*` and `INVAR_*` variables into deterministic renders.

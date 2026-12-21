@@ -91,20 +91,26 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
 test "widget contract: views.sidebar_applet v1alpha1's node types and their keys, frozen" {
   let golden = [
     "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap justify wrap",
-    "grid: cols gap", "card: badge badge_tone subtitle title tone",
+    "grid: cols gap", "card: badge badge_tone observedAt observed_at source subtitle title tone",
     "stat|metric|kpi: delta label note spark title tone unit value",
     "text|p|h1|h2|h3|label: bold color label mono muted size small text tone value weight",
     "badge|pill: color label text tone", "dot|status: color label text tone", "callout|alert|banner: body text title tone",
     "code|pre: code text", "kv|descriptions: items items[].badge items[].key items[].label items[].mono items[].tone items[].value",
-    "table: columns headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value",
+    "table: align columns columns[].align columns[].label columns[].title headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value sm",
     "flow|steps|pipeline: nodes nodes[].badge nodes[].body nodes[].label nodes[].note nodes[].sub nodes[].subtitle nodes[].title nodes[].tone",
     "progress: label max title tone value value_text",
     "tabs: active bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
-    "switch|toggle|check|checkbox: bind checked key label note state_key subtitle title value",
-    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
+    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
-    "spark|sparkline: color height tone values width", "svg: height svg viewBox width xml", "divider|sep|hr: ",
+    "spark|sparkline: color height tone values width", "svg: height shapes svg texts viewBox width xml", "divider|sep|hr: ",
+    "slider: bind disabled key label max min state_key step unit value",
+    "stepper: bind disabled key label max min state_key step unit value",
+    "segmented: bind items items[].id items[].label items[].value key label options options[].id options[].label options[].value state_key value",
+    "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
+    "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
+    "link: detail href label subtitle title url",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -172,6 +178,12 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("spark", "\"values\":[1,2,3],")
   samples.set("svg", "\"svg\":\"<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>\",\"width\":10,\"height\":10,")
   samples.set("divider", "")
+  samples.set("slider", "\"key\":\"s\",\"label\":\"Rate\",\"min\":0,\"max\":10,\"value\":5,")
+  samples.set("stepper", "\"key\":\"n\",\"label\":\"Count\",\"min\":0,\"max\":10,\"value\":2,")
+  samples.set("segmented", "\"key\":\"m\",\"options\":[\"A\",\"B\"],")
+  samples.set("diff", "\"before\":\"old text\",\"after\":\"new text\",")
+  samples.set("range_bar", "\"title\":\"Plan\",\"min\":0,\"max\":10,\"lanes\":[{\"label\":\"L1\",\"start\":2,\"end\":6}],")
+  samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")
     let rest = match samples.get(names[0]) {

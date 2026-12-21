@@ -957,6 +957,13 @@ fn VizLoad::ask_state(l : VizLoad, src : Source, station : String, key : String,
         for pair in collections::ordered_map_iter_lazy(l.edits).to_array() {
           merged.set(pair.0, pair.1)
         }
+        // (the two together past a widget's bounds: what the station keeps is taken whole and the changes made here
+        // before it was read are let go of, never a snapshot cut short kept or sent)
+        if !viz_state_map_fits(merged, viz_max_state, viz_max_state_keys, "") {
+          l.edits.clear()
+          l.accept_state(saved)
+          return
+        }
         viz_keep(src, station, key, path, codec::Json::Object(merged))
       },
     )

@@ -51,6 +51,10 @@ pub let plugin_view_fuel_most : Int64 = 10_000_000L
 pub let plugin_view_state_most : Int = 65536
 
 ///|
+/// The most keys a view's state has: none counted but its bytes (plugin_view_state_most).
+pub let plugin_view_keys_most : Int = 1_000_000
+
+///|
 /// The most bytes one `crypto_*` call hashes (its key's and its data's together).
 pub let plugin_view_hash_most : Int64 = 65536L
 
@@ -147,7 +151,19 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
   let store = VizWidgetStore::{
     key: key,
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    // (a view's state as its API promises it: 64 KiB in all, its keys not counted)
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
+    held: false,
+    defaults: collections::ordered_map_new(),
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
     wasm: Option::None,
     wasm_bytes: Option::None,
     released: false,
@@ -811,12 +827,9 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 ///|
 /// What a press staged, shown: its state, then its tree.
 fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
-  { let it = collections::ordered_map_iter_lazy(stage.patch); while true { match (it.next)() { Some((k, x)) => {
-    let sig = viz_state_sig(v.store, k, x)
-    if sig.untracked() != x {
-      sig.set(x)
-    }
-  }, None => break } } }
+  // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
+  // key: a key let go of after one added would make the one between too large)
+  viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
   match stage.root {
     Some(root) if v.store.root_sig.untracked() != root => {
       v.store.root_sig.set(root)

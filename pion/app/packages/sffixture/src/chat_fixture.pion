@@ -305,6 +305,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-widget" || f.mode == "chat-widget-dark" || f.mode == "chat-view-side-widget" || f.mode == "chat-preview-widget" {
           with_widget_viz_message(rich_chat(f.older))
+        } else if f.mode.starts_with("chat-viz-showcase") {
+          with_viz_showcase_message(rich_chat(f.older), f.mode)
         } else if f.mode == "chat-view-side-memory-widget" || f.mode == "chat-preview-memory-widget" {
           with_memory_widget_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-file-links" {
