@@ -1,4 +1,5 @@
 import "fs"
+import "ioerr"
 
 fn expect(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -227,4 +228,65 @@ test "write_file_atomic without sync replaces the file and leaves no temporary f
   expect(unlink(path) && mkdir_exclusive(path), "directory target")
   expect(!write_file_atomic(path, "bad".to_bytes(), sync=false), "reject directory")
   expect(rmdir(path) && rmdir(root), "no temporary files after rejection")
+}
+
+test "Windows atomic rename waits only until the first successful attempt" {
+  let locks = [
+    ioerr::new(ioerr::ErrorKind::PermissionDenied, "denied"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 33, "locked"),
+    ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"),
+  ]
+  let delays = [20, 40, 80, 160]
+  for failures in 0..<5 {
+    let mut calls = 0
+    let waits : Array[Int] = []
+    let result = rename_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+      let i = calls
+      calls = i + 1
+      if i < failures { Err(locks[i]) } else { Ok(()) }
+    }, fn(ms) { waits.push(ms) })
+    expect(result.is_ok() && calls == failures + 1, "stop on success")
+    expect(waits.length() == failures, "one delay per failure")
+    for i in 0..<failures {
+      expect(waits[i] == delays[i], "exact backoff")
+    }
+  }
+}
+
+test "Windows atomic rename exhausts five attempts and removes the temp file" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-lock-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let tmp = root + "/item.part"
+  expect(write_file_mode(tmp, "data".to_bytes()), "create temporary file")
+  let mut calls = 0
+  let waits : Array[Int] = []
+  let lock = ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared")
+  let result = rename_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+    calls = calls + 1
+    Err(lock)
+  }, fn(ms) { waits.push(ms) })
+  expect(result == Err(lock) && calls == 5 && waits.length() == 4, "return last lock")
+  expect(!finish_temp(w, tmp, result.is_ok()) && rmdir(root), "remove failed temporary file")
+}
+
+fn expect_no_retry(windows : Bool, err : ioerr::IoError) -> Unit {
+  let mut calls = 0
+  let result = rename_retrying(windows, fn() -> Result[Unit, ioerr::IoError] {
+    calls = calls + 1
+    Err(err)
+  }, fn(_ms : Int) -> Unit { panic("unexpected wait") })
+  expect(result == Err(err) && calls == 1, "return first error")
+}
+
+test "Windows atomic rename rejects permanent errors immediately" {
+  for kind in [ioerr::ErrorKind::NotFound, ioerr::ErrorKind::IsADirectory, ioerr::ErrorKind::FilesystemLoop] {
+    expect_no_retry(true, ioerr::new(kind, "permanent"))
+  }
+  expect_no_retry(true, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 170, "busy"))
+}
+
+test "Unix atomic rename never retries Windows lock codes" {
+  expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"))
+  expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "busy"))
 }
