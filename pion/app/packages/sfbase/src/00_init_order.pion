@@ -2868,6 +2868,8 @@ let workspace_owners_seen_snapshot : signals::Ref[Bool] = signals::ref_new(false
 
 // origin: source.mbt:744:5:59:59
 pub let workspace_owners_version : signals::Signal[Int] = signals::signal(0)
+// monoid-process-global: monotonic counter bumped on authoritative workspaces snapshot syncs, shared across windows alongside workspace_owners_version
+pub let workspace_owners_sync_seq : signals::Signal[Int] = signals::signal(0)
 
 // origin: source.mbt:795:1:45:64
 let workspace_revoked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()

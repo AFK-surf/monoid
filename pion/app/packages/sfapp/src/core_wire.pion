@@ -28,6 +28,11 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
       core::topic_matches_scope_params(name, params, scope_)
     })
   })
+  let unsub_delivered = client.on_topic_delivered(fn(name, value, has_err) {
+    if name == "workspaces" && !has_err {
+      sfbase::workspace_owners_sync_json(value)
+    }
+  })
   core::auth_stale_message.v = fn() { sf::t("core-misc.auth.stale") }
   sfbase::mask_vault_all.v = fn() { client.mask_scope(core::AuthScope::VaultAll) }
   sfbase::mask_global.v = fn() { client.mask_scope(core::AuthScope::Global) }
@@ -41,7 +46,10 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   // (a chat's messages handed typed beside its keyed list, each read into JSON only as it shows: core::typed_views)
   sfbase::chat_typed_beside.v = core::typed_messages_beside
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
-  unsub
+  fn() {
+    unsub()
+    unsub_delivered()
+  }
 }
 
 ///|
