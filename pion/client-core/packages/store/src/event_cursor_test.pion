@@ -74,3 +74,8 @@ test "event cursor: what a core before wrote down is taken up, restored till a s
   ec_must(c.since() == Some("ab.9") && !c.busy() && c.to_keep().is_none(), "put back whole")
   ec_must(heard_pref_key("w/s") == "heard:w/s", "kept by its address")
 }
+
+test "event cursor: preference bounds use unsigned UTF-8 byte order" {
+  ec_must(utf8_bytes_cmp("\u{E000}", "\u{10000}") < 0 && utf8_bytes_cmp("\u{10000}", "\u{FFFF}") > 0, "planes")
+  ec_must(utf8_bytes_cmp("a", "a") == 0 && utf8_bytes_cmp("a", "aa") < 0 && utf8_bytes_cmp("aa", "a") > 0, "prefix")
+}

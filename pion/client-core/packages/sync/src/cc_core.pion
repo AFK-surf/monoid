@@ -622,7 +622,7 @@ pub fn ClientCore::new(
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let station_searches = StationSearches::new(on_frame_wake)
   events.kept_docs = station_searches
-  events.woke.reports = Some(reports)
+  events.set_reports(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   let workspace_marks = views::MarksMemo::new()
   local_outbox.on_outbox_db_changed = Some(fn(st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {

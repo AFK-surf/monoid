@@ -193,9 +193,22 @@ fn ClientReports::first_round_ends(r : ClientReports, st : String, cut : Bool) -
 
 fn ClientReports::note_station_build(r : ClientReports, st : String, build : String) -> Unit {
   if build.length() == 0 { return }
-  if r.station_builds.contains(st) || r.station_builds.length() < 128 {
-    r.station_builds.set(st, build)
+  if !r.station_builds.contains(st) && r.station_builds.length() >= 128 {
+    let keys = r.station_builds.keys()
+    let mut victim = keys[0]
+    for key in keys {
+      if !r.first_rounds.contains(key) {
+        victim = key
+        break
+      }
+    }
+    r.station_builds.remove(victim)
   }
+  r.station_builds.set(st, build)
+}
+
+fn ClientReports::drop_stations(r : ClientReports, stations : Array[String]) -> Unit {
+  for st in stations { r.station_builds.remove(st) }
 }
 
 /// `#roundOver`: its first round is over once nothing is caught up on there (`catching` none again).

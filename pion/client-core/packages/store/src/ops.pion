@@ -802,8 +802,8 @@ fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : 
   let db = b.db
   let old = pref_pending_take(db, workspace, key)
   let mark = db.soon_batch()
-  let heard = heard_pending_forget(db, workspace, key)
-  if !heard && old.is_none() && !db.is_closed() {
+  let old_heard = heard_pending_take(db, workspace, key)
+  if old_heard.is_none() && old.is_none() && !db.is_closed() {
     match (json, row_cache_get_workspace_pref_tagged(db, workspace, key)) {
       (Some(raw), Some((tag, prev))) if prev == raw && (b.is_open() || row_cache_skips_same(db, tag)) => return sql::SqlResult::Ok(())
       _ => ()
@@ -820,14 +820,16 @@ fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : 
   let before_gen = b.db.table_generation("workspace_pref")
   match b.run_typed(stmt, params) {
     sql::SqlResult::Err(e) => {
+      if let Some(raw) = old_heard { heard_pending_restore(db, mark, workspace, key, raw) }
       if let Some(raw) = old { pref_pending_restore(db, mark, workspace, key, raw) }
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(_) => {
-      if db.in_savepoint() {
-        if let Some(raw) = old {
-          db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
-        }
+      if let Some(raw) = old {
+        db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
+      }
+      if let Some(raw) = old_heard {
+        db.on_savepoint_rollback(fn() -> Unit { heard_pending_restore(db, mark, workspace, key, raw) })
       }
       pref_written_keep(db, before_gen, workspace, key, json)
       sql::SqlResult::Ok(())

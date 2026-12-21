@@ -133,3 +133,36 @@ test "first_round: begun as a station's catching up begins, said once nothing is
   if ended.length() != 1 || present::hw_str(ended[0], "stillfail.station.build") != Some("0.1.16872") { panic("build during round") }
   core.stop()
 }
+
+test "first_round: reports attach after the build and retain active stations at capacity" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let ev = core.events
+  let r = core.client_reports
+  ev.woke.reports = None
+  ev.note_station_build("B1")
+  ses_must(!r.station_builds.contains(ev.station), "detached")
+  ev.set_reports(r)
+  ses_must(r.station_builds.get(ev.station) == Some("B1"), "late attachment")
+  r.drop_stations([ev.station])
+  ev.note_station_build("B1")
+  r.note_station_build(ev.station, "")
+  r.note_station_build("empty", "")
+  ses_must(r.station_builds.get(ev.station) == Some("B1") && r.station_builds.length() == 1, "repeat and empty")
+  r.first_round_begins(ev.station, false)
+  for i in 1..<128 {
+    let st = "ws/" + i.to_string()
+    r.note_station_build(st, "B1")
+    if i != 77 { r.first_round_begins(st, false) }
+  }
+  r.note_station_build("new", "B2")
+  ses_must(r.station_builds.length() == 128 && !r.station_builds.contains("ws/77") && r.station_builds.get("new") == Some("B2"), "inactive first")
+  r.first_round_begins("new", false)
+  let victim = r.station_builds.keys()[0]
+  r.note_station_build("last", "B3")
+  ses_must(!r.station_builds.contains(victim) && r.station_builds.length() == 128 && r.station_builds.get("last") == Some("B3"), "all active")
+  let _ = core.forget_station_memory(["last"])
+  ses_must(!r.station_builds.contains("last") && r.station_builds.length() == 127, "forgotten")
+  core.stop()
+}

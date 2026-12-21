@@ -591,9 +591,8 @@ pub fn SyncScheduler::fetch_lock_k(
 /// and triggers targeted refresh callbacks for affected `(station, id)` / `thread` keys.
 fn SyncScheduler::shared_read_fence(self : SyncScheduler) -> String {
   let (link, admitted) = self.serving_link_identity()
-  self.events.shared_epoch.to_string() + ":" + self.transport_epoch.to_string() + ":" +
-  self.current_account_epoch().to_string() + ":" + self.current_cred_epoch().to_string() + ":" +
-  self.current_auth_gen().to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+  format_shared_read_fence(self.events.shared_epoch, self.transport_epoch, self.current_account_epoch(),
+    self.current_cred_epoch(), self.current_auth_gen().to_int(), link, admitted)
 }
 
 fn SyncScheduler::is_pending_auth_confirm(self : SyncScheduler) -> Bool {

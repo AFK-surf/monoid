@@ -582,6 +582,11 @@ fn StationEvents::set_shared_no_route_build(self : StationEvents, build : Option
   let _ = self.db.run("UPDATE shared_meta SET no_route_build = ? WHERE station = ?", params=[col, base_codec::json_str(self.station)])
 }
 
+fn StationEvents::set_reports(self : StationEvents, reports : ClientReports) -> Unit {
+  self.woke.reports = Some(reports)
+  reports.note_station_build(self.station, self.woke.station_build)
+}
+
 /// Update station build seen on stream/response headers; clears build-keyed `POST /changed/shared` 404 cache on upgrade.
 pub fn StationEvents::note_station_build(self : StationEvents, build : String) -> Unit {
   if build.length() == 0 { return }
