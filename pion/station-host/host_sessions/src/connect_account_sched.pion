@@ -293,7 +293,8 @@ fn ConnectRefusedJob::told_done(self : ConnectRefusedJob, told : Result[Unit, Ro
 fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json, String], connect : String, channel : String, thread_ts : String, notice : String, away~ : String = "") -> Result[base_codec::Json, String] {
   let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
   let args = base_codec::json_arr([thread, base_codec::json_str("\u{200b}" + notice), base_codec::json_arr([]), base_codec::json_null()])
-  let said = ask("connect.call", hub_surface_request(connect, "post", args))
+  let idem = hub_idempotency_key("post", "")
+  let said = hub_connect_call_idempotent_with(ask, host_runtime::CancelToken::new(), connect, "post", args, idem)
   if said is Err(_) && away != "" { away_told_clear(away) }
   said
 }

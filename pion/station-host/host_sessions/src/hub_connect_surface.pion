@@ -2,19 +2,132 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
+import "station_common"
 import "station_sys"
 
+let HUB_IDEMPOTENCY_KEY_MAX_BYTES : Int = 256
+let HUB_SESSION_KEY_MAX_BYTES : Int = 128
+let HUB_CONNECT_CALL_MAX_RETRIES : Int = 2
+let HUB_CONNECT_CALL_RETRY_BASE_MS : Int64 = 250L
+let HUB_CONNECT_CALL_BUDGET_MS : Int64 = 30000L
+
+// Truncates `s` to at most `max_bytes` UTF-8 bytes without splitting a multi-byte sequence.
+fn utf8_prefix_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  let b = s.to_bytes()
+  if b.length() <= max_bytes { return s }
+  let mut cut = max_bytes
+  while cut > 0 && (b[cut].to_int() & 0xC0) == 0x80 {
+    cut -= 1
+  }
+  station_common::slice_bytes_str(b, 0, cut)
+}
+
+fn hub_idempotency_key(method : String, session : String) -> String {
+  let nonce = host_upkeep::random_hex(16)
+  let raw = if session != "" {
+    method + ":" + utf8_prefix_bytes(session, 96) + ":" + nonce
+  } else {
+    method + ":" + nonce
+  }
+  utf8_prefix_bytes(raw, HUB_IDEMPOTENCY_KEY_MAX_BYTES)
+}
+
+// Only ambiguous transport/disconnect/timeout failures and Hub `unavailable` may retry
+// with the same idempotencyKey; explicit rejections (`invalid`, `forbidden`, `provider_error`)
+// and local cancellation must never retry.
+fn is_hub_connect_retryable_err(err : String) -> Bool {
+  err == "The Hub connector connection closed" ||
+  err == "The Hub connector did not answer in time" ||
+  err == "peer request timed out" ||
+  err == "The Hub connector request could not be sent" ||
+  err == "Hub connector access ended" ||
+  err == "This workspace's Hub is not serving connectors" ||
+  err == "Too many connector requests are pending" ||
+  err == "unavailable" ||
+  err.starts_with("hub unavailable:")
+}
+
+fn hub_retry_sleep(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+  if ms <= 0L { return !host_runtime::cancelled(stop) }
+  let ch : Channel[Unit] = Channel::new(1)
+  let deadline = clock_monotonic_us() + ms * 1000L
+  while !host_runtime::cancelled(stop) {
+    let rem = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem <= 0L { return true }
+    let step = if rem > 50L { 50L } else { rem }
+    let _ = ch.recv_timeout(step)
+  }
+  false
+}
+
 // What the Hub's connector is asked to do (`connect.call`): `method` of connect `connect` (its id as the Hub names
-// it, with no `@hub`) with `args`.
-fn hub_surface_request(connect : String, method : String, args : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str(method)), ("params", args)])
+// it, with no `@hub`) with `args`, plus optional top-level `idempotencyKey` and `sessionKey`.
+fn hub_surface_request(
+  connect : String,
+  method : String,
+  args : base_codec::Json,
+  idempotency_key~ : String = "",
+  session_key~ : String = "",
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("connectId", base_codec::json_str(connect)),
+    ("method", base_codec::json_str(method)),
+    ("params", args),
+  ]
+  if idempotency_key != "" {
+    fields.push(("idempotencyKey", base_codec::json_str(utf8_prefix_bytes(idempotency_key, HUB_IDEMPOTENCY_KEY_MAX_BYTES))))
+  }
+  if session_key != "" {
+    fields.push(("sessionKey", base_codec::json_str(utf8_prefix_bytes(session_key, HUB_SESSION_KEY_MAX_BYTES))))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, ws : String, connect : String, method : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
   plane.connector_ask(stop, ws, "connect.call", hub_surface_request(connect, method, args))
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String) -> Result[String, String] {
+fn hub_connect_call_idempotent_with(
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  stop : host_runtime::CancelToken,
+  connect : String,
+  method : String,
+  args : base_codec::Json,
+  idempotency_key : String,
+  session_key~ : String = "",
+  max_retries~ : Int = HUB_CONNECT_CALL_MAX_RETRIES,
+  base_backoff_ms~ : Int64 = HUB_CONNECT_CALL_RETRY_BASE_MS,
+  budget_ms~ : Int64 = HUB_CONNECT_CALL_BUDGET_MS,
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
+) -> Result[base_codec::Json, String] {
+  let deadline = now_ms() + budget_ms
+  let mut attempt = 0
+  while true {
+    let req = hub_surface_request(connect, method, args, idempotency_key~, session_key~)
+    match ask("connect.call", req) {
+      Ok(ans) => return Ok(ans)
+      Err(e) => {
+        if attempt >= max_retries || host_runtime::cancelled(stop) || !is_hub_connect_retryable_err(e) {
+          return Err(e)
+        }
+        let delay = base_backoff_ms * (attempt + 1).to_int64()
+        if now_ms() + delay >= deadline {
+          return Err(e)
+        }
+        if !sleep_ms(stop, delay) {
+          return Err("station stopping")
+        }
+        attempt += 1
+      }
+    }
+  }
+  Err("The Hub connector did not answer in time")
+}
+
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, session~ : String = "") -> Result[String, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -33,19 +146,23 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     let uploaded = plane.connector_stream(stop,ws,connect,"upload",base_codec::json_arr([meta]),Some(file))
     refs.push(uploaded?.json())
   }
+  let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
   if thread_ts != "" {
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
-    return decode_remote_post_ts(hub_surface_call(stop, plane, ws, connect, "post", args)?)
+    let idem = hub_idempotency_key("post", session)
+    return decode_remote_post_ts(hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?)
   }
   hub_connect_begin_and_route(
-    fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) },
+    ask,
     here_of(plane).0,
     connect,
     channel,
     text,
     refs,
     card,
+    session~,
+    stop=Some(stop),
   )
 }
 
@@ -57,10 +174,16 @@ fn hub_connect_begin_and_route(
   text : String,
   refs : Array[base_codec::Json],
   card : base_codec::Json,
+  session~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  idempotency_key~ : String = "",
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
 ) -> Result[String, String] {
   let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(""), base_codec::json_arr(refs), card])
-  let call_req = base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str("begin")), ("params", args)])
-  let begun = prop(ask("connect.call", call_req)?, "result")
+  let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("begin", session) }
+  let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+  let begun = prop(hub_connect_call_idempotent_with(ask, tok, connect, "begin", args, idem, session_key=session, now_ms~, sleep_ms~)?, "result")
   let thread = prop(begun, "thread")
   let ts = field(begun, "ts")
   if ts == "" || owner == "" { return Err("The Hub connector returned no thread after posting") }

@@ -137,12 +137,40 @@ fn resolve_station_entries(stations : Array[SearchPeerEntry], named : String, wa
   Ok(matched)
 }
 
-fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json) -> Array[SearchPeerEntry] {
+fn sanitize_search_error(raw : String) -> String {
+  let trimmed = raw.trim()
+  if trimmed == "" { return "unreachable" }
+  let bytes = utf8_prefix_bytes(trimmed, 160).to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b == 10 || b == 13 || b == 9 {
+      sb.write_byte(32 as Byte)
+    } else if b >= 32 && b != 127 {
+      sb.write_byte(bytes[i])
+    }
+  }
+  let out = sb.to_string().trim()
+  if out == "" { "unreachable" } else { out }
+}
+
+fn search_peer_label(name : String, station_id : String) -> String {
+  if name != "" && station_id != "" && name != station_id {
+    name + " (" + station_id + ")"
+  } else if name != "" {
+    name
+  } else {
+    station_id
+  }
+}
+
+fn collect_workspace_stations_with_warning(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json) -> (Array[SearchPeerEntry], Option[String]) {
   let own_id = field(cloud, "station")
   let own_name = optional(field(cloud, "name")).unwrap_or("this station")
   let out : Array[SearchPeerEntry] = []
   let seen : Array[String] = []
   let mut has_here = false
+  let mut warning : Option[String] = None
   match plane {
     Some(p) => {
       match p.list(Some(ws), "") {
@@ -157,17 +185,25 @@ fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String
             out.push(SearchPeerEntry::{ id: id, name: optional(field(row, "name")).unwrap_or(id), here: is_here })
           }
         }
-        Err(_) => ()
+        Err(e) => {
+          warning = Some("station directory unavailable (" + sanitize_search_error(e) + "); only this station was searched")
+        }
       }
     }
-    None => ()
+    None => {
+      warning = Some("station mesh unavailable; only this station was searched")
+    }
   }
   if !has_here {
     let entries : Array[SearchPeerEntry] = [SearchPeerEntry::{ id: own_id, name: own_name, here: true }]
     for s in out { entries.push(s) }
-    return entries
+    return (entries, warning)
   }
-  out
+  (out, warning)
+}
+
+fn collect_workspace_stations(plane : Option[host_mesh::PlaneInbox], ws : String, cloud : base_codec::Json) -> Array[SearchPeerEntry] {
+  collect_workspace_stations_with_warning(plane, ws, cloud).0
 }
 
 fn peer_search_with(
@@ -182,6 +218,7 @@ fn peer_search_with(
   run_local : (String, Array[base_codec::Json], base_codec::Json) -> Result[String, String],
   hub_fanout : (String, base_codec::Json) -> base_codec::Json,
   ask_peers : (Array[String], base_codec::Json, Bool) -> Array[SearchPeerOutcome],
+  directory_warning~ : Option[String] = None,
 ) -> Result[String, String] {
   let query = field(args, "query").trim()
   if query == "" { return Err("query is required") }
@@ -206,11 +243,25 @@ fn peer_search_with(
   }
 
   let sections : Array[String] = []
+  let peer_errors : Array[(String, String)] = []
+  if fanout && far_kinds.length() > 0 {
+    match directory_warning {
+      Some(w) if w != "" => peer_errors.push(("other stations", w))
+      _ => ()
+    }
+  }
   if remote_entries.length() > 0 {
     let req = search_request(session, ws, query, far_kinds, limit, search_budget_for(if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS }))
     let via_hub = if fanout { hub_fanout(ws, req) } else { base_codec::json_null() }
     if via_hub is Obj(_) {
-      for s in remote_entries { sections.push(hub_search_section(s.name, s.id, prop(via_hub, s.id))) }
+      for s in remote_entries {
+        let outcome = hub_search_outcome(prop(via_hub, s.id))
+        match outcome {
+          Err(why) => peer_errors.push((search_peer_label(s.name, s.id), why))
+          Ok(_) => ()
+        }
+        sections.push(search_section(s.name, s.id, outcome))
+      }
     } else {
       let at = now_ms()
       let ask_ids : Array[String] = []
@@ -218,7 +269,9 @@ fn peer_search_with(
       for i in 0..<remote_entries.length() {
         let s = remote_entries[i]
         if fanout && cooldown.in_cooldown(s.id, at, is_connected) {
-          sections.push(search_section(s.name, s.id, Err("unreachable recently; ask this station alone to retry")))
+          let why = "unreachable recently; ask this station alone to retry"
+          peer_errors.push((search_peer_label(s.name, s.id), why))
+          sections.push(search_section(s.name, s.id, Err(why)))
         } else {
           sections.push("")
           ask_ids.push(s.id)
@@ -235,9 +288,21 @@ fn peer_search_with(
           cooldown.on_outcome(s.id, fanout, after, cooldown_ms, is_connected, outcome)
           let res = match outcome {
             Found(raw) => Ok(raw)
-            Refused(e) => Err(e)
-            Transient(e) => Err(e)
-            Failed(e) => Err(e)
+            Refused(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
+            Transient(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
+            Failed(e) => {
+              let why = sanitize_search_error(e)
+              peer_errors.push((search_peer_label(s.name, s.id), why))
+              Err(why)
+            }
           }
           sections[idx] = search_section(s.name, s.id, res)
         }
@@ -255,6 +320,16 @@ fn peer_search_with(
     None => ()
   }
   for section in sections { lines.push(section) }
+  if peer_errors.length() > 0 {
+    let warn_lines : Array[String] = [
+      "## Search warnings",
+      "Some stations could not be searched; results may be incomplete:",
+    ]
+    for pe in peer_errors {
+      warn_lines.push("- " + pe.0 + ": " + pe.1)
+    }
+    lines.push(warn_lines.join("\n"))
+  }
   Ok(lines.join("\n\n"))
 }
 
@@ -283,7 +358,7 @@ fn collect_peer_search_replies(
 }
 
 fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[String,String] {
-  let stations = collect_workspace_stations(call.plane, ws, cloud)
+  let (stations, directory_warning) = collect_workspace_stations_with_warning(call.plane, ws, cloud)
   let miss_fanout = "did not answer within 6 s; ask this station alone"
   let miss_single = "did not answer within 20 s"
   let local_budget = search_budget_for(if field(args, "station").trim() == "" { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
@@ -324,6 +399,7 @@ fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[Strin
         }
       }
     },
+    directory_warning~,
   )
 }
 
@@ -360,15 +436,29 @@ fn hub_fanout_wait(plane : host_mesh::PlaneInbox, ws : String, request : base_co
   }
 }
 
+fn hub_search_outcome(got : base_codec::Json) -> Result[String, String] {
+  if !(got is Obj(_)) { return Err("not connected to the workspace's hub now; ask this station alone") }
+  let ok = prop(got, "ok")
+  if ok is Null || !(prop(got, "error") is Null) {
+    let code = field(got, "code")
+    let err = field(got, "error")
+    let why = if code == "sleeping" {
+      "asleep; ask this station alone to wake it"
+    } else if err != "" {
+      sanitize_search_error(err)
+    } else if code != "" {
+      sanitize_search_error(code)
+    } else {
+      "did not answer"
+    }
+    return Err(why)
+  }
+  Ok(base_codec::json_stringify(ok))
+}
+
 // One station's part of a search through the hub (search/tool.ts): its groups, or why it was not searched.
 fn hub_search_section(name : String, station_id : String, got : base_codec::Json) -> String {
-  if !(got is Obj(_)) { return "## "+name+"\nNot searched: not connected to the workspace's hub now; ask this station alone" }
-  let ok = prop(got,"ok")
-  if ok is Null || !(prop(got,"error") is Null) {
-    let why = if field(got,"code") == "sleeping" { "asleep; ask this station alone to wake it" } else { field(got,"error") }
-    return "## "+name+"\nNot searched: "+why
-  }
-  search_section(name,station_id,Ok(base_codec::json_stringify(ok)))
+  search_section(name, station_id, hub_search_outcome(got))
 }
 
 fn skill_read_with(
