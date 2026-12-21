@@ -757,6 +757,14 @@ test "fill: transient KEPT_ORIGIN_OF read error recovers on fill_station_back wi
 }
 
 test "fill: download.cancel lets fill_station_back wake and fetch remaining parts" {
+  fill_yields_to_download("")
+}
+
+test "fill: an install holds off background fill until download.cancel" {
+  fill_yields_to_download(",\"purpose\":\"install\"")
+}
+
+fn fill_yields_to_download(extra : String) -> Unit {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let disk = KeptSim::new(rt)
@@ -764,7 +772,7 @@ test "fill: download.cancel lets fill_station_back wake and fetch remaining part
   let id = chat_kept_id(DL_ST, "k1", "shared.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
   core.drive_kept.want(id, "chat", 100L)
-  let start_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"shared.mp4\",\"size\":100}")
+  let start_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"shared.mp4\",\"size\":100" + extra + "}")
   let _ = rt.run_ready()
   fl_must(start_res.contains("\"ok\"") && core.downloads_has(id) && st.seen.length() == 1, "explicit download started: " + start_res)
   st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"denied\"}".to_bytes())

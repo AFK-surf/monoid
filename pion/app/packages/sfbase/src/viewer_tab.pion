@@ -696,7 +696,6 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
         vw.fetching.get(),
         vw.asked_told.get(),
         vw.whole_due(),
-        vw.whole_read_settled(),
       )
     }, fn(_) {
       vw.fetch(src)
@@ -893,11 +892,11 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // (loading or upgrading an image: progress in the bar)
   if gives {
     r.show(fn() { !vw.marks_here() && vw.image_loading() }, fn(x) {
-      sf::viewer_coming_node(x, fn() { vw.got_now() }, fn() { vw.file.size }, ink, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
+      sf::viewer_coming_node(x, fn() { vw.got.get() }, fn() { vw.file.size }, ink, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
   } else {
     r.show(fn() { !vw.marks_here() && vw.image_loading() }, fn(x) {
-      sf::viewer_coming_node(x, fn() { vw.got_now() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tab.pion@stillfail")
+      sf::viewer_coming_node(x, fn() { vw.got.get() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tab.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
   }
@@ -1585,15 +1584,9 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.whole_failed.set(self.whole_failed.untracked())
   to.no_preview.set(self.no_preview.untracked())
   to.stand_in_kept.set(self.stand_in_kept.untracked())
-  if self.whole_read.untracked() is Some(wr) {
-    to.got = wr.got
-    to.whole_read.set(Some(wr))
-    to.fetching.set(true)
-    self.whole_read.set(None)
-    self.got = signals::signal(None)
-  } else {
-    to.got.set(self.got.untracked())
-  }
+  to.got.set(self.got.untracked())
+  to.download_asked_purposes = self.download_asked_purposes
+  self.download_asked_purposes = []
   to.install_after = self.install_after
   to.share_after = self.share_after
   to.save_after = self.save_after

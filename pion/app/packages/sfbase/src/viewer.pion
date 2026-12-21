@@ -186,41 +186,6 @@ pub enum ClosePhase {
 }
 
 ///|
-#derive(Eq)
-pub enum WholeAction {
-  Save
-  Install
-  Share
-}
-
-pub struct WholeRead {
-  mut thumb_only : Bool
-  mut thumb_mime : String
-  action : WholeAction
-  sniffed : Option[Bool]
-  got : signals::Signal[Option[(Double, Option[Double])]]
-  result : signals::Signal[Option[Result[Bytes, codec::Json]]]
-  mut done : Bool
-  mut action_taken : Bool
-  run : Int
-}
-
-// monoid-process-global: all viewers of one file share the core read until it ends.
-let pv_reads : collections::OrderedMap[String, WholeRead] = collections::ordered_map_new()
-// monoid-process-global: reset invalidates outstanding callbacks across all windows.
-let pv_reads_run : signals::Ref[Int] = signals::ref_new(0)
-
-fn Viewer::whole_read_key(self : Viewer) -> String {
-  self.id() + "#" + self.file.size.to_int64().to_string()
-}
-
-fn active_read(id : String) -> Option[WholeRead] {
-  match pv_reads.get(id) {
-    Some(wr) if !wr.done && wr.run == pv_reads_run.v => Some(wr)
-    _ => None
-  }
-}
-
 /// The file open, and how far it has got.
 pub struct Viewer {
   pub station : String
@@ -243,8 +208,7 @@ pub struct Viewer {
   pub no_preview : signals::Signal[Bool]
   pub stand_in_kept : signals::Signal[Bool]
   pub fetching : signals::Signal[Bool]
-  pub whole_read : signals::Signal[Option[WholeRead]]
-  pub mut got : signals::Signal[Option[(Double, Option[Double])]]
+  pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
   pub mut asked : Bool
   // the system's foot band as last seen with no keyboard up (Viewer::foot_over)
@@ -253,7 +217,7 @@ pub struct Viewer {
   pub mut share_after : Bool
   pub mut copy_after : Bool
   pub mut marks_after : Option[Bool]
-  pub mut download_asked : Bool
+  pub mut download_asked_purposes : Array[String]
   pub asked_told : signals::Signal[Int]
   pub mut install_after : Bool
   pub mut awake : Bool
@@ -976,7 +940,6 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     no_preview: signals::signal(false),
     stand_in_kept: signals::signal(false),
     fetching: signals::signal(false),
-    whole_read: signals::signal_ref(None),
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
     asked: false,
@@ -985,7 +948,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     share_after: false,
     copy_after: false,
     marks_after: Option::None,
-    download_asked: false,
+    download_asked_purposes: [],
     install_after: false,
     awake: true,
     awake_told: signals::signal(0),
@@ -1085,11 +1048,8 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     play_how: Option::None,
   }
   // (one named by its path read anew each time: it may have changed since)
-  let id = v.id()
-  let cached = if !named { kept_read(id) } else { None }
-  v.bytes.set(cached)
-  if cached is None && !is_viz(a.name) && active_read(v.whole_read_key()) is Some(wr) {
-    v.attach_whole_read(wr)
+  if !named {
+    v.bytes.set(kept_read(v.id()))
   }
   v
 }
@@ -2136,128 +2096,14 @@ fn Viewer::whole_here(self : Viewer) -> Option[Bytes] {
 }
 
 ///|
-fn Viewer::whole_action(self : Viewer) -> Option[WholeAction] {
-  if self.install_after { Some(.Install) } else if self.share_after { Some(.Share) } else if self.save_after { Some(.Save) } else { None }
-}
-
-pub fn Viewer::whole_read_settled(self : Viewer) -> Bool {
-  self.whole_read.get() is Some(wr) && wr.result.get() is Some(_)
-}
-
-pub fn Viewer::got_now(self : Viewer) -> Option[(Double, Option[Double])] {
-  match self.whole_read.get() {
-    Some(wr) => wr.got.get()
-    None => self.got.get()
-  }
-}
-
-fn Viewer::attach_whole_read(self : Viewer, wr : WholeRead) -> Unit {
-  signals::start_batch()
-  self.asked = true
-  self.install_after = wr.action == WholeAction::Install
-  self.share_after = wr.action == WholeAction::Share
-  self.save_after = wr.action == WholeAction::Save
-  self.got = wr.got
-  self.whole_read.set(Some(wr))
-  self.sniffed.set(wr.sniffed)
-  self.fetching.set(true)
-  signals::end_batch()
-}
-
-fn Viewer::start_whole_read(self : Viewer, src : Source, action : WholeAction) -> Unit {
-  let id = self.id()
-  let key = self.whole_read_key()
-  if active_read(key) is Some(wr) {
-    self.attach_whole_read(wr)
-    return
-  }
-  let wr = WholeRead::{
-    thumb_only: false,
-    thumb_mime: "image/jpeg",
-    action,
-    sniffed: self.sniffed.untracked(),
-    got: signals::signal(None),
-    result: signals::signal_ref(None),
-    done: false,
-    action_taken: false,
-    run: pv_reads_run.v,
-  }
-  let cache = !self.named && self.file.size <= big_file
-  // Another viewer may have finished between this viewer opening and its press.
-  if cache && kept_read(id) is Some(bytes) {
-    wr.done = true
-    wr.result.set(Some(Ok(bytes)))
-    self.attach_whole_read(wr)
-    self.apply_whole_read(src, wr)
-    return
-  }
-  pv_reads.set(key, wr)
-  self.attach_whole_read(wr)
-  self.read_whole(src, fn(r) {
-    if wr.run != pv_reads_run.v || wr.done { return }
-    wr.done = true
-    if pv_reads.get(key) is Some(current) && physical_equal(current, wr) { pv_reads.remove(key) }
-    if cache && !wr.thumb_only && r is Ok(bytes) { keep_read(id, bytes) }
-    signals::start_batch()
-    wr.got.set(None)
-    wr.result.set(Some(r))
-    signals::end_batch()
-  }, got_sig=wr.got, ignore_closing=true, shared=wr)
-  // A local answer can arrive before the tree observes the attachment.
-  if wr.done { self.apply_whole_read(src, wr) }
-}
-
-fn Viewer::apply_whole_read(self : Viewer, src : Source, wr : WholeRead) -> Unit {
-  guard wr.run == pv_reads_run.v && self.whole_read.untracked() is Some(current) && physical_equal(current, wr) else { return }
-  guard wr.result.untracked() is Some(r) else { return }
-  signals::start_batch()
-  self.whole_read.set(None)
-  self.got = signals::signal(None)
-  self.fetching.set(false)
-  if self.closing || wr.action_taken || r is Err(_) {
-    self.install_after = false
-    self.share_after = false
-    self.save_after = false
-  } else {
-    wr.action_taken = true
-  }
-  match r {
-    Ok(bytes) => {
-      ui::log("preview: \{self.name} read whole through the core (\{bytes.length()} bytes)")
-      self.thumb_mime = wr.thumb_mime
-      self.thumb_only.set(wr.thumb_only)
-      self.previewed.set(wr.thumb_only)
-      self.stand_in_kept.set(false)
-      self.whole_failed.set(false)
-      self.took_whole(src, bytes)
-      self.bytes.set(Some(bytes))
-    }
-    Err(e) => {
-      self.asked = false
-      self.asked_told.set(self.asked_told.untracked() + 1)
-      self.read_failed(src, e)
-    }
-  }
-  signals::end_batch()
-}
-
-///|
 /// The whole of it: a chat's in one `station.file`; a drive's a part (4 MB) at a time, as its reader reads.
-pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit, got_sig? : signals::Signal[Option[(Double, Option[Double])]], ignore_closing? : Bool, shared? : WholeRead) -> Unit {
-  let target_got = got_sig.unwrap_or(self.got)
-  let keep_going = ignore_closing.unwrap_or(false)
+pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit) -> Unit {
   // (its answer one change, whoever asked (the one shown, or read ahead beside it): what came, or that it failed, told
   // with its no longer being read, never what follows either running between them and asking again)
   let thumb_only = signals::ref_new(false)
   let thumb_mime = signals::ref_new("image/jpeg")
   let previewed = signals::ref_new(false)
   let done : (Result[Bytes, codec::Json]) -> Unit = fn(r) {
-    if shared is Some(wr) {
-      wr.thumb_mime = thumb_mime.v
-      wr.thumb_only = thumb_only.v
-      done(r)
-      return
-    }
     signals::start_batch()
     self.got.set(Option::None)
     // (a read that failed changes nothing of what is shown: a preview's still a preview)
@@ -2292,7 +2138,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
       p.set("progress", codec::Json::True)
       let load = if is_viz(self.file.name) { Some(viz_load_of(self.id())) } else { None }
       let generation = collections::opt_map(load, fn(l) { l.generation }).unwrap_or(0)
-      let stale = fn() { load is Some(l) && ((!keep_going && self.closing) || generation != l.generation) }
+      let stale = fn() { load is Some(l) && (self.closing || generation != l.generation) }
       if generation == 0 { chat_keep(p, self.file.size) }
       if self.kept_whole() || self.asked {
         p.set("from", self.opened_from())
@@ -2309,7 +2155,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
         if stale() { return }
         match settings::field(Some(v), "loaded") {
           Some(codec::Json::Number(n, _)) =>
-          target_got.set(Some((n, match settings::field(Some(v), "total") {
+          self.got.set(Some((n, match settings::field(Some(v), "total") {
             Some(codec::Json::Number(t, _)) => Some(t)
             _ => Option::None
           }),))
@@ -2358,7 +2204,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
       let got : signals::Ref[Int] = signals::ref_new(0)
       let init_listed = self.listed_size()
       let known_total : signals::Ref[Option[Double]] = signals::ref_new(if init_listed > 0.0 { Some(init_listed) } else { Option::None })
-      Viewer__read_whole_next(done, got, known_total, parts, self, src, target_got, keep_going)
+      Viewer__read_whole_next(done, got, known_total, parts, self, src)
     }
   }
 }
@@ -2503,20 +2349,11 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
     }
     return
   }
-  // A reopened player needs its own stream even while a share reads the whole file.
-  if v.whole_read.untracked() is Some(wr) {
-    if wr.result.untracked() is Some(_) { v.apply_whole_read(src, wr) }
-    return
-  }
   let want = (!v.told_of() && (!v.stand_in_kept.get() || v.whole_wanted.get())) || v.asked
   // (a preview shown: the image itself once it is zoomed into or asked for, the preview shown till it comes)
   if want && !v.file.path.starts_with("draft:") && (v.bytes.get() is Option::None || v.whole_due()) && !v.fetching.get() &&
   v.error.get() is Option::None &&
   (v.kind is Some(_) || v.sniffed.get() is Some(_)) {
-    if !is_viz(v.file.name) && !v.wants_preview() && v.whole_action() is Some(action) {
-      v.start_whole_read(src, action)
-      return
-    }
     v.fetching.set(true)
     v.read_whole(src, fn(r) {
       v.fetching.set(false)
@@ -3151,11 +2988,11 @@ pub fn Viewer::image_loading(self : Viewer) -> Bool {
 /// install apps asked for (its page opened), 允许 still.fail 安装应用后，再次点击安装; a failure, 无法安装：…. Asked by
 /// a node of the window's tree (its press, its bytes come: viewer_tree.mbt), as that is done, once.
 pub fn Viewer::ask_install(self : Viewer) -> Unit {
-  if self.whole_read.untracked() is Some(wr) && !wr.done { return }
   if ui::platform() != 2 { return }
   self.bytes.get() |> ignore
   match self.whole_here() {
     Some(b) => ui::install_package(self.file.name, b)
+    Option::None if self.core_downloadable() => self.request_download("install")
     Option::None => {
       self.error.set(Option::None)
       self.asked = true
@@ -3183,9 +3020,9 @@ fn Viewer::export_file(self : Viewer) -> (String, String) {
 
 ///|
 /// 下载: the file into the system's downloads (on a phone a picture or a film into its photo album: keep_way_of), once
-/// it is here. A chat's not read yet is downloaded by the core
+/// it is here. Chat and drive files are downloaded by the core
 /// (downloads.mbt): on by itself whatever becomes of this viewer, how far it has come said here and on its message,
-/// kept once it is all here; a drive's is fetched first.
+/// kept once it is all here.
 pub fn Viewer::ask_save(self : Viewer) -> Unit {
   self.save_now()
 }
@@ -3203,12 +3040,14 @@ pub fn shares_out() -> Bool {
 /// told of (as Viewer::ask_install's, then handed on as it comes: share_after); 本机没有可打开此文件的应用 when
 /// nothing takes it.
 pub fn Viewer::ask_share(self : Viewer) -> Unit {
-  if self.whole_read.untracked() is Some(wr) && !wr.done { return }
   match self.whole_here() {
     Some(b) => {
       let (name, mime) = self.export_file()
-      if !ui::share("", name, mime, b) { toast_later(sf::t("android-misc.drive.noApp")) }
+      if !ui::share("", name, mime, b) {
+        if ui::platform() == 4 { keep_now(name, mime, b) } else { toast_later(sf::t("android-misc.drive.noApp")) }
+      }
     }
+    Option::None if self.core_downloadable() => self.request_download("share")
     Option::None => {
       self.error.set(Option::None)
       self.asked = true
@@ -3318,26 +3157,35 @@ pub fn Viewer::save_now(self : Viewer) -> Unit {
 }
 
 ///|
-/// 下载 of what is not here yet: a chat's file downloaded by the core, anything else read whole first (Viewer::ask_save's).
-fn Viewer::ask_whole(self : Viewer) -> Unit {
-  if self.chat_file() {
-    self.download_asked = true
-  } else {
-    if self.whole_read.untracked() is Some(wr) && !wr.done { return }
-    self.error.set(Option::None)
-    self.asked = true
-    self.save_after = true
+fn Viewer::core_downloadable(self : Viewer) -> Bool {
+  !self.named && !self.file.path.starts_with("draft:") && (self.chat_file() || self.drive is Some(_))
+}
+
+fn Viewer::request_download(self : Viewer, purpose : String) -> Unit {
+  self.error.set(None)
+  if !self.download_asked_purposes.contains(purpose) {
+    self.download_asked_purposes.push(purpose)
   }
   self.asked_told.set(self.asked_told.untracked() + 1)
 }
 
-///|
-/// The core's download of this chat's file while it is listed (under way, ready, failed): None for a drive's.
-pub fn Viewer::download(self : Viewer, src : Source) -> Option[codec::Json] {
-  if !self.chat_file() {
-    return Option::None
+fn Viewer::ask_whole(self : Viewer) -> Unit {
+  if self.core_downloadable() {
+    self.request_download("save")
+  } else {
+    self.error.set(None)
+    self.asked = true
+    self.save_after = true
+    self.asked_told.set(self.asked_told.untracked() + 1)
   }
-  download_of(src, self.station, self.key, self.name)
+}
+
+pub fn Viewer::download(self : Viewer, src : Source) -> Option[codec::Json] {
+  if !self.core_downloadable() { return None }
+  match self.drive {
+    Some(d) => download_of_drive(src, d.station, d.root, d.path)
+    None => download_of(src, self.station, self.key, self.name)
+  }
 }
 
 ///|
@@ -4151,8 +3999,6 @@ pub fn runs_by_line(runs : Array[text::Run]) -> Array[Array[text::Run]] {
 ///|
 /// What the viewer keeps put back as the app begins anew (sfbase's reset).
 pub fn file_viewer_reset() -> Unit {
-  pv_reads_run.v += 1
-  pv_reads.clear()
   pv_info_panel.v = 0
   pv_info_open.set(0)
   close_now()
@@ -4457,7 +4303,7 @@ fn Viewer::copy_natural_side(self : Viewer) -> Double {
     0.0
   }
 }
-fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], known_total : signals::Ref[Option[Double]], parts : Array[Bytes], self_ : Viewer, src : Source, target_got : signals::Signal[Option[(Double, Option[Double])]], keep_going : Bool) -> Unit {
+fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], known_total : signals::Ref[Option[Double]], parts : Array[Bytes], self_ : Viewer, src : Source) -> Unit {
   let p = self_.part_params(got_.v.to_double(), drive_part, "file")
   p.set("progress", codec::Json::True)
   let chunk_done : signals::Ref[Bool] = signals::ref_new(false)
@@ -4465,7 +4311,7 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
     self_.part_call(),
     codec::Json::Object(p),
     fn(v) {
-      guard !chunk_done.v && (keep_going || !self_.closing) else { return }
+      guard !chunk_done.v && !self_.closing else { return }
       match settings::field(Some(v), "loaded") {
         Some(codec::Json::Number(n, _)) if n >= 0.0 => {
           let cur = got_.v.to_double() + n
@@ -4473,9 +4319,9 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
             Some(t) => Some(if cur > t { cur } else { t })
             Option::None => Option::None
           }
-          match target_got.untracked() {
+          match self_.got.untracked() {
             Some((prev, _)) if cur < prev => ()
-            _ => target_got.set(Some((cur, tot)))
+            _ => self_.got.set(Some((cur, tot)))
           }
         }
         _ => ()
@@ -4494,7 +4340,7 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
           }
           parts.push(bytes)
           got_.v += bytes.length()
-          target_got.set(Some((got_.v.to_double(), Some(total.to_double()))))
+          self_.got.set(Some((got_.v.to_double(), Some(total.to_double()))))
           if bytes.length() == 0 || got_.v >= total {
             let all = collections::bytes_buf_new_with_capacity(got_.v)
             for b in parts {
@@ -4502,7 +4348,7 @@ fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : s
             }
             done(Ok(all.to_bytes()))
           } else {
-            Viewer__read_whole_next(done, got_, known_total, parts, self_, src, target_got, keep_going)
+            Viewer__read_whole_next(done, got_, known_total, parts, self_, src)
           }
         }
         Err(e) => done(Err(e))

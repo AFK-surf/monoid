@@ -20,6 +20,8 @@ fn o1_must(cond : Bool, msg : String) -> Unit {
 
 fn o1_dl(id : String, station : String, serial : Int, state : String = "waiting") -> Download {
   Download::{
+    purpose: "save",
+    persist: true,
     id: id,
     serial: serial,
     station: station,

@@ -4899,38 +4899,39 @@ test "viewer on the tree: drive image streams live byte progress via drive.read 
   if !(vw.bytes.get() is Some(_)) { panic("drive image must finish loading") }
 }
 
-test "viewer on the tree: reopening an APK follows the same read as progress changes" {
+test "viewer on the tree: reopening an APK follows the same download as progress changes" {
   let h = held_apk("安装")
   let first = collections::opt_unwrap(sfbase::viewer.get())
-  h.report(92.0)
+  h.t.run_for(5.0 * sffixture::fix_download_step_ms)
+  if h.t.find("取消下载") is None { panic("missing cancel") }
   sfbase::close_now()
   h.t.draw()
   h.reopen()
   let next = collections::opt_unwrap(sfbase::viewer.get())
-  if physical_equal(first, next) || !next.fetching.get() || !next.install_after || h.t.find("正在读取 92%") is None {
+  if physical_equal(first, next) || !sfbase::downloading(next.download(h.src)) || h.t.find("取消下载") is None {
     panic("the new viewer must resume the pending install")
   }
-  h.report(93.0)
-  if h.replies.length() != 1 || h.t.find("正在读取 93%") is None { panic("the original read must update the new viewer") }
-  h.finish(0)
+  h.report(75.0)
+  if h.t.find("正在下载 75% · 8 KB") is None { panic("missing updated progress") }
+  h.finish()
   if h.t.installs() != ["测试版.apk"] { panic("install once") }
 }
 
-test "viewer whole read: a reopened video plays before its pending share finishes" {
+test "viewer download: a reopened video plays before its pending share finishes" {
   let h = held_preview("分享", true)
   sfbase::close_now()
   h.t.draw()
   sfbase::open_preview("ws1/st1", "s-c1", h.file, beside=false)
   h.t.draw()
   let v = collections::opt_unwrap(sfbase::viewer.get())
-  if v.media is None || !v.fetching.get() || !v.share_after || h.t.shared_out().length() != 0 {
+  if v.media is None || !sfbase::downloading(v.download(h.src)) || !h.t.shared_out().is_empty() {
     panic("the player must open while sharing still waits for bytes")
   }
-  h.finish(0)
-  if h.replies.length() != 1 || h.t.shared_out().length() != 1 { panic("one read and one share") }
+  h.finish()
+  if h.t.shared_out().length() != 1 { panic("one share") }
 }
 
-test "viewer whole read: an APK reopened during fade installs from the new viewer" {
+test "viewer download: an APK reopened during fade installs once" {
   let h = held_apk("安装")
   h.t.back()
   let leaving = collections::opt_unwrap(sfbase::pv_leaving.get())
@@ -4938,9 +4939,7 @@ test "viewer whole read: an APK reopened during fade installs from the new viewe
   sfbase::open_preview("ws1/st1", "s-c1", h.file, beside=false)
   h.t.draw()
   let current = collections::opt_unwrap(sfbase::viewer.get())
-  if physical_equal(current, leaving) || !current.install_after { panic("the new viewer must resume the install") }
-  h.finish(0)
-  if current.bytes.get() is None || current.install_after || h.replies.length() != 1 || h.t.installs() != ["测试版.apk"] {
-    panic("the reopened viewer must install exactly once")
-  }
+  if physical_equal(current, leaving) || !sfbase::downloading(current.download(h.src)) { panic("missing install") }
+  h.finish()
+  if current.bytes.get() is Some(_) || h.t.installs() != ["测试版.apk"] { panic("install once without caching the APK in the viewer") }
 }
