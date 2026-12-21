@@ -45,14 +45,36 @@ fn is_abs_path(p : String) -> Bool {
 }
 
 fn strict_within_room(path : String, room : String) -> Bool {
-  let trim = fn(s : String) -> String {
-    let mut n = s.length()
-    while n > 1 && s.code_unit_at(n - 1) == 47 { n -= 1 }
-    if n == s.length() { s } else { s.slice(0, n) }
+  let is_win_drive = fn(s : String) -> Bool {
+    if s.length() < 3 || s.code_unit_at(1) != 58 { return false }
+    let c = s.code_unit_at(0)
+    let s2 = s.code_unit_at(2)
+    ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && (s2 == 47 || s2 == 92)
   }
-  let p = trim(path)
-  let r = trim(room)
-  r != "" && r != "/" && p != r && p.starts_with(r + "/")
+  let win = is_win_drive(path) || is_win_drive(room) || path.contains("\\") || room.contains("\\")
+  let is_sep = fn(c : Int) -> Bool { c == 47 || (win && c == 92) }
+  let norm = fn(s : String) -> String {
+    let sb = StringBuilder()
+    for i in 0..<s.length() {
+      let c = s.code_unit_at(i)
+      if is_sep(c) {
+        sb.write_byte(47 as Byte)
+      } else if win && c >= 65 && c <= 90 {
+        sb.write_byte((c + 32) as Byte)
+      } else {
+        sb.write_char(c.unsafe_to_char())
+      }
+    }
+    let raw = sb.to_string()
+    let min_len = if win && is_win_drive(raw) { 3 } else { 1 }
+    let mut n = raw.length()
+    while n > min_len && raw.code_unit_at(n - 1) == 47 { n -= 1 }
+    if n == raw.length() { raw } else { raw.slice(0, n) }
+  }
+  let p = norm(path)
+  let r = norm(room)
+  let is_root = r == "" || r == "/" || (win && is_win_drive(r) && r.length() == 3)
+  !is_root && p != r && p.starts_with(r + "/")
 }
 
 // Resolves a linked git worktree at `dir` to `(canonical_repo_dir, origin_url, real_gitdir, real_common)`.

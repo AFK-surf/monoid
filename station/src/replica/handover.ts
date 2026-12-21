@@ -55,7 +55,7 @@ import { HASH, STATION, WORKSPACE } from "./format.ts";
 import type { Ask } from "./peers.ts";
 import { Gone, type Need, Said, UNANSWERED, sayOf } from "../move/module.ts";
 import type { KeptSend } from "../api/admin.ts";
-import { HEADROOM, LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gatherSoon, placeSoon, rebuildGits } from "./retire.ts";
+import { HEADROOM, LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gatherSoon, localGitKeepPaths, mergeMadeGitRecords, pathKey, placeSoon, rebuildGits, rmdirEmptyQuiet } from "./retire.ts";
 import { PACK_ENCODING, flushOnce, flushesOnce, lackingIn, receiveFile, receivePack, sendGathered } from "./sending.ts";
 import { carriedTo, moved } from "./restore.ts";
 import { roomOfSoon } from "../sessions/footprint.ts";
@@ -2376,7 +2376,7 @@ export class Handover {
         try {
           const f = JSON.parse(line);
           f.path = carriedTo(f.path, index.dataDir, this.#d.data, roomHere);
-          named.add(f.path);
+          named.add(pathKey(f.path));
           here.push(JSON.stringify(f));
         } catch {}
       }
@@ -2384,9 +2384,104 @@ export class Handover {
       // again to be hashed, so this gathering only walks the room)
       await writeFile(listFile(mine, s.key), here.length === 0 ? "" : `${here.join("\n")}\n`);
     }
+    const allowedRooms = i.keys.map((k) => this.#authoritativeRoomForKey(k)).filter((r): r is string => r !== null);
+    const allowedSet = new Set(allowedRooms.map((r) => pathKey(r)));
+    const localKeep = localGitKeepPaths(this.#d.data, index.dataDir, index.gits ?? [], allowedRooms);
+    let removed = 0;
+    // Reconcile pass-1 local git pointers BEFORE gathering so deleted worktrees don't hide their leftovers.
+    const staleDirs: string[] = [];
+    const seenStaleDirs = new Set<string>();
+    const gitsPath = inGits(this.#d.data, i.id);
+    const gitsRaw = await readFile(gitsPath, "utf8").catch((e) => {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw e;
+    });
+    const parsedGits: MadeGit[] = [];
+    for (const line of gitsRaw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      let p: any;
+      try {
+        p = JSON.parse(trimmed);
+      } catch {
+        throw new Error("ambiguous or corrupt gits.txt rollback log; stopping prune to preserve state");
+      }
+      if (p !== null && typeof p === "object" && typeof p.dir === "string" && typeof p.repo === "string" && (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))) {
+        parsedGits.push(p as MadeGit);
+      } else {
+        throw new Error("invalid gits.txt rollback record; stopping prune to preserve state");
+      }
+    }
+    const mergedGits = mergeMadeGitRecords(parsedGits);
+    for (const m of mergedGits.values()) {
+      if (typeof m.localAdmin !== "string" || m.localAdmin === "") continue;
+      // Never touch legacy entries that omit `localPtrs`.
+      if (!Array.isArray(m.localPtrs)) continue;
+      const dirRoom = sessionRoomOfPath(this.#d.data, m.dir);
+      const adminRoom = sessionRoomOfPath(this.#d.data, m.localAdmin);
+      const commonRoom = typeof m.localCommon === "string" && m.localCommon !== ""
+        ? sessionRoomOfPath(this.#d.data, m.localCommon)
+        : dirRoom;
+      if (
+        dirRoom === null ||
+        adminRoom === null ||
+        commonRoom === null ||
+        pathKey(adminRoom) !== pathKey(dirRoom) ||
+        pathKey(commonRoom) !== pathKey(dirRoom) ||
+        !allowedSet.has(pathKey(dirRoom))
+      ) {
+        continue;
+      }
+      const dotgit = join(m.dir, ".git");
+      const gitdirFile = join(m.localAdmin, "gitdir");
+      const expected = new Map<string, string>([
+        [pathKey(dotgit), `gitdir: ${m.localAdmin}\n`],
+        [pathKey(gitdirFile), `${dotgit}\n`],
+      ]);
+      if (typeof m.localCommon === "string" && m.localCommon !== "") {
+        expected.set(pathKey(join(m.localAdmin, "commondir")), `${m.localCommon}\n`);
+      }
+      let unlinkedAny = false;
+      let entryStale = false;
+      for (const p of m.localPtrs) {
+        const pk = pathKey(p);
+        const want = expected.get(pk);
+        if (want === undefined || !carriedPlace(this.#d.data, p)) continue;
+        if (localKeep.has(pk) || named.has(pk)) continue;
+        entryStale = true;
+        const st = await lstat(p).catch((e) => {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw e;
+        });
+        if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
+        const curText = await readFile(p, "utf8").catch((e) => {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw e;
+        });
+        if (curText !== want) continue;
+        await rm(p, { force: true }).catch((e) => {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        });
+        removed++;
+        unlinkedAny = true;
+      }
+      if (unlinkedAny) await this.#emptied(m.dir);
+      if (entryStale && Array.isArray(m.localDirs)) {
+        for (const d of m.localDirs) {
+          const base = basename(d);
+          if ((base !== "refs" && base !== "objects") || !carriedPlace(this.#d.data, d)) continue;
+          const dr = sessionRoomOfPath(this.#d.data, d);
+          if (dr === null || pathKey(dr) !== pathKey(dirRoom)) continue;
+          const dk = pathKey(d);
+          if (!seenStaleDirs.has(dk)) {
+            seenStaleDirs.add(dk);
+            staleDirs.push(d);
+          }
+        }
+      }
+    }
     const g = await this.#work.gather(this.#d.data, join(this.#d.data, "stillfail.db"), i.ws, false, mine, undefined, null, i.keys);
     const own = JSON.parse(await readFile(g.index, "utf8")) as CarryIndex;
-    let removed = 0;
     const cli = (path: string) => {
       const rel = relative(this.#d.data, path);
       return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && cliKept(rel.split(sep));
@@ -2407,11 +2502,12 @@ export class Handover {
         } catch {
           continue;
         }
-        if (named.has(path) || !(path.startsWith(s.room + sep) || cli(path))) continue;
+        const pk = pathKey(path);
+        if (named.has(pk) || localKeep.has(pk) || !(path.startsWith(s.room + sep) || cli(path))) continue;
         // (a linked worktree's `.git`, which this station's git made as the chat's worktree was added here, names a
         // repository of this station's: the lists sent never name it, and it stays)
         if (basename(path) === ".git") continue;
-        named.add(path);
+        named.add(pk);
         await prune(path);
       }
     }
@@ -2427,10 +2523,15 @@ export class Handover {
         } catch {
           continue;
         }
-        if (path === "" || named.has(path) || !cli(path)) continue;
-        named.add(path);
+        if (path === "" || named.has(pathKey(path)) || !cli(path)) continue;
+        named.add(pathKey(path));
         await prune(path);
       }
+    }
+    for (const d of staleDirs) {
+      const head = join(dirname(d), "HEAD");
+      if (named.has(pathKey(head))) continue;
+      await rmdirEmptyQuiet(d);
     }
     await rm(mine, { recursive: true, force: true });
     return { ok: true, removed };
@@ -2996,31 +3097,17 @@ export class Handover {
       asideEntries.push({ path: entry.path, name: entry.name, alreadyRestored: false });
     }
     const gitsPath = inGits(this.#d.data, i.id);
-    const gits = new Map<string, MadeGit>();
-    for (const m of await parseJsonlLog(gitsPath, "gits.txt", (p) =>
-      p !== null &&
-      typeof p === "object" &&
-      typeof p.dir === "string" &&
-      typeof p.repo === "string" &&
-      (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))
-        ? (p as MadeGit)
-        : null,
-    )) {
-      const was = gits.get(m.dir);
-      const mergedLocalPtrs = was === undefined
-        ? (Array.isArray(m.localPtrs) ? [...new Set(m.localPtrs)] : undefined)
-        : (Array.isArray(m.localPtrs) && Array.isArray(was.localPtrs) ? [...new Set([...was.localPtrs, ...m.localPtrs])] : undefined);
-      gits.set(m.dir, {
-        ...m,
-        branch: m.branch ?? was?.branch ?? null,
-        ref: m.ref ?? was?.ref ?? null,
-        beside: m.beside ?? was?.beside ?? null,
-        localAdmin: m.localAdmin ?? was?.localAdmin,
-        localCommon: m.localCommon ?? was?.localCommon,
-        ...(mergedLocalPtrs !== undefined ? { localPtrs: mergedLocalPtrs } : {}),
-      });
-      if (mergedLocalPtrs === undefined) delete gits.get(m.dir)!.localPtrs;
-    }
+    const gits = mergeMadeGitRecords(
+      await parseJsonlLog(gitsPath, "gits.txt", (p) =>
+        p !== null &&
+        typeof p === "object" &&
+        typeof p.dir === "string" &&
+        typeof p.repo === "string" &&
+        (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))
+          ? (p as MadeGit)
+          : null,
+      ),
+    );
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it, the
     // branch and the ref it made there deleted; never swallow failures — keep unfinished entries for retry.
@@ -3042,8 +3129,8 @@ export class Handover {
             dirRoom === null ||
             adminRoom === null ||
             commonRoom === null ||
-            resolve(dirRoom) !== resolve(adminRoom) ||
-            resolve(dirRoom) !== resolve(commonRoom) ||
+            pathKey(dirRoom) !== pathKey(adminRoom) ||
+            pathKey(dirRoom) !== pathKey(commonRoom) ||
             !carriedPlace(this.#d.data, dotgit) ||
             !carriedPlace(this.#d.data, gitdirFile) ||
             (commonFile !== null && !carriedPlace(this.#d.data, commonFile))
@@ -3051,15 +3138,35 @@ export class Handover {
             continue;
           }
           const allowed = commonFile !== null ? [dotgit, gitdirFile, commonFile] : [dotgit, gitdirFile];
-          const ptrs = Array.isArray(m.localPtrs)
-            ? [...new Set(m.localPtrs)].filter((p) => allowed.includes(p) && carriedPlace(this.#d.data, p))
-            : allowed;
+          const allowedKeys = new Set(allowed.map((p) => pathKey(p)));
+          const ptrs: string[] = [];
+          if (Array.isArray(m.localPtrs)) {
+            const seenPtrs = new Set<string>();
+            for (const p of m.localPtrs) {
+              const pk = pathKey(p);
+              if (allowedKeys.has(pk) && carriedPlace(this.#d.data, p) && !seenPtrs.has(pk)) {
+                seenPtrs.add(pk);
+                ptrs.push(p);
+              }
+            }
+          } else {
+            ptrs.push(...allowed);
+          }
           for (const p of ptrs) {
             await rm(p, { force: true }).catch((e) => {
               if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
             });
           }
           await this.#emptied(m.dir);
+          if (Array.isArray(m.localDirs)) {
+            for (const d of m.localDirs) {
+              const base = basename(d);
+              if ((base !== "refs" && base !== "objects") || !carriedPlace(this.#d.data, d)) continue;
+              const dr = sessionRoomOfPath(this.#d.data, d);
+              if (dr === null || pathKey(dr) !== pathKey(dirRoom)) continue;
+              await rmdirEmptyQuiet(d);
+            }
+          }
         } catch (e) {
           ptrFailed = true;
           if (firstError === null) firstError = e;

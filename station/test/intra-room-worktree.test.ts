@@ -376,3 +376,247 @@ test("D8b R2: handover localGits capability, fail-closed place, localPtrs preser
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("D8b R3: full Handover (git: undefined) two-pass begin -> place -> rows -> prune keeps local pointers", async () => {
+  const base = makeTmp("iw-node-r3-ng-");
+  try {
+    const data = join(base, "data");
+    const room = join(data, "sessions", "chat", "k1");
+    const ws = join(room, "workspace");
+    const repo = join(ws, "repo");
+    const wt = join(ws, "wt");
+    initRepo(repo, null, "r3node");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    const admin = join(repo, ".git", "worktrees", "wt");
+    const common = join(repo, ".git");
+    writeFileSync(join(admin, "commondir"), `${common}\n`);
+    writeFileSync(join(ws, "old.txt"), "OLD\n");
+    const wtGit = join(wt, ".git");
+    const adminGitdir = join(admin, "gitdir");
+    const adminCommon = join(admin, "commondir");
+
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    try {
+      const { createHash } = await import("node:crypto");
+      const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+      const id = "ho-r3-ng";
+      const inFilesDir = join(data, "replica", "handover", "in", id, "files");
+      mkdirSync(inFilesDir, { recursive: true });
+      const list1 = `${JSON.stringify({ path: join(ws, "a.txt") })}\n`;
+      const list1Hash = sha(list1);
+      writeFileSync(join(inFilesDir, list1Hash), list1);
+      const idx1Json = JSON.stringify({
+        v: 2, dataDir: data, sessions: [{ key: "chat:k1", workspace: ws, room, list: list1Hash, files: 1, bytes: 0, at: "" }],
+        skipped: [], jobs: [], bundles: {}, files: 1, bytes: 0, agent: null,
+        gits: [{ dir: wt, remote: "", branch: null, head: "", bundle: null, localAdmin: admin, localCommon: common }],
+      });
+      const idx1Hash = sha(idx1Json);
+      writeFileSync(join(inFilesDir, idx1Hash), idx1Json);
+
+      let gatherCall = 0;
+      const ho = new Handover({
+        data, store, home: () => "wshome", here: () => "b".repeat(64),
+        ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
+        roster: () => [], peers: () => [], changed: () => {},
+        git: undefined,
+        work: {
+          gather: async (_d: string, _db: string, _ws: string, _h: boolean, scratch: string) => {
+            gatherCall++;
+            const at = join(scratch, "mine.jsonl");
+            writeFileSync(at, [wtGit, adminGitdir, adminCommon, join(ws, "old.txt")].map((p) => `${JSON.stringify({ path: p })}\n`).join(""));
+            const mi = join(scratch, "index.json");
+            writeFileSync(mi, JSON.stringify({ sessions: [{ key: "chat:k1", room, at }] }));
+            return { index: mi, files: 4, bytes: 0, gits: 0, skipped: 0 };
+          },
+          place: async () => ({ placed: 0, missing: 0, kept: 0 }),
+          drop: async () => {},
+          settle: async () => {},
+        },
+        told: { settle: async () => {} },
+        fibers: { now: () => 1_700_000_000_000, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+      } as any);
+      const answer = ho.answers(() => true);
+      const begun = await answer("a".repeat(64), {
+        method: "handover.begin", workspace: "wshome", origin: "a".repeat(64), id, keys: ["chat:k1"], ws: "wshome", dataDir: data,
+        accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+      }, "wshome");
+      assert.equal(begun.localGits, true);
+      await answer("a".repeat(64), { method: "handover.place", workspace: "wshome", origin: "a".repeat(64), id, carry: idx1Hash }, "wshome");
+      await answer("a".repeat(64), { method: "handover.rows", workspace: "wshome", origin: "a".repeat(64), id, table: "sessions", rows: [], page: "p1" }, "wshome");
+      // Pass 2: place again (idempotent) then prune.
+      await answer("a".repeat(64), { method: "handover.place", workspace: "wshome", origin: "a".repeat(64), id, carry: idx1Hash }, "wshome");
+      const pruned = await answer("a".repeat(64), { method: "handover.prune", workspace: "wshome", origin: "a".repeat(64), id }, "wshome");
+      assert.equal(gatherCall, 1);
+      assert.equal(pruned.removed, 1);
+      assert.equal(existsSync(wtGit), true);
+      assert.equal(existsSync(adminGitdir), true);
+      assert.equal(existsSync(adminCommon), true);
+      assert.equal(existsSync(join(ws, "old.txt")), false);
+      const asideList = readFileSync(join(data, "replica", "handover", "in", id, "aside", "list.txt"), "utf8");
+      assert.ok(asideList.includes("old.txt") && !asideList.includes("gitdir") && !asideList.includes("commondir"));
+      await ho.settle();
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("D8b R3: pack-refs --all recreates empty refs dir and #dropFiles removes empty dir safely", async () => {
+  const base = makeTmp("iw-node-r3-pack-");
+  try {
+    const data = join(base, "data");
+    const room = join(data, "sessions", "chat", "k1");
+    const ws = join(room, "workspace");
+    const repo = join(ws, "repo");
+    const wt = join(ws, "wt");
+    initRepo(repo, null, "packrefs");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    git(repo, "pack-refs", "--all");
+    rmSync(join(repo, ".git", "refs"), { recursive: true, force: true });
+    const admin = join(repo, ".git", "worktrees", "wt");
+    rmSync(join(wt, ".git"));
+    rmSync(join(admin, "gitdir"));
+
+    const recorded: MadeGit[] = [];
+    const r = await rebuildGits(data, join(data, "repos"), {
+      dataDir: data,
+      gits: [{ dir: wt, remote: "", branch: null, head: "", bundle: null, localAdmin: admin }],
+    }, base, async () => { throw new Error("no git"); }, { allowedRooms: [room], made: async (m) => { recorded.push(m); } });
+    assert.deepEqual(r, { made: 1, failed: 0, localFailed: 0 });
+    assert.equal(existsSync(join(repo, ".git", "refs")), true);
+    assert.ok(recorded[0]?.localDirs?.includes(join(repo, ".git", "refs")));
+    assert.equal(git(wt, "status", "--short"), "");
+
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    try {
+      const ho = new Handover({
+        data, store, home: () => "wshome", here: () => "b".repeat(64),
+        ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
+        roster: () => [], peers: () => [], changed: () => {},
+        git: undefined,
+        told: { settle: async () => {} },
+        fibers: { now: () => 1_700_000_000_000, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+      } as any);
+      const answer = ho.answers(() => true);
+      const id = "ho-r3-pack";
+      await answer("a".repeat(64), {
+        method: "handover.begin", workspace: "wshome", origin: "a".repeat(64), id, keys: ["chat:k1"], ws: "wshome", dataDir: data,
+        accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+      }, "wshome");
+      const inDir = join(data, "replica", "handover", "in", id);
+      mkdirSync(inDir, { recursive: true });
+      writeFileSync(join(inDir, "gits.jsonl"), `${JSON.stringify(recorded[0])}\n`);
+      await answer("a".repeat(64), { method: "handover.drop", workspace: "wshome", origin: "a".repeat(64), id }, "wshome");
+      await ho.settle();
+      assert.equal(existsSync(join(repo, ".git", "refs")), false);
+      assert.equal(existsSync(join(repo, ".git", "HEAD")), true);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("D8b R3: worktree deleted between passes unlinks stale pass-1 pointers directly in #prune", async () => {
+  const base = makeTmp("iw-node-r3-del-");
+  try {
+    const data = join(base, "data");
+    const room = join(data, "sessions", "chat", "k1");
+    const ws = join(room, "workspace");
+    const repo = join(ws, "repo");
+    const wt1 = join(ws, "wt1");
+    const wt2 = join(ws, "wt2");
+    initRepo(repo, null, "del");
+    git(repo, "worktree", "add", "-q", "-b", "f1", wt1);
+    git(repo, "worktree", "add", "-q", "-b", "f2", wt2);
+    const admin1 = join(repo, ".git", "worktrees", "wt1");
+    const admin2 = join(repo, ".git", "worktrees", "wt2");
+    rmSync(join(wt1, ".git"));
+    rmSync(join(admin1, "gitdir"));
+    rmSync(join(wt2, ".git"));
+    rmSync(join(admin2, "gitdir"));
+
+    const rec: MadeGit[] = [];
+    await rebuildGits(data, join(data, "repos"), {
+      dataDir: data,
+      gits: [
+        { dir: wt1, remote: "", branch: null, head: "", bundle: null, localAdmin: admin1 },
+        { dir: wt2, remote: "", branch: null, head: "", bundle: null, localAdmin: admin2 },
+      ],
+    }, base, async () => { throw new Error("no git"); }, { allowedRooms: [room], made: async (m) => { rec.push(m); } });
+
+    const { createHash } = await import("node:crypto");
+    const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+    const id = "ho-r3-del";
+    const inDir = join(data, "replica", "handover", "in", id);
+    mkdirSync(join(inDir, "files"), { recursive: true });
+    // Add a legacy record omitting `localPtrs` — must remain untouched.
+    const legacyWt = join(ws, "legacy-wt");
+    mkdirSync(legacyWt, { recursive: true });
+    const legacyDotgit = join(legacyWt, ".git");
+    writeFileSync(legacyDotgit, `gitdir: ${join(repo, ".git", "worktrees", "legacy-wt")}\n`);
+    const legacyRec: MadeGit = { dir: legacyWt, repo: "", branch: null, ref: null, beside: null, localAdmin: join(repo, ".git", "worktrees", "legacy-wt") };
+    writeFileSync(join(inDir, "gits.jsonl"), [...rec, legacyRec].map((m) => `${JSON.stringify(m)}\n`).join(""));
+
+    // Pass 2 index only contains `wt2` (`wt1` was deleted on sender) + `plain.txt`.
+    const plain = join(ws, "plain.txt");
+    writeFileSync(plain, "PLAIN\n");
+    const list2 = `${JSON.stringify({ path: plain })}\n`;
+    const list2Hash = sha(list2);
+    writeFileSync(join(inDir, "files", list2Hash), list2);
+    const idx2Json = JSON.stringify({
+      v: 2, dataDir: data, sessions: [{ key: "chat:k1", workspace: ws, room, list: list2Hash, files: 1, bytes: 0, at: "" }],
+      skipped: [], jobs: [], bundles: {}, files: 1, bytes: 0, agent: null,
+      gits: [{ dir: wt2, remote: "", branch: null, head: "", bundle: null, localAdmin: admin2 }],
+    });
+    const idx2Hash = sha(idx2Json);
+    writeFileSync(join(inDir, "files", idx2Hash), idx2Json);
+
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    try {
+      const ho = new Handover({
+        data, store, home: () => "wshome", here: () => "b".repeat(64),
+        ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
+        roster: () => [], peers: () => [], changed: () => {},
+        git: undefined,
+        work: {
+          gather: async (_d: string, _db: string, _ws: string, _h: boolean, scratch: string) => {
+            const at = join(scratch, "mine.jsonl");
+            writeFileSync(at, [join(wt2, ".git"), join(admin2, "gitdir"), plain].map((p) => `${JSON.stringify({ path: p })}\n`).join(""));
+            const mi = join(scratch, "index.json");
+            writeFileSync(mi, JSON.stringify({ sessions: [{ key: "chat:k1", room, at }] }));
+            return { index: mi, files: 3, bytes: 0, gits: 0, skipped: 0 };
+          },
+          place: async () => ({ placed: 0, missing: 0, kept: 0 }),
+          drop: async () => {},
+          settle: async () => {},
+        },
+        told: { settle: async () => {} },
+        fibers: { now: () => 1_700_000_000_000, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+      } as any);
+      const answer = ho.answers(() => true);
+      await answer("a".repeat(64), {
+        method: "handover.begin", workspace: "wshome", origin: "a".repeat(64), id, keys: ["chat:k1"], ws: "wshome", dataDir: data,
+        accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+      }, "wshome");
+      await answer("a".repeat(64), { method: "handover.place", workspace: "wshome", origin: "a".repeat(64), id, carry: idx2Hash }, "wshome");
+      const pruned = await answer("a".repeat(64), { method: "handover.prune", workspace: "wshome", origin: "a".repeat(64), id }, "wshome");
+      assert.equal(pruned.removed, 2);
+      assert.equal(existsSync(join(wt1, ".git")), false);
+      assert.equal(existsSync(join(admin1, "gitdir")), false);
+      assert.equal(existsSync(join(wt2, ".git")), true);
+      assert.equal(existsSync(join(admin2, "gitdir")), true);
+      assert.equal(existsSync(plain), true);
+      assert.equal(existsSync(legacyDotgit), true);
+      assert.equal(existsSync(join(inDir, "aside", "list.txt")), false);
+      await ho.settle();
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

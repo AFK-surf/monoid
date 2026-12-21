@@ -89,7 +89,7 @@ test "D8b R2: localPtrs rollback deletes only created pointers and merges unions
     // Second record adds a bogus outside path (must be filtered out) and union-merges cleanly.
     iwm2_must(record_made_git(data, id, MadeGit::{
       dir: wt, repo: "", branch: None, ref_name: None, beside: None,
-      local_admin: Some(admin), local_common: None, local_ptrs: Some([admin + "/gitdir", base + "/outside.txt"]),
+      local_admin: Some(admin), local_common: None, local_ptrs: Some([admin + "/gitdir", base + "/outside.txt"]), local_dirs: None,
     }).is_ok(), "record line 2")
     iwm2_must(station_sys::write_file_atomic(base + "/outside.txt", "KEEP".to_bytes()), "write outside")
     iwm2_must(drop_made_gits(files, data, id, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }).is_ok(), "drop ok")
@@ -120,6 +120,8 @@ test "D8b R2: bare repo nested worktree, empty --no-checkout worktree, and separ
   let bare_repo = src_ws + "/r.git"
   iwm2_must(station_sys::mkdir_p(src_ws), "mkdir src_ws")
   let _ = iwm2_git_ok(src_ws, ["clone", "-q", "--bare", bare_rem, bare_repo], "clone bare")
+  let _ = iwm2_git_ok(bare_repo, ["config", "user.name", "Lin"], "bare config name")
+  let _ = iwm2_git_ok(bare_repo, ["config", "user.email", "lin@example.com"], "bare config email")
   let nested_wt = bare_repo + "/topic"
   let _ = iwm2_git_ok(bare_repo, ["worktree", "add", "-q", "-b", "topic", nested_wt, "main"], "add nested topic")
   iwm2_must(station_sys::write_file_atomic(nested_wt + "/.gitignore", "secret.tmp\n".to_bytes()), "write gitignore")
