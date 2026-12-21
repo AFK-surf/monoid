@@ -57,7 +57,6 @@ check_history() {
   fi
 }
 if "$bounded"; then
-  export GIT_NO_LAZY_FETCH=1
   head=$("$git_bin" rev-parse --verify HEAD)
   refs[0]=$head
   boundary=$("$git_bin" rev-parse --git-path shallow)
@@ -68,8 +67,11 @@ if "$bounded"; then
       [[ ( "$left" = HEAD^1 || "$left" =~ ^[0-9a-f]{40}$ ) && ( "$right" = HEAD || "$right" =~ ^[0-9a-f]{40}$ ) ]] || exit 1 ;;
     *) exit 1 ;;
   esac
+  # Word checks compare the range via its merge base. A visible left tree alone is insufficient.
   if [ -s "$boundary" ]; then
-    if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" && check_history 2>/dev/null; then
+    if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" &&
+       GIT_NO_LAZY_FETCH=1 check_history 2>/dev/null &&
+       { [ "${GIT_HISTORY_REQUIRE_ANCESTOR:-}" != 1 ] || GIT_NO_LAZY_FETCH=1 "$git_bin" merge-base --is-ancestor "$left" "$head" 2>/dev/null; }; then
       echo "git-history.sh: verified endpoints at depth 64 (${SECONDS}s)"
       exit 0
     fi
@@ -96,7 +98,7 @@ while :; do
       run_git fetch -q --no-tags --filter=blob:none --depth=1 origin "$left" || status=$?
     fi
     if [ "$status" -eq 0 ]; then
-      check_history || exit 1
+      GIT_NO_LAZY_FETCH=1 check_history || exit 1
       exit 0
     fi
   elif [ "$status" -eq 0 ]; then

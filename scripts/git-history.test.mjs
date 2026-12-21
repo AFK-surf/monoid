@@ -190,3 +190,14 @@ test("a complete checkout stays complete and a network failure exhausts retries"
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /after 3 attempts/);
 });
+
+test("a visible range base outside HEAD's ancestry requires the full graph for word checks", t => {
+  const h = history(t);
+  const parent = h.git(h.repo, "rev-parse", "main^");
+  h.clone(h.commit(parent));
+  const r = h.fetch({ PLAN_RANGE: h.main + "..HEAD", GIT_HISTORY_REQUIRE_ANCESTOR: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /fetching full history/);
+  assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false");
+  assert.equal(h.local("merge-base", h.main, "HEAD"), parent);
+});

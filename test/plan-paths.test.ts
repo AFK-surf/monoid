@@ -328,3 +328,30 @@ test("a branch runs only the inline base guards when Linux runs and check-base s
     assert.equal(plan(file, { ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_base, "true");
   }
 });
+
+test("only branch checks with two exact endpoints can move more work into plan", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  const file = "pion/station-main/packages/station_sys/native/station_sys.c";
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const env = { range, GITHUB_EVENT_NAME };
+    assert.equal(plan(file, env).check_linux, "false");
+    for (const other of ["unknown/input", ".github/AGENTS.md", ".github/workflows/rules.yml",
+      "scripts/station-slice.sh", "scripts/native.ts", "pion/client-core/scripts/gen-pc-scale-fixture.mjs",
+      "station/test/pion-station-hygiene.test.ts", "cloud/src/index.ts"]) {
+      assert.equal(plan(file + "\n" + other, env).check_linux, "true", other);
+    }
+    for (const invalid of ["", "all", "x..y", range.replace("..", "...")]) {
+      const flags = plan(file, { ...env, range: invalid });
+      assert.equal(flags.check_linux, "true");
+      assert.equal(flags.check_linux_bounded, "false");
+    }
+    assert.equal(plan(file, { ...env, GITHUB_REF: "refs/heads/main" }).check_linux, "true");
+    for (const extra of ["docs/releases/0.1.1.md", "scripts/changelog.ts", ".github/workflows/pipeline.yml"]) {
+      assert.equal(plan(file + "\n" + extra, env).check_linux_bounded, "false", extra);
+    }
+    assert.equal(plan("test/plan-paths.test.ts", env).check_linux_cache, "false");
+    assert.equal(plan("cloud/src/index.ts", env).check_linux_cache, "true");
+    assert.equal(plan(".github/workflows/pipeline.yml", env).check_linux_cache, "true");
+  }
+  assert.equal(plan(file, { range, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_linux, "true");
+});

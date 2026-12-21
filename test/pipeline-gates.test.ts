@@ -2963,3 +2963,19 @@ test("plan collects all three base guards with or without a Linux job, and propa
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("plan names the base owner and only check-linux can skip its check cache", () => {
+  const plan = jobBlock(pipeline, "plan");
+  assert.ok(plan.includes("STILLFAIL_CHECK_BASE_RUNS: ${{ steps.plan.outputs.check_base }}"));
+  for (const output of ["check_linux_cache", "check_linux_bounded"]) {
+    assert.ok(plan.includes(output + ": ${{ steps.plan.outputs." + output + " }}"));
+  }
+  const linux = jobBlock(pipeline, "check-linux");
+  const cache = linux.split(/^      - /m).filter(s => s.includes("~/.cache/stillfail-check"));
+  assert.equal(cache.length, 4);
+  for (const step of cache) assert.ok(step.includes("if: needs.plan.outputs.check_linux_cache != 'false'"));
+  for (const name of ["plan", "check-base"]) {
+    assert.ok(jobBlock(pipeline, name).includes("bash scripts/git-history.sh main"));
+    assert.ok(!jobBlock(pipeline, name).includes("git-history.sh --bounded"));
+  }
+});
