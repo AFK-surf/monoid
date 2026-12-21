@@ -80,7 +80,7 @@ test "fb199(runner): result_failure_typed maps auth, rate_limit, overloaded, mod
   debug_assert(k_m is TurnFailKind::Model, "model mapped")
 
   let (k_ctx, _) = result_failure_typed(mk("Prompt is too long"))
-  debug_assert(k_ctx is TurnFailKind::Other, "context mapped to Other")
+  debug_assert(k_ctx is TurnFailKind::Context, "context mapped to Context")
 }
 
 test "fb199(runner): system/api_retry 401/403 fast-fails non-renewable, grants renewal grace, and keeps refused as Other" (w : World) {
@@ -130,7 +130,7 @@ test "fb199(runner): system/api_retry 401/403 fast-fails non-renewable, grants r
   for l in wr3 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt3 = true } }
   debug_assert(sent_interrupt3, "attempt 3 sends interrupt")
 
-  // 4. 403 forbidden (`parse_claude::refused` == true) -> interrupts, keeps TurnFailKind::Other (does not revoke account).
+  // 4. 403 forbidden (`parse_claude::refused` == true) -> interrupts, maps to TurnFailKind::Refused (does not revoke account).
   let (res4, fk4, wr4) = fb199_run_stream(
     dir,
     [
@@ -139,7 +139,7 @@ test "fb199(runner): system/api_retry 401/403 fast-fails non-renewable, grants r
     ],
     ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
   )
-  debug_assert(fk4 is TurnFailKind::Other, "403 refused keeps TurnFailKind::Other")
+  debug_assert(fk4 is TurnFailKind::Refused, "403 refused maps to TurnFailKind::Refused")
   debug_assert(match res4 { Err(e) => e.contains("403") && e.contains("forbidden"); Ok(_) => false }, "403 refused preserves message")
   let mut sent_interrupt4 = false
   for l in wr4 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt4 = true } }

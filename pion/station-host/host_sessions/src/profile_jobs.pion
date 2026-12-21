@@ -49,8 +49,8 @@ enum ProfileWork {
   // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`, keyed by workspace.
   PushCloudBatches(String,ImmArray[(Option[String],String)])
   // Off-actor `turn_notices` / `said_notices` computation on `WaitPool` (never blocks sessions actor).
-  GatherTurnNotices(String,Int64,Int64,String)
-  GatherSaidNotices(Int64,String,Int64,Int64,String)
+  GatherTurnNotices(String,Int64,Int64,String,ImmArray[(String,String)])
+  GatherSaidNotices(Int64,String,Int64,Int64,String,ImmArray[(String,String)])
   // Periodic Kimi Code OAuth scan + renewal (off-actor on `WaitPool`: never reads disk on sessions actor).
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
@@ -350,22 +350,22 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       }
       job.told(CloudBatchesDone(ws_key))
     }
-    GatherTurnNotices(key,since_ms,now_ms,lang_str) => {
+    GatherTurnNotices(key,since_ms,now_ms,lang_str,names) => {
       if host_runtime::cancelled(self.stop) { return }
       match sql_db::Db::attach(self.data + "/stillfail.db") {
         Ok(ro) => {
-          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str)
+          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str, now_ms=now_ms, names=names.to_array())
           ro.close()
           if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
         }
         Err(_) => ()
       }
     }
-    GatherSaidNotices(thread_id,entries_json,since_ms,now_ms,lang_str) => {
+    GatherSaidNotices(thread_id,entries_json,since_ms,now_ms,lang_str,names) => {
       if host_runtime::cancelled(self.stop) { return }
       match sql_db::Db::attach(self.data + "/stillfail.db") {
         Ok(ro) => {
-          let raw = cloud_notify_gather_said_notices_json(ro, self.data, thread_id, entries_json, since_ms, lang_str)
+          let raw = cloud_notify_gather_said_notices_json(ro, self.data, thread_id, entries_json, since_ms, lang_str, now_ms=now_ms, names=names.to_array())
           ro.close()
           if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
         }

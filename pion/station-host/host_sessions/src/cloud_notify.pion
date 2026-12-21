@@ -340,15 +340,54 @@ fn cloud_notify_is_led(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn cloud_notify_gather_turn_notices_json(db : sql_db::Db, data : String, key : String, since_ms : Int64, lang_str : String) -> String {
+fn cloud_notify_words_json(lang_str : String) -> base_codec::Json {
+  let w = host_upkeep::words_for(lang_str)
+  base_codec::json_obj([
+    ("localPage", base_codec::json_str(w.tr("station.creator.localPage", []))),
+    ("admin", base_codec::json_str(w.tr("station.author.admin", []))),
+    ("file", base_codec::json_str(w.tr("station.notice.file", []))),
+    ("untitled", base_codec::json_str(w.tr("station.chat.untitled", []))),
+  ])
+}
+
+fn cloud_notify_names_snapshot(names : Map[String, String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for email in names.keys() {
+    match names.get(email) {
+      Some(name) => out.push((email, name))
+      None => ()
+    }
+  }
+  out
+}
+
+fn cloud_notify_names_json(names : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for pair in names {
+    out.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn cloud_notify_gather_turn_notices_json(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  since_ms : Int64,
+  lang_str : String,
+  now_ms~ : Int64 = 0L,
+  names~ : Array[(String, String)] = [],
+) -> String {
   let req = base_codec::json_obj([
     ("args", base_codec::json_obj([
       ("key", base_codec::json_str(key)),
       ("since", sql_db::int64_to_json(since_ms)),
       ("ended", base_codec::json_null()),
       ("lang", base_codec::json_str(lang_str)),
+      ("now", sql_db::int64_to_json(now_ms)),
+      ("words", cloud_notify_words_json(lang_str)),
     ])),
-    ("names", base_codec::json_arr([])),
+    ("names", cloud_notify_names_json(names)),
     ("processes", base_codec::json_arr([])),
     ("clientKeys", base_codec::json_arr([])),
   ])
@@ -367,7 +406,16 @@ fn cloud_notify_gather_turn_notices_json(db : sql_db::Db, data : String, key : S
   }
 }
 
-fn cloud_notify_gather_said_notices_json(db : sql_db::Db, data : String, thread_id : Int64, entries_json : String, since_ms : Int64, lang_str : String) -> String {
+fn cloud_notify_gather_said_notices_json(
+  db : sql_db::Db,
+  data : String,
+  thread_id : Int64,
+  entries_json : String,
+  since_ms : Int64,
+  lang_str : String,
+  now_ms~ : Int64 = 0L,
+  names~ : Array[(String, String)] = [],
+) -> String {
   let entries = match base_codec::json_parse(entries_json) { Ok(Arr(xs)) => xs; _ => return "" }
   let req = base_codec::json_obj([
     ("args", base_codec::json_obj([
@@ -375,8 +423,10 @@ fn cloud_notify_gather_said_notices_json(db : sql_db::Db, data : String, thread_
       ("entries", base_codec::json_arr(entries)),
       ("since", sql_db::int64_to_json(since_ms)),
       ("lang", base_codec::json_str(lang_str)),
+      ("now", sql_db::int64_to_json(now_ms)),
+      ("words", cloud_notify_words_json(lang_str)),
     ])),
-    ("names", base_codec::json_arr([])),
+    ("names", cloud_notify_names_json(names)),
     ("processes", base_codec::json_arr([])),
     ("clientKeys", base_codec::json_arr([])),
   ])
@@ -402,6 +452,7 @@ fn CloudNotifier::on_session_changed(
   now_ms : Int64,
   words : host_upkeep::Words,
   deadline_fn : (String) -> Option[Int64],
+  names~ : Array[(String, String)] = [],
 ) -> Unit {
   if cloud_notify_is_led(db, key) { return }
   let ended_at = match db.first("SELECT ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
@@ -414,7 +465,7 @@ fn CloudNotifier::on_session_changed(
     _ => ()
   }
   self.ended.set(key, ended_at)
-  let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words))
+  let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
   if raw == "" { return }
   match base_codec::json_parse(raw) {
     Ok(Arr(items)) => {
@@ -439,9 +490,10 @@ fn CloudNotifier::on_thread_entries(
   now_ms : Int64,
   words : host_upkeep::Words,
   deadline_fn : (String) -> Option[Int64],
+  names~ : Array[(String, String)] = [],
 ) -> Unit {
   if !cloud_notify_entries_worth(entries, self.since) { return }
-  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, base_codec::json_stringify(base_codec::json_arr(entries)), self.since, cloud_notify_lang_str(words))
+  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, base_codec::json_stringify(base_codec::json_arr(entries)), self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
   if raw == "" { return }
   match base_codec::json_parse(raw) {
     Ok(Arr(items)) => {
@@ -644,9 +696,10 @@ fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String
       if ended_at < owner.failover.cloud_notifier.since { return }
       match owner.failover.cloud_notifier.ended.get(key) { Some(prev) if prev == ended_at => return; _ => () }
       owner.failover.cloud_notifier.ended.set(key, ended_at)
-      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words)), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
+      let names = cloud_notify_names_snapshot(owner.names).take_imm()
+      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
     }
-    None => owner.failover.cloud_notifier.on_session_changed(db, data, key, now_ms, words, fn(_ : String) -> Option[Int64] { None })
+    None => owner.failover.cloud_notifier.on_session_changed(db, data, key, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
   }
 }
 
@@ -670,9 +723,10 @@ fn cloud_notify_said_entries(
   match owner.cmft.pool {
     Some(pool) => {
       let raw = base_codec::json_stringify(base_codec::json_arr(entries))
-      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words)), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
+      let names = cloud_notify_names_snapshot(owner.names).take_imm()
+      let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
     }
-    None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None })
+    None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
   }
 }
 

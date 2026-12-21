@@ -183,7 +183,7 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
   let sk = carry_slot_key(owner.data, key)
   let reason = match error {
     Some(msg) if upstream_failed(fail_kind, msg) => Some(station_drivers::FailureReason::Overloaded)
-    Some(msg) => Some(station_drivers::failure_of(msg, station_drivers::FailureWords::empty()))
+    Some(msg) => Some(turn_fail_reason(fail_kind, msg))
     None => None
   }
   let lost = match reason { Some(station_drivers::FailureReason::Network) => true; _ => false }

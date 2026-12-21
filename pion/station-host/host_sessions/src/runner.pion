@@ -116,7 +116,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
   Ok(())
 }
 
-enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
+enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Exited(String); Closed; Idle }
 
 fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
@@ -342,7 +342,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
               }
               match auth_failure {
                 Some(msg) => {
-                  if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Other } else { TurnFailKind::Auth } }
+                  if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
                   return Err(msg)
                 }
                 None => ()
@@ -461,7 +461,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Other } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
                 return Err(msg)
               }
               None => ()
@@ -485,7 +485,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Other } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
                 return Err(msg)
               }
               None => ()
@@ -506,15 +506,42 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         scanner.ack_line(consumed)
       }
       Pause => ()
-      Disconnected => {
+      Exited(detail) => {
         scanner.flush_ack(consumed)
+        if host_runtime::cancelled(input.stop) { return Err("agent stopped") }
         if refused {
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
           return Err("Failed to authenticate")
         }
         match auth_failure {
           Some(msg) => {
-            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Other } else { TurnFailKind::Auth } }
+            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+            return Err(msg)
+          }
+          None => ()
+        }
+        match assistant_auth_error {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+            return Err(msg)
+          }
+          None => ()
+        }
+        if limited { return Err("claude exited during the turn: rate_limit_error") }
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
+        if detail != "" { return Err("claude exited (" + detail + ") during the turn") }
+        return Err("claude exited during the turn")
+      }
+      Disconnected => {
+        scanner.flush_ack(consumed)
+        if host_runtime::cancelled(input.stop) { return Err("agent stopped") }
+        if refused {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+          return Err("Failed to authenticate")
+        }
+        match auth_failure {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
             return Err(msg)
           }
           None => ()
@@ -605,6 +632,18 @@ fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
   let detail = head_chars(said,1000)
   if reason == "auth" {
     (TurnFailKind::Auth, detail)
+  } else if reason == "refused" {
+    (TurnFailKind::Refused, detail)
+  } else if reason == "blocked" {
+    (TurnFailKind::Blocked, detail)
+  } else if reason == "denied" {
+    (TurnFailKind::Denied, detail)
+  } else if reason == "network" {
+    (TurnFailKind::Network, detail)
+  } else if reason == "context" {
+    (TurnFailKind::Context, detail)
+  } else if reason == "exited" {
+    (TurnFailKind::Exited, detail)
   } else if reason == "overloaded" {
     (TurnFailKind::Overloaded, detail)
   } else if reason == "model" {
