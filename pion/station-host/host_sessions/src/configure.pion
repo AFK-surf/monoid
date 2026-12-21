@@ -332,11 +332,19 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   } else { false }
   let model = match base_codec::json_get(change,"model") {
     Some(v) => v
-    None if runtime == "acp" && (was != runtime || acp_switch) => base_codec::json_null()
+    None if was != runtime || acp_switch => base_codec::json_null()
     None => sql_db::row_val(row,"model")
   }
-  let effort = match base_codec::json_get(change,"effort") { Some(v) => v; None if acp_switch => base_codec::json_null(); None => sql_db::row_val(row,"effort") }
   let model_text = match model { Str(m) => optional(m); _ => None }
+  let effort = match base_codec::json_get(change,"effort") {
+    Some(v) => v
+    None if acp_switch || (was != runtime && runtime == "acp") => base_codec::json_null()
+    None if was != runtime => match optional(text_column(row,"effort")) {
+      Some(e) if model_efforts_for_connect(cfg, profile_checks_from_db(t), runtime, model_text, None).contains(e) => base_codec::json_str(e)
+      _ => base_codec::json_null()
+    }
+    None => sql_db::row_val(row,"effort")
+  }
   let moved = runtime != was
   // (accounts.ts `change`: another model on the same runtime is taken only where a login of it may run here offers it)
   match base_codec::json_get(change,"model") {

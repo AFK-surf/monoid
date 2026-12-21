@@ -85,6 +85,54 @@ fn wake_turn_waiters(owner : TurnOwner, key : String) -> Unit {
   for item in waiters { let _ = item.1.send(true) }
 }
 
+fn return_moved_sessions_to_pool(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  now_ms : Int64,
+  keys : String,
+  cfg_override~ : Option[base_codec::Json] = None,
+  home_override~ : Option[String] = None,
+) -> Array[(String, String)] {
+  let key_list : Array[String] = []
+  for key in keys.split("\n") {
+    if key != "" { key_list.push(key) }
+  }
+  if key_list.length() == 0 { return [] }
+  let cfg = match cfg_override {
+    Some(c) => c
+    None => match failover_disk_json(w_opt, owner.data + "/config.json") {
+      Ok(c) => c
+      Err(_) => return []
+    }
+  }
+  let home = match home_override {
+    Some(h) => if h != "" { Some(h) } else { None }
+    None => failover_home_ws(w_opt, owner.data)
+  }
+  let snap = Some(ProfileStatusSnapshot::load(db))
+  let switched : Array[(String, String)] = []
+  for key in key_list {
+    let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let rt = text_column(row, "runtime")
+    let prof_id = text_column(row, "profile")
+    if rt == "" || rt == "acp" || prof_id == "" { continue }
+    if int_column(row, "profile_pinned") != 0L { continue }
+    if owner.failover.cap_queue.is_queued(key) { continue }
+    let model = optional(text_column(row, "model"))
+    let listed = parse_session_profiles(row)
+    let ws = optional(text_column(row, "ws"))
+    match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
+      Some(back_id) => switched.push((key, back_id))
+      None => ()
+    }
+  }
+  switched
+}
+
 fn handle_moved_keys(
   w : World,
   s : Scope,
@@ -120,6 +168,9 @@ fn handle_moved_keys(
   // (what a connect moved here kept for chats on their way, given in order once the last of them is here: workspace.ts
   // `arrived` as handover.ts shows them)
   let _ = arrived_awaited(db, data, keys.split("\n"), take)
+  if any {
+    let _ = return_moved_sessions_to_pool(Some(w), db, owner, owner.wall_ms(w), keys)
+  }
   publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
   for key in keys.split("\n") {
