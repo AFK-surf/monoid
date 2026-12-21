@@ -509,6 +509,7 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
+      sync_owner_read_procs(owner)
       // (its process gone for good, not left for a turn to take up: no reopen owed it)
       if !retry_left { let _ = owner.cmft.reopen_on_end.remove(key) }
       finish_warm_closed(owner, r.id, key, retry_left)
@@ -537,6 +538,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
     Some(r) => {
       host_runtime::cancel(r.stop)
       let _ = owner.warm.remove(key)
+      sync_owner_read_procs(owner)
       owner.leave_runner(r.id, key, owner.mono_ms())
     }
     None => ()
@@ -1022,6 +1024,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let lease = warm_runner_lease_for(w, owner.data, spec, profile_id, first.input.profile_home, is_adopted, said)
   let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signature,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease}
   owner.warm.set(key,slot)
+  sync_owner_read_procs(owner)
   // (a process opened or taken up for its next turn: a reopen owed the one before is no more; one kept for the next
   // turn above owes it still)
   let _ = owner.cmft.reopen_on_end.remove(key)

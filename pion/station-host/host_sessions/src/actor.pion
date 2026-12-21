@@ -641,6 +641,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
         watch.at_sub(SUB_STORE_DRAIN)
         let counted = store_watch.drain(copies, counter, comma_bridge)
+        sync_owner_read_procs(owner)
         engine.tr.drain()
         // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
         owner.borrow.read_unread(owner.failover.waits, owner.data, owner.box, owner.stop)
@@ -1998,6 +1999,7 @@ fn actor_handle_ended_with(
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
   owner.unclaim(key)
+  sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
   settle_completed_switch(db, owner, key, turn, error)

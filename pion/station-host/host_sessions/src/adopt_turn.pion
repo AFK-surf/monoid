@@ -510,6 +510,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   owner.active.set(key, adopted_run)
+  sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)
@@ -580,6 +581,7 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
+      sync_owner_read_procs(owner)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
       owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
       // (a CMFT session reopened while this followed turn ran: its process ended now its turn ended, never taken up by
