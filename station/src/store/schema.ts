@@ -1682,6 +1682,7 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
+  // Always install both v13 baseline indexes (turns_by_end and turns_waiting). Reads force INDEXED BY turns_by_end.
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
   addTurnsSessionThreadIndex(db);
   // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.

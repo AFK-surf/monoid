@@ -2768,6 +2768,7 @@ test("opening a store builds notice and unpriced indexes through row 64 and skip
       for (const name of ["turns_by_session_thread", "session_usage_unpriced"]) {
         assert.equal(index.get(name) !== undefined, count === 64, name);
       }
+      assert.equal(store.hasUnpricedUsageIndex(), count === 64);
       assert.deepEqual(store.unpricedUsageSessions(), [String(count)]);
       const route = store.db.prepare("SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1");
       assert.equal(route.get("k")?.thread, count - 1);
@@ -2775,4 +2776,28 @@ test("opening a store builds notice and unpriced indexes through row 64 and skip
       store.close();
     }
   }
+});
+
+test("unpriced pages seek past 64 examined summaries even when none match", (t) => {
+  const path = join(tempdir(), "usage-pages.db");
+  const seed = open(path);
+  seed.db.exec("DROP INDEX session_usage_unpriced");
+  const insert = seed.db.prepare("INSERT INTO session_usage VALUES (?, ?)");
+  for (let i = 0; i < 140; i++) {
+    insert.run(String(100 + i), i === 3 ? "bad" : JSON.stringify({ unpricedCalls: Number(i === 64 || i === 139) }));
+  }
+  seed.close();
+  const store = open(path);
+  t.after(() => store.close());
+  assert.equal(store.hasUnpricedUsageIndex(), false);
+  const prepare = t.mock.method(store.db, "prepare");
+  assert.deepEqual(store.unpricedUsageSessionsPage(""), { keys: [], next: "163" });
+  assert.deepEqual(store.unpricedUsageSessionsPage("163"), { keys: ["164"], next: "227" });
+  assert.deepEqual(store.unpricedUsageSessionsPage("227"), { keys: ["239"], next: null });
+  assert.deepEqual(store.unpricedUsageSessions(), ["164", "239"]);
+  const sql = prepare.mock.calls.find(({ arguments: [query] }) => query.includes("FROM session_usage"))?.arguments[0];
+  prepare.mock.restore();
+  assert.ok(sql);
+  const plan = store.db.prepare("EXPLAIN QUERY PLAN " + sql).all("", 64);
+  assert.match(String(plan[0]?.detail), /SEARCH session_usage USING .* \(session>\?\)/);
 });

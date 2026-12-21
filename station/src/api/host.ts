@@ -250,6 +250,12 @@ export class Host {
     }
   }
 
+  async flushWorkloadOnShutdown(): Promise<void> {
+    if (this.workloadFlushReady) await this.flushWorkload();
+  }
+
+  /// Explicit reads and handovers during service (and direct tests) may flush immediately.
+  /// Shutdown callers must gate this on startup via flushWorkloadOnShutdown.
   /// Flushes any buffered in-memory CPU and memory tail at monotonic `wall.now()` into `host_15m` before answering a
   /// live workload read or handing over to the next station process. Pre-read flushes never emit `workload` SSE events.
   async flushWorkload(opts?: { notify?: boolean }): Promise<void> {
@@ -309,7 +315,7 @@ export class Host {
       stopped = true;
       stop();
       stopEgress();
-      void this.flushWorkload();
+      void this.flushWorkloadOnShutdown();
     };
   }
 

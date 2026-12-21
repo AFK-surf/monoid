@@ -6,7 +6,7 @@ import "station_store"
 // 15-minute whole-machine CPU and memory sampler (station/src/api/host.ts `recordWorkloadBeat`, `flushWorkload`)
 // backed by station_store's `flush_host_15m` and `host_15m` table.
 // `run_host_load` feeds beats every 10 s and flushes on quarter rollover, every 60 s while active, and on shutdown;
-// `GET /usage/workload` calls `flush_now` on the sessions actor's own DB connection before reading `usageWorkload`.
+// `GET /usage/workload` calls `flush_buffered` on the sessions actor's own DB connection before reading `usageWorkload`.
 
 pub struct WorkloadState {
   prev_cpu_at : Int64
@@ -214,6 +214,7 @@ pub fn WorkloadSampler::record_beat(
   }
 }
 
+/// Explicit reads during service and direct tests can drain without checking startup here.
 /// Flushes already-buffered CPU/memory segments (plus any held memory tail up to `now_ms`) into `host_15m`
 /// without synchronously probing the host OS on the sessions actor thread.
 pub fn WorkloadSampler::flush_buffered(self : WorkloadSampler, db : sql_db::Db, now_ms : Int64) -> Unit {
@@ -235,6 +236,13 @@ pub fn WorkloadSampler::flush_buffered(self : WorkloadSampler, db : sql_db::Db, 
   let _ = self.drain_to_db(db, now_ms)
 }
 
+fn WorkloadSampler::flush_on_shutdown(self : WorkloadSampler, w : World, data : String, db : sql_db::Db, serving : Option[AtomicInt]) -> Unit {
+  if match serving { Some(flag) => flag.load() != 0; None => true } {
+    self.flush_now(w, data, db)
+  }
+}
+
+/// The caller gates this explicit handover flush on having entered service.
 /// Samples a final host load beat and flushes buffered segments into `host_15m` (called on `run_host_load` shutdown).
 pub fn WorkloadSampler::flush_now(self : WorkloadSampler, w : World, data : String, db : sql_db::Db) -> Unit {
   let test_host = env_get(w, "STILLFAIL_TEST_HOST") == Some("1")

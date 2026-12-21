@@ -154,7 +154,7 @@ const CLOUD_PRESSURE_KICK_EVERY_MS = 5 * 60_000;
 /// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and
 /// `managedMcp.close()` (<= 3 s stdio / 2 s HTTP DELETE in parallel), totaling 21 s worst case. On handover failure,
 /// `hub.abandonHandover()` detaches all drivers without killing live runners (bounded 2 s detach wait). Other teardown
-/// steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) log
+/// steps (`memorySync.stop()`, `forwards`, `flushWorkloadOnShutdown`, `jobs`, `updates`, `accounts`) log
 /// `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
 const DOOR_CLOSE_MS = 8_000;
 const HANDOVER_SETTLE_MS = 10_000;
@@ -1568,7 +1568,7 @@ export const AgentsLive = (control: Control) =>
             for (const fn of afterDoorClosed.splice(0)) await step("afterDoorClosed", () => fn().catch((error) => log.warn("station", "a part let go after the agents' door failed", { error: (error as Error).message })));
             await step("managedMcp", () => managedMcp.close());
             await step("forwards", () => forwards.close());
-            await step("workload", () => host.flushWorkload());
+            await step("workload", () => host.flushWorkloadOnShutdown());
           };
           try {
             await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, closeDoor));
