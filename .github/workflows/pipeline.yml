@@ -2098,57 +2098,15 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { targets: win32-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: Install station dependencies
+        run: cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null
       - name: Notepad driven by its tree
         run: |
-          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          export STILLFAIL_AGENT_DESKTOP="$(node scripts/native.ts file agent-desktop win32-x64)"
+          STILLFAIL_AGENT_DESKTOP="$(node scripts/native.ts file agent-desktop win32-x64)"
+          export STILLFAIL_AGENT_DESKTOP
           cd station && STILLFAIL_UI_LIVE=1 node --test --test-timeout=120000 test/ui-live.test.ts
-      - name: Configuration and state files on Windows
-        run: cd station && node --test test/config-file.test.ts test/cloud-state.test.ts test/json-startup.test.ts test/windows-handoff.test.ts
-      # Agents under runners on their named pipes, read by Node and by the reader (its pipe opened by the shell).
-      - name: Runners on Windows
-        run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts
-      # Each job's stillfail-job (pion/cli's stillfail-cli.exe) run by name with no shell and from Git Bash's trampoline.
-      - name: stillfail-job on Windows
-        run: cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts
-      # The remote tasks' paths as Windows has them, joined and judged by the reader (`--sessions --sep \`).
-      - name: Remote tasks' paths on Windows
-        run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts
-      - name: Windows installer handover diagnostics
-        run: node --test --test-name-pattern='the Windows installer reports the new process' cloud/test/install-windows.test.ts
-      # Windows' `stillfail` through stillfail-cli.exe: bin/stillfail.cmd with no PowerShell, and `stillfail admin` by
-      # bin/stillfail.ps1 under Windows PowerShell 5.1 and PowerShell 7.
-      - name: stillfail on Windows
-        run: node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts
-      # `stillfail-pion.exe` as Windows stations run it (cross-built on Linux: pion/station/scripts/build.sh).
-      - name: The Pion reader on Windows
-        run: |
-          out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
-          echo "$out"
-          echo "$out" | grep -q 'modes:'
-          echo "$out" | grep -q 'target=win32-x64'
-      # `stillfail-station-pion.exe`, the station host cross-built on Linux (pion/station-host/scripts/build.sh), as
-      # Windows' launcher runs it: its id, a start on the launcher's named pipe (its AF_UNIX status socket and host.lock),
-      # a hand-over to the next and a stop ending 0.
-      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), a stop's end of an agent's tree, first starts racing for the identity, and the shared memory's directory watches
-        run: |
-          cc=gcc; command -v gcc > /dev/null || cc=clang
-          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
-          "$RUNNER_TEMP/command_win_test.exe"
-          # (with std/proc's own spawn, of the revision the workspace links)
-          rev=$(sed -n 's/^proc = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' pion/station-host/pion.toml)
-          mkdir -p "$RUNNER_TEMP/std-proc"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/std-proc/pion_ioerr.h" "https://raw.githubusercontent.com/AFK-surf/pion/$rev/std/ioerr/csrc/pion_ioerr.h"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/std-proc/proc_win.c" "https://raw.githubusercontent.com/AFK-surf/pion/$rev/std/proc/csrc/proc_win.c"
-          "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
-          "$RUNNER_TEMP/tree_win_test.exe"
-          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
-          "$RUNNER_TEMP/identity_win_test.exe"
-          # The shared memory's directories watched (ReadDirectoryChangesW told through a socket pair), under a Chinese name.
-          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" pion/station-host/host_upkeep/native/memory_watch_win_test.c -lws2_32 -ladvapi32
-          "$RUNNER_TEMP/memory_watch_win_test.exe"
-      - name: The Pion station on Windows
-        run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"
+      - name: Windows station, CLI, installer and native checks
+        run: node scripts/windows-checks.ts "$(cygpath -w "$BASH")"
       # What the job started that is still running as it ends: the runner's clean-up of them took 52-237 s after the
       # last step of some runs (the rest 2-9 s), the release's job at 282 of its 300 (main 08c83003, 41537791777).
       - name: What it left running
@@ -2244,9 +2202,20 @@ jobs:
         run: |
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
           sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
-      - name: Its programs started on Windows on ARM64
+      - name: Programs and Pion station lifecycle on Windows on ARM64
         run: |
           set -euo pipefail
+          # Both read the release. Join before installing Node: check-win scans every executable,
+          # and the launcher check requires that no other node.exe be running.
+          node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")" > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
+          lifecycle=$!
+          finish() {
+            result=$?
+            wait "$lifecycle" || result=1
+            cat "$RUNNER_TEMP/lifecycle.log"
+            exit "$result"
+          }
+          trap finish EXIT
           # (the machine's own, as the registry keeps it: Git's bash is x64's, which emulation tells AMD64)
           reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | grep -q ARM64
           app="$RUNNER_TEMP/bundle/stillfail"
@@ -2280,9 +2249,6 @@ jobs:
           alone="$RUNNER_TEMP/runner-alone"
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           expect 3221225781 "$alone/stillfail-runner.exe"
-      # The station host as Windows on ARM64's launcher runs it (pion/station-host/tests/windows_lifecycle.mjs).
-      - name: The Pion station on Windows on ARM64
-        run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")"
       - name: The release's station run by its launcher, as installed
         run: |
           set -euo pipefail

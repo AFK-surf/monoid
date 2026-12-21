@@ -48,22 +48,32 @@ if [ -n "${STILLFAIL_BUILD:-}" ]; then
 else
   build=$(git -C "$root" rev-list --count HEAD)
 fi
-native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
-win=; case "$platform" in win32-*) win=1 ;; esac
-x=; [ -z "$win" ] || x=.exe
-launcher="$(native launcher)"
-mesh="$(native mesh)"
-runner="$(native runner)"
-rescue="$(native rescue)"
-cli="$(native cli)"
-updater="$(native updater)"
-mar="$(native mar)"
-helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
-# The multi-call Pion binary (`stillfail-station-pion`, also serving `stillfail-pion` reader/builder/mesh-front modes).
-station_pion="$(native station-pion)"
-screen=; [ -z "$win" ] || screen="$(native screen)"
-screen_linux=; case "$platform" in linux-*) screen_linux="$(native screen-linux)" ;; esac
-tree=; [ -z "$win" ] || tree="$(native agent-desktop)"
+# Resolve all parts against one Git listing. Read whole lines (including spaces and Windows backslashes).
+win=; x=; helper=; screen=; screen_linux=; tree=
+set -- launcher mesh runner rescue cli updater mar station-pion
+case "$platform" in
+  darwin-arm64) set -- "$@" helper ;;
+  linux-*) set -- "$@" screen-linux ;;
+  win32-*) win=1; x=.exe; set -- "$@" screen agent-desktop ;;
+esac
+files=$(node "$root/scripts/native.ts" files "$platform" "$@")
+{
+  IFS= read -r launcher
+  IFS= read -r mesh
+  IFS= read -r runner
+  IFS= read -r rescue
+  IFS= read -r cli
+  IFS= read -r updater
+  IFS= read -r mar
+  IFS= read -r station_pion
+  case "$platform" in
+    darwin-arm64) IFS= read -r helper ;;
+    linux-*) IFS= read -r screen_linux ;;
+    win32-*) IFS= read -r screen; IFS= read -r tree ;;
+  esac
+} <<EOF
+$files
+EOF
 # The build's output is the complete set of station files for this release, not a previous build's leftover workers.
 if [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
   rm -rf "$root/station/dist"

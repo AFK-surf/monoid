@@ -1337,6 +1337,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
+    "scripts/windows-checks.ts",
     "scripts/with-timeout-test.sh",
     "scripts/workflow-guards.test.mjs",
 })
