@@ -337,6 +337,41 @@ fn stand_in(dir: &Path) -> &'static [u8] {
     })
 }
 
+const UPDATER_STAND_IN: &str = r##"
+use std::{fs, io::{self, Write}, path::Path};
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let state = Path::new(&args[args.iter().position(|a| a == "--state-dir").unwrap() + 1]);
+    fs::create_dir_all(state)?;
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(state.join("calls.log"))?;
+    writeln!(log, "{}", args[1..].join("\t"))?;
+    let count = state.join("count");
+    let call = fs::read_to_string(&count).unwrap_or_default().parse::<u64>().unwrap_or(0);
+    fs::write(count, (call + 1).to_string())?;
+    match call {
+        0 => {
+            println!("not-json");
+            std::process::exit(1);
+        }
+        2 => println!("{}", r#"{"ok":true,"update":true,"version":"0.1.16819","env":{"STILLFAIL_ORIGIN":"http://127.0.0.1:9","STILLFAIL_RELEASE_SHA256":"abc"}}"#),
+        _ => println!("{}", r#"{"ok":true,"update":false}"#),
+    }
+    Ok(())
+}
+"##;
+
+fn updater_stand_in(dir: &Path) -> &'static [u8] {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let src = dir.join("updater.rs");
+        let exe = dir.join("stillfail-updater.exe");
+        std::fs::write(&src, UPDATER_STAND_IN).unwrap();
+        assert!(Command::new("rustc").arg("--edition=2021").arg(src).arg("-o").arg(&exe).status().unwrap().success());
+        std::fs::read(exe).unwrap()
+    })
+}
+
 impl Station {
     fn pion_release(&self, build: u32) {
         self.pion_release_with(build, b"");
@@ -353,9 +388,8 @@ impl Station {
         std::fs::write(self.app.join("VERSION"), format!("0.1.{build}")).unwrap();
         let mut image = stand_in(&self.dir).to_vec();
         // Windows identifies a release by file size and write time. Make the size distinct too.
-        if build == 16818 {
-            image.push(0);
-        }
+        let pad = usize::try_from(build.saturating_sub(16817)).unwrap_or(0);
+        image.resize(image.len() + pad, 0);
         std::fs::write(self.app.join(PION), image).unwrap();
         assert!(!self.app.join("node/node.exe").exists() && !self.app.join("station/main.js").exists());
     }
@@ -365,6 +399,7 @@ impl Station {
         command
             .args(["run", "--app"]).arg(&self.app).arg("--data").arg(&self.data).args(["--port", "0"])
             .env_remove("STILLFAIL_NODE")
+            .env_remove("STILLFAIL_UPDATER_BIN")
             .env_remove("STILLFAIL_CONFIG")
             .env_remove("STILLFAIL_STATION_ENGINE")
             .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
@@ -381,8 +416,12 @@ impl Station {
     }
 
     fn start_pion(&mut self) -> u64 {
+        self.start_pion_with_times("backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000")
+    }
+
+    fn start_pion_with_times(&mut self, times: &str) -> u64 {
         let child = self.pion_command(self.app.join(IN_APP).join("stillfail-station.exe"))
-            .env("STILLFAIL_LAUNCHER_TIMES", "backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000")
+            .env("STILLFAIL_LAUNCHER_TIMES", times)
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(self.data.join("stillfail.log")).unwrap())
             .spawn().unwrap();
         let pid = child.id();
@@ -429,6 +468,10 @@ impl Station {
 
     fn json(&self, path: &str) -> Value {
         serde_json::from_str(&self.file(path)).unwrap_or_default()
+    }
+
+    fn events(&self) -> Vec<Value> {
+        self.file("run/launcher-events.jsonl").lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
     }
 
     fn event(&self, kind: &str) -> Option<Value> {
@@ -569,4 +612,96 @@ fn windows_pion_handover_without_renew_preserves_launcher_ports_and_carry_withou
     assert!(said.get("renewedFrom").is_none(), "{said}");
     station.check_pion_handover(ports, old);
     station.stop_pion();
+}
+
+#[test]
+fn windows_no_node_self_heal_idle_handover_and_drain() {
+    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
+        eprintln!("self-heal requires the Pion launcher");
+        return;
+    }
+    let mut s = Station::upgraded("self-heal-idle");
+    for build in [16817, 16818] {
+        std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
+    }
+    let started = Instant::now();
+    let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,heal_backoff=60000,heal_backoff_max=60000,heal_retry=60000,heal_retry_max=60000");
+    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    let check_idle = |s: &Station| {
+        assert_eq!(s.json(BREAKER)["fallbackEngine"], "none");
+        let station = s.said().unwrap();
+        assert_eq!(station["pid"], pid);
+        assert_eq!(station["startedAt"], 0);
+        assert_eq!(station["version"], "");
+    };
+    check_idle(&s);
+    s.ask(pid, "drain");
+    s.until("idle drain", |s| s.file("run/drained").trim() == "0");
+
+    std::fs::rename(&s.app, s.dir.join("app.old-1")).unwrap();
+    s.pion_release(16819);
+    std::fs::write(s.app.join(PION), b"broken-pion").unwrap();
+    s.ask(pid, "handover");
+    s.until("failed handover", |s| s.data.join("run/handoff-failed").exists() && s.event("handoff_failed").is_some());
+    assert!(s.file("run/handoff-failed").contains("cannot run stillfail-station-pion after update"));
+    check_idle(&s);
+
+    std::fs::rename(&s.app, s.dir.join("app.old-2")).unwrap();
+    s.pion_release(16819);
+    s.ask(pid, "handover");
+    s.until("new release serving", |s| {
+        s.serving(pid, "0.1.16819") && !s.data.join("run/handoff-failed").exists() && !s.data.join(BREAKER).exists()
+    });
+    assert!(started.elapsed() < Duration::from_secs(60), "handover must precede the first self-heal timer");
+    let ports = s.pion_ports(16819);
+    pion_answers(ports, 16819);
+    s.stop_pion();
+}
+
+#[test]
+fn windows_no_node_self_heal_updater_plan_and_backoff() {
+    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
+        eprintln!("self-heal requires the Pion launcher");
+        return;
+    }
+    let mut s = Station::upgraded("self-heal-plan");
+    // Stop the installer before it can run PowerShell or register a scheduled task.
+    std::fs::remove_file(s.app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();
+    std::fs::create_dir_all(s.data.join("mesh")).unwrap();
+    std::fs::write(s.data.join("mesh/cloud.json"), r#"{"origin":"http://127.0.0.1:9"}"#).unwrap();
+    std::fs::write(s.app.join("CHANNEL"), "stable\n").unwrap();
+    std::fs::create_dir_all(s.app.join("bin")).unwrap();
+    std::fs::write(s.app.join("bin/install.en.ps1"), "# stand-in\n").unwrap();
+    std::fs::write(s.app.join("station/stillfail-updater.exe"), updater_stand_in(&s.dir)).unwrap();
+    for build in [16817, 16818] {
+        std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
+    }
+    s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=60000,heal_retry_max=60000");
+    s.until("installer unavailable and next check scheduled", |s| {
+        let events = s.events();
+        events.iter().any(|e| e["kind"] == "engine_self_heal_failed" && e["reason"] == "cannot start self-heal installer")
+            && events.iter().filter(|e| e["kind"] == "engine_self_heal_waiting").count() >= 4
+    });
+    let events = s.events();
+    let delays: Vec<_> = events.iter().filter(|e| e["kind"] == "engine_self_heal_waiting")
+        .map(|e| e["delayMs"].as_u64().unwrap()).collect();
+    assert!(delays.starts_with(&[50, 100, 160, 160]), "{delays:?}");
+    assert!(events.iter().any(|e| e["kind"] == "engine_self_heal_failed" && e["reason"] == "stillfail-updater station-plan failed"));
+    assert!(events.iter().any(|e| e["kind"] == "engine_self_heal_checked" && e["update"] == false));
+
+    let calls = s.file("run/updater-state/calls.log");
+    assert!(calls.lines().count() >= 3, "{calls}");
+    let args: Vec<_> = calls.lines().next().unwrap().split('\t').collect();
+    let platform = if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" };
+    assert_eq!(args[0], "station-plan");
+    for (flag, value) in [
+        ("--origin", "http://127.0.0.1:9"), ("--platform", platform), ("--channel", "stable"),
+        ("--lang", "en"), ("--current-build", "16818"), ("--bad-builds", "16817"),
+    ] {
+        assert!(args.windows(2).any(|pair| pair == [flag, value]), "{flag} {value}: {args:?}");
+    }
+    for (flag, name) in [("--script", "install.en.ps1"), ("--work-dir", "updater-work"), ("--state-dir", "updater-state")] {
+        assert!(args.windows(2).any(|pair| pair[0] == flag && pair[1].ends_with(name)), "{flag}: {args:?}");
+    }
+    s.stop_pion();
 }

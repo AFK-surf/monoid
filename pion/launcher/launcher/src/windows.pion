@@ -176,8 +176,10 @@ fn renew_windows(w : World, s : State) -> Unit {
 }
 
 fn replace(w : World, s : State) -> Unit {
+  let upgrade = s.renew
   s.switch = false
   s.renew = false
+  if replace_idle(w, s, upgrade) { return }
   if s.current.id <= 1 || s.current.ending || s.stopping { return }
   forget(s.c.run + "handoff-failed")
   renew_windows(w, s)
