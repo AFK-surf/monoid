@@ -9,6 +9,7 @@ struct Child {
   mut version : String
   mut mcp : Int
   mut admin : Int
+  started : Int64
   mut ready : Int64
   mut by : Int64
   mut heartbeat : Int64
@@ -22,7 +23,7 @@ struct Child {
   mut handed : Bool
 }
 
-fn child(id : Int, fd : Int, engine : Engine, by : Int64) -> Child {
+fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Child {
   Child::{
     id : id,
     fd : fd,
@@ -32,6 +33,7 @@ fn child(id : Int, fd : Int, engine : Engine, by : Int64) -> Child {
     version : "",
     mcp : -1,
     admin : -1,
+    started : started,
     ready : never,
     by : by,
     heartbeat : never,
@@ -46,7 +48,7 @@ fn child(id : Int, fd : Int, engine : Engine, by : Int64) -> Child {
   }
 }
 
-fn vacant() -> Child { child(0, -1, empty_engine(), never) }
+fn vacant() -> Child { child(0, -1, empty_engine(), 0L, never) }
 
 struct Crash {
   at : Int64

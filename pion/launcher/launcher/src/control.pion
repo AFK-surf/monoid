@@ -6,12 +6,17 @@ fn failure(w : World, s : State, why : String) -> Unit {
   event(w, s, "handoff_failed", "\"reason\":" + quote(shorten(why, 240)))
 }
 
+fn abandon_reason(a : Child, why : String) -> String {
+  if why == "" { return "hung" }
+  if a.reason != "" { return a.reason }
+  if a.ready == never { "ready_timeout" } else { "take_timeout_" + missing(a) }
+}
+
 fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
   if a.ending { return }
   a.ending = true
   a.killed = true
-  if why == "" { a.reason = "hung" }
-  if a.ready != never && a.reason == "" { a.reason = "take_timeout_" + missing(a) }
+  a.reason = abandon_reason(a, why)
   a.by = t + s.times.kill_grace
   if why != "" && (a.handed || s.next.id == a.id) {
     failure(w, s, why)

@@ -213,7 +213,7 @@ fn front_tick(w : World, s : State, t : Int64) -> Unit {
   } else if t >= f.due {
     let fd = connect_front(f.socket.as_cstr())
     if fd > 2 {
-      f.connection = child(0, fd, empty_engine(), never)
+      f.connection = child(0, fd, empty_engine(), 0L, never)
       f.connection.outgoing = "{\"id\":1,\"op\":\"relayStatus\"}\n"
       flush(f.connection)
       f.due = t + 5000L
