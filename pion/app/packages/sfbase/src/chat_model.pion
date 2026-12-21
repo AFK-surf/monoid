@@ -161,6 +161,34 @@ pub struct Card {
   pub password : Option[PasswordAsk]
   pub plugin : Option[PluginAsk]
   pub enroll : Option[EnrollAsk]
+  pub folder_organize : Option[FolderOrganizeAsk]
+}
+
+///|
+/// An agent's proposal to reorganize a member's personal folders and chat pins (FolderOrganizeAsk).
+
+#derive(Eq)
+pub struct FolderOrganizeAsk {
+  pub request : String
+  pub ws : String
+  pub reason : String
+  pub person : String
+  pub create_count : Int
+  pub update_count : Int
+  pub delete_count : Int
+  pub move_count : Int
+  pub creates : Array[String]
+  pub updates : Array[String]
+  pub deletes : Array[String]
+  pub moves : Array[String]
+  pub status : String
+  pub by : String
+  pub created : Int
+  pub updated : Int
+  pub deleted : Int
+  pub applied : Int
+  pub skipped : Int
+  pub failed : Int
 }
 
 ///|
@@ -810,6 +838,31 @@ pub fn message_of(m : codec::Json) -> Message {
             person: settings::text(a, "person"),
             status: settings::text(a, "status"),
             by: settings::text(a, "by"),
+          })
+          _ => Option::None
+        },
+        folder_organize: match settings::field(c, "folderOrganizeAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FolderOrganizeAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            reason: settings::text(a, "reason"),
+            person: settings::text(a, "person"),
+            create_count: count(a, "createCount"),
+            update_count: count(a, "updateCount"),
+            delete_count: count(a, "deleteCount"),
+            move_count: count(a, "moveCount"),
+            creates: settings::strings(a, "creates"),
+            updates: settings::strings(a, "updates"),
+            deletes: settings::strings(a, "deletes"),
+            moves: settings::strings(a, "moves"),
+            status: settings::text(a, "status"),
+            by: settings::text(a, "by"),
+            created: count(a, "created"),
+            updated: count(a, "updated"),
+            deleted: count(a, "deleted"),
+            applied: count(a, "applied"),
+            skipped: count(a, "skipped"),
+            failed: count(a, "failed"),
           })
           _ => Option::None
         },

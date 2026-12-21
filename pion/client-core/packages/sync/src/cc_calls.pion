@@ -149,6 +149,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
     "station.decideEnroll" => return self.call_station_decide_enroll(id, params)
+    "folders.decideOrganize" => return self.call_folders_decide_organize(id, params)
     "device.add" => return self.call_device(id, call_name, params)
     "device.pairStart" => return self.call_device(id, call_name, params)
     "device.pairFinish" => return self.call_device(id, call_name, params)

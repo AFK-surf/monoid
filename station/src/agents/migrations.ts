@@ -227,6 +227,7 @@ export const NOTES: [number, string][] = [
   [220, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."],
   [221, "In Telegram chats, chat_post now sends images as an album with short text as its caption, and shows ![](file) and links to local files by their file name; non-image files still go below."],
   [222, "New tool station_enroll {name, mode?, reason, person?} (or {run, command, cwd?, timeout?} / {cancel}): ask a workspace member (owner/admin for a full station; any non-viewer for a tasks-only station) via an in-chat approval card to mint a one-time enrollment token for a new station. Approved credentials stay in station memory only and never enter chat or context: run your install command with station_enroll {run: \"en_...\", command: \"...\"} using $STILLFAIL_ENROLL_INSTALL / _WINDOWS / _DOCKER / _COMMAND / _TOKEN (all redacted from output)."],
+  [223, "New tool folders_organize {action: \"list\"|\"propose\", reason?, create?, update?, delete?, moves?, person?, cancel?}: read the chat starter's personal folders and local pins, or post an in-chat approval card proposing folder creates/updates/deletes and chat pin moves that apply in the app only when the owner approves."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

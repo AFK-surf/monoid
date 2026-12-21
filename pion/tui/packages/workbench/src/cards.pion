@@ -24,7 +24,7 @@ fn card_waits(message : codec::Json, viewer : String) -> Bool {
 }
 
 fn special_card(card : codec::Json) -> String {
-  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk", "pluginAsk", "enrollAsk"] {
+  for name in ["vaultAsk", "passwordAsk", "rigAsk", "signinAsk", "phoneAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"] {
     if !(field(card, name) is codec::Json::Null) { return name }
   }
   ""
@@ -106,8 +106,8 @@ fn Workbench::open_card(self : Workbench, message : codec::Json) -> Array[Action
   match special_card(card) {
     "vaultAsk" | "passwordAsk" => return [Action::OpenSurface("Route:Vault")]
     "rigAsk" => return [Action::OpenSurface("Route:Stations")]
-    // (a plugin ask or station enrollment ask is answered in the app's card)
-    "signinAsk" | "phoneAsk" | "pluginAsk" | "enrollAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
+    // (a plugin ask, station enrollment ask or folder organize proposal is answered in the app's card)
+    "signinAsk" | "phoneAsk" | "pluginAsk" | "enrollAsk" | "folderOrganizeAsk" => return [Action::OpenCardInWeb(number(message, "seq"))]
     _ => ()
   }
   self.overlay = Overlay::Card(number(message, "seq"))

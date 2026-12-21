@@ -54,6 +54,7 @@ test "parity(parts): subsystem tools appear as subsystems are enabled and hidden
   let base = mcp_visible_decls(None, None, None, None, None, passwords=None, feedback=false, managed=false)
   debug_assert(parts_has_tool(base, "chat_post"), "core tool chat_post always listed")
   debug_assert(parts_has_tool(base, "chat_state"), "core tool chat_state always listed")
+  debug_assert(parts_has_tool(base, "folders_organize"), "core tool folders_organize always listed")
   debug_assert(!parts_has_tool(base, "feedback_send"), "feedback_send absent when feedback=false")
   debug_assert(!parts_has_tool(base, "feedback_reply"), "feedback_reply absent when feedback=false")
   debug_assert(!parts_has_tool(base, "mcp_servers"), "mcp_servers absent when managed=false")
