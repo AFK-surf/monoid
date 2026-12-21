@@ -4898,3 +4898,20 @@ test "viewer on the tree: drive image streams live byte progress via drive.read 
   t.run_for(ui::move_most_ms)
   if !(vw.bytes.get() is Some(_)) { panic("drive image must finish loading") }
 }
+
+test "viewer on the tree: reopening an APK follows the same read as progress changes" {
+  let h = held_apk("安装")
+  let first = collections::opt_unwrap(sfbase::viewer.get())
+  h.report(92.0)
+  sfbase::close_now()
+  h.t.draw()
+  h.reopen()
+  let next = collections::opt_unwrap(sfbase::viewer.get())
+  if physical_equal(first, next) || !next.fetching.get() || !next.install_after || h.t.find("正在读取 92%") is None {
+    panic("the new viewer must resume the pending install")
+  }
+  h.report(93.0)
+  if h.replies.length() != 1 || h.t.find("正在读取 93%") is None { panic("the original read must update the new viewer") }
+  h.finish(0)
+  if h.t.installs() != ["测试版.apk"] { panic("install once") }
+}

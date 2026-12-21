@@ -380,6 +380,8 @@ fn ClientCore::station_file_parts(
   at : Int64,
 ) -> Unit {
   if size[0] > 0L && at >= size[0] {
+    // Only the last part releases the file to background fill.
+    self.fill_poke()
     k(Ok(FileWhole::{ type_: type_[0], preview: false, held: false, bytes: join_pieces(pieces) }))
     return
   }
@@ -398,15 +400,17 @@ fn ClientCore::station_file_parts(
       }
       None => ()
     }
-    // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
-    self.fill_poke()
     match r {
-      Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else { k(Err(f)) }
+      Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else {
+        self.fill_poke()
+        k(Err(f))
+      }
       Ok((head, bytes)) => {
         if size[0] == 0L {
           size[0] = head.total
         }
         if size[0] == 0L && bytes.length() == 0 {
+          self.fill_poke()
           k(Ok(FileWhole::{ type_: head.type_, preview: false, held: false, bytes }))
           return
         }
@@ -415,6 +419,7 @@ fn ClientCore::station_file_parts(
           return
         }
         if bytes.length() == 0 {
+          self.fill_poke()
           k(Err(file_fail(self.file_unreadable(), 0)))
           return
         }

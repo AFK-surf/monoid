@@ -70,6 +70,7 @@ struct Fill {
   mut poked : Option[() -> Unit]
   /// Waiting for nothing to be waited on a while: what goes on at once (one asked to load).
   mut wake : Option[() -> Unit]
+  mut wait_off : Option[() -> Unit]
   /// Poked since the files were last looked at.
   mut dirty : Bool
   /// An away station came back since `fill_changed()` was last sent.
@@ -98,6 +99,7 @@ fn Fill::new() -> Fill {
     later: Map::new(),
     poked: None,
     wake: None,
+    wait_off: None,
     dirty: false,
     away_changed: false,
     list: [],
@@ -447,6 +449,13 @@ fn ClientCore::fill_stands(self : ClientCore, g : Int, epoch : Int64, authgen : 
   self.station_gen(st) == authgen
 }
 
+fn Fill::stop_waiting(self : Fill) -> Unit {
+  if self.wait_off is Some(off) {
+    self.wait_off = None
+    off()
+  }
+}
+
 /// Once nothing has been waited on a while (or at once, for one asked to load and to be had now): the next part
 /// brought, or, none left, waited for a poke (`#step`).
 fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
@@ -476,6 +485,7 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
       return
     }
     once[0] = true
+    f.stop_waiting()
     f.wake = None
     self.fill_yield(false)
     self.fill_next_part(g)
@@ -489,7 +499,18 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
       }
     })
   } else {
-    self.status.waited.idle_k(self.rt, FILL_IDLE_MS, go)
+    let waited = self.status.waited
+    f.stop_waiting()
+    if !f.yielding && list.length() > 0 {
+      // A request may start during the quiet interval, before idle_k checks again.
+      let tok = waited.on_begun(fn() -> Unit {
+        if !once[0] && f.gen == g && f.list.length() > 0 {
+          self.fill_yield(true)
+        }
+      })
+      f.wait_off = Some(fn() -> Unit { waited.off_begun(tok) })
+    }
+    waited.idle_k(self.rt, FILL_IDLE_MS, go)
   }
 }
 
@@ -831,6 +852,7 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   f.failed.clear()
   f.later.clear()
   f.poked = None
+  f.stop_waiting()
   f.wake = None
   f.dirty = false
   f.away_changed = false
