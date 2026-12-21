@@ -25,7 +25,7 @@ function ClaimStationsButton({ account, orgId, onClick }: { account: Account; or
   const enabled = usePlatformAccess(value?.orgs);
   const org = value?.orgs.find((o) => o.id === orgId);
   const disabled = !org || org.status !== "active" || !enabled(org);
-  return <Button disabled={disabled} title={disabled ? t("web-pages.admin.orgs.platformAccessHint") : undefined}
+  return <Button disabled={disabled} title={disabled ? (org?.status === "suspended" ? t("core-misc.cloud.org_suspended") : t("web-pages.admin.orgs.platformAccessHint")) : undefined}
     onClick={onClick}>{t("web-pages.admin.ws.claim")}</Button>;
 }
 

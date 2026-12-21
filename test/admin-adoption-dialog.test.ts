@@ -54,7 +54,10 @@ test("the adoption hint follows the station switch and the organization's BYOD p
   const claim = page.getByRole("switch", { name: String(words["web-pages.admin.orgs.claim"]) });
   for (const byod of [false, true]) {
     await page.goto("https://admin.example.com/" + (byod ? "?byod" : ""));
-    assert.equal(await page.getByText("Studio Mac").textContent(), "Studio Mac");
+    const stations = page.getByText("未纳管工作站（1）：");
+    assert.equal(await stations.textContent(), "未纳管工作站（1）： Studio Mac");
+    assert.ok(await stations.isVisible());
+    assert.ok(await stations.getByText("Studio Mac", { exact: true }).isVisible());
     assert.equal(await hint.isVisible(), !byod);
     assert.ok(await page.getByRole("button", { name: String(words["web-pages.admin.orgs.confirmAdopt"]) }).isEnabled());
     await claim.click();

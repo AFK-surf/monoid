@@ -278,7 +278,11 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
         <SwitchRow title={t("web-pages.admin.orgs.claim")} description={t("web-pages.admin.orgs.claimHint")}
           checked={claimStations} onChange={claim} disabled={busy} />
         {org && !org.allow_byod_station && !claimStations && <span className={css.hint}>{t("web-pages.admin.orgs.claimByodHint")}</span>}
-        {preview.unclaimed_stations.map((s) => <span key={s.id} className={css.hint}>{s.name || shortStationId(s.id)}</span>)}
+        <span className={css.hint}>
+          {t("web-pages.admin.orgs.unclaimed", { n: preview.unclaimed_stations.length })}
+          {" "}
+          {preview.unclaimed_stations.map((s, i) => <span key={s.id}>{i > 0 ? ", " : ""}{s.name || shortStationId(s.id)}</span>)}
+        </span>
       </div>}
     </>}
   </Dialog>;

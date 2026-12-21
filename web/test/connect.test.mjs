@@ -161,7 +161,7 @@ test("connect station choices and form_post", async (t) => {
   });
   await t.test("a server error shows the failure instead of an empty destination list", async () => {
     await open({ workspaces: [], replies: [500], expectError: true });
-    await page.getByText(/无法读取接入目标：boom。请刷新重试/).waitFor();
+    await page.getByText(/无法加载接入目标：boom。请刷新重试/).waitFor();
     assert.equal(await radios.count(), 0);
     assert.equal(await page.locator('main a[href="/"]').count(), 1);
   });
