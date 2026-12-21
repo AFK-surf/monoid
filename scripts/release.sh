@@ -586,7 +586,9 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
             gzip -6 -c "$archive" > "$out/$file" &
             gzip_pid=$!
             if command -v xz >/dev/null 2>&1; then
-              xz -6 -T2 -c "$archive" > "$out/$xz_file" &
+              xz_threads=2
+              [ "$split" != --station-mac ] || xz_threads=0
+              xz -6 -T"$xz_threads" -c "$archive" > "$out/$xz_file" &
             else
               tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
             fi

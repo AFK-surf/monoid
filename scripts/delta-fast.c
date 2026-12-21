@@ -1903,6 +1903,11 @@ static RunVec find_whole_files(const uint8_t *old, int64_t oldsize, const uint8_
 
 typedef struct { uint32_t hash, off_plus_1; } BlockSlot;
 
+// Both probes use the high bits so the multiplication mixes in the low bits.
+enum { BLOOM_LOG = 19 };
+static inline uint32_t bloom_word(uint32_t h) { return h >> (32 - BLOOM_LOG); }
+static inline uint32_t bloom_bit(uint32_t h) { return 1u << ((h >> (27 - BLOOM_LOG)) & 31); }
+
 static void look_gap(const uint8_t *old, int64_t oldsize, const uint8_t *made, int64_t from, int64_t to,
                      const uint32_t *bits, const BlockSlot *table, uint32_t mask, uint32_t top, RunVec *out) {
   int64_t p = from;
@@ -1910,7 +1915,8 @@ static void look_gap(const uint8_t *old, int64_t oldsize, const uint8_t *made, i
   uint32_t h = roll_hash(made + p, BLOCK);
   for (;;) {
     int64_t o = -1;
-    if (bits[h >> 15] & (1u << ((h >> 10) & 31))) {
+    uint32_t h2 = h * 0x9e3779b1u;
+    if ((bits[bloom_word(h)] & bloom_bit(h)) && (bits[bloom_word(h2)] & bloom_bit(h2))) {
       uint32_t idx = (h ^ (h >> 16)) & mask;
       while (table[idx].off_plus_1 != 0) {
         if (table[idx].hash == h) { o = (int64_t)(table[idx].off_plus_1 - 1u); break; }
@@ -1942,7 +1948,7 @@ static RunVec find_same_blocks(const uint8_t *old, int64_t oldsize, const uint8_
     for (int64_t i = 0; i < nwf; i++) runs_push(&out, wf[i]);
     return out;
   }
-  uint32_t *bits = zalloc((size_t)(1u << 17) * sizeof(uint32_t));
+  uint32_t *bits = zalloc((size_t)(1u << BLOOM_LOG) * sizeof(uint32_t));
   size_t nblocks = (size_t)(oldsize / BLOCK);
   size_t cap = next_pow2(nblocks * 2);
   uint32_t mask = (uint32_t)(cap - 1);
@@ -1959,7 +1965,9 @@ static RunVec find_same_blocks(const uint8_t *old, int64_t oldsize, const uint8_
     if (!exists) {
       table[idx].hash = h;
       table[idx].off_plus_1 = (uint32_t)at + 1u;
-      bits[h >> 15] |= 1u << ((h >> 10) & 31);
+      uint32_t h2 = h * 0x9e3779b1u;
+      bits[bloom_word(h)] |= bloom_bit(h);
+      bits[bloom_word(h2)] |= bloom_bit(h2);
     }
   }
   uint32_t top = hash_pow(BLOCK);
@@ -2070,7 +2078,11 @@ static int64_t matchlen(const Search *S, int64_t o, int64_t s) {
     uint64_t x, y;
     memcpy(&x, a + i, 8);
     memcpy(&y, b + i, 8);
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (x != y) return i + (__builtin_ctzll(x ^ y) >> 3);
+#else
     if (x != y) break;
+#endif
     i += 8;
   }
   while (i < n && a[i] == b[i]) i++;

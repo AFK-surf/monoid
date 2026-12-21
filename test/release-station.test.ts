@@ -24,6 +24,8 @@ test("beta station signs all five archives and preserves all eight markers for p
   }
   // Replace the native build, Apple host and network at their boundaries. Use the real compressors and signer.
   const tool = (name: string, body: string) => writeFileSync(path("bin/" + name), "#!/bin/sh\nset -eu\n" + body, { mode: 0o755 });
+  const xz = execFileSync("sh", ["-c", "command -v xz"], { encoding: "utf8" }).trim();
+  tool("xz", `echo "$1 $2" >> "$STORE/threads"; exec "${xz}" "$@"`);
   tool("uname", 'case "$1" in -s) echo "$SYSTEM" ;; -m) echo arm64 ;; esac');
   tool("curl", '[ "$1" = -fs ] && [ "$2" = -r ]'); // All Node distributions already published.
   tool("pnpm", `
@@ -94,6 +96,7 @@ echo "$2" > "$1/stillfail/platform"
   env.SYSTEM = "Linux";
   env.RELEASE_DIR = path("other");
   run("sh", ...other);
+  assert.equal(readFileSync(path("threads"), "utf8"), "-6 -T0\n-6 -T2\n-6 -T2\n");
   stage("other", platforms.slice(1));
   env.RELEASE_DIR = path("linux");
   reject(merge, /stillfail-station-darwin-arm64.tar.gz/);
