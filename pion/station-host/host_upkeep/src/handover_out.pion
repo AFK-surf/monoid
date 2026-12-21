@@ -101,6 +101,21 @@ fn note_out(w : World, o : HandOut, step : String, extra : Array[(String,base_co
   write_private(out_meta(o.data,o.id),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
+fn bindings_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
+  let out : Array[(String,base_codec::Json)] = []
+  let rows = match db.all("SELECT connect, session_key FROM bindings WHERE session_key IN (SELECT value FROM json_each(?1)) ORDER BY connect",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))]) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  for r in rows {
+    match (sql_db::row_val(r,"connect"),sql_db::row_val(r,"session_key")) {
+      (Str(c),Str(k)) if c != "" && k != "" => out.push((c,base_codec::json_str(k)))
+      _ => ()
+    }
+  }
+  Ok(base_codec::json_obj(out))
+}
+
 fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
   let out : Array[base_codec::Json] = []
   for k in keys {
@@ -388,7 +403,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",out_accounts.accounts),("nowhere",station_common::json_str_arr(out_accounts.nowhere)),("activeAccounts",station_common::json_str_arr(out_accounts.active_accounts)),("sessionRuntimes",station_common::json_str_arr(out_accounts.session_runtimes)),("machines",out_accounts.machines),("accountRuntimes",out_accounts.account_runtimes),
-      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match base_codec::json_parse(o.stopped_for) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }),("bindings",base_codec::json_obj([])),
+      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match base_codec::json_parse(o.stopped_for) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }),("bindings",match bindings_of(db,o.keys) { Ok(b) => b; Err(e) => return undo(e,false) }),
       ("runtimeSessions",if o.no_history { base_codec::json_arr([]) } else { match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) } }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     // (the first pass, the chat working: what changes meanwhile is left for the second)
@@ -776,7 +791,7 @@ fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[U
 // chats' none.
 fn connects_there(db : sql_db::Db, keys : Array[String], here : String, to : String) -> Result[base_codec::Json,String] {
   let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
-  let rows = match db.all("SELECT connect FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION SELECT connect FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))",[ours]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  let rows = match db.all("SELECT connect FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) UNION SELECT connect FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1)) UNION SELECT connect FROM bindings WHERE session_key IN (SELECT value FROM json_each(?1))",[ours]) { Ok(r) => r; Err(e) => return Err(e.message) }
   let out : Array[(String,base_codec::Json)] = []
   for r in rows {
     let id = match sql_db::row_val(r,"connect") { Str(c) => c; _ => continue }

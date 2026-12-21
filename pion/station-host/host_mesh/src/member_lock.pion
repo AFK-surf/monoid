@@ -262,6 +262,7 @@ struct Joining {
   viewer : Viewer
   prep : station_cloud::PreparedJoinRequest
   lock : Option[String]
+  person : Option[String]
   mut at : Int
 }
 
@@ -298,13 +299,19 @@ fn Plane::workspaces_route(self : Plane, door : Door, sid : Int64, viewer : View
     Some(Str(h)) if is_lower_hex64(h) => Some(h)
     _ => return Some(json_error(400, "lock: a lock's hash"))
   }
-  if base_codec::json_get(said, "rig") is Some(Bool(true)) { return Some(json_error(409, "this station does not yet join a workspace for its tasks alone")) }
+  let person = match base_codec::json_get(said, "rig") {
+    Some(Bool(true)) => match base_codec::json_get(said, "person") {
+      Some(Str(h)) if is_lower_hex64(h) => Some(h)
+      _ => return Some(json_error(400, "person: owner's personal lock hash"))
+    }
+    _ => None
+  }
   let store = self.client.store
-  let prep = match station_cloud::prepare_join_workspace(store.data, store.fs, self.client.key, token, self.version, secs, lock_hash=lock, store=Some(store)) {
+  let prep = match station_cloud::prepare_join_workspace(store.data, store.fs, self.client.key, token, self.version, secs, lock_hash=lock, rig_person_hash=person, store=Some(store)) {
     Ok(p) => p
     Err(e) => return Some(json_error(409, e))
   }
-  let j = Joining::{ conn: door.conn, stream: sid, viewer: viewer, prep: prep, lock: lock, at: 0 }
+  let j = Joining::{ conn: door.conn, stream: sid, viewer: viewer, prep: prep, lock: lock, person: person, at: 0 }
   self.join_ask(j)
   None
 }
@@ -348,7 +355,7 @@ fn Plane::join_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -
     return true
   }
   let store = self.client.store
-  let (code, answer) = match station_cloud::apply_join_workspace_response(store.data, store.fs, j.prep, status, text, secs, lock_hash=j.lock) {
+  let (code, answer) = match station_cloud::apply_join_workspace_response(store.data, store.fs, j.prep, status, text, secs, lock_hash=j.lock, rig_person_hash=j.person) {
     Err(e) => json_error(409, e)
     Ok(joined) => {
       let _ = store.reload_state_if_changed()

@@ -110,6 +110,68 @@ pub fn awaiting_add(data : String, id : String, keys : Array[String]) -> Result[
   out
 }
 
+// Connect `id` keeps what it says for chats `keys` until each is here, returning the exact subset of keys
+// newly added by this call so a failed take can remove ONLY those keys while preserving pre-existing entries.
+pub fn awaiting_add_exact(data : String, id : String, keys : Array[String]) -> Result[Array[String], String] {
+  let mut out : Result[Array[String], String] = Ok([])
+  in_awaiting(data, fn(a : Awaiting) -> Unit {
+    if id == "" { return }
+    let had = a.waits.get(id)
+    let merged : Array[String] = []
+    for k in had.unwrap_or([]) { merged.push(k) }
+    let added : Array[String] = []
+    for k in keys {
+      if k != "" && !merged.contains(k) {
+        merged.push(k)
+        added.push(k)
+      }
+    }
+    if added.length() == 0 { return }
+    a.waits.set(id, merged)
+    if !a.ids.contains(id) { a.ids.push(id) }
+    out = match awaiting_save(data, a) {
+      Ok(_) => Ok(added)
+      Err(e) => {
+        match had { Some(ks) => a.waits.set(id, ks); None => { let _ = a.waits.remove(id) } }
+        Err(e)
+      }
+    }
+  })
+  out
+}
+
+// Removes ONLY `keys_to_remove` from connect `id`'s awaiting list, preserving any pre-existing awaiting keys.
+// Propagates save errors instead of swallowing them.
+pub fn awaiting_remove_keys(data : String, id : String, keys_to_remove : Array[String]) -> Result[Unit, String] {
+  if id == "" || keys_to_remove.length() == 0 { return Ok(()) }
+  let mut out : Result[Unit, String] = Ok(())
+  in_awaiting(data, fn(a : Awaiting) -> Unit {
+    let cur = match a.waits.get(id) { Some(ks) => ks; None => return }
+    let kept : Array[String] = []
+    for k in cur { if !keys_to_remove.contains(k) { kept.push(k) } }
+    if kept.length() == cur.length() { return }
+    if kept.length() > 0 {
+      a.waits.set(id, kept)
+    } else {
+      let _ = a.waits.remove(id)
+    }
+    out = match awaiting_save(data, a) {
+      Ok(_) => {
+        if kept.length() == 0 {
+          let f = awaiting_file(data, id)
+          let _ = station_sys::unlink(f)
+        }
+        Ok(())
+      }
+      Err(e) => {
+        a.waits.set(id, cur)
+        Err(e)
+      }
+    }
+  })
+  out
+}
+
 // Connect `id` waits for none of its chats any more, what it kept dropped: a take that failed once it was waited for.
 pub fn awaiting_drop(data : String, id : String) -> Unit {
   in_awaiting(data, fn(a : Awaiting) -> Unit {
