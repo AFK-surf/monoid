@@ -211,6 +211,7 @@ fn chat_still_needs_account(
   db : sql_db::Db,
   profiles : Array[base_codec::Json],
   known : Map[String, base_codec::Json],
+  known_updates : Map[String, base_codec::Json],
   here : String,
   home : String,
   ws : String,
@@ -225,7 +226,7 @@ fn chat_still_needs_account(
     if handed == "" { live.push(r) }
   }
   if live.length() == 0 { return true }
-  let (_, needed, _) = chat_group_accounts(profiles, known, here, live)
+  let (_, needed, _) = chat_group_accounts(profiles, known, known_updates, here, live)
   if needed.length() == 0 { return true }
   let own_pid = own_profile_id(waited_id)
   for pid in needed {
@@ -257,6 +258,7 @@ pub fn take_arrived_ready(data : String, home : String) -> Result[Array[String],
   let going : Array[String] = []
   let drop_keys : Array[String] = []
   let known = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let db_path = data + "/stillfail.db"
   let mut db_opt : Option[sql_db::Db] = None
   let ensure_db = fn() -> Option[sql_db::Db] {
@@ -296,7 +298,7 @@ pub fn take_arrived_ready(data : String, home : String) -> Result[Array[String],
             }
             if !ready {
               match ensure_db() {
-                Some(db) => if !chat_still_needs_account(db, profiles, known, "", home, ws, chat_id, id) { ready = true }
+                Some(db) => if !chat_still_needs_account(db, profiles, known, known_updates, "", home, ws, chat_id, id) { ready = true }
                 None => ()
               }
             }
@@ -315,6 +317,7 @@ pub fn take_arrived_ready(data : String, home : String) -> Result[Array[String],
   for k in drop_keys { let _ = log.remove(k) }
   let res = if going.length() > 0 { match save_stopped(data,log) { Ok(_) => Ok(going); Err(e) => Err(e) } } else { Ok(going) }
   ARRIVED_LOCK.unlock()
+  persist_accounts_known(data, known_updates)
   res
 }
 
@@ -342,6 +345,7 @@ pub fn take_stopped_if_unneeded(data : String, db : sql_db::Db, here : String, h
     Err(_) => []
   }
   let known = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let going : Array[String] = []
   let drop_keys : Array[String] = []
   for chat_id in targets {
@@ -353,7 +357,7 @@ pub fn take_stopped_if_unneeded(data : String, db : sql_db::Db, here : String, h
           let ws = jstr(s, "ws")
           if jstr(wf, "module") == "accounts" {
             let id = jstr(wf, "id")
-            if !chat_still_needs_account(db, profiles, known, here, home, ws, chat_id, id) {
+            if !chat_still_needs_account(db, profiles, known, known_updates, here, home, ws, chat_id, id) {
               going.push(chat_id)
               drop_keys.push(entry_key)
             }
@@ -367,5 +371,6 @@ pub fn take_stopped_if_unneeded(data : String, db : sql_db::Db, here : String, h
   for k in drop_keys { let _ = log.remove(k) }
   let res = if going.length() > 0 { match save_stopped(data, log) { Ok(_) => Ok(going); Err(e) => Err(e) } } else { Ok(going) }
   ARRIVED_LOCK.unlock()
+  persist_accounts_known(data, known_updates)
   res
 }

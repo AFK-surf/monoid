@@ -42,14 +42,19 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
   let asked : Array[(String,base_codec::Json)] = []
   let machines : Array[(String,base_codec::Json)] = []
   let runtimes : Array[(String,base_codec::Json)] = []
+  let known = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let seen_a : Array[String] = []
   let seen_m : Array[String] = []
   for p in profiles {
     let pid = jstr(p,"id")
     if pid == "" { continue }
-    let id = account_item_of(p,pid,here)
-    match account_of(p,here) {
-      Some(a) => if !seen_a.contains(id) {
+    let account = account_of(p,here)
+    let id = account_item_id_of(pid,account)
+    match account {
+      Some(a) => {
+        remember_account(known,known_updates,here,pid,a)
+        if seen_a.contains(id) { continue }
         seen_a.push(id)
         asked.push((id,a))
         let rts = profile_runtimes_of(p)
@@ -61,7 +66,7 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
       }
     }
   }
-  let known = load_accounts_known(data)
+  persist_accounts_known(data, known_updates)
   for pid in known.keys() {
     match known.get(pid) {
       Some(a) => {
