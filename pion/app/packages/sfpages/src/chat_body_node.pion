@@ -392,6 +392,7 @@ fn chat_entry_same(a : sfbase::Entry, b : sfbase::Entry) -> Bool {
     (.Working(x), .Working(y)) => physical_equal(x, y)
     (.CacheCold(s1, st1, d1, a1), .CacheCold(s2, st2, d2, a2)) => s1 == s2 && st1 == st2 && d1 == d2 && a1 == a2
     (.MoveFailed(t1, n1, e1, a1), .MoveFailed(t2, n2, e2, a2)) => t1 == t2 && n1 == n2 && e1 == e2 && a1 == a2
+    (.SwitchStation(x), .SwitchStation(y)) => x == y
     _ => false
   }
 }
@@ -406,7 +407,7 @@ fn chat_entry_in_place(a : sfbase::Entry, b : sfbase::Entry) -> Bool {
     (.NoticeGroup(x), .NoticeGroup(y)) => x.first_ts == y.first_ts && x.first_seq == y.first_seq
     (.Sent(x), .Sent(y)) => x.key == y.key
     (.Working(x), .Working(y)) => x.key == y.key
-    (.State(_, _, _), .State(_, _, _)) | (.CacheCold(_, _, _, _), .CacheCold(_, _, _, _)) | (.MoveFailed(_, _, _, _), .MoveFailed(_, _, _, _)) | (.Archived, .Archived) | (.Away, .Away) | (.Feedback, .Feedback) | (.Older(_), .Older(_)) => true
+    (.State(_, _, _), .State(_, _, _)) | (.CacheCold(_, _, _, _), .CacheCold(_, _, _, _)) | (.MoveFailed(_, _, _, _), .MoveFailed(_, _, _, _)) | (.SwitchStation(_), .SwitchStation(_)) | (.Archived, .Archived) | (.Away, .Away) | (.Feedback, .Feedback) | (.Older(_), .Older(_)) => true
     _ => false
   }
 }
@@ -766,6 +767,7 @@ enum ChatBodyKind {
   KWorking
   KCacheCold
   KMoveFailed
+  KSwitchStation
   KArchived
   KAway
   KFeedback
@@ -808,6 +810,7 @@ fn chat_body_kind(e : sfbase::Entry) -> ChatBodyKind {
     .Working(_) => .KWorking
     .CacheCold(_, _, _, _) => .KCacheCold
     .MoveFailed(_, _, _, _) => .KMoveFailed
+    .SwitchStation(_) => .KSwitchStation
     sfbase::Entry::Archived => .KArchived
     sfbase::Entry::Away => .KAway
     .Feedback => .KFeedback
@@ -2727,6 +2730,15 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
           }
         }
         frame(fn(b) { chat_move_failed_node(b, src, here, failed) })
+      }
+      KSwitchStation => {
+        let sw_of = fn() {
+          match entry() {
+            .SwitchStation(sw) => Some(sw)
+            _ => None
+          }
+        }
+        frame(fn(b) { chat_switch_station_node(b, src, here, sw_of) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KAway => frame(fn(b) { chat_away_node(b, src, here) })

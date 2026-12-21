@@ -228,7 +228,7 @@ test "hetero: a station says the chats about to start and waiting for an account
   het_must(sched_num(prop(bucket(pending), "activeSessions")) == 1.0 && sched_num(prop(bucket(pending), "maxConcurrent")) == 2.0 && base_codec::json_get(pending, "queuedSessions").is_none(), "about to start: " + base_codec::json_stringify(pending))
   // One waiting in the account's queue too: the account reads full, and the queue is said.
   ACCOUNT_SUMMARY_DUE.store(0)
-  let waiting = CapPausedInfo::{ profile_id: "acct-east", profile_name: "acct-east", active: 2, cap: 2, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
+  let waiting = CapPausedInfo::{ queued_auto: None, profile_id: "acct-east", profile_name: "acct-east", active: 2, cap: 2, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
   het_must(owner.failover.cap_queue.enqueue("het-queued", waiting) && ACCOUNT_SUMMARY_DUE.load() == 1, "queued, the summary due")
   let (queued_total, queued_by) = owner.failover.cap_queue.counts()
   het_must(queued_total == 1 && queued_by.get("acct-east") == Some(1), "the queue's counts")

@@ -315,7 +315,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         return
       }
       self.apply_station_read(w, seen)
-      self.changed(w)
+      if !(self.checking && !self.checking_runtimes) { self.changed(w) }
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
     }
@@ -326,7 +326,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       item.installed = version is Some(_)
       item.version = version
       self.items.set("mar", item)
-      self.changed(w)
+      if !self.checking { self.changed(w) }
     }
     RuntimeRead(kind, gen, seen) => {
       let before = self.items.get(kind)

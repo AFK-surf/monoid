@@ -140,11 +140,18 @@ exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
 chmod +x "$work/cc.sh"
 # pionc keys C objects by the driver name. Keep the wrapper private to this
-# build, but give identical Linux compiler commands the same name across runs.
+# build, but give identical Linux and macOS compiler commands the same name across runs.
 driver="$work/cc.sh"
 driver_path=$PATH
-if [[ "$target" == linux-* && "$work" != *:* ]] && command -v sha256sum >/dev/null; then
-  digest=$(sha256sum < "$driver")
+digest=
+if [[ ( "$target" == linux-* || "$target" == darwin-arm64 ) && "$work" != *:* ]]; then
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$driver")
+  elif command -v shasum >/dev/null; then
+    digest=$(shasum -a 256 < "$driver")
+  fi
+fi
+if [ -n "$digest" ]; then
   driver="station-cc-${digest%% *}"
   mv "$work/cc.sh" "$work/$driver"
   driver_path="$work:$PATH"

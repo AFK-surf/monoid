@@ -636,6 +636,10 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "station-updates" || mode == "station-updates-app" || mode == "station-updates-stale" {
     sfpages::station_updates_dialog(src, sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1")
   }
+  if mode == "station-chats-batch" {
+    sf::set_words(sfbase::fill)
+    sfpages::open_station_chats_batch_panel(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1/st1")
+  }
   if mode == "home-monoid-dialog" {
     sf::set_words(sfbase::fill)
     sfpages::monoid_hint_dialog()
@@ -1245,6 +1249,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "settings-notify-off", "settings-notify-denied",
     // (the stations' newer releases waiting: their key over Home, their dialog open: sfpages station_updates.mbt)
     "home-station-updates", "station-updates", "home-station-updates-app", "station-updates-app",
+    "chat-switch-station", "station-chats-batch",
     // (a terminal's page, typed into here and by someone else: terminal_wbtest.mbt; its station's list is settings-station-terminals, beside settings-station)
     "terminal", "terminal-taken",
     // (the board with a card's chat open beside it, its edge at rest: last, so the real size's sweep gives the shell's

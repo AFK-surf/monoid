@@ -49,6 +49,12 @@ fn ProfileDoor::apply_quota_reset_done(
   notify_share
 }
 
+fn ProfileDoor::take_round_wrote_status(self : ProfileDoor) -> Bool {
+  let wrote = self.tokens.round_wrote_status
+  self.tokens.round_wrote_status = false
+  wrote
+}
+
 fn quota_urgent_transition(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
   match (before, after) {
     (Some(b), Some(a)) => {

@@ -435,7 +435,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
-      } else if was_hidden && sess.core.attend_shown_now() {
+      } else if was_hidden && sess.core.attend_shown_now() && sess.autodial_paused_hidden {
         let _ = reconcile_station_autodial(sess, frame_alone=true)
       }
       flush_unseen_runtime_topics(sess)

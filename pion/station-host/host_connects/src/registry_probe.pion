@@ -57,7 +57,7 @@ pub fn latest_agy(
   let b = match build { Some(v) if v != "" => v; _ => return None }
   let effective_base = match base_override {
     Some(r) => Some(r)
-    None => env_get(w, "STILLFAIL_AGY_MANIFESTS_URL")
+    None => connects_env_get(w, "STILLFAIL_AGY_MANIFESTS_URL")
   }
   let url = agy_manifest_url(effective_base, b)
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
@@ -179,7 +179,7 @@ fn npm_registry_from_env(w : World, kind : String, get_env : (String) -> Option[
 fn resolve_npm_registry(w : World, kind : String, registry_override : Option[String]) -> Option[String] {
   match registry_override {
     Some(r) => Some(r)
-    None => npm_registry_from_env(w, kind, fn(key : String) -> Option[String] { env_get(w, key) })
+    None => npm_registry_from_env(w, kind, fn(key : String) -> Option[String] { connects_env_get(w, key) })
   }
 }
 
@@ -190,7 +190,7 @@ pub fn latest_of(
   registry_override : Option[String],
 ) -> Option[String] {
   let url = if kind == "devin" && registry_override is None {
-    match env_get(w, "STILLFAIL_DEVIN_MANIFEST_URL") {
+    match connects_env_get(w, "STILLFAIL_DEVIN_MANIFEST_URL") {
       Some(u) if u != "" => u
       _ => DEVIN_MANIFEST_URL
     }

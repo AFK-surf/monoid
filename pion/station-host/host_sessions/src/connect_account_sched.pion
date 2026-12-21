@@ -120,7 +120,7 @@ fn connect_pending_starts(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[Strin
       if small {
         seen.set(key, true)
         total += 1
-        if prof != "" { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+        if prof != "" && !owner.failover.in_flight_claims.contains(key) && !owner.borrow.slot_asking.contains(key) && !owner.borrow.slot_ready.contains(key) { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
       } else {
         candidates.push((key, prof))
       }
@@ -147,7 +147,7 @@ fn connect_pending_starts(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[Strin
       if !matched.contains(key) { continue }
       seen.set(key, true)
       total += 1
-      if prof != "" { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+      if prof != "" && !owner.failover.in_flight_claims.contains(key) && !owner.borrow.slot_asking.contains(key) && !owner.borrow.slot_ready.contains(key) { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
     }
   }
   (total, by_prof)

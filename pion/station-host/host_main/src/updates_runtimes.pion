@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_common"
 import "station_drivers"
 import "station_ops"
 import "station_sys"
@@ -16,6 +17,10 @@ import "station_sys"
 let REGISTRY : String = "https://registry.npmjs.org"
 let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
 let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
+
+fn main_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
 
 fn is_qoder(kind : String) -> Bool { station_drivers::qoder_command(kind).is_some() }
 
@@ -149,15 +154,15 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   // (fx updates itself the way its installer put it)
   if kind == "fx" { return how(found.on_path, ["upgrade"]) }
   if kind == "vibe" {
-    return match find_command(path, "uv") {
+    return match find_command_for_os(path, "uv", os) {
       Some(uv) => how(uv.on_path, ["tool", "upgrade", "mistral-vibe"])
       None => Plan::Unable("station.updates.vibeNoUv", [])
     }
   }
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
-  if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
   match win_shim_update(path, local_app_data, found, kind_package(kind), name, os, data=data) { Some(p) => return p; None => () }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
@@ -185,7 +190,7 @@ fn how_to_update_for_path(path : String, kind : String, found : Found, data : St
 }
 
 fn how_to_update(w : World, path : String, kind : String, found : Found, data : String = "") -> Plan {
-  how_to_update_for_os(path, env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
+  how_to_update_for_os(path, main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
 }
 
 /// The prefix's brew package as its path says it (`brewPackageIn`).
@@ -207,15 +212,15 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
   if kind == "kiro" { return Plan::Unable("station.updates.uninstallKiro", [("path", real)]) }
   if kind == "fx" { return Plan::Unable("station.updates.uninstallFx", [("path", real)]) }
   if kind == "vibe" {
-    return match find_command(path, "uv") {
+    return match find_command_for_os(path, "uv", os) {
       Some(uv) => how(uv.on_path, ["tool", "uninstall", "mistral-vibe"])
       None => Plan::Unable("station.updates.uninstallVibe", [("path", real)])
     }
   }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { how(found.on_path, ["uninstall", "--force"]) } else { elsewhere } }
-  if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   let pkg = kind_package(kind)
   match win_shim_uninstall(path, local_app_data, found, pkg, name, os) { Some(p) => return p; None => () }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["uninstall", "-g", pkg]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
@@ -228,7 +233,8 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
     let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
     return using(npm_of_path(path, found, name), ["uninstall", "-g", pkg, "--prefix", prefix])
   }
-  if kind == "claude" && real.contains(CLAUDE_VERSIONS) { return claude_native_uninstall_with_home(home, found) }
+  let has_claude_versions = if os == "win32" { station_common::ascii_lower(real).contains(CLAUDE_VERSIONS) } else { real.contains(CLAUDE_VERSIONS) }
+  if kind == "claude" && has_claude_versions { return claude_native_uninstall_for_os(home, found, os) }
   if kind == "codex" && real.contains("/packages/standalone/releases/") { return Plan::Unable("station.updates.uninstallCodexStandalone", [("path", real)]) }
   elsewhere
 }
@@ -238,22 +244,67 @@ fn how_to_uninstall_with_home(path : String, home : String, kind : String, found
 }
 
 fn how_to_uninstall(w : World, path : String, kind : String, found : Found) -> Plan {
-  how_to_uninstall_for_os(path, station_sys::env_homedir(), env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
+  how_to_uninstall_for_os(path, station_sys::env_homedir(), main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
+}
+
+fn ps_single_quote(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+fn win_path_starts_under(path : String, dir : String, os : String) -> Bool {
+  if os != "win32" { return path.starts_with(dir + "/") }
+  let path_norm = path.replace("\\", "/")
+  let mut dir_norm = dir.replace("\\", "/")
+  while dir_norm.length() > 1 && dir_norm.ends_with("/") {
+    if dir_norm.length() == 3 && dir_norm.code_unit_at(1) == 58 { break }
+    dir_norm = dir_norm.slice(0, dir_norm.length() - 1)
+  }
+  let n = dir_norm.length()
+  if n == 0 || path_norm.length() <= n { return false }
+  if !station_common::ascii_lower(path_norm).starts_with(station_common::ascii_lower(dir_norm)) { return false }
+  dir_norm.ends_with("/") || (path_norm.code_unit_at(n) == 47 && path_norm.length() > n + 1)
 }
 
 /// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
 /// ~/.local/bin/claude); never a file that is not a link into it.
 fn claude_native_uninstall_with_home(home : String, found : Found) -> Plan {
-  let versions = found.real.slice(0, found.real.index_of(CLAUDE_VERSIONS) + CLAUDE_VERSIONS.length() - 1)
+  claude_native_uninstall_for_os(home, found, station_sys::os_name())
+}
+
+fn claude_native_uninstall_for_os(home : String, found : Found, os : String) -> Plan {
+  let real_norm = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
+  let key = if os == "win32" { station_common::ascii_lower(real_norm) } else { real_norm }
+  let at = key.index_of(CLAUDE_VERSIONS)
+  if at < 0 { return Plan::Unable("station.updates.uninstallElsewhere", [("name", kind_name("claude")), ("path", real_norm)]) }
+  let versions = found.real.slice(0, at + CLAUDE_VERSIONS.length() - 1)
   let places = [found.on_path]
-  if home != "" && home + "/.local/bin/claude" != found.on_path { places.push(home + "/.local/bin/claude") }
-  let args = ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", versions]
+  if home != "" {
+    let default_bin = if os == "win32" {
+      let sep = os_path_sep(os)
+      path_join_os(sep, path_join_os(sep, path_join_os(sep, home, ".local"), "bin"), "claude.exe")
+    } else { home + "/.local/bin/claude" }
+    let same = if os == "win32" {
+      station_common::ascii_lower(default_bin.replace("\\", "/")) == station_common::ascii_lower(found.on_path.replace("\\", "/"))
+    } else { default_bin == found.on_path }
+    if !same { places.push(default_bin) }
+  }
+  let links : Array[String] = []
   for p in places {
     match station_sys::lstat_raw(p) {
-      Some(raw) if raw.starts_with("link|") => match station_sys::realpath(p) { Some(r) if r.starts_with(versions + "/") => args.push(p); _ => () }
+      Some(raw) if raw.starts_with("link|") => match station_sys::realpath(p) { Some(r) if win_path_starts_under(r, versions, os) => links.push(p); _ => () }
       _ => ()
     }
   }
+  if os == "win32" {
+    let commands = ["$ErrorActionPreference = 'Stop'"]
+    for link in links {
+      let q = ps_single_quote(link)
+      commands.push("if (Test-Path -LiteralPath " + q + ") { Remove-Item -LiteralPath " + q + " -Force }")
+    }
+    let q = ps_single_quote(versions)
+    commands.push("if (Test-Path -LiteralPath " + q + ") { Remove-Item -LiteralPath " + q + " -Recurse -Force }")
+    return how("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", commands.join("; ")])
+  }
+  let args = ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", versions]
+  for link in links { args.push(link) }
   how("/bin/sh", args)
 }
 
@@ -556,7 +607,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
       spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, home) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
-      let places = kiro_places(env_get(w, "TMPDIR"), home).to_imm()
+      let places = kiro_places(main_env_get(w, "TMPDIR"), home).to_imm()
       let before = kiro_staging_now(places).to_imm()
       spawn(s, fn() -> Unit { watch_kiro_download(w, stop, watch_stop, door, works, places, before) })
     }
@@ -652,7 +703,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 /// (`extra` set in the program's environment beside its PATH)
 fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   let os = station_sys::os_name()
-  let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
+  let cwd = run_lines_cwd(os, main_env_get(w, "TMPDIR"), main_env_get(w, "TEMP"), main_env_get(w, "TMP"), station_sys::tmpdir())
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))

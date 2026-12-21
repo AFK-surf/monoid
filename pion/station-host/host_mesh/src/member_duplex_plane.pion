@@ -519,6 +519,18 @@ fn Plane::peer_http_duplex_open(self : Plane, s : Served, ws : String, head : ba
   self.peer_duplex_open(s,ws,MemberDuplexKind::PeerHttp,method,path,headers,s.frame.eof,(503,"that station cannot serve web requests now: try again shortly"),"that station is busy with web requests: try again shortly")
 }
 
+// Hands a non-device `stillfail/http/1` TCP port forward or HTTP/WS request targeting a non-oneway rig workspace
+// to host_main so it enforces `devices.check_rig_station(ws, peer)` before dialing loopback or serving HTTP/WS.
+fn Plane::peer_rig_forward_duplex_open(self : Plane, s : Served, ws : String, head : base_codec::Json, tcp : Bool, path : String) -> Unit {
+  if tcp {
+    self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRigForward,"PEER_RIG_TCP","","{}",s.frame.eof,(503,"that station cannot serve forwarded ports now: try again shortly"),"that station is busy with forwarded ports: try again shortly")
+  } else {
+    let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+    let headers = base_codec::json_stringify(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_arr([])))
+    self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRigForward,method,path,headers,s.frame.eof,(503,"that station cannot serve web requests now: try again shortly"),"that station is busy with web requests: try again shortly")
+  }
+}
+
 fn Plane::peer_duplex_open(
   self : Plane,
   s : Served,
@@ -563,7 +575,7 @@ fn Plane::peer_duplex_open(
     sid: s.stream,
     key: pkey,
     is_peer: true,
-    full_peer: kind is PeerHttp,
+    full_peer: (kind is PeerHttp) || (kind is PeerRigForward),
     in_box: in_box,
     cancel: cancel,
     plane_done: plane_done,
@@ -645,15 +657,15 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     let sep = d.key.index_of("\u{0}")
     let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
     let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
-    // A web request (`full_peer`) goes as its station or this one stops being a full one of `ws`; a device tunnel as
-    // neither is in `ws` at all.
+    // A web request (`full_peer`) goes as its station or this one leaves `ws` or becomes org oneway;
+    // a device tunnel as neither is in `ws` at all.
     let ws_gone = if d.full_peer {
-      store.removed() || !full_member_of(store, ws, secs)
+      store.removed() || match store.membership(ws, secs.to_double()) { Some(m) => m.is_oneway(); None => true }
     } else {
       store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
     }
-    let still = if d.full_peer { eligible(store, ws, peer, secs) } else { eligible_peer_http(store, ws, peer, secs) }
-    let peer_gone = store.peers_current && still.is_none()
+    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { eligible_peer_http(store, ws, peer, secs).is_some() }
+    let peer_gone = store.peers_current && !still
     if ws_gone || peer_gone {
       self.duplex_cut(token, d)
     }

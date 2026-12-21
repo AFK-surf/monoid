@@ -1,0 +1,17 @@
+test "delete_session_windows_path respects directory boundaries and drive roots" {
+  debug_assert(del_within_for(true, "C:/Users/alice/ws/a", "c:\\users\\alice\\ws"), "canonical path")
+  debug_assert(del_within_for(true, "c:\\Users\\alice", "C:/Users/alice"), "equal")
+  debug_assert(del_within_for(true, "c:\\foo", "C:/"), "drive root")
+  debug_assert(!del_within_for(true, "C:/ws2/a", "c:/ws"), "sibling")
+  debug_assert(!del_within_for(false, "/WS/a", "/ws") && del_within_for(false, "/ws", "/"), "POSIX")
+  debug_assert(del_dirname_for(true, "C:\\Users\\alice\\.monoid\\sessions\\chat\\c-1\\workspace") == "C:/Users/alice/.monoid/sessions/chat/c-1", "room")
+  debug_assert(del_dirname_for(true, "C:/foo") == "C:/" && del_dirname_for(true, "C:/") == "C:/", "root parent")
+}
+
+test "delete_session_windows_path extracts upload names from real and raw paths" {
+  let name = "2026-12-21T10-00-00-shot.png"
+  let base = del_basename_for(true, "C:/Users/alice/ws/uploads/" + name)
+  debug_assert(base == name && is_station_upload_name(base), "canonical upload")
+  debug_assert(del_basename_for(true, "C:\\uploads\\" + name + "\\") == name, "raw upload")
+  debug_assert(del_basename_for(false, "/ws/a\\b") == "a\\b", "literal backslash")
+}

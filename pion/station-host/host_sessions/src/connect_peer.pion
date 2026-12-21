@@ -302,6 +302,7 @@ fn execute_connect_call(
   stands : Option[Mutex[Map[String, String]]] = None,
   stop : Option[host_runtime::CancelToken] = None,
   feishu_ticket : Option[FeishuThreadTicket] = None,
+  feishu_base : String = "",
 ) -> Result[host_mesh::PeerAnswer, String] {
   if workspace == "" || peer == "" || here == "" {
     return Err("that connect does not run on this station")
@@ -391,7 +392,7 @@ fn execute_connect_call(
               _ => (None, false)
             }
           }
-          host_connects::feishu_post_message(w, data, local, workspace, home_str, channel, reply_target, text, kept_paths, card_opt, reply_in_thread=in_thread, card_thread_ts=thread_ts)
+          host_connects::feishu_post_message(w, data, local, workspace, home_str, channel, reply_target, text, kept_paths, card_opt, reply_in_thread=in_thread, card_thread_ts=thread_ts, base_override=feishu_base)
         }
         (Some(w), "group") => group_call_post(w, groups, local, workspace, channel, thread_ts, text, kept, card_opt)
         (Some(w), "telegram") => telegram_peer_post(w, data, local, peer_stop(stop), channel, thread_ts, explicit_reply, text, kept_paths, card_opt)
@@ -415,18 +416,19 @@ fn execute_connect_call(
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt) {
           Ok((ts, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, target, ts, last_ts, last_text)
-            Ok((target, ts, if card_ts != "" { card_ts } else { ts }, false))
+            Ok((target, ts, if card_ts != "" { card_ts } else { ts }, true))
           }
           Err(e) => Err(e)
         }
-        (Some(w), "feishu") => host_connects::feishu_begin_message(w, data, local, workspace, home_str, target, text, kept_paths, card_opt)
+        (Some(w), "feishu") => host_connects::feishu_begin_message(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base)
         (Some(w), "group") => group_call_begin(w, groups, local, workspace, target, text, title, kept, card_opt)
         (None, "slack") | (None, "feishu") | (None, "group") => Err("world unavailable")
         _ => Err("that connect has no such call")
       }
       cleanup_connect_upload_dirs(dirs)
       let (ch, tts, ts, joined) = res?
-      if peer != "self" && peer != here && connect_is_routed(entry) && ch != "" && tts != "" {
+      let should_route = entry.kind != "feishu" || joined
+      if should_route && peer != "self" && peer != here && connect_is_routed(entry) && ch != "" && tts != "" {
         record_connect_call_route(data, here, local, ch, tts, peer, false)?
       }
       let fields : Array[(String, base_codec::Json)] = [

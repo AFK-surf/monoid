@@ -212,8 +212,8 @@ fn ClientCore::chat_opened_summary(
       source.set(tk, led[i])
     }
   }
-  let ctx = present::OpenedItemCtx::of(lang)
   let mut tone = ""
+  let mut ctx : Option[present::OpenedItemCtx] = None
   match store::chat_opened_summary_active(self.db, pairs) {
     sql::SqlResult::Ok(found) => {
       for pair in pairs {
@@ -224,16 +224,27 @@ fn ClientCore::chat_opened_summary(
         if tone == "fail" { continue }
         let mark = match hit.record {
           None => ""
-          Some(doc) => {
-            let o = match source.get(tk) { Some(x) => x; None => continue }
-            let f = present::OpenedFound::{ row: self.opened_kept.parsed(tk, doc), title: None, thread: None, archived: false }
-            opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, ctx, None).0)
+          Some(doc) => match self.opened_kept.parsed(tk, doc) {
+            Some(row) => match present::opened_row_summary_tone(row) {
+              Some(t) => t
+              None => {
+                let o = match source.get(tk) { Some(x) => x; None => continue }
+                let c = match ctx {
+                  Some(c) => c
+                  None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
+                }
+                let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
+                opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
+              }
+            }
+            None => ""
           }
         }
         if mark == "fail" || mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
       }
     }
     sql::SqlResult::Err(_) => {
+      let ctx = present::OpenedItemCtx::of(lang)
       failed[0] = true
       let items : Array[base_codec::Json] = []
       if store::chat_named_many(self.db, pairs, false, opened_meta=Some(self.opened_meta)) is sql::SqlResult::Ok(found) {

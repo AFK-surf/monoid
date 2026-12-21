@@ -29,7 +29,7 @@ pub fn staging_temp_root_of(os : String, tmpdir_env : Option[String], temp_env :
 }
 
 pub fn staging_temp_root(w : World) -> String {
-  staging_temp_root_of(station_sys::os_name(), env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
+  staging_temp_root_of(station_sys::os_name(), env_of(w, "TMPDIR"), env_of(w, "TEMP"), env_of(w, "TMP"), station_sys::tmpdir())
 }
 
 fn staging_sep() -> String { if station_sys::os_name() == "win32" { "\\" } else { "/" } }

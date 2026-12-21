@@ -10,9 +10,13 @@ pub let ADB_AUTH_SIGNATURE : Int = 2
 pub let ADB_AUTH_RSAPUBLICKEY : Int = 3
 pub let ADB_STLS_VERSION : Int = 0x01000000
 
+fn device_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
 fn find_openssl_bin(w : World) -> Option[String] {
   let os = station_sys::os_name()
-  let path = if os == "win32" { station_sys::env_get("PATH") } else { env_get(w, "PATH") }
+  let path = device_env_get(w, "PATH")
   find_openssl_bin_for(os, path, path_is_file)
 }
 
@@ -41,9 +45,9 @@ fn find_openssl_bin_for(os : String, path_env : Option[String], is_file : (Strin
   None
 }
 
-fn push_unique_file(out : Array[String], path : String) -> Unit {
+fn push_unique_file(out : Array[String], path : String, is_file : (String) -> Bool) -> Unit {
   let p = path.trim()
-  if p == "" || !path_is_file(p) { return }
+  if p == "" || !is_file(p) { return }
   for existing in out {
     if existing == p { return }
   }
@@ -51,28 +55,32 @@ fn push_unique_file(out : Array[String], path : String) -> Unit {
 }
 
 pub fn find_adb_private_keys(w : World) -> Array[String] {
+  find_adb_private_keys_for(
+    station_sys::os_name(), device_env_get(w, "STILLFAIL_ADB_KEY"), device_env_get(w, "ANDROID_USER_HOME"),
+    station_sys::env_homedir(), device_env_get(w, "ADB_VENDOR_KEYS"), path_is_file,
+  )
+}
+
+fn find_adb_private_keys_for(
+  os : String,
+  stillfail_key : Option[String],
+  android_user_home : Option[String],
+  homedir : String,
+  vendor_keys : Option[String],
+  is_file : (String) -> Bool,
+) -> Array[String] {
   let out : Array[String] = []
-  match env_get(w, "STILLFAIL_ADB_KEY") {
-    Some(p) => push_unique_file(out, p)
-    None => ()
-  }
-  match env_get(w, "ANDROID_USER_HOME") {
-    Some(h) if h.trim() != "" => push_unique_file(out, h.trim() + "/adbkey")
-    _ => ()
-  }
-  let h = station_sys::env_homedir().trim()
-  if h != "" { push_unique_file(out, h + "/.android/adbkey") }
-  match env_get(w, "ADB_VENDOR_KEYS") {
-    Some(vk) => {
-      for part in vk.split(":") {
-        let p = part.trim()
-        if p != "" {
-          push_unique_file(out, p)
-          push_unique_file(out, p + "/adbkey")
-        }
-      }
-    }
-    None => ()
+  if let Some(p) = stillfail_key { push_unique_file(out, p, is_file) }
+  let android = android_user_home.unwrap_or("").trim()
+  if android != "" { push_unique_file(out, android + "/adbkey", is_file) }
+  let h = homedir.trim()
+  if h != "" { push_unique_file(out, h + "/.android/adbkey", is_file) }
+  let windows = adb_windows(os)
+  for part in vendor_keys.unwrap_or("").split(if windows { ";" } else { ":" }) {
+    let p = adb_path_entry(part, windows)
+    if p == "" { continue }
+    push_unique_file(out, p, is_file)
+    push_unique_file(out, p + "/adbkey", is_file)
   }
   out
 }

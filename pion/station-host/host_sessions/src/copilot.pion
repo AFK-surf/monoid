@@ -37,7 +37,7 @@ fn find_copilot_sdk(w : World, data : String) -> Option[String] {
 }
 
 fn copilot_bridge_path(w : World, data : String, assets : String) -> String {
-  match env_get(w, "STILLFAIL_COPILOT_BRIDGE") {
+  match session_env_get(w, "STILLFAIL_COPILOT_BRIDGE") {
     Some(p) if p.trim() != "" => return p.trim()
     _ => ()
   }
@@ -267,7 +267,7 @@ pub fn copilot_run_bridge_proc(
   for pair in env_pairs {
     effective_env.push(pair)
   }
-  let base_path = env_get(w, "PATH").unwrap_or("")
+  let base_path = session_env_get(w, "PATH").unwrap_or("")
   host_upkeep::apply_own_nodes_to_env(effective_env, base_path, cwd, station_sys::os_name(), station_sys::arch_name())
   let env_map : Map[String, String] = Map::new()
   for pair in effective_env {

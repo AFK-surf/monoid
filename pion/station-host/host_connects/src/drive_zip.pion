@@ -1,6 +1,7 @@
 import "base_codec"
 import "flate"
 import "host_runtime"
+import "station_common"
 import "station_sys"
 
 extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
@@ -297,9 +298,29 @@ fn ZipStreamWriter::finish(self : ZipStreamWriter, dest : String) -> Result[Int6
   Ok(self.offset)
 }
 
-// Walks `full` collecting metadata only (ZERO file bytes) BEFORE creating any output directory or temp file,
-// preventing self-inclusion when `tmp` or `dest` lies inside `full`.
 fn zip_rel_under_root(real : String, root_real : String) -> Option[String] {
+  zip_rel_under_root_for(real, root_real, hc_is_windows() == 1)
+}
+
+fn zip_rel_under_root_for(real : String, root_real : String, is_win : Bool) -> Option[String] {
+  if is_win {
+    let path = real.replace("\\", "/")
+    let root = root_real.replace("\\", "/")
+    let mut end = root.length()
+    while end > 1 && root.code_unit_at(end - 1) == 47 {
+      if end == 3 && root.code_unit_at(1) == 58 { break }
+      end = end - 1
+    }
+    if end == 0 || path.length() <= end { return None }
+    // Fold only the prefix. The file open needs the original relative spelling.
+    if station_common::ascii_lower(path.slice(0, end)) != station_common::ascii_lower(root.slice(0, end)) { return None }
+    if root.code_unit_at(end - 1) != 47 {
+      if path.code_unit_at(end) != 47 { return None }
+      end = end + 1
+    }
+    if end == path.length() { return None }
+    return Some(path.slice(end, path.length()))
+  }
   if root_real == "" || real.length() <= root_real.length() { return None }
   if root_real == "/" {
     return if real.starts_with("/") { Some(real.slice(1, real.length())) } else { None }
@@ -313,6 +334,8 @@ fn zip_rel_under_root(real : String, root_real : String) -> Option[String] {
   None
 }
 
+// Walks `full` collecting metadata only (ZERO file bytes) BEFORE creating any output directory or temp file,
+// preventing self-inclusion when `tmp` or `dest` lies inside `full`.
 fn plan_zip_files_safe(
   full : String,
   prefix : String,

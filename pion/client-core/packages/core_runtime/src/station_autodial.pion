@@ -80,6 +80,7 @@ fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit
 /// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
 fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
   if sess.core.push_only { return 0 }
+  if sess.core.attend_shown_now() { sess.autodial_paused_hidden = false }
   sess.autodial_runs += 1
   if !autodial_enabled(sess) {
     reconcile_hub_routes(sess)
@@ -91,7 +92,7 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
   reconcile_hub_routes(sess, owners=Some(owners))
   let targets = slot_owned_targets(sess, sess.core.autodial_targets(), owners)
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
-  keep_pair_mesh(sess)
+  keep_pair_mesh(sess, retune=!physical_equal(sess, slot_dev(sess)))
   // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)
   retune_station_mesh(sess)
   let wanted : Map[String, Bool] = Map::new()
@@ -258,7 +259,9 @@ fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
 /// then, the session and the account it waited under stand, and the cloud still lists it: dialed as listed then
 /// (its endpoint and relays read again), never as it was when the wait began.
 fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
-  if sess.core.push_only || !sess.core.attend_shown_now() || sess.autodial_waiting.get(canon).is_some() {
+  if sess.core.push_only || sess.autodial_waiting.get(canon).is_some() { return }
+  if !sess.core.attend_shown_now() {
+    sess.autodial_paused_hidden = true
     return
   }
   sess.autodial_wait_turn += 1
@@ -275,6 +278,7 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
       }
       if !sess.core.attend_shown_now() {
         sess.autodial_waiting.remove(canon)
+        sess.autodial_paused_hidden = true
         sess.core.dialed_changed()
         return
       }
@@ -300,7 +304,12 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
   }
   sess.autodial_waiting.remove(canon)
   // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
-  if !sess.core.attend_shown_now() || !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
+  if !sess.core.attend_shown_now() {
+    sess.autodial_paused_hidden = true
+    sess.core.dialed_changed()
+    return false
+  }
+  if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
     sess.core.dialed_changed()
     return false
   }
@@ -336,6 +345,7 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
 /// and what waited for them to be dialed is let go of too, never told they were (no read of them sent as it stops).
 fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
+  sess.autodial_paused_hidden = false
   sess.autodial_waiting.clear()
   sess.autodial_wait_turn += 1
   sess.core.in_view_waits_let_go()

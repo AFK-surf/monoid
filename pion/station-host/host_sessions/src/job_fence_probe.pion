@@ -167,7 +167,7 @@ fn JobFenceProbeTask::ready_result(self : JobFenceProbeTask) -> JobFenceOutcome 
 // Where a command is on PATH, as the shell finds it.
 fn command_on_path(w : World, name : String) -> Option[String] {
   let os = station_sys::os_name()
-  let path = if os == "win32" { station_sys::env_get("PATH") } else { env_get(w, "PATH") }
+  let path = session_env_get(w, "PATH")
   host_upkeep::resolve_program_on_path_for_os(path.unwrap_or(""), name, os)
 }
 

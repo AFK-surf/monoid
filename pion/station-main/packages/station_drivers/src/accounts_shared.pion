@@ -334,6 +334,7 @@ pub fn refills_at_for_candidates(
   disabled_runtimes : Array[String],
   tools_out : (String, String) -> Bool,
   runtimes_of : (Profile) -> Array[String],
+  on_capped~ : Option[(String) -> Unit] = None,
   own_spent_until~ : Option[Int64] = None,
   spent_until_of~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None },
 ) -> Int64 {
@@ -354,7 +355,11 @@ pub fn refills_at_for_candidates(
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
+    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
@@ -368,7 +373,11 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
+    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }

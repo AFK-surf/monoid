@@ -543,6 +543,7 @@ fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel
       _ => { unconfirmed = true }
     }
   }
+  sync_owner_read_procs(owner)
   if unconfirmed {
     return Err("warm runner process exit unconfirmed or timed out")
   }

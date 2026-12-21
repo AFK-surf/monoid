@@ -72,7 +72,7 @@ fn cap_alternative(
   match select_profile_with_config(
     w, db, owner, cfg, home, now, rt, model, optional(text_column(row, "ws")),
     if target == "" { listed } else { [target] }, [profile], true, only_paid=true,
-    moving=true, cap_from=account, cap_failed~, new_chat~, keep_default=text_column(row, "model") == "", require_ultrafast=text_column(row, "speed") == "ultrafast",
+    exclude_key=text_column(row, "key"), moving=true, cap_from=account, cap_failed~, new_chat~, keep_default=text_column(row, "model") == "", require_ultrafast=text_column(row, "speed") == "ultrafast",
   ) {
     Ok(p) => Some(p)
     Err(_) => None
@@ -128,7 +128,7 @@ fn cap_restored_pause_checked(db : sql_db::Db, key : String, profile : String, r
   let about_n = int_column(r, "about_n")
   let wanted = choice_offered && cap_choice_unavailable_after_checked(db, about_thread, about_n)?
   let offered = choice_offered && !wanted
-  Ok(CapPausedInfo::{
+  Ok(CapPausedInfo::{ queued_auto: None,
     profile_id: profile, profile_name: field(args, "profile"), newest: if offered { "" } else { cap_latest_person_msg(db, key) },
     turn: text_column(r, "id"), offered, choice: None,
     switch_wanted: if wanted { Some((about_thread, about_n)) } else { None },
@@ -145,7 +145,7 @@ fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[S
       let args = prop(code, "args")
       let notice = station_ops::notice_key(code)
       let choice_offered = cap_choice_code(notice)
-      CapPausedInfo::{
+      CapPausedInfo::{ queued_auto: None,
         profile_id: profile, profile_name: field(args, "profile"), newest: if choice_offered { "" } else { cap_latest_person_msg(db, key) },
         turn: text_column(r, "id"), offered: choice_offered, choice: None,
         switch_wanted: None,
@@ -289,7 +289,7 @@ fn cap_choice_unavailable(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::
   info.switch_wanted = Some((choice.thread, choice.seq))
   info.offered = false
   info.choice = None
-  owner.borrow.release_slot(key)
+  owner.release_slot(key)
   if choice.silent_unavailable {
     if choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
     return
@@ -351,11 +351,11 @@ fn apply_cap_choice(
     CapChoiceCurrentResult::ChoiceStale => {
       info.choice = None
       info.switch_wanted = None
-      owner.borrow.release_slot(key)
+      owner.release_slot(key)
       return None
     }
     CapChoiceCurrentResult::ChoiceBusy | CapChoiceCurrentResult::ChoiceDbErr(_) => {
-      owner.borrow.release_slot(key)
+      owner.release_slot(key)
       if choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
       return None
     }
@@ -387,13 +387,13 @@ fn apply_cap_choice(
               AccountSwitchCommit::NotEligible => {
                 info.choice = None
                 info.switch_wanted = None
-                owner.borrow.release_slot(key)
+                owner.release_slot(key)
                 return None
               }
               AccountSwitchCommit::SwitchDbErr(_) => {
                 choice.target = ""
                 choice.account = ""
-                owner.borrow.release_slot(key)
+                owner.release_slot(key)
                 if !choice.silent_unavailable && info.choice.is_none() { info.choice = Some(choice) }
                 if choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
                 return None
@@ -406,7 +406,7 @@ fn apply_cap_choice(
     if choice.target == "" || choice.failed.contains(choice.account) { break }
     choice.failed.set(choice.account, true)
     choice.target = ""
-    owner.borrow.release_slot(key)
+    owner.release_slot(key)
   }
   cap_choice_unavailable(db, owner, cfg, key, info, choice, now)
   None

@@ -2436,6 +2436,45 @@ test("check-base and check-linux take what changed from plan's range, so a queue
   }
 });
 
+test("station-host reuses a private C driver name only for the same compiler command", (t) => {
+  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+  const dir = mkdtempSync(join(tmpdir(), "station-cc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Run the target and wrapper sections without downloading Zig or compiling the host.
+  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
+  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('PATH="$driver_path" CC='));
+  function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-", sha = "a".repeat(40)) {
+    const bin = mkdtempSync(join(dir, "bin-"));
+    const work = mkdtempSync(join(dir, prefix));
+    const name = execFileSync("bash", ["-euc", `
+      ensure_zig() { echo zig; }
+      ${targets}
+      cc_extra+=("$flag")
+      for tool in cat chmod mv $hash; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+      PATH="$bin"
+      ${wrapper}
+      PATH="$driver_path"
+      test -x "$(command -v "$driver")"
+      echo "$driver"
+    `], { encoding: "utf8", env: { ...process.env, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
+    if (name.includes("/")) assert.equal(name, join(work, "cc.sh"));
+    return name;
+  }
+  const mac = driver("darwin-arm64");
+  assert.match(mac, /^station-cc-[a-f0-9]{64}$/);
+  assert.equal(driver("darwin-arm64"), mac);
+  assert.equal(driver("darwin-arm64", "shasum"), mac);
+  assert.notEqual(driver("darwin-arm64", "sha256sum", "-Os"), mac);
+  assert.notEqual(driver("darwin-arm64", "sha256sum", "-O2", "build-", "b".repeat(40)), mac);
+  const linux = driver("linux-x64");
+  assert.match(linux, /^station-cc-[a-f0-9]{64}$/);
+  assert.notEqual(linux, mac);
+  assert.notEqual(linux, driver("linux-arm64"));
+  assert.match(driver("darwin-arm64", ""), /\/cc\.sh$/);
+  assert.match(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), /\/cc\.sh$/);
+  assert.match(driver("win32-arm64"), /\/cc\.sh$/);
+});
+
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {
   const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
   const line = sh.split("\n").find((l) => l.includes('-o "$stage/zig.tar.xz"'));
@@ -2745,6 +2784,8 @@ function nativesStep(t: TestContext) {
     .join("\n")
     .replaceAll("${{ vars.MINI1 }}", "on");
 
+  // A short list can fit in the pipe before grep exits, so a successful run alone cannot rule out SIGPIPE.
+  assert.doesNotMatch(script, /(?<!\|)\|\s*grep\s+-\w*q/);
   const shared = mkdtempSync(join(tmpdir(), "natives-plan-"));
   t.after(() => rmSync(shared, { recursive: true, force: true }));
   const bin = join(shared, "bin");
@@ -3190,6 +3231,23 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     }
   }
   assert.ok(winJobs >= 17, `expected >= 17 Windows jobs, saw ${winJobs}`);
+});
+
+test("native plans match whole parts at either end of a list under pipefail", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  const shell = "shell-station:win32-x64";
+  const reader = "pion-reader:win32-x64";
+  const mesh = "mesh:win32-x64";
+  const helper = "helper:darwin-arm64";
+  const plan = (...parts: string[]) => run("merge_group", { station: "true" }, [...parts, reader]).out;
+  for (const parts of [[shell, mesh, "rescue:darwin-arm64", helper], [mesh, shell, helper, "shell-apple:darwin-arm64"]]) {
+    const out = plan(...parts);
+    assert.equal(out.missing_win_list, reader);
+    assert.equal(out.natives_mac_runner, '["self-hosted","quick"]');
+  }
+  const other = plan(mesh, "shell-station:win32-arm64", helper);
+  assert.equal(other.missing_win_list, "");
+  assert.equal(other.natives_mac_runner, '"macos-26"');
 });
 
 test("Windows x64 readers wait for Stage 2 only when Stage 1 builds their shell", { skip: process.platform === "win32" }, (t) => {

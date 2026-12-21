@@ -7,19 +7,32 @@ let POSIX_SHELL_CACHE : PosixShellCache = PosixShellCache::new()
 
 // `env`: the command's environment, looked in first (names as Windows takes them, case aside), then the station's.
 pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Result[String, String] {
+  posix_shell_with(env, windows, fn(name : String) -> Option[String] { env_get(w, name) },
+    fn(path : String) -> Bool { fs_exists(w, path) && !fs_is_dir(w, path) })
+}
+
+pub fn posix_shell_with(
+  env : Map[String, String],
+  windows : Bool,
+  get_env : (String) -> Option[String],
+  is_file : (String) -> Bool,
+) -> Result[String, String] {
   if !windows { return Ok("/bin/sh") }
   let value = fn(name : String) -> String {
     for k in env.keys() {
       if upper(k) == upper(name) { return env.get(k).unwrap_or("") }
     }
-    env_get(w, name).unwrap_or("")
+    get_env(name).unwrap_or("")
   }
   // A file alone (windows.ts `isFile`): a directory of that name never hides a shell further on.
-  POSIX_SHELL_CACHE.resolve(
-    value,
-    fn() -> Option[Array[String]] { None },
-    fn(path : String) -> Bool { fs_exists(w, path) && !fs_is_dir(w, path) },
-  )
+  POSIX_SHELL_CACHE.resolve(value, fn() -> Option[Array[String]] { None }, is_file)
+}
+
+fn clean_path_dir(raw : String) -> String {
+  let dir = raw.trim()
+  if dir.length() >= 2 && dir.starts_with("\"") && dir.ends_with("\"") {
+    dir.slice(1, dir.length() - 1).trim()
+  } else { dir }
 }
 
 // Where Git's sh may be, the first file there (`there`): CLAUDE_CODE_GIT_BASH_PATH (Claude Code's own setting), else Git's sh beside a
@@ -28,14 +41,7 @@ pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Resu
 pub fn git_shell(value : (String) -> String, there : (String) -> Bool) -> Option[String] {
   let named = value("CLAUDE_CODE_GIT_BASH_PATH")
   if named != "" && there(named) { return Some(named) }
-  for dir in value("PATH").split(";") {
-    if dir == "" || is_system32(dir) { continue }
-    let git = join(dir, "git.exe")
-    let beside = join(join(parent(dir), "bin"), "sh.exe")
-    if there(git) && there(beside) { return Some(beside) }
-    let sh = join(dir, "sh.exe")
-    if there(sh) { return Some(sh) }
-  }
+  if let Some(sh) = git_shell_in(value("PATH").split(";"), there) { return Some(sh) }
   let programs = value("LOCALAPPDATA")
   for root in [value("ProgramFiles"), value("ProgramFiles(x86)"), if programs == "" { "" } else { join(programs, "Programs") }] {
     if root == "" { continue }
@@ -54,7 +60,12 @@ pub fn git_shell_with_saved(
 ) -> Option[String] {
   if let Some(sh) = git_shell(value, there) { return Some(sh) }
   let saved = match read_saved() { Some(dirs) => dirs; None => return None }
-  for dir in saved {
+  git_shell_in(saved, there)
+}
+
+fn git_shell_in(dirs : Array[String], there : (String) -> Bool) -> Option[String] {
+  for raw in dirs {
+    let dir = clean_path_dir(raw)
     if dir == "" || is_system32(dir) { continue }
     let git = join(dir, "git.exe")
     let beside = join(join(parent(dir), "bin"), "sh.exe")
@@ -117,7 +128,10 @@ fn trimmed(dir : String) -> String {
   dir.slice(0, end)
 }
 
-fn is_system32(dir : String) -> Bool { upper(trimmed(dir)).ends_with("\\SYSTEM32") }
+fn is_system32(dir : String) -> Bool {
+  let path = upper(trimmed(dir))
+  path.ends_with("\\SYSTEM32") || path.ends_with("/SYSTEM32")
+}
 
 // win32.dirname: the directory a path is in (a drive's root its own).
 fn parent(dir : String) -> String {

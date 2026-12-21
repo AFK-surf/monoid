@@ -10,6 +10,7 @@ import "crypto"
 import "locate"
 import "nodepath"
 import "sql_db"
+import "station_common"
 import "station_replica"
 import "station_store"
 import "station_sys"
@@ -62,25 +63,44 @@ fn cloud_is_deleting(anchor : String) -> Bool {
 // Check every enclosing index. A nested worktree may track a file absent
 // from the workspace index, and an enclosing worktree may track it too.
 pub fn is_git_tracked_or_unsafe(real_ws : String, real_path : String) -> Bool {
-  let windows = station_sys::os_name() == "win32"
-  let sep = if windows { "\\" } else { "/" }
-  let ws_prefix = if real_ws.ends_with(sep) { real_ws } else { real_ws + sep }
-  if !real_path.starts_with(ws_prefix) || real_path == ws_prefix { return true }
+  is_git_tracked_or_unsafe_with(station_sys::os_name() == "win32", real_ws, real_path, station_sys::lstat_raw_err, git_query)
+}
+
+fn cloud_parent_dir(dir : String, windows : Bool) -> String {
+  let parent = nodepath::dirname("/", dir)
+  if windows && is_win_absolute(dir) && parent.length() <= 2 { dir.slice(0, 3) } else { parent }
+}
+
+fn is_git_tracked_or_unsafe_with(
+  windows : Bool,
+  real_ws : String,
+  real_path : String,
+  lstat_err : (String) -> Result[String, Int],
+  query_git : (Array[String], Int) -> Option[(Int, String)],
+) -> Bool {
+  let ws = slashed_on(real_ws, windows)
+  let path = slashed_on(real_path, windows)
+  let key = if windows { station_common::ascii_lower(path) } else { path }
+  let below = fn(prefix : String) -> Bool {
+    path.length() > prefix.length() && key.starts_with(if windows { station_common::ascii_lower(prefix) } else { prefix })
+  }
+  let ws_prefix = if ws.ends_with("/") { ws } else { ws + "/" }
+  if !below(ws_prefix) { return true }
   let deadline = clock_monotonic_us() / 1000L + 15000L
   let git = ["env", "-i", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_DISCOVERY_ACROSS_FILESYSTEM=1"]
   for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SystemRoot", "TMPDIR", "TMP", "TEMP"] {
     match station_sys::env_get(key) { Some(value) => git.push(key + "=" + value); None => () }
   }
   git.push("git")
-  let mut dir = nodepath::dirname(sep, real_path)
+  let mut dir = cloud_parent_dir(path, windows)
   let mut found = false
   while true {
-    let prefix = if dir.ends_with(sep) { dir } else { dir + sep }
-    match station_sys::lstat_raw_err(prefix + ".git") {
+    let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
+    match lstat_err(prefix + ".git") {
       Ok(_) => {
         found = true
-        if !real_path.starts_with(prefix) { return true }
-        let rel = slashed_on(real_path.slice(prefix.length(), real_path.length()), windows)
+        if !below(prefix) { return true }
+        let rel = path.slice(prefix.length(), path.length())
         let left = deadline - clock_monotonic_us() / 1000L
         if left <= 0L { return true }
         let argv = git.copy()
@@ -88,21 +108,21 @@ pub fn is_git_tracked_or_unsafe(real_ws : String, real_path : String) -> Bool {
         for arg in ["-C", dir, "--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", ":(icase,literal)" + rel] {
           argv.push(arg)
         }
-        match git_query(argv, left.to_int()) { Some((0, "")) => (); _ => return true }
+        match query_git(argv, left.to_int()) { Some((0, "")) => (); _ => return true }
       }
       Err(-2) => ()
       Err(_) => return true
     }
-    let parent = nodepath::dirname(sep, dir)
+    let parent = cloud_parent_dir(dir, windows)
     if parent == dir { break }
     dir = parent
   }
   if found { return false }
   let left = deadline - clock_monotonic_us() / 1000L
   if left <= 0L { return true }
-  let rel = slashed_on(real_path.slice(ws_prefix.length(), real_path.length()), windows)
-  for arg in ["-C", real_ws, "--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", rel] { git.push(arg) }
-  match git_query(git, left.to_int()) {
+  let rel = path.slice(ws_prefix.length(), path.length())
+  for arg in ["-C", ws, "--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", rel] { git.push(arg) }
+  match query_git(git, left.to_int()) {
     Some((128, diagnostic)) => diagnostic.trim() != "fatal: not a git repository (or any of the parent directories): .git"
     _ => true
   }

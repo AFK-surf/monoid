@@ -40,6 +40,8 @@ pub let SESSION_USAGE_COUNTED_OF_SQL : String = SESSION_USAGE_OF_SQL + "\n  JOIN
 
 pub let SESSION_COMPACTIONS_OF_SQL : String = "SELECT sc.session, sc.times FROM json_each(?1) j CROSS JOIN session_compactions sc ON sc.session = j.value"
 
+pub let SESSION_STATIONS_OF_SQL : String = "SELECT ss.session, ss.auto, ss.stations FROM json_each(?1) j CROSS JOIN session_stations ss ON ss.session = j.value"
+
 /// station/test/reference/backfill/session-list-index.ts SESSION_LIST_CONNECT.
 pub let SESSION_LIST_CONNECT_SQL : String = "SELECT s.* FROM session_list_rows i INDEXED BY session_list_connect\n" +
 "  CROSS JOIN sessions s ON s.key = i.session WHERE i.archived = ?1 AND i.connect = ?2\n" +

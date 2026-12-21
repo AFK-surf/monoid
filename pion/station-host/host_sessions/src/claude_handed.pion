@@ -364,6 +364,7 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
       let run = held_run(text_column(st.row, "profile"), st.turn, st.prior, st.given)?
       set_running()?
       owner.active.set(st.key, run)
+      sync_owner_read_procs(owner)
       owner.borrow.sync_local_active(owner)
     }
   }
@@ -390,6 +391,7 @@ fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn :
     match hold() {
       Ok(run) => {
         owner.active.set(key, run)
+        sync_owner_read_procs(owner)
         owner.failover.login_holds.set(key, turn)
         owner.borrow.sync_local_active(owner)
       }
@@ -414,6 +416,7 @@ fn let_go_login_hold(owner : TurnOwner, key : String, release : (host_runtime::M
   match owner.active.get(key) {
     Some(r) if r.turn == turn && r.opening && !r.steerable => {
       let _ = owner.active.remove(key)
+      sync_owner_read_procs(owner)
       release(r.input)
       owner.borrow.sync_local_active(owner)
     }

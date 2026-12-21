@@ -363,6 +363,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
+        sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         return Ok(())
       }
@@ -376,6 +377,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
     owner.active.set(dl.key,dl.run)
+    sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
     return Ok(())
   }
@@ -392,6 +394,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active.set(key,dl.run)
+  sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
@@ -497,7 +500,9 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
-  start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login, failure~)
+  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login, failure~)
+  if started.is_err() { owner.release_slot(key) }
+  started
 }
 
 // `start_runner` from its login on (`st` what it worked out before), and a start that waited for its local Claude
@@ -570,6 +575,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
         owner.active.set(key,run)
+        sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         let launch = ActorRunnerLaunch::{
           key: key,
@@ -600,6 +606,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
           }
           Err(e) => {
             let _ = owner.active.remove(key)
+            sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)
             steer.release(w)
@@ -620,6 +627,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       RunnerSourceState::RunnerPending => {
         if pending_long { owner.long_chat_pending.set(key, turn) }
         owner.active.set(key, run)
+        sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts })
         let box = owner.box
@@ -826,7 +834,7 @@ fn retry_failed_preflight_checked(db : sql_db::Db, owner : TurnOwner, key : Stri
   if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err(RetryFailedErr::RetryBusy(409, "session is busy"))
   }
-  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts,profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
+  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts,profile FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
     Ok(Some(r)) => r
     Ok(None) => return Err(RetryFailedErr::RetryStale(409, "no failed turn to retry"))
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
@@ -896,7 +904,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   cancel_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
-    owner.borrow.release_slot(key)
+    owner.release_slot(key)
     owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
     clear_failed_input(owner, key)
     match deliver_pending(w, s, e, db, owner) {
@@ -934,6 +942,16 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
 fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~)
+  match result {
+    Err(_) | Ok(ResumeTurnOutcome::TerminalNotice) => owner.release_slot(key)
+    Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
+    _ => ()
+  }
+  result
+}
+
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None) -> Result[ResumeTurnOutcome, (Int, String)] {
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
@@ -947,6 +965,16 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   let home = home_workspace(w, owner.data)
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
+  if park_item.is_none() {
+    let intent = ResumeWake(thread, words, fail_on_plan_err, pending)
+    let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
+    if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
+    let profile = text_column(srow, "profile")
+    if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws")) {
+      keep_auto(owner, key, profile, intent)
+      return Ok(ResumeTurnOutcome::Waiting)
+    }
+  }
   let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words)))
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
@@ -1065,7 +1093,8 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
 }
 
 fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None) -> Result[Unit, (Int, String)] {
-  match resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~) {
+  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~)
+  match result {
     Ok(_) => Ok(())
     Err(err) => Err(err)
   }

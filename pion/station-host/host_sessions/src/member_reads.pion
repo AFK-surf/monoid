@@ -161,6 +161,9 @@ fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, Strin
       Err(_) => said(500,"cannot read folders")
     })
   }
+  if path == "/switchable-chats" && changed.is_none() {
+    return Some(read_switchable_chats(conn, data, who))
+  }
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)
@@ -540,12 +543,13 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
 // read on its own connection is told apart by these).
 let SEEN_SESSION_SQL : String = "SELECT ws FROM sessions WHERE key=?1"
 let SEEN_THREAD_SQL : String = "SELECT session FROM thread_sessions WHERE thread=?1"
+let SEEN_THREAD_LETTERS_SQL : String = "SELECT DISTINCT author FROM letters WHERE thread=?1"
 let SEEN_THREAD_HERE_SQL : String = "SELECT 1 FROM threads WHERE id=?1"
 let SEEN_JOB_SQL : String = "SELECT session_key FROM jobs WHERE id=?1"
 let SEEN_HANDED_SQL : String = "SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'"
 
 fn seen_sqls() -> Array[String] {
-  [SEEN_SESSION_SQL, SEEN_THREAD_SQL, SEEN_THREAD_HERE_SQL, SEEN_JOB_SQL, SEEN_HANDED_SQL]
+  [SEEN_SESSION_SQL, SEEN_THREAD_SQL, SEEN_THREAD_LETTERS_SQL, SEEN_THREAD_HERE_SQL, SEEN_JOB_SQL, SEEN_HANDED_SQL]
 }
 
 fn job_seen(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
@@ -602,7 +606,18 @@ fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String)
   let digits = if id.starts_with("+") { id.slice(1,id.length()) } else { id }
   let n = match sql_db::parse_int64_strict(digits) { Some(n) if n > 0L => n; _ => return false }
   let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => return false }
-  if members.length() == 0 { return viewer.home && (match db.first(SEEN_THREAD_HERE_SQL, [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false }) }
+  if members.length() == 0 {
+    let letter_authors = match db.all(SEEN_THREAD_LETTERS_SQL, [sql_db::int64_to_json(n)]) {
+      Ok(rs) => rs
+      Err(e) if e.message.contains("no such table: letters") || e.message.contains("no such table: main.letters") => []
+      Err(_) => return false
+    }
+    if letter_authors.length() > 0 {
+      for a in letter_authors { if session_seen(db, viewer, text_column(a, "author"), here=true) { return true } }
+      return false
+    }
+    return viewer.home && (match db.first(SEEN_THREAD_HERE_SQL, [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false })
+  }
   for m in members { if session_seen(db, viewer, text_column(m, "session")) { return true } }
   false
 }

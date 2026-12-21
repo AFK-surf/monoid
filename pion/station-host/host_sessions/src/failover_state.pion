@@ -70,6 +70,7 @@ struct FailoverState {
   // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
   mut sched_signals : Option[host_plugins::SignalStore]
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
+  in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
@@ -107,6 +108,10 @@ struct FailoverState {
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
   // session_key -> the handoff whose held turn a person stopped: its end settles the turn as stopped, nothing more
   handoff_stopped_tokens : Map[String, Int64]
+  handoff_batch_queue : Array[BatchHandoffItem]
+  handoff_batch_active : Map[String, Int64]
+  mut handoff_batch_retry_next_mono : Int64
+  mut handoff_batch_retry_count : Int
   mut handoff_next_token : Int64
   mut handoff_pool : Option[WaitPool]
   mut handoff_plane : Option[host_mesh::PlaneInbox]
@@ -156,6 +161,7 @@ fn FailoverState::new() -> FailoverState {
     auth_recheck_waiters: Map::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
+    in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     refill_failures: Map::new(),
@@ -184,6 +190,10 @@ fn FailoverState::new() -> FailoverState {
     handoff_failed_at: Map::new(),
     handoff_rate_limit_runs: Map::new(),
     handoff_stopped_tokens: Map::new(),
+    handoff_batch_queue: [],
+    handoff_batch_active: Map::new(),
+    handoff_batch_retry_next_mono: 0L,
+    handoff_batch_retry_count: 0,
     handoff_next_token: 0L,
     handoff_pool: None,
     handoff_plane: None,

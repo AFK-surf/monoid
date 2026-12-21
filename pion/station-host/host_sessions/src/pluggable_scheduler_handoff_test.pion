@@ -97,7 +97,7 @@ test "session handoff: the station counts pending starts, the account counts its
   let (db,dir,owner) = cas_pending_station("handoff-load",2,3)
   debug_assert(cas_handed(db,dir,owner,"731.1").is_ok(),"pending")
   owner.active.set("running",nac_fake_running("acct-east","running",1L))
-  let waiting = CapPausedInfo::{profile_id:"acct-east",profile_name:"acct-east",active:3,cap:3,protection:false,newest:"",turn:"",offered:false,choice:None,switch_wanted:None}
+  let waiting = CapPausedInfo::{ queued_auto: None,profile_id:"acct-east",profile_name:"acct-east",active:3,cap:3,protection:false,newest:"",turn:"",offered:false,choice:None,switch_wanted:None}
   debug_assert(owner.failover.cap_queue.enqueue("queued",waiting),"queued")
   let local = handoff_local(db,owner,"station-b","w1","w1",hs_row(db,cas_first_key(db)),1800000000000L,HANDOFF_ROUTER_POLICY)
   let input = sched_j(local.input)

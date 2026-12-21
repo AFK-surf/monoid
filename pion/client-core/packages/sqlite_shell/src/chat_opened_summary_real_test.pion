@@ -1,7 +1,7 @@
 import "effect"
 import "store"
 
-test "opened summary: active names on a cold and warm WAL connection, aliases and dense fallback" {
+test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" {
   let tmp = po_getenv("TMPDIR".as_cstr())
   let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
   while root.ends_with("/") {
@@ -36,12 +36,14 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     cor_must(found.length() == 5 && found.contains(targets[0]) && found.contains(targets[1]) && found.contains(targets[2]), "five active sessions")
     let medium : Array[(String, String)] = []
     for i in 0..<80 { medium.push(targets[i]) }
-    for group in [medium, targets] {
+    for group in [[targets[0], targets[1], targets[2], targets[3], targets[4]], medium, targets] {
       let rows = cor_ok(store::chat_opened_summary_active(reader, group))
       cor_must(rows.length() == 5 && rows.contains("ws/a\u{1}s-4"), "five resolved sessions")
     }
-    for i in start..<sh.ran.length() { cor_must(!sh.ran[i].contains("INDEXED BY chat_session"), "no point fallback") }
+    for i in start..<sh.ran.length() { cor_must(!sh.ran[i].contains("INDEXED BY chat_listed"), "no station scan") }
     let direct = ("ws/a", "child-0")
+    let both = cor_ok(store::chat_opened_summary_active(reader, [direct, targets[0], direct]))
+    cor_must(both.length() == 2 && both.get("ws/a\u{1}child-0") is Some(a) && both.get("ws/a\u{1}s-0") is Some(b) && a.id == "child-0" && a.id == b.id && a.record == b.record, "both names receive the same child")
     let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
     cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
   }
@@ -56,8 +58,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
     let mut filtered = false
     for i in start..<sh.ran.length() {
-      cor_must(!sh.ran[i].contains("INDEXED BY chat_session"), "heavy station stays on listed index")
-      if sh.ran[i].contains("INDEXED BY chat_listed") && sh.ran[i].contains("c.session IN") { filtered = true }
+      cor_must(!sh.ran[i].contains("INDEXED BY chat_listed"), "no dense station scan")
+      if sh.ran[i].contains("INDEXED BY chat_named_id") && sh.ran[i].contains("INDEXED BY chat_session") && sh.ran[i].contains("json_each(s.value)") { filtered = true }
     }
     cor_must(filtered, "SQLite filters the active names")
     let expected = cor_ok(store::chat_named_many(reader, group, false))

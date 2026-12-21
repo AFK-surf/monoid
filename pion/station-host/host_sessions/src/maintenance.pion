@@ -542,13 +542,40 @@ fn RoomUses::writing(self : RoomUses, key : String) -> Bool {
   })
 }
 
+pub enum MoveHoldResult {
+  Held
+  Busy
+  Archived
+  Missing
+  Failed(String)
+}
+
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
 // an idle room is, so no turn starts until it is let go.
-fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return false }
+fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
-  let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(d,_) => d.to_int64(); _ => return false }; _ => return false }
-  lease_room(db,jobs,owner,key,at,false)
+  if owner.warm.contains(key) { return MoveHoldResult::Busy }
+  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return MoveHoldResult::Missing
+    Err(e) => return MoveHoldResult::Failed(e.message)
+  }
+  if !sql_db::is_json_null(sql_db::row_val(row, "archived_at")) {
+    return MoveHoldResult::Archived
+  }
+  let running = match sql_db::row_val(row, "running") { Num(d, _) => d.to_int64() != 0L; _ => false }
+  if running {
+    return MoveHoldResult::Busy
+  }
+  let ws = match station_sys::realpath(text_column(row, "workspace")) {
+    Some(s) => s
+    None => return MoveHoldResult::Failed("workspace missing")
+  }
+  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool { j.session == key || same_room(j.cwd, ws) }) {
+    return MoveHoldResult::Busy
+  }
+  if owner.rooms.start(key, true) { MoveHoldResult::Held } else { MoveHoldResult::Busy }
 }
 
 // A chat held because it arrived stopped: orthogonal to maintenance/handover (`counts = -1`) and idempotent.

@@ -239,3 +239,82 @@ test "focus dial: hide pauses other workspaces and show resumes them" {
   f.s.dispose()
   set_current_session(None)
 }
+
+fn fdl_hide() -> Unit {
+  fdl_send("{\"id\":71,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+}
+
+fn fdl_finish_wait(f : FdlFix) -> Unit {
+  f.h.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  let _ = f.h.rt.run_ready()
+  let _ = fdl_wakes(f)
+}
+
+test "focus dial: showing a linked workspace needs no reconcile or SQL" {
+  let f = fdl_scene(2, 3, true)
+  fdl_finish_wait(f)
+  fdl_all_linked(f, 2, "before hide")
+  fdl_hide()
+  let runs = f.sess.autodial_runs
+  let from = f.s.ran.length()
+  fdl_focus(72, IT_WS1)
+  fdl_must(f.sess.core.attend_shown_now() && f.sess.autodial_runs == runs, "shown without a reconcile")
+  fdl_must(f.s.ran.length() == from, "no SQL on show: " + (f.s.ran.length() - from).to_string())
+  f.s.dispose()
+  set_current_session(None)
+}
+
+test "focus dial: show resumes a paused wait only once" {
+  let f = fdl_scene(1, 2, true)
+  fdl_hide()
+  fdl_finish_wait(f)
+  fdl_must(f.sess.autodial_paused_hidden, "the wait expired while hidden")
+  let runs = f.sess.autodial_runs
+  fdl_focus(72, IT_WS1)
+  fdl_must(f.sess.autodial_runs == runs + 1 && !f.sess.autodial_paused_hidden, "one resume")
+  fdl_finish_wait(f)
+  fdl_all_linked(f, 1, "resumed")
+  let linked_runs = f.sess.autodial_runs
+  fdl_hide()
+  fdl_focus(73, IT_WS1)
+  fdl_must(f.sess.autodial_runs == linked_runs, "no second resume")
+  f.s.dispose()
+  set_current_session(None)
+}
+
+test "focus dial: the first station listed in another workspace while hidden resumes on show" {
+  let f = fdl_scene(1, 0, true)
+  fdl_hide()
+  f.ws2.push(fdl_station("b", 0))
+  let view = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS2, f.ws2)), IT_WS2) { Ok(v) => v; Err(e) => panic(e) }
+  let core = f.sess.core
+  fdl_must(core.commit_cloud_workspace(view, req_seq=core.membership.next_cloud_seq()) is Ok(true), "new station listed")
+  let _ = reconcile_station_autodial(f.sess)
+  fdl_must(f.sess.autodial_paused_hidden && f.sess.autodial_waiting.length() == 0, "paused before a timer starts")
+  fdl_focus(72, IT_WS1)
+  fdl_finish_wait(f)
+  fdl_all_linked(f, 1, "new workspace")
+  f.s.dispose()
+  set_current_session(None)
+}
+
+test "focus dial: a ready mesh skips relay discovery and pairing reads ways once per workspace" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.device_kind = "app"
+  rsm_three(h, sess)
+  fdl_must(station_mesh_of(sess).now().is_some(), "mesh ready")
+  let from = h.ran.length()
+  keep_pair_mesh(sess, retune=false)
+  fdl_must(h.ran.length() == from, "no relay reads before the caller retunes")
+  // The harness has no row cache. Count the reads for one pass over each source.
+  let _ = sess.core.pair_relays(trying=false)
+  let targets = sess.core.autodial_targets()
+  fdl_must(targets.length() == 3, "three stations share a workspace")
+  let before_ways = h.ran.length()
+  let _ = workspace_ways(sess, IT_WS1)
+  let end = h.ran.length()
+  fdl_must(end > before_ways, "workspace reads are observable")
+  let relays = pair_relays(sess, trying=false)
+  fdl_must(relays.contains("https://r1.example") && h.ran.length() - end == end - from, "one workspace read for three stations")
+}

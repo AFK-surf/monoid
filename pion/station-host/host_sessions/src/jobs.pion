@@ -296,7 +296,11 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
   station_jobs::ProcBackend::{
     ..real,
     spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
-      match resolve_job_spawn_options(opts, windows, fn(env) { host_runtime::posix_shell(w, env, true) }) {
+      match resolve_job_spawn_options(opts, windows, fn(env) {
+        host_runtime::posix_shell_with(env, windows, station_sys::env_get, fn(path : String) -> Bool {
+          match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+        })
+      }) {
         Ok(resolved) => (real.spawn_proc)(event_id, resolved)
         Err(msg) => Err(msg)
       }

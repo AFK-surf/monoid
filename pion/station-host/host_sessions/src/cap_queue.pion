@@ -11,7 +11,13 @@ import "station_drivers"
 import "station_ops"
 import "station_sessions"
 
+enum QueuedAutoTurn {
+  WaitingWake(Map[String, base_codec::Json], Int64)
+  ResumeWake(Int64, String, Bool, Option[PendingInput])
+}
+
 struct CapPausedInfo {
+  mut queued_auto : Option[QueuedAutoTurn]
   profile_id : String
   profile_name : String
   active : Int
@@ -27,6 +33,7 @@ struct CapPausedInfo {
 struct CapQueueState {
   order : Array[String]
   queued : Map[String, CapPausedInfo]
+  blocked : Map[String, String]
   forced : Map[String, String]
 }
 
@@ -39,6 +46,7 @@ fn CapQueue::new() -> CapQueue {
     state: Mutex::new(CapQueueState::{
       order: [],
       queued: Map::new(),
+      blocked: Map::new(),
       forced: Map::new(),
     }),
   }
@@ -74,13 +82,13 @@ fn CapQueue::len(self : CapQueue) -> Int {
 fn CapQueue::counts(self : CapQueue) -> (Int, Map[String, Int]) {
   let by_prof : Map[String, Int] = Map::new()
   let total = self.state.with_lock(fn(st) {
+    let mut total = 0
     for key in st.order {
-      match st.queued.get(key) {
-        Some(info) => by_prof.set(info.profile_id, by_prof.get(info.profile_id).unwrap_or(0) + 1)
-        None => ()
+      if st.queued.get(key) is Some(info) && !(info.turn == "" && info.queued_auto.is_some()) {
+        total = total + 1
+        by_prof.set(info.profile_id, by_prof.get(info.profile_id).unwrap_or(0) + 1)
       }
     }
-    let total = st.order.length()
     total
   })
   (total, by_prof)
@@ -98,6 +106,7 @@ fn CapQueue::take_forced(self : CapQueue, key : String, profile : String) -> Boo
 fn CapQueue::remove(self : CapQueue, key : String) -> Bool {
   let existed = self.state.with_lock(fn(st) {
     let existed = st.queued.contains(key)
+    let _ = st.blocked.remove(key)
     let _ = st.queued.remove(key)
     let _ = st.forced.remove(key)
     if existed {
@@ -120,6 +129,7 @@ fn CapQueue::remove(self : CapQueue, key : String) -> Bool {
 fn CapQueue::force_jump(self : CapQueue, key : String, profile~ : String = "") -> Unit {
   self.state.with_lock(fn(st) {
     let original = match st.queued.get(key) { Some(i) => i.profile_id; None => profile }
+    let _ = st.blocked.remove(key)
     let _ = st.queued.remove(key)
     let next : Array[String] = []
     for k in st.order {
@@ -132,7 +142,7 @@ fn CapQueue::force_jump(self : CapQueue, key : String, profile~ : String = "") -
   account_summary_due()
 }
 
-let CAP_LATEST_NOTICE_SQL : String = "SELECT t.id,t.profile,t.outcome,t.detail,t.about_thread,t.about_n,e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.session_key=?1 ORDER BY t.started_at DESC,t.rowid DESC LIMIT 1"
+let CAP_LATEST_NOTICE_SQL : String = "SELECT t.id,t.profile,t.outcome,t.detail,t.about_thread,t.about_n,e.notice FROM turns t LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' WHERE t.session_key=?1 AND t.kind!='title' ORDER BY t.started_at DESC,t.rowid DESC LIMIT 1"
 
 // The chats a person started past their account's concurrency cap: one text each with Node store.ts
 // `CAP_ADMITTED` / `CAP_ADMIT`, read by its key.
@@ -251,7 +261,7 @@ fn CapQueue::enqueue_and_notice(
 
 /// Checks SQLite to see if `key`'s latest turn is still `outcome='failed' AND detail='other: session_cap'`.
 fn is_session_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => station_sessions::is_cap_paused(optional(text_column(r, "outcome")), optional(text_column(r, "detail")))
     _ => false
   }
@@ -299,6 +309,7 @@ fn cap_account_state(
   let prof = match target_prof { Some(p) => p; None => return None }
   let target_acc = snap.resolve_account_key(prof)
   let mut min_cap : Option[Int] = None
+  let counts = collect_active_profile_counts(owner, exclude_key~)
   let mut active_total = 0
   let view = owner.borrow.slots_snapshot()
   let mut elsewhere = 0
@@ -320,10 +331,7 @@ fn cap_account_state(
       }
     }
     if prop(p, "newAccountProtection") is Bool(true) { protection = true }
-    for k in owner.active.keys() {
-      if k != exclude_key && owner.active[k].profile == pid { active_total += 1 }
-    }
-    active_total += owner.failover.account_leases.count_for_profile(pid)
+    active_total += counts.get(pid).unwrap_or(0)
     let remote = host_upkeep::remote_active_in(view, p)
     if remote > elsewhere { elsewhere = remote }
   }
@@ -359,8 +367,9 @@ fn cap_spill(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::J
     Ok(1) => {
       row_switched(db, key, row, rt, next)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-      owner.borrow.release_slot(key)
+      owner.release_slot(key)
       let _ = owner.failover.cap_queue.remove(key)
+      owner.claim_profile(key, next)
       Some(next)
     }
     _ => None
@@ -384,6 +393,27 @@ fn cap_check_and_enqueue(
   pinned : Bool,
   now_ms : Int64,
 ) -> Option[String] {
+  let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms)
+  match admitted {
+    Some(id) => owner.claim_profile(key, id)
+    None => owner.unclaim(key)
+  }
+  admitted
+}
+
+fn cap_decide(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  row : Map[String, base_codec::Json],
+  key : String,
+  rt : String,
+  prof_id : String,
+  pinned : Bool,
+  now_ms : Int64,
+) -> Option[String] {
   let queue = owner.failover.cap_queue
   let mut borrowed = false
   for p in values(prop(cfg, "profiles")) {
@@ -393,7 +423,7 @@ fn cap_check_and_enqueue(
   }
   let previous = queue.get(key)
   match previous {
-    Some(i) if i.profile_id != prof_id => { let _ = queue.remove(key); owner.borrow.release_slot(key) }
+    Some(i) if i.profile_id != prof_id => { let _ = queue.remove(key); owner.release_slot(key) }
     Some(i) if !i.offered => {
       let person_ts = cap_latest_person_msg(db, key)
       if person_ts != "" && person_ts != i.newest { queue.force_jump(key) }
@@ -420,7 +450,7 @@ fn cap_check_and_enqueue(
   if local_full && prof.borrowed {
     let asking_here = owner.borrow.slot_asking.get(key) is Some((asking, _)) && asking == prof_id
     let ready_here = owner.borrow.slot_ready.get(key) is Some((ready, _)) && ready == prof_id
-    if asking_here || ready_here { owner.borrow.release_slot(key) }
+    if asking_here || ready_here { owner.release_slot(key) }
   }
   let queued = queue.get(key)
   // A child or peer chat may inherit a profile without passing through the pool.
@@ -454,7 +484,7 @@ fn cap_check_and_enqueue(
         // not wait for another wake if that one already arrived.
         if result.is_some() || info.choice.is_some() || denied || full { return result }
       }
-      if pinned { owner.borrow.release_slot(key); info.choice = None }
+      if pinned { owner.release_slot(key); info.choice = None }
     }
   }
   if !denied && !local_full && prof.borrowed && (full || queued.is_some()) {
@@ -484,7 +514,7 @@ fn cap_check_and_enqueue(
   }
   if !pinned && !returning {
     let listed = parse_session_profiles(row)
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, only_paid=true, new_chat=cap_first_turn(db, key)) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key)) {
       Ok(next_p) if next_p.id != prof_id => {
         match cap_account_state(w_opt, snap, owner, cfg, next_p.id, key) {
           Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {
@@ -497,6 +527,13 @@ fn cap_check_and_enqueue(
     }
   }
   if queued.is_some() { return None }
+  let offered = !pinned && returning && cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms).is_some()
+  cap_pause(db, owner, cfg, row, key, prof_id, prof_name, active, cap_opt, protection, offered, now_ms)
+  None
+}
+
+fn cap_pause(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], key : String, prof_id : String, prof_name : String, active : Int, cap_opt : Option[Int], protection : Bool, offered : Bool, now_ms : Int64) -> Unit {
+  let queue = owner.failover.cap_queue
   let thread_id = match sql_db::row_val(row, "thread") {
     Num(n, _) if n > 0.0 => n.to_int64()
     _ => match db.first("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at ASC LIMIT 1", [base_codec::json_str(key)]) {
@@ -505,7 +542,6 @@ fn cap_check_and_enqueue(
     }
   }
   if thread_id > 0L {
-    let offered = !pinned && returning && cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms).is_some()
     let answer = match owner.borrow.slot_capped.get(key) {
       Some(d) if d.profile == prof_id && now_ms - d.at < SLOT_CAPPED_TTL_MS => d.answer
       _ => base_codec::json_null()
@@ -521,7 +557,7 @@ fn cap_check_and_enqueue(
       _ => if active > limit { active } else { limit }
     }
     let protected = match prop(answer, "protection") { Bool(v) => v; _ => protection }
-    let info = CapPausedInfo::{
+    let info = CapPausedInfo::{ queued_auto: None,
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
@@ -530,38 +566,182 @@ fn cap_check_and_enqueue(
       told_rows(owner, [comma_session_row(key)])
     }
   }
-  None
 }
 
-/// Top-level production FIFO ordering called at the start of `deliver_pending_with` (`pending_turns.pion`).
-/// Prioritizes FIFO-queued sessions ahead of newcomers without popping them prematurely (so downstream
-/// guards that skip a batch preserve its exact FIFO position); stale non-cap-paused entries are pruned.
-fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch]) -> Array[InputBatch] {
-  if owner.failover.cap_queue.len() == 0 { return batches }
-  let order : Array[String] = []
-  {
-    owner.failover.cap_queue.state.with_lock(fn(st) {
-      for k in st.order { order.push(k) }
-    })
-  }
-  let out : Array[InputBatch] = []
-  let added : Map[String, Bool] = Map::new()
-  for qk in order {
-    if !is_session_cap_paused_in_db(db, qk) {
-      if !owner.active.contains(qk) { owner.borrow.release_slot(qk) }
-      let _ = owner.failover.cap_queue.remove(qk)
-      continue
+// A borrowed slot can still be awaiting its first answer. Keep the intent in
+// FIFO order without telling the chat it was refused until it actually is.
+fn keep_auto(owner : TurnOwner, key : String, profile : String, intent : QueuedAutoTurn) -> Unit {
+  let queue = owner.failover.cap_queue
+  match queue.get(key) {
+    Some(info) => { info.queued_auto = Some(intent); owner.unclaim(key) }
+    None => {
+      let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None })
     }
-    for b in batches {
-      if text_column(b.session, "key") == qk {
-        out.push(b)
-        added.set(qk, true)
-        break
+  }
+}
+
+fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], key : String, alternative : String, now : Int64, intent : QueuedAutoTurn) -> Unit {
+  let profile = text_column(row, "profile")
+  if !owner.failover.cap_queue.is_queued(key) {
+    if let Some((_, name, cap, used, protected, _, _)) = cap_account_state(w, ProfileStatusSnapshot::load(db), owner, cfg, alternative, key) {
+      cap_pause(db, owner, cfg, row, key, profile, name, used, cap, protected, false, now)
+    }
+  }
+  owner.unclaim(key)
+  keep_auto(owner, key, profile, intent)
+  remember_cap_group(owner, row, key)
+}
+
+fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], row : Map[String, base_codec::Json], key : String, pinned : Bool, now : Int64, intent : QueuedAutoTurn) -> Bool {
+  let rt = text_column(row, "runtime")
+  let profile = text_column(row, "profile")
+  let model = optional(text_column(row, "model"))
+  // An interrupted turn need not have a rate-limit timer. If failover
+  // stayed on a spent account, check for a full but otherwise usable pool.
+  if !pinned && cap_any_configured(owner.borrow.slots_snapshot(), cfg) && profile_needs_preturn_failover_with_config(db, owner, cfg, now, rt, profile, model) {
+    let blocked : Array[String] = []
+    let at = session_refills_at_with_config(db, cfg, collect_active_profile_counts(owner, exclude_key=key), profile, rt, model, now, now,
+      fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now) },
+      on_capped=Some(fn(id : String) -> Unit { blocked.push(id) }), owner=Some(owner), listed=parse_session_profiles(row), ws=optional(text_column(row, "ws")), home~, w_opt=Some(w))
+    if at > now && blocked.length() > 0 {
+      pause_for_alternative(Some(w), db, owner, cfg, row, key, blocked[0], now, intent)
+      return false
+    }
+  }
+  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now).is_some() { return true }
+  keep_auto(owner, key, text_column(row, "profile"), intent)
+  remember_cap_group(owner, row, key)
+  false
+}
+
+enum PendingWork {
+  InputWork(InputBatch)
+  AutoWork(String, QueuedAutoTurn)
+}
+
+fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch]) -> Array[PendingWork] {
+  // A cancelled or transferred input may disappear before the launch runs.
+  // Use the inbox snapshot already read by the actor to retire its hold.
+  let f = owner.failover
+  let queue = f.cap_queue
+  let live : Map[String, InputBatch] = Map::new()
+  for b in batches { live.set(text_column(b.session, "key"), b) }
+  if f.in_flight_claims.length() > 0 {
+    for k in f.in_flight_claims.keys() {
+      if !live.contains(k) && !owner.waiting.contains(k) && !queue.is_queued(k) && !has_suspended_turn(owner, k) && !f.login_starts.contains(k) {
+        owner.unclaim(k)
       }
     }
   }
+  let order : Array[String] = []
+  queue.state.with_lock(fn(st) {
+    for k in st.order { order.push(k) }
+  })
+  let out : Array[PendingWork] = []
+  let added : Map[String, Bool] = Map::new()
+  for key in order {
+    let info = match queue.get(key) { Some(i) => i; None => continue }
+    let transient = info.turn == "" && info.queued_auto.is_some()
+    // Validate pure automatic wakes lazily, once the preceding account has been tried.
+    let auto_only = info.queued_auto.is_some() && !live.contains(key)
+    if owner.active.contains(key) || owner.stopping.contains(key) || (!auto_only && !transient && !is_session_cap_paused_in_db(db, key)) {
+      if !owner.active.contains(key) { owner.release_slot(key) }
+      owner.unclaim(key)
+      let _ = queue.remove(key)
+      continue
+    }
+    if let Some(b) = live.get(key) {
+      // The first input replaces the resume in its FIFO position.
+      if info.queued_auto.is_some() { info.newest = cap_latest_person_msg(db, key); cancel_waiting(owner, key) }
+      info.queued_auto = None
+      out.push(InputWork(b))
+      added.set(key, true)
+    }
+    if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
+    if transient && added.contains(key) { let _ = queue.remove(key) }
+  }
   for b in batches {
-    if !added.contains(text_column(b.session, "key")) { out.push(b) }
+    if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b)) }
   }
   out
+}
+
+// The normal wait index follows the last turn and excludes cap notices.
+// Range-scan just the cap: ids, in notice order even when clocks tie.
+fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64) -> Unit {
+  let rows = match db.all(
+    "SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM turns t JOIN sessions s ON s.key=t.session_key LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+    "WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+    "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
+    "AND t.id=(SELECT id FROM turns WHERE session_key=s.key AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY t.started_at,t.rowid", []) {
+    Ok(xs) => xs
+    Err(_) => return
+  }
+  for row in rows {
+    let key = text_column(row, "key")
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    let prev = match db.first("SELECT * FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
+    let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
+    if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
+      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), station_drivers::RESUME_AFTER_RESTART, true, None))
+    } else {
+      if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
+      let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))
+      let secs = if seconds > 0L { seconds } else { 1L }
+      info.queued_auto = Some(WaitingWake(prev, secs))
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs })
+    }
+    if owner.failover.cap_queue.enqueue(key, info) { remember_cap_group(owner, row, key) }
+  }
+}
+
+// A pool can differ by model, workspace, pin or explicit list even on the
+// same runtime. Never suppress another pool or a grant already in hand.
+fn remember_cap_group(owner : TurnOwner, row : Map[String, base_codec::Json], key : String) -> Unit {
+  let queue = owner.failover.cap_queue
+  if queue.get(key) is Some(info) && info.turn != "" {
+    let fields : Array[base_codec::Json] = []
+    for col in ["profile", "runtime", "ws", "model", "profile_pinned", "profiles"] { fields.push(sql_db::row_val(row, col)) }
+    let group = base_codec::json_stringify(base_codec::json_arr(fields))
+    queue.state.with_lock(fn(st) { st.blocked.set(key, group) })
+  }
+}
+
+fn drain_auto(db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn, blocked : Map[String, Bool], run : (String, QueuedAutoTurn) -> Unit) -> Unit {
+  let queue = owner.failover.cap_queue
+  let info = match queue.get(key) { Some(i) => i; None => return }
+  let group = queue.state.with_lock(fn(st) { st.blocked.get(key) })
+  if group is Some(g) && blocked.contains(g) && !owner.borrow.slot_ready.contains(key) && !owner.borrow.slot_held.contains(key) && !owner.failover.in_flight_claims.contains(key) { return }
+  if info.turn != "" && !is_session_cap_paused_in_db(db, key) {
+    let _ = queue.remove(key)
+    owner.release_slot(key)
+    cancel_waiting(owner, key)
+    return
+  }
+  // Only an actual cap refusal during this drain can block the next waiter.
+  queue.state.with_lock(fn(st) { let _ = st.blocked.remove(key) })
+  // A refusal can replace a pending loan with a visible pause. Keep its
+  // original position even if admission removed and re-enqueued the key.
+  let mut position = -1
+  if info.turn == "" {
+    if owner.borrow.slot_asking.contains(key) { return }
+    queue.state.with_lock(fn(st) {
+      for i in 0..<st.order.length() { if st.order[i] == key { position = i; break } }
+    })
+  }
+  run(key, intent)
+  if position >= 0 {
+    queue.state.with_lock(fn(st) {
+      let mut i = st.order.length() - 1
+      if i > position && st.order[i] == key {
+        while i > position { st.order[i] = st.order[i - 1]; i = i - 1 }
+        st.order[position] = key
+      }
+    })
+  }
+  if let Some(g) = queue.state.with_lock(fn(st) { st.blocked.get(key) }) { blocked.set(g, true) }
 }
