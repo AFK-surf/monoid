@@ -544,7 +544,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let mut r = match agg {
     Some(a) => {
       options = a.options
-      present::resolve_choice(options, a.choice, lang)
+      a.resolve_choice(lang)
     }
     None => present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
   }

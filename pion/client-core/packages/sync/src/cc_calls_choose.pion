@@ -430,7 +430,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     let addr = choose_address(scope_ws, id)
     let agg = if station.is_none() { self.choose_auto_options(scope_ws, addr, allow_any=true) } else { None }
     let (options, now) = match agg {
-      Some(a) => (a.options, present::resolve_choice(a.options, a.choice, lang))
+      Some(a) => (a.options, a.resolve_choice(lang))
       None => self.choose_on_station(addr)
     }
     let next : Array[(String, base_codec::Json)] = [
@@ -516,13 +516,26 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     if agg is Some(a) {
       let cur = base_codec::json_obj(next)
-      let ce = present::cj_text(cur, "effort")
-      let cc = present::context_of(present::cj_get(cur, "context"))
-      if ce.is_some() && cc.is_some() && !a.offers(cj_string(cur, "model"), cj_string(cur, "runtime").unwrap_or(""), "combo", lang, effort=ce, context=cc) {
-        if ch_given(params, "context") && !ch_given(params, "effort") {
+      let resolved = present::resolve_choice(a.options, cur, lang)
+      let rt = resolved.runtime.unwrap_or("")
+      if resolved.entry is Some(entry) && rt != "" {
+        let mid = cj_string(entry, "model")
+        let mut ce = present::cj_text(cur, "effort")
+        let mut cc = present::context_of(present::cj_get(cur, "context"))
+        if ce.is_some() && !a.offers(mid, rt, "combo", lang, effort=ce) {
           set("effort", base_codec::Json::Null)
-        } else {
+          ce = None
+        }
+        if cc.is_some() && !a.offers(mid, rt, "combo", lang, context=cc) {
           drop("context")
+          cc = None
+        }
+        if ce.is_some() && cc.is_some() && !a.offers(mid, rt, "combo", lang, effort=ce, context=cc) {
+          if auto_prefer_context(params, present::picked_value(now)) {
+            set("effort", base_codec::Json::Null)
+          } else {
+            drop("context")
+          }
         }
       }
     }
@@ -650,7 +663,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let automatic = of_name == "new" && carry.is_none()
   let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true) } else { None }
   let (options, r) = match agg {
-    Some(a) => (a.options, present::resolve_choice(a.options, a.choice, lang))
+    Some(a) => (a.options, a.resolve_choice(lang))
     None => match self.choose_on_station_for(station, of_name) {
       Ok((local, resolved)) => {
         let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }

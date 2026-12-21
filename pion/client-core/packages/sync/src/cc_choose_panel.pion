@@ -357,7 +357,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if agg is Some(a) && effort.is_some() && context.is_some() {
     let mid = match option { Some(x) => cj_string(x, "model"); None => None }
     if !a.offers(mid, on_name, "combo", lang, effort=effort, context=context) {
-      if present::cj_in(draft, "context") && !present::cj_in(draft, "effort") { effort = None } else { context = None }
+      if auto_prefer_context(draft, value) { effort = None } else { context = None }
     }
   }
   let next_model : base_codec::Json = match option {

@@ -146,7 +146,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       }
       if agg is Some(a) {
         if a.sources.length() == 0 { return Ok(None) }
-        let r = present::resolve_choice(a.options, a.choice, lang)
+        let r = a.resolve_choice(lang)
         return Ok(Some(ChooseNow::{ options: a.options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
       }
       let (options, r) = self.choose_on_station(station)
