@@ -230,10 +230,10 @@ test "classic sync: classic null clears all switches" {
   cls_must(cls_classic_of_view(core) == "", "optimistic clear")
   cls_must(reqs.length() == 2, "clear PATCH sent")
   cls_must(
-    cls_classic_str(reqs[1].body) == "{\"autoScroll\":false,\"composerOpen\":false,\"escStop\":false,\"instantReply\":false,\"stopOnEmpty\":false,\"workingStop\":false}",
+    cls_classic_str(reqs[1].body) == "{\"autoScroll\":false,\"composerOpen\":false,\"escStop\":false,\"instantReply\":false,\"modelInstant\":false,\"stopOnEmpty\":false,\"workingStop\":false}",
     "clear classic body",
   )
-  cls_must(cls_ops_count(reqs[1].body) == 6, "clear body has op_id for all 6 keys")
+  cls_must(cls_ops_count(reqs[1].body) == 7, "clear body has op_id for all 7 keys")
   for k in store::classic_keys() {
     cls_must(cls_op_id(reqs[1].body, k).length() > 0, "clear op_id for " + k)
   }

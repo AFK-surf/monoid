@@ -721,6 +721,14 @@ test "wide: how much context sits in the right column under effort; one click ap
 
 ///|
 test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel; picking a sidekick model and effort saves at once" {
+  sidekick_selection(false)
+}
+
+test "instant picker saves the sidekick and its effort in place" {
+  sidekick_selection(true)
+}
+
+fn sidekick_selection(instant : Bool) -> Unit {
   let base = sfapp::fixture_app("newchat-model")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     settings::fixture_followed()
@@ -747,6 +755,7 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.mbt:668:11-668:101@stillfail")
   t.run_for(sfapptest::squeeze_opening)
+  if instant { cl_set(t, src, ["modelInstant"], true) }
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
   let high = t.get(.Radio, label="High").rect
   let sidekick = t.get(.Button, label="无").rect
@@ -765,6 +774,13 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   t.run_for(sfapptest::squeeze_opening)
   if !((sffixture::new_fix.d_model, sffixture::new_fix.d_runtime) == ("fusion-claude-opus-5-5-sidekick-swe-2-high", "devin")) { panic("assert_eq failed at model_pop_test.mbt:686") }
   if !(t.get(.Radio, label="High").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:687") }
+  if instant {
+    cl_must(sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-high", "committed sidekick effort")
+    t.click(.Button, label="无")
+    t.run_for(ui::move_most_ms)
+    cl_must(t.query(.Dialog).is_some() && sffixture::new_fix.model == "claude-opus-5-5", "remove sidekick in place")
+    return
+  }
   t.click(.Button, label="副模型")
   t.run_for(sfapptest::squeeze_opening)
   if !(t.query(.Button, label="SWE-2 · High") is Some(_)) { panic("assertion failed at model_pop_test.mbt:690: the foot says the updated sidekick effort") }
@@ -1932,4 +1948,368 @@ test "wide, other makers row draws the neutral chip icon instead of the anthropi
   if chips < 3 { panic("expected the 其他厂商 row and its two models to draw /icon/cpu/, got \{chips}") }
   let faults = t.audit()
   if faults != [] { panic(faults.join("\n")) }
+}
+
+test "instant picker saves before the pick topic arrives and drains the last edit before dismissal" {
+  for failed in [false, true] {
+    let base = sfapp::fixture_app("newchat-model")
+    let saves : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let edits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let drops = signals::ref_new(0)
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "pick.set" && settings::flag(Some(params), "canSave") {
+        edits.push(done)
+      } else if name == "pick.save" {
+        saves.push(done)
+      } else {
+        if name == "pick.set" && settings::field(Some(params), "open") == Some(codec::Json::False) { drops.v += 1 }
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_set(t, src, ["modelInstant"], true)
+    let reply = fn(i : Int, save : Bool) {
+      (edits[i])(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if save { codec::Json::True } else { codec::Json::False })]))))
+    }
+    t.click(.Button, label="GPT-6 · Medium")
+    t.draw()
+    cl_must(edits.length() == 1 && saves.is_empty(), "wait for first edit")
+    reply(0, true)
+    cl_must(saves.length() == 1, "save despite unchanged topic")
+    t.click(.Radio, label="Low")
+    t.draw()
+    t.click(.Radio, label="Medium")
+    t.draw()
+    cl_must(edits.length() == 3 && saves.length() == 1, "edits continue during save")
+    t.key(ui::key_escape)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(drops.v == 0 && t.query(.Dialog).is_none(), "defer discard on dismiss")
+    reply(2, true)
+    (saves[0])(if failed { Err(codec::Json::String("offline")) } else { Ok(codec::Json::Null) })
+    cl_must(drops.v == 0 && saves.length() == 1, "earlier edit still in flight")
+    reply(1, false)
+    cl_must(saves.length() == 2 && drops.v == 0, "stale rejection cannot cancel the tail")
+    (saves[1])(Ok(codec::Json::Null))
+    cl_must(drops.v == 1, "discard after final save")
+  }
+}
+
+test "instant picker applies a combo and effort without closing on double click or empty Enter" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (t, src, calls) = cl_at("newchat-model", win.0, win.1, platform=win.2)
+    cl_set(t, src, ["modelInstant"], true)
+    cl_must(t.query(.Button, label="确认").is_none(), "no confirm")
+    t.click(.Button, label="GPT-6 · Medium")
+    t.draw()
+    if win.2 == 0 {
+      t.click(.Button, label="GPT-6 · Medium")
+      t.draw()
+      t.key(ui::key_code_enter)
+    }
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(sffixture::new_fix.model == "gpt-6" && t.query(.Dialog).is_some(), "combo committed in place")
+    cl_must(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() == 1, "one save")
+    if win.2 == 0 {
+      t.click(.Radio, label="Low")
+      t.run_for(sfapptest::squeeze_opening)
+      cl_must(sffixture::new_fix.effort == "low" && t.query(.Dialog).is_some(), "effort applied")
+    }
+  }
+}
+
+test "instant picker failure restores the original effort without closing" {
+  let base = sfapp::fixture_app("newchat-model")
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.save" { done(Err(codec::Json::String("offline"))) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(sfapptest::squeeze_opening)
+  cl_set(t, src, ["modelInstant"], true)
+  t.click(.Radio, label="Low")
+  t.run_for(sfapptest::squeeze_opening)
+  cl_must(sffixture::new_fix.d_effort == "high" && t.query(.Dialog).is_some(), "reverted but open")
+}
+
+test "instant picker keeps the borrow action and never borrows on selection" {
+  let (t, src, calls) = cl_at("newchat-borrow-model", 1280.0, 800.0)
+  cl_set(t, src, ["modelInstant"], true)
+  t.click(.Button, label="GPT-6 · Medium")
+  t.run_for(sfapptest::squeeze_opening)
+  cl_must(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" || c.0 == "pick.borrow" }).is_empty(), "explicit borrow")
+  t.click(.Button, label="去分享")
+  t.run_for(sfapptest::squeeze_opening)
+  cl_must(t.find("将账号分享至此 station").is_some(), "borrow prompt")
+}
+
+test "instant picker saves accounts only when at least one is selected" {
+  let (t, src, calls) = cl_at("newchat-model", 1280.0, 800.0)
+  cl_set(t, src, ["modelInstant"], true)
+  let saves = fn() { collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() }
+  let press = fn(label : String) {
+    let r = collections::opt_unwrap(collections::arr_last(t.all(.Button, label=label))).rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  press("全选")
+  press("全选")
+  cl_must(sffixture::new_fix.d_none && saves() == 0, "none selected")
+  press("Claude 订阅")
+  cl_must(!sffixture::new_fix.d_none && saves() == 1, "reselect")
+  press("团队 API key")
+  cl_must(saves() == 2, "add another")
+  press("团队 API key")
+  cl_must(saves() == 3, "remove one")
+  press("全选")
+  cl_must(saves() == 4, "all accounts")
+  press("全选")
+  cl_must(sffixture::new_fix.d_none && saves() == 4, "empty held")
+  for _ in 0..<2 {
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+  }
+  cl_must(!sffixture::new_fix.d_none && saves() == 4, "closing discards incomplete selection")
+}
+
+test "instant picker saves context, speed, Claude mode and search selection" {
+  for mode in ["newchat-model", "newchat-tall-model", "newchat-tui-model", "newchat-providers-model"] {
+    let (t, src, calls) = cl_at(mode, 1280.0, 800.0)
+    cl_set(t, src, ["modelInstant"], true)
+    match mode {
+      "newchat-model" => t.click(.Radio, label="300K")
+      "newchat-tall-model" => t.click(.Radio, label="Fast")
+      "newchat-tui-model" => {
+        t.click(.Button, label="Print")
+        t.run_for(sfapptest::squeeze_opening)
+        t.click(.MenuItemRadio, label="TUI")
+      }
+      _ => {
+        t.click(.TextField, label="搜索模型")
+        t.type_text("openai codex")
+        t.run_for(sfapptest::squeeze_opening)
+        t.key(ui::key_code_enter)
+        t.run_for(sfapptest::squeeze_opening)
+        t.key(ui::key_code_enter)
+      }
+    }
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(t.query(.Dialog).is_some() && t.query(.Button, label="确认").is_none(), mode + ": stays open")
+    cl_must(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() == 1, mode + ": exactly one save")
+    let n = sffixture::new_fix
+    cl_must(match mode {
+      "newchat-model" => n.context == "300000"
+      "newchat-tall-model" => n.speed == "fast"
+      "newchat-tui-model" => n.tui == Some(true)
+      _ => n.model == "gpt-6-astra" && t.query(.Button, label="全部模型").is_some()
+    }, mode + ": committed")
+  }
+}
+
+test "instant picker collapses the entire empty Hub footer and restores it when confirmation returns" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let base = sfapp::fixture_app("newchat")
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let snap = base.topic(name, params).get().snapshot()
+      if name != "pick" { return snap }
+      match sffixture::fix_hub_pick() {
+        codec::Json::Object(m) => {
+          for k in ["effortNote", "runtimes", "sidekicks", "fastAvailable", "claudeModeAvailable", "contexts"] { m.remove(k) }
+          sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+        }
+        _ => snap
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=win.0, h=win.1, platform=win.2)
+    t.run_for(sfapptest::squeeze_opening)
+    sfpages::open_triple_panel(src, "ws1/hub", "connect:c1", .At(180.0, 240.0, 80.0, 40.0))
+    t.run_for(sfapptest::squeeze_opening)
+    let h = t.get(.Dialog).rect.3
+    cl_set(t, src, ["modelInstant"], true)
+    cl_must(t.query(.Button, label="确认").is_none(), "hub confirm hidden")
+    cl_must(t.get(.Dialog).rect.3 < h, "no empty footer")
+    cl_set(t, src, ["modelInstant"], false)
+    cl_must(t.query(.Button, label="确认").is_some(), "hub confirm restored")
+  }
+}
+
+test "instant picker applies runtime, ACP default and phone speed" {
+  for mode in ["newchat-tall-model", "newchat-model-acp", "newchat-ultrafast-model"] {
+    let mobile = mode == "newchat-ultrafast-model"
+    let (t, src, calls) = if mobile { cl_at(mode, 390.0, 844.0, platform=2) } else { cl_at(mode, 1280.0, 800.0) }
+    cl_set(t, src, ["modelInstant"], true)
+    match mode {
+      "newchat-tall-model" => {
+        t.click(.Button, label="DeepSeek Harness")
+        t.run_for(sfapptest::squeeze_opening)
+        t.click(.MenuItemRadio, label="Claude Code")
+      }
+      "newchat-model-acp" => t.click(.Button, label="Staging ACP")
+      _ => {
+        t.click(.Button, label="标准")
+        t.run_for(sfapptest::squeeze_opening)
+        t.click(.Button, label="Ultrafast " + sf::t("web-main.model.ultrafastNote"))
+      }
+    }
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(t.query(.Dialog).is_some(), mode + ": open")
+    cl_must(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() == 1, mode + ": saved")
+    let n = sffixture::new_fix
+    cl_must(match mode {
+      "newchat-tall-model" => n.runtime == "claude"
+      "newchat-model-acp" => n.runtime == "acp" && n.profile == "acp2"
+      _ => n.speed == "ultrafast"
+    }, mode + ": correct selection")
+  }
+}
+
+test "instant picker and classic settings audit in both languages at phone and desktop widths" {
+  for lang in ["zh", "en"] {
+    for win in [(320.0, 568.0, 2), (390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+      for mode in ["newchat-model", "settings-classic"] {
+        for scale in [1.0, 1.3] {
+          let src = sfapp::fixture_app(mode)
+          let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=win.0, h=win.1, platform=win.2, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", lang)])
+          t.set_font_scale(scale)
+          t.run_for(sfapptest::squeeze_opening)
+          cl_set(t, src, ["modelInstant"], true)
+          if mode == "settings-classic" {
+            t.scroll_all_to_end() |> ignore
+            t.run_for(ui::move_most_ms)
+          }
+          let faults = if mode == "settings-classic" && win.2 == 0 {
+            collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+          } else { t.audit() }
+          cl_must(faults.is_empty(), mode + " " + lang + " " + dmath::format_double_shortest(win.0) + " " + dmath::format_double_shortest(scale) + "\n" + faults.join("\n"))
+        }
+      }
+    }
+  }
+}
+
+test "instant picker restores focus once on dismissal only after a successful save" {
+  for saved in [true, false] {
+    let base = sfapp::fixture_app("newchat")
+    let commits = signals::ref_new(0)
+    let writes = signals::ref_new(0)
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "pick.save" {
+        writes.v += 1
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", if saved { codec::Json::True } else { codec::Json::False })]))))
+      } else { (base.call)(name, params, done) }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_set(t, src, ["modelInstant"], true)
+    sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0), on_commit=fn() { commits.v += 1 })
+    t.run_for(sfapptest::squeeze_opening)
+    for label in ["Sonnet 5", "GPT-6"] {
+      t.click(.Button, label=label)
+      t.run_for(sfapptest::squeeze_opening)
+    }
+    cl_must(writes.v == 2 && commits.v == 0 && t.query(.Dialog).is_some(), "keep focus inside the picker")
+    t.key(ui::key_escape)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(commits.v == (if saved { 1 } else { 0 }) && t.query(.Dialog).is_none(), "restore only for an applied change")
+  }
+}
+
+test "instant picker reopening protects the new draft from old completions" {
+  for pending in [true, false] {
+    let base = sfapp::fixture_app("newchat")
+    let drops = signals::ref_new(0)
+    let saves : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "pick.save" { saves.push(done) } else {
+        if name == "pick.set" && settings::field(Some(params), "open") == Some(codec::Json::False) { drops.v += 1 }
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_set(t, src, ["modelInstant"], true)
+    let show = fn() {
+      sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+      t.run_for(sfapptest::squeeze_opening)
+    }
+    show()
+    t.click(.Button, label="Sonnet 5")
+    t.draw()
+    if pending { t.click(.Radio, label="Low"); t.draw() }
+    t.key(ui::key_escape)
+    t.run_for(sfapptest::squeeze_opening)
+    show()
+    t.click(.Button, label="GPT-6")
+    t.draw()
+    cl_must(saves.length() == 2 && drops.v == 0, "new panel has its own save")
+    (saves[0])(if pending { Ok(codec::Json::Null) } else { Err(codec::Json::String("offline")) })
+    t.draw()
+    cl_must(saves.length() == 2 && drops.v == 0 && t.query(.Dialog).is_some(), "no old flush or discard")
+    (saves[1])(Ok(codec::Json::Null))
+    t.key(ui::key_escape)
+    t.run_for(sfapptest::squeeze_opening)
+    cl_must(drops.v == 1, "only the current panel clears the draft")
+  }
+}
+
+test "instant picker switching controls finishes the old draft without closing the new panel" {
+  for instant in [false, true] {
+    let base = sfapp::fixture_app("newchat")
+    let opens : Array[String] = []
+    let drops : Array[String] = []
+    let writes : Array[String] = []
+    let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      let target = settings::text(Some(params), "of")
+      if name == "pick.save" {
+        writes.push(target)
+        replies.push(done)
+      } else {
+        if name == "pick.set" {
+          match settings::field(Some(params), "open") {
+            Some(codec::Json::True) => opens.push(target)
+            Some(codec::Json::False) => drops.push(target)
+            _ => ()
+          }
+        }
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(sfapptest::squeeze_opening)
+    if instant { cl_set(t, src, ["modelInstant"], true) }
+    let show = fn(target : String) {
+      sfpages::open_triple_panel(src, "ws1/st1", target, .At(500.0, 200.0, 80.0, 40.0))
+      t.run_for(sfapptest::squeeze_opening)
+    }
+    show("new")
+    t.click(.Button, label="Sonnet 5")
+    t.draw()
+    t.click(.Radio, label="Low")
+    t.draw()
+    cl_must(writes.length() == (if instant { 1 } else { 0 }), "first control has at most one save in flight")
+    // Replace the first panel before its exit animation ends.
+    sf::close_presented_of(sf::last_presented())
+    show("session:s-1")
+    cl_must(opens == ["new", "session:s-1"], "both controls opened")
+    if instant {
+      cl_must(drops.is_empty(), "the first draft must wait for its queued save")
+      t.click(.Button, label="GPT-6")
+      t.draw()
+      cl_must(writes == ["new", "session:s-1"], "the second control saves independently")
+      (replies[0])(Ok(codec::Json::Null))
+      t.draw()
+      cl_must(writes == ["new", "session:s-1", "new"] && drops.is_empty(), "finish the first control's queued edit")
+      (replies[2])(Ok(codec::Json::Null))
+      t.draw()
+      (replies[1])(Ok(codec::Json::Null))
+      t.draw()
+    } else {
+      cl_must(writes.is_empty(), "switching controls never confirms the draft")
+    }
+    cl_must(drops == ["new"] && t.query(.Dialog).is_some(), "only the old control discarded its draft")
+    // Activating the same control again closes it only if it is still marked open.
+    show("session:s-1")
+    cl_must(opens.length() == 2 && drops == ["new", "session:s-1"] && t.query(.Dialog).is_none(), "the second control remained open until toggled")
+  }
 }

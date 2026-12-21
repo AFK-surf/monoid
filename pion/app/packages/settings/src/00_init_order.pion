@@ -125,7 +125,7 @@ let experimental_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 let classic_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-let classic_ids : Array[String] = ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply"]
+let classic_ids : Array[String] = ["autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"]
 
 // origin: fixture.mbt:558:1:30:30
 let fx_drive_kept : Double = 40370176.0
@@ -2548,6 +2548,8 @@ let words_keys : String =
 "web-pages.classic.instantReply.description\u{1e}" +
 "web-pages.classic.instantReply.title\u{1e}" +
 "web-pages.classic.lead\u{1e}" +
+"web-pages.classic.modelInstant.description\u{1e}" +
+"web-pages.classic.modelInstant.title\u{1e}" +
 "web-pages.classic.stopOnEmpty.description\u{1e}" +
 "web-pages.classic.stopOnEmpty.title\u{1e}" +
 "web-pages.classic.title\u{1e}" +
@@ -4635,6 +4637,8 @@ let en_packed : String =
 "Place sent messages and agent replies straight into the list without flight or avatar-emerge animations\u{1e}" +
 "Skip message flight & pop animations\u{1e}" +
 "Turn on interaction habits closer to traditional AI CLI and chat tools. All switches start off and sync across devices with your account.\u{1e}" +
+"Remove the Confirm button in the model picker; switching models, effort, speed, or accounts applies right away without closing the picker\u{1e}" +
+"Apply model picker changes immediately\u{1e}" +
 "While an agent is running, queued, or watching and the composer has no text, attachments, or quotes, the send button becomes Stop. Pressing Enter never stops\u{1e}" +
 "Turn Send into Stop when empty\u{1e}" +
 "Classic mode\u{1e}" +
@@ -6710,6 +6714,8 @@ let ja_packed : String =
 "送信メッセージやエージェントの返信を、飛行やアバターからの出現アニメーションなしで一覧に表示します\u{1e}" +
 "メッセージの飛行・出現アニメーションを無効化\u{1e}" +
 "従来の AI CLI やチャットツールに近い操作感に切り替えられるスイッチです。初期状態はすべてオフで、アカウントに紐づいて各端末間で同期されます。\u{1e}" +
+"モデル選択パネルの確認ボタンを外し、モデル・思考の深さ・速度などの切り替えをパネルを閉じずに即時反映します\u{1e}" +
+"モデル選択を即時反映\u{1e}" +
 "エージェントの実行・待機・監視中に入力欄が空で添付や引用もない場合、送信ボタンを停止ボタンに切り替えます（Enter キーでは停止しません）\u{1e}" +
 "空入力時は送信ボタンを停止にする\u{1e}" +
 "クラシックモード\u{1e}" +
@@ -8785,6 +8791,8 @@ let ko_packed : String =
 "보낸 메시지와 에이전트 답장을 비행 및 아바타 등장 애니메이션 없이 목록에 바로 표시합니다\u{1e}" +
 "메시지 이동 및 등장 애니메이션 끄기\u{1e}" +
 "기존 AI CLI나 채팅 도구에 가까운 조작 방식을 켜는 스위치입니다. 기본값은 모두 꺼짐이며 계정에 따라 기기 간 동기화됩니다.\u{1e}" +
+"모델 선택기의 확인 버튼을 없애고 모델·사고 깊이·속도 등 모든 변경을 팝업을 닫지 않고 즉시 적용합니다\u{1e}" +
+"모델 선택기 즉시 적용\u{1e}" +
 "에이전트가 실행·대기·감시 중이고 입력창에 텍스트, 첨부 파일, 인용이 없을 때 전송 버튼을 중지 버튼으로 바꿉니다(Enter 키는 중지하지 않음)\u{1e}" +
 "입력창이 비면 전송 버튼을 중지로 전환\u{1e}" +
 "클래식 모드\u{1e}" +
@@ -10860,6 +10868,8 @@ let zh_packed : String =
 "发送消息与 Agent 回复直接出现在列表中，跳过飞行与头像吐出动画\u{1e}" +
 "关闭消息飞行与吐出动效\u{1e}" +
 "按需开启传统 AI 命令行或聊天工具的交互习惯；默认全部关闭，随账号跨设备同步。\u{1e}" +
+"去掉模型选择器的确认按钮，切换模型、思考深度、速度等操作立即生效且不关闭弹窗\u{1e}" +
+"模型选择器实时生效\u{1e}" +
 "有 Agent 运行、排队或监控时，输入框为空且无附件或引用，发送键变为停止键；按 Enter 不触发停止\u{1e}" +
 "空输入时发送键变为停止\u{1e}" +
 "经典模式\u{1e}" +
@@ -12935,6 +12945,8 @@ let zh_tw_packed : String =
 "傳送訊息與 Agent 回覆直接出現在列表中，跳過飛行與頭像吐出動畫\u{1e}" +
 "關閉訊息飛行與吐出動效\u{1e}" +
 "依需求開啟傳統 AI 命令列或聊天工具的互動習慣；預設全部關閉，隨帳號跨裝置同步。\u{1e}" +
+"移除模型選擇器的確認按鈕，切換模型、思考深度、速度等操作立即生效且不關閉彈窗\u{1e}" +
+"模型選擇器即時生效\u{1e}" +
 "有 Agent 執行、排隊或監控時，輸入框為空且無附件或引用，傳送鍵變為停止鍵；按 Enter 不觸發停止\u{1e}" +
 "空輸入時傳送鍵變為停止\u{1e}" +
 "經典模式\u{1e}" +

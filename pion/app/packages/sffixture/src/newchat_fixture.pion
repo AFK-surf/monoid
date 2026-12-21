@@ -1290,7 +1290,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           n.d_profiles.clear()
           for id in n.profiles { n.d_profiles.push(id) }
           n.d_none = false
-          n.other_stations = false
+          if settings::flag(p, "open") { n.other_stations = false }
         }
         _ => ()
       }
@@ -1358,6 +1358,11 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           }
           _ => ()
         }
+      }
+      if name == "pick.set" && settings::flag(p, "canSave") {
+        let can_save = !n.d_none && !n.borrow && settings::flag(Some(fix_pick()), "changed")
+        f.changed()
+        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }
       if name == "pick.save" {
         let changed = !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of") == "connect-new:preset" && preset_model_cleared.v && n.d_model != ""))
