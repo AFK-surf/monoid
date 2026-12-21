@@ -284,10 +284,21 @@ fn ClientCore::pw_page_items(
 /// A row as said (`ProfileRow`), each window's refill and any `reauthText` said of now; where `kept` has it shaped of the same refills, that.
 fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentClock, kept : Map[String, (Array[String], base_codec::Json)]) -> base_codec::Json {
   let profile = present::cj_at(item, "profile")
-  let quota = present::cj_at(profile, "quota")
+  let mut got_quota : Option[base_codec::Json] = None
+  let mut got_reauth_at : Option[base_codec::Json] = None
+  if profile is base_codec::Json::Obj(fields) {
+    for pair in fields {
+      match pair.0 {
+        "quota" => if got_quota.is_none() { got_quota = Some(pair.1) }
+        "reauthAt" => if got_reauth_at.is_none() { got_reauth_at = Some(pair.1) }
+        _ => ()
+      }
+    }
+  }
+  let quota = got_quota.unwrap_or(base_codec::Json::Null)
   let windows = present::cj_arr(quota, "windows")
-  let reauth_at = match present::cj_num(profile, "reauthAt") {
-    Some(n) if n > 0.0 => Some(n)
+  let reauth_at = match got_reauth_at {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n)
     _ => None
   }
   let shown : Array[base_codec::Json] = []
@@ -295,8 +306,19 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
   for w in windows {
     let sw = present::kept_window_refills(w, clock)
     shown.push(sw)
-    refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
-    refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
+    let mut got_refills : Option[base_codec::Json] = None
+    let mut got_refill_short : Option[base_codec::Json] = None
+    if sw is base_codec::Json::Obj(fields) {
+      for pair in fields {
+        match pair.0 {
+          "refills" => if got_refills.is_none() { got_refills = Some(pair.1) }
+          "refillShort" => if got_refill_short.is_none() { got_refill_short = Some(pair.1) }
+          _ => ()
+        }
+      }
+    }
+    refill_sig.push(match got_refills { Some(base_codec::Json::Str(s)) => s; _ => "" })
+    refill_sig.push(match got_refill_short { Some(base_codec::Json::Str(s)) => s; _ => "" })
   }
   let reauth_str = match reauth_at {
     Some(at) => {

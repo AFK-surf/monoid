@@ -34,6 +34,7 @@ fn pack_full(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String,
 // The shell's statement log does not include bindings. Capture both batches before forwarding
 // each query to the same real SQLite database, including requests that yield no record.
 fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, calls : Array[String]) -> ClientCore {
+  s.seed_empty_account(name)
   let sh = shell::Shell::stood_in(
     rt,
     fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
@@ -389,6 +390,7 @@ let PACK_ADD : String = "INSERT INTO chat_opened_edge ("
 
 // A core whose edge writes say how many edges they were handed.
 fn pack_edge_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, sizes : Array[Int]) -> ClientCore {
+  s.seed_empty_account(name)
   let sh = shell::Shell::stood_in(
     rt,
     fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },

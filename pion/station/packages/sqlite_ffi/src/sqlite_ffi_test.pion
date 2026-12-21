@@ -24,3 +24,13 @@ test "WAL checkpoint modes are validated" {
   expect(!is_valid_checkpoint_mode(-1), "negative mode")
   expect(!is_valid_checkpoint_mode(4), "out-of-range mode")
 }
+
+test "SQLite text conversion preserves every byte including NUL and non-UTF-8" {
+  let raw = Bytes::new(256)
+  for i in 0..<256 { raw[i] = i as Byte }
+  for b in [Bytes::new(0), "café😀".to_bytes(), raw] {
+    let old = StringBuilder::new()
+    for i in 0..<b.length() { old.write_byte(b[i]) }
+    expect(bytes_to_str(b) == old.to_string(), "text bytes")
+  }
+}

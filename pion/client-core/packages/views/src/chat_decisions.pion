@@ -104,10 +104,24 @@ fn is_shown_system_card(s : base_codec::Json) -> Bool {
 /// Whether `m` is a standalone system approval card posted by an agent (rendered in place of prose, not attached under
 /// a prose reply like `options`/`text`/`login`).
 pub fn is_standalone_approval_card(m : base_codec::Json) -> Bool {
-  if j_str(m, "authorKind") != "agent" || j_bool(m, "system") {
+  let mut got_author_kind : Option[base_codec::Json] = None
+  let mut got_system : Option[base_codec::Json] = None
+  let mut got_card : Option[base_codec::Json] = None
+  if m is base_codec::Json::Obj(fields) {
+    for pair in fields {
+      match pair.0 {
+        "authorKind" => if got_author_kind.is_none() { got_author_kind = Some(pair.1) }
+        "system" => if got_system.is_none() { got_system = Some(pair.1) }
+        "card" => if got_card.is_none() { got_card = Some(pair.1) }
+        _ => ()
+      }
+    }
+  }
+  let agent = got_author_kind is Some(base_codec::Json::Str("agent"))
+  if !agent || got_system is Some(base_codec::Json::Bool(true)) {
     return false
   }
-  match base_codec::json_get(m, "card") {
+  match got_card {
     Some(card) => {
       for spec in SYSTEM_ASKS {
         if j_is_obj(base_codec::json_get(card, spec.1)) {

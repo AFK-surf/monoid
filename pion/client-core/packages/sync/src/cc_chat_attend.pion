@@ -709,7 +709,22 @@ fn compute_chat_unread_line(
   let at_limit = opened_at.to_double()
   for i in 0..<msgs.length() {
     let m = msgs[i]
-    let seq = match base_codec::json_get(m, "seq") {
+    let mut got_seq : Option[base_codec::Json] = None
+    let mut got_notice : Option[base_codec::Json] = None
+    let mut got_mine : Option[base_codec::Json] = None
+    let mut got_created_at : Option[base_codec::Json] = None
+    if m is base_codec::Json::Obj(fields) {
+      for pair in fields {
+        match pair.0 {
+          "seq" => if got_seq.is_none() { got_seq = Some(pair.1) }
+          "notice" => if got_notice.is_none() { got_notice = Some(pair.1) }
+          "mine" => if got_mine.is_none() { got_mine = Some(pair.1) }
+          "createdAt" => if got_created_at.is_none() { got_created_at = Some(pair.1) }
+          _ => ()
+        }
+      }
+    }
+    let seq = match got_seq {
       Some(base_codec::Json::Num(n, _)) => n.to_int()
       _ => 0
     }
@@ -720,18 +735,18 @@ fn compute_chat_unread_line(
     if is_live_said {
       continue
     }
-    let end = match base_codec::json_get(m, "notice") {
+    let end = match got_notice {
       Some(notice) => match base_codec::json_get(notice, "lastSeq") {
         Some(base_codec::Json::Num(n, _)) => n.to_int()
         _ => seq
       }
       None => seq
     }
-    let mine = match base_codec::json_get(m, "mine") {
+    let mine = match got_mine {
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
-    match base_codec::json_get(m, "createdAt") {
+    match got_created_at {
       Some(base_codec::Json::Num(at, _)) => {
         if end > read_cursor && !mine {
           if at <= at_limit { return Some(seq) }

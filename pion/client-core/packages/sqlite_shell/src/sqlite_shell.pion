@@ -24,9 +24,8 @@ struct Conn {
   mut began : Int64
 }
 
-/// The most statements a connection keeps prepared, its reads' and ordinary writes' together: 32 leave half of
-/// SQLite FFI's 4096 slots free even at 64 connections while avoiding thrashing across multi-query turns.
-let IDLE_MOST : Int = 32
+/// Reads and ordinary writes share this per-connection limit and the FFI's 4096 statement slots.
+let IDLE_MOST : Int = 96
 
 // A statement kept prepared, reset and its bindings cleared, as sql_native keeps a connection's (`kept.pion`): one
 // asked again is stepped as it was, never prepared again. Oldest first in `Conn.idle`, the least used let go of first.
@@ -114,6 +113,7 @@ pub struct SqliteShell {
   holder : Array[SqliteShell]
   /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one.
   waiting : Ptr
+  col_len : Ptr
   // (every statement run and the µs it took, only ever growing: `sql.total`)
   mut total_calls : Int64
   mut total_us : Int64
@@ -197,7 +197,7 @@ pub fn SqliteShell::new(
   let waiting = sqlite_ffi::alloc_len_buf()
   // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
   if install_waiting { sqlite_ffi::set_waiting(waiting) }
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, total_calls: 0L, total_us: 0L }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, col_len: sqlite_ffi::alloc_len_buf(), total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -218,6 +218,7 @@ pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
     }
   }
   self.kept.clear()
+  if self.holder.length() > 0 { sqlite_ffi::free_ptr(self.col_len) }
   self.holder.clear()
 }
 
@@ -311,6 +312,7 @@ fn id_arg(args : base_codec::Json) -> Option[Int] {
 
 /// `sql.*` op `op` with `args`.
 pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::Json) -> shell::AskResult {
+  if self.holder.length() == 0 { return shell_err("sqlite shell disposed") }
   match self.refuse.get(op) {
     Some(m) => return shell_err(m)
     None => ()
@@ -518,7 +520,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     r
   } else {
-    run_rows(conn, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at)
+    run_rows(conn, self.col_len, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at)
   }
   let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
   let steps = match ran {
@@ -608,14 +610,14 @@ fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
 }
 
 /// A column as sql_native reads it into JSON.
-fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
+fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
   let t = st.column_type(i)
   if t == sqlite_ffi::COL_INTEGER {
     base_codec::json_int64(st.column_int64(i))
   } else if t == sqlite_ffi::COL_FLOAT {
     base_codec::json_num(st.column_double(i))
   } else if t == sqlite_ffi::COL_TEXT {
-    base_codec::json_str(st.column_text(i))
+    base_codec::json_str(st.column_text_with(i, col_len))
   } else if t == sqlite_ffi::COL_BLOB {
     let b = st.column_blob(i)
     let out : Array[base_codec::Json] = []
@@ -650,18 +652,14 @@ fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Jso
 fn column_names(st : sqlite_ffi::Stmt) -> Array[String] {
   let cols : Array[String] = []
   for i in 0..<st.column_count() {
-    let nb = st.column_name_bytes(i)
-    let sb = StringBuilder::new()
-    for k in 0..<nb.length() {
-      sb.write_byte(nb[k])
-    }
-    cols.push(sb.to_string())
+    cols.push(st.column_name_bytes(i).to_string())
   }
   cols
 }
 
 fn run_rows(
   conn : Conn,
+  col_len : Ptr,
   sql : String,
   params : Array[base_codec::Json],
   op : String,
@@ -734,7 +732,7 @@ fn run_rows(
       }
       let row : Array[base_codec::Json] = []
       for i in 0..<n {
-        row.push(column_json(st, i))
+        row.push(column_json(st, i, col_len))
       }
       out.push(base_codec::json_arr(row))
     } else if rc == sqlite_ffi::SQLITE_DONE {
