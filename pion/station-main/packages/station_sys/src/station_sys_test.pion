@@ -329,3 +329,25 @@ test "realpath preserves backslashes outside Windows" {
   expect(normalize_realpath_for_os(false, "\\\\?\\C:\\Users\\a") == "\\\\?\\C:\\Users\\a", "\\\\?\\C:\\Users\\a")
   expect(normalize_realpath_for_os(false, "\\\\?\\UNC\\s\\d") == "\\\\?\\UNC\\s\\d", "\\\\?\\UNC\\s\\d")
 }
+
+test "absolute paths follow the host platform" {
+  for p in ["/", "/tmp", "//server/share"] {
+    expect(is_abs_path_for(false, p) && is_abs_path_for(true, p), p)
+    expect(resolve_under_for(false, "/base", p) == p, p)
+  }
+  for p in ["\\", "\\root", "C:/", "d:\\file", "\\\\server\\share", "\\\\?\\C:\\file", "\\\\.\\pipe\\name"] {
+    expect(is_abs_path_for(true, p) && !is_abs_path_for(false, p), p)
+    expect(resolve_under_for(true, "D:/base", p) == p, p)
+    expect(resolve_under_for(false, "/base", p) == "/base/" + p, p)
+  }
+  for win in [false, true] {
+    for p in ["", "relative", "./file", "C:", "C:rel", "1:/file", "a-/"] {
+      expect(!is_abs_path_for(win, p), p)
+    }
+    expect(resolve_under_for(win, "base", "") == "base", "empty path")
+    expect(resolve_under_for(win, "", "file") == "file", "empty base")
+    expect(resolve_under_for(win, "", "") == "", "both empty")
+    expect(resolve_under_for(win, "base", "sub/file") == "base/sub/file", "relative")
+    expect(resolve_under_for(win, "base", "C:rel") == "base/C:rel", "drive relative")
+  }
+}

@@ -80,7 +80,7 @@ fn parse_one_sandbox(item : base_codec::Json) -> Result[station_drivers::Sandbox
   }
   let identity = match base_codec::json_get(item, "identity") {
     None => None
-    Some(Str(s)) if s.starts_with("/") => Some(s)
+    Some(Str(s)) if station_sys::is_abs_path(s) => Some(s)
     _ => return Err(name + "'s identity is a key's absolute path")
   }
   Ok(station_drivers::Sandbox::{ name: name, kind: station_drivers::SandboxKind::L4es(target, size, identity) })

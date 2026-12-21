@@ -545,7 +545,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     }
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
-    let cwd = if raw_cwd == "" { ws } else if raw_cwd.starts_with("/") { raw_cwd } else { ws + "/" + raw_cwd }
+    let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
     match validate_mcp_job_start(db, rooms, session, None, cwd, check_session=false) {
       Some(err) => return Some(err)
       None => ()
@@ -569,13 +569,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     if watch && port.is_some() { return Some(text_result("a watch is a job, not a web service: give it no port", true)) }
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
-    let cwd = if raw_cwd == "" {
-      ws
-    } else if raw_cwd.starts_with("/") {
-      raw_cwd
-    } else {
-      ws + "/" + raw_cwd
-    }
+    let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
     match validate_mcp_job_start(db, rooms, session, port, cwd, check_session=false) {
       Some(err) => return Some(err)
       None => ()

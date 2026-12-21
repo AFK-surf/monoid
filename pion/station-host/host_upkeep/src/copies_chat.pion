@@ -481,7 +481,7 @@ fn chat_program(w : World) -> String {
     match env_get(w, name) { Some(p) if p != "" && fs_exists(w, p) => return p; _ => () }
   }
   let args = world_args(w)
-  if args.length() > 0 && args[0].starts_with("/") { return args[0] }
+  if args.length() > 0 && station_sys::is_abs_path(args[0]) { return args[0] }
   station_sys::readlink("/proc/self/exe").unwrap_or(if args.length() > 0 { args[0] } else { "" })
 }
 

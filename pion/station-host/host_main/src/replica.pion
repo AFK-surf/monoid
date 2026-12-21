@@ -343,7 +343,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
 // program, which links the same builders (`--builder replica-export`, commands.pion `run_replica_builder`).
 fn export_program(w : World, reader : String, self_path : String) -> String {
   if fs_exists(w, reader) { return reader }
-  if self_path.starts_with("/") { return self_path }
+  if station_sys::is_abs_path(self_path) { return self_path }
   station_sys::readlink("/proc/self/exe").unwrap_or(self_path)
 }
 

@@ -129,7 +129,7 @@ fn read_acp_line(w : World, child : proc::Child, buf : Array[String]) -> Option[
 fn check_vertex_agy_profile(w : World, data : String, profile : base_codec::Json) -> (String, Array[String]) {
   let raw_home = station_common::json_str_field(profile, "home").unwrap_or("")
   if raw_home == "" { return ("failed", []) }
-  let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+  let home = station_sys::resolve_under(data, raw_home)
   let access = base_codec::json_get(profile, "access").unwrap_or(base_codec::json_null())
   let key_text = station_common::json_str_field(access, "key").unwrap_or("")
   if key_text == "" { return ("failed", []) }
@@ -218,7 +218,7 @@ fn claude_token_reply(w : World, creds_path : String, rejected : String) -> host
 
 fn compute_profile_fp(w : World, data : String, profile : base_codec::Json) -> String {
   let raw_home = station_common::json_str_field(profile, "home").unwrap_or("")
-  let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+  let home = station_sys::resolve_under(data, raw_home)
   let toml = fs_read(w, home + "/config.toml").unwrap_or("")
   let env_s = match base_codec::json_get(profile, "env") { Some(v) => base_codec::json_stringify(v); None => "" }
   crypto::sha256_hex((toml + "\n" + env_s).to_bytes())
@@ -387,7 +387,7 @@ fn register_admin_parts(
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
       let prof = base_codec::json_get(j, "profile").unwrap_or(base_codec::json_null())
       let raw_home = station_common::json_str_field(prof, "home").unwrap_or("")
-      let home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+      let home = station_sys::resolve_under(data, raw_home)
       let rejected = station_common::json_str_field(j, "rejected").unwrap_or("")
       claude_token_reply(w, home + "/.credentials.json", rejected)
     })

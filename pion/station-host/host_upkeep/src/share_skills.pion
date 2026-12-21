@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -32,7 +33,7 @@ struct SkillShare {
 fn agent_home(w : Option[World], data : String) -> String {
   let given = match sh_read_json(w,data + "/config.json") { Ok(cfg) => jstr(cfg,"agentHome").trim(); Err(_) => "" }
   let at = if given == "" { "agent" } else { given }
-  if at.starts_with("/") { at } else { data + "/" + at }
+  station_sys::resolve_under(data, at)
 }
 
 fn workspace_id_ok(ws : String) -> Bool {

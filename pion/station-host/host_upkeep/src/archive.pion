@@ -215,7 +215,7 @@ fn write_archive_body(
     if !text.starts_with("gitdir: ") { continue }
     let given = text.slice(8,text.length())
     let base = path.slice(0,path.length()-4)
-    let admin = match real(if given.starts_with("/") { given } else { base + given }) { Some(a) => a; None => continue }
+    let admin = match real(if station_sys::is_abs_path(given) { given } else { base + given }) { Some(a) => a; None => continue }
     if within(admin,ws) { continue }
     let root = match repos { Some(r) => r; None => continue }
     if !admin.starts_with(root + "/") { continue }

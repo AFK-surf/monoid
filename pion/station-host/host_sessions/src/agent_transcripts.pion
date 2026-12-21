@@ -57,7 +57,7 @@ pub fn link_transcripts(data : String, config : String, say : (String) -> Unit) 
         // (this machine's own login keeps the person's own home: never linked from here)
         if id == "" || (match base_codec::json_get(p,"machine") { Some(Bool(true)) => true; _ => false }) { continue }
         let h = field(p,"home")
-        let home = if h.starts_with("/") { h } else if h == "" { data + "/homes/" + id } else { data + "/" + h }
+        let home = if h == "" { data + "/homes/" + id } else { station_sys::resolve_under(data, h) }
         let _ = station_sys::mkdir_p(home)
         named.push(real_or(home))
         // (every runtime it runs, each its shared place under `<data>/transcripts/` alone; a service's runs none)

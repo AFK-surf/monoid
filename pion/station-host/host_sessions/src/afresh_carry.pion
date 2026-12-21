@@ -299,7 +299,7 @@ fn afresh_profile_homes(w : Option[World], data : String, next_prof : String) ->
         let id = field(p, "id")
         let raw_h = field(p, "home")
         if raw_h == "" { continue }
-        let abs_h = if raw_h.starts_with("/") { raw_h } else { data + "/" + raw_h }
+        let abs_h = station_sys::resolve_under(data, raw_h)
         if id == next_prof { to_home = abs_h }
         if !homes.contains(abs_h) { homes.push(abs_h) }
       }
