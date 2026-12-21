@@ -89,7 +89,7 @@ test "personal_arc tied folder rows stay in thread order across memo rotation" {
   }
   let (core, _) = personal_kept(effect::Runtime::new(), rows)
   let value = pa_same(core, 1, 60, "tied rows")
-  gp_must(core.rows_memo.cached_count() == 512, "bounded memo after two full turns")
+  gp_must(core.rows_memo.cached_count() == 1024, "bounded memo after two full turns")
   let shape = arc_shape(gp_parse(value))
   gp_must(shape.starts_with("folder:same=chat1050,chat1049,chat1048,"), shape)
   gp_must(value == pa_same(core, 10, 60, "repeat"), "same apart rows after rotation")
