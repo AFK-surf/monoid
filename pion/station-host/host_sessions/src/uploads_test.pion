@@ -41,6 +41,18 @@ test "a chat's uploads are never the station's own uploads, where files wait and
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
+test "quoted Windows attachments match the chat's uploads with either separator" {
+  let ws = "C:\\data\\sessions\\chat\\room\\workspace"
+  let up = ws + "/uploads"
+  let real = ws + "\\uploads"
+  debug_assert(rel_in(real + "\\a.png", up, real, sep="\\") == Some("a.png"), "agent attachment")
+  debug_assert(rel_in(up + "/b.png", up, real, sep="\\") == Some("b.png"), "member upload")
+  debug_assert(rel_in("C:/data/sessions/chat/room/workspace/uploads/c.png", up, real, sep="\\") == Some("c.png"), "forward slashes")
+  debug_assert(rel_in(up + "/..\\other.png", up, real, sep="\\").is_none(), "parent component")
+  debug_assert(rel_in(real + "-old\\a.png", up, real, sep="\\").is_none(), "sibling directory")
+  debug_assert(rel_in("/uploads/a\\b.png", "/uploads", "/uploads", sep="/") == Some("a\\b.png"), "literal POSIX backslash")
+}
+
 test "a file named through a link to its chat's uploads is taken where it really is, never one out of them" (w : World) {
   station_sys::set_world(w)
   let made = scratch("uploads-named")

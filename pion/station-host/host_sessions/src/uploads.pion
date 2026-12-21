@@ -665,7 +665,14 @@ fn same_dir(a : String, b : String) -> Bool {
 // plain path inside it. A path named through a link to `real` (macOS's /tmp and /var are links to /private's) is taken
 // by where its directory really is: its last part is never followed, and what is under `real` is opened from there a
 // part at a time (`file_in`), so a link out of it stays refused.
-fn rel_in(path : String, dir : String, real : String) -> Option[String] {
+fn rel_in(raw : String, named_dir : String, real_dir_path : String, sep~ : String = peer_path_sep()) -> Option[String] {
+  // Agent posts use native separators, while member uploads append "/uploads".
+  // Keep dot and empty components visible to inside_dir.
+  let (path, dir, real) = if sep == "\\" {
+    (raw.replace("\\", "/"), named_dir.replace("\\", "/"), real_dir_path.replace("\\", "/"))
+  } else {
+    (raw, named_dir, real_dir_path)
+  }
   if inside_dir(path, dir) { return Some(path.slice(dir.length() + 1, path.length())) }
   if inside_dir(path, real) { return Some(path.slice(real.length() + 1, path.length())) }
   if !inside_dir(path, "") { return None }
