@@ -171,7 +171,9 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
   }
   let named_ids : Array[(String, String)] = []
+  let pending = self.ensure_chat_opened(pst, parent)
   let raw_opened = self.chat_opened_raw(pst, parent)
+  let loading = pending && raw_opened.length() == 0
   let places = topic.param("places") is Some(base_codec::Json::Bool(true))
   let all_places = places && words.length() == 0
   let opened = if all_places {
@@ -257,10 +259,10 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     if all_places {
       // Already shaped and ordered as OpenedChat. Keep that field order on the wire.
       return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
-        ("items", base_codec::json_arr(items)), ("words", base_codec::json_arr([])), ("reading", base_codec::json_bool(false)),
+        ("items", base_codec::json_arr(items)), ("words", base_codec::json_arr([])), ("reading", base_codec::json_bool(loading)),
       ]), None))
     }
-    return value(present::opened_ordered(items), [], false)
+    return value(present::opened_ordered(items), [], loading)
   }
   let targets : Array[(String, Int)] = []
   let stations : Array[String] = []
@@ -288,7 +290,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   self.subchats_watch(topic, searches)
   let by_thread : Map[String, (String, Bool)] = Map::new()
   let by_session : Map[String, (String, Bool)] = Map::new()
-  let mut reading = false
+  let mut reading = loading
   for t in searches {
     let at = topic_text(t, "station")
     if !self.link_up(at) || !self.can_read_station(at) {

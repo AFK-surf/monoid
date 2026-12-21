@@ -41,6 +41,7 @@
 // pages show here (`said`), with nothing read first. What else a change touches (the shared chat list, a session's
 // summary, a job) is read by the station's own reader (`told`: read/pool.ts), which nothing a device asks
 // takes: on a station (2026-11-02) both shared two readers, and a message just said was told 50 s late.
+import { sharedSlim, sharedSlimFrame } from "./shared-slim.ts";
 import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -1074,6 +1075,7 @@ class StreamQueue {
 }
 
 type Client = {
+  sharedSlim: boolean;
   id: number;
   viewer: Viewer;
   lang: Lang;
@@ -1771,6 +1773,7 @@ export class Events {
       wakeReader?.();
     };
     const client: Client = {
+      sharedSlim: sharedSlim(options.headers),
       id: 0, // Assigned at registration, in clients insertion order.
       viewer,
       lang,
@@ -1888,7 +1891,7 @@ export class Events {
     this.lingering = null;
     // In the same turn as it joins: what was told since is told again, and what is told from now comes as to the rest.
     if (resumes) {
-      for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(told.text);
+      for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(client.sharedSlim ? sharedSlimFrame(told.text) : told.text);
       client.send("replay-end", {});
     }
     const head = resumes ? this.log.at() : null;
@@ -2065,7 +2068,11 @@ export class Events {
     if (!this.listening()) return;
     const { text } = this.log.append(event, data, to, this.time.now(), of);
     const whose = this.whose();
-    this.deliver([...this.clients].filter((c) => isFor(to, c, whose)), text);
+    const recipients = [...this.clients].filter((c) => isFor(to, c, whose));
+    if (event === "chat-shared" && recipients.some((c) => c.sharedSlim)) {
+      this.deliver(recipients.filter((c) => c.sharedSlim), sharedSlimFrame(text, data));
+      this.deliver(recipients.filter((c) => !c.sharedSlim), text);
+    } else this.deliver(recipients, text);
   }
 
   private deliver(clients: Client[], text: string) {
