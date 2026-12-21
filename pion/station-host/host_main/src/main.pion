@@ -239,10 +239,7 @@ fn run_main(w : World) -> Int {
       match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
-          host_upkeep::record_node_crash(
-            data,
-            host_upkeep::NodeCrash::{ origin: "stationExit", error: e, version: ver, pid: None, at: None },
-          )
+          record_exit_crash_if_err(data, ver, Err(e))
           log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
             host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
           }, e)
@@ -265,6 +262,24 @@ fn run_main(w : World) -> Int {
 fn log_station_run_failed_once(reported_err : AtomicInt, emit : (String) -> Unit, err : String) -> Unit {
   if reported_err.fetch_add(1) == 0 {
     emit(err)
+  }
+}
+
+fn record_exit_crash_if_err(data : String, ver : String, served : Result[Unit, String]) -> Unit {
+  if let Err(e) = served {
+    host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
+      origin: "stationExit", error: e, version: ver, pid: None, at: None,
+    })
+  }
+}
+
+let WAL_CHECKPOINT_EXIT_GRACE_MS : Int64 = 200L
+
+fn finish_detached_wal_checkpoint(done_flag : AtomicInt, done : Channel[Bool], grace_ms : Int64, on_exit_now : () -> Unit) -> Unit {
+  if done_flag.load() != 0 { return }
+  match done.recv_timeout(grace_ms) {
+    Ok(Some(true)) => ()
+    _ => if done_flag.load() == 0 { on_exit_now() }
   }
 }
 
@@ -324,6 +339,9 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
   let watch = AtomicInt::new(host_watch_dir(dir.as_cstr()))
   let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, updates:None}
   let ver = version(w,args)
+  let close_listeners = fn() -> Unit {
+    for fd in [mcp,api,signals,take_watch_fd(watch)] { if fd >= 0 { tcp_close(w,fd) } }
+  }
   let result = if !let_be { Err("cannot let the launcher's signals be") } else if mcp < 0 || api < 0 || (!managed && signals < 0) { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
     match lock {
@@ -334,76 +352,112 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
         let hold = RunHold::new(dir, fd)
         let pid = getpid().to_int64()
         let close = fn(fd : Int) -> Unit { tcp_close(w,fd) }
-        // (fs workers start here, after host_signal_fd(), so they inherit its signal mask too)
-        host_shim::with_fs_workers(w, fn() -> Unit {
-          with_mldsa87_verifier(w, fn() -> Unit {
-            let role = if should_run_rig(w, args, data) { "rig" } else { "station" }
-            scope(w, fn(log_scope : Scope) -> Unit {
-              let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
-              host_upkeep::set_station_log(Some(log_export))
-              let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
-                let pairs = match fields {
-                  base_codec::Json::Obj(kvs) => kvs
-                  _ => []
-                }
-                host_upkeep::station_log_emit(w, host_upkeep::log_level_from_str(level), "launcher", kind, pairs)
-              })
-              let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
-                let pairs = match fields {
-                  base_codec::Json::Obj(kvs) => kvs
-                  _ => []
-                }
-                host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
-              })
-              let path = dir + "/status.sock"
-              let status = host_status_listener(path.as_cstr())
-              hold.status = status
-              hold.status_id = if status >= 0 { file_id(path) } else { -1L }
-              // None had (a full disk refusing its file): the station runs on without its local status, as Node's
-              // status.ts does, and never stops for it.
-              if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
-              let app_dir = opt(args,"--app").unwrap_or(".")
-              let reader = export_program(w,reader_of(w,app_dir),args[0])
-              served = if role == "rig" {
-                serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
-              } else {
-                if station_sys::os_name() != "win32" {
-                  let mcp_path = dir + "/mcp.sock"
-                  hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
-                  if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
-                  let al_path = dir + "/account-lease.sock"
-                  hold.account_lease_unix = host_status_listener(al_path.as_cstr())
-                  if hold.account_lease_unix >= 0 { hold.account_lease_unix_id = file_id(al_path) }
-                }
-                serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix,account_lease_unix=hold.account_lease_unix)
+        let role = if should_run_rig(w, args, data) { "rig" } else { "station" }
+        // A PASSIVE checkpoint can block in fsync. Join it only after all other owners have stopped.
+        scope(w, fn(ckpt_scope : Scope) -> Unit {
+          let wal_ckpt_start : Channel[Bool] = Channel::new(1)
+          let wal_ckpt_stop = host_runtime::CancelToken::new()
+          let wal_ckpt_done : Channel[Bool] = Channel::new(1)
+          let wal_ckpt_done_flag = AtomicInt::new(0)
+          let wal_ckpt_in_flight = AtomicInt::new(0)
+          if role != "rig" {
+            let handover = channel.handover
+            spawn(ckpt_scope, fn() -> Unit {
+              if wal_ckpt_start.recv() == Some(true) {
+                host_sessions::run_wal_checkpoint_worker(w, data + "/stillfail.db", wal_ckpt_stop,
+                  handover=Some(handover), in_flight=Some(wal_ckpt_in_flight))
               }
-              match served {
-                Err(e) => {
-                  log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
-                    host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
-                  }, e)
+              wal_ckpt_done_flag.store(1)
+              let _ = wal_ckpt_done.send(true)
+            })
+          }
+          // (fs workers start here, after host_signal_fd(), so they inherit its signal mask too)
+          host_shim::with_fs_workers(w, fn() -> Unit {
+            with_mldsa87_verifier(w, fn() -> Unit {
+              scope(w, fn(log_scope : Scope) -> Unit {
+                let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
+                host_upkeep::set_station_log(Some(log_export))
+                let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
+                  let pairs = match fields {
+                    base_codec::Json::Obj(kvs) => kvs
+                    _ => []
+                  }
+                  host_upkeep::station_log_emit(w, host_upkeep::log_level_from_str(level), "launcher", kind, pairs)
+                })
+                let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
+                  let pairs = match fields {
+                    base_codec::Json::Obj(kvs) => kvs
+                    _ => []
+                  }
+                  host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
+                })
+                let path = dir + "/status.sock"
+                let status = host_status_listener(path.as_cstr())
+                hold.status = status
+                hold.status_id = if status >= 0 { file_id(path) } else { -1L }
+                // None had (a full disk refusing its file): the station runs on without its local status, as Node's
+                // status.ts does, and never stops for it.
+                if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
+                let app_dir = opt(args,"--app").unwrap_or(".")
+                let reader = export_program(w,reader_of(w,app_dir),args[0])
+                served = if role == "rig" {
+                  serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
+                } else {
+                  if station_sys::os_name() != "win32" {
+                    let mcp_path = dir + "/mcp.sock"
+                    hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
+                    if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
+                    let al_path = dir + "/account-lease.sock"
+                    hold.account_lease_unix = host_status_listener(al_path.as_cstr())
+                    if hold.account_lease_unix >= 0 { hold.account_lease_unix_id = file_id(al_path) }
+                  }
+                  serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,wal_ckpt_start,wal_ckpt_stop,mcp_unix=hold.mcp_unix,account_lease_unix=hold.account_lease_unix)
                 }
-                Ok(_) => ()
-              }
-              host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])
-              // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
-              // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
-              stop_run(hold, pid, channel, close, fn() -> Unit {
-                log_export.shutdown(1500L)
-                host_upkeep::set_station_log(None)
+                // Also release a worker that never received session_ready.
+                host_runtime::cancel(wal_ckpt_stop)
+                wal_ckpt_start.close()
+                match served {
+                  Err(e) => {
+                    log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
+                      host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
+                    }, e)
+                  }
+                  Ok(_) => ()
+                }
+                if wal_ckpt_in_flight.load() != 0 {
+                  host_upkeep::station_log_info(w, "station", "wal checkpoint still running at exit; bounding exit wait", [])
+                }
+                host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])
+                // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
+                // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
+                stop_run(hold, pid, channel, close, fn() -> Unit {
+                  log_export.shutdown(1500L)
+                  host_upkeep::set_station_log(None)
+                })
               })
             })
           })
+          let_go_run(hold, pid, channel, close)
+          close_listeners()
+          if role != "rig" {
+            let exit_code = match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }
+            finish_detached_wal_checkpoint(wal_ckpt_done_flag, wal_ckpt_done, WAL_CHECKPOINT_EXIT_GRACE_MS,
+              fn() -> Unit {
+                // Immediate exit bypasses the error handler in main.
+                record_exit_crash_if_err(data, ver, served)
+                host_shim::exit_now(exit_code)
+            })
+          }
         })
-        let_go_run(hold, pid, channel, close)
-        match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
+        sql_db::set_no_ckpt_on_close_all(false)
+        return match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
       Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
       Ok(_) => Ok(0)
       Err(e) => Err(e)
     }
   }
-  for fd in [mcp,api,signals,take_watch_fd(watch)] { if fd >= 0 { tcp_close(w,fd) } }
+  close_listeners()
   result
 }
 
@@ -426,21 +480,21 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, mcp_unix : Int = -1, account_lease_unix : Int = -1) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
-  let fresh_schema = open_schema(w,data + "/stillfail.db")?
+  let fresh_schema = open_schema(w, data + "/stillfail.db", on_busy_wait=fn() -> Unit { control.starting(w, "schema") })?
   control.starting(w, "schema")
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
   with_actors(w,data,app,assets,id,token,control.handover,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema))
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,wal_ckpt_start,wal_ckpt_stop,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema))
   },previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1))?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
   control.starting(w, "actors")
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
@@ -693,6 +747,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     })
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     if session_ready.recv() == Some(true) {
+      let _ = wal_ckpt_start.send(true)
       control.starting(w, "sessions")
       // Open the foreground stores before any background SQLite writers take the writer lock.
       // Run one bounded non-blocking pre-door step so fresh/small DBs are ready before HTTP doors open
@@ -723,7 +778,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       if !fresh_schema {
         spawn(owners, fn() -> Unit { tracker.enter("remote_runs_backfill"); host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token); tracker.leave(w, "remote_runs_backfill") })
       }
-      spawn(owners, fn() -> Unit { tracker.enter("wal_checkpoint"); host_sessions::run_wal_checkpoint_worker(w, data + "/stillfail.db", token); tracker.leave(w, "wal_checkpoint") })
       // The second worker can take a fresh deletion while the first waits for S3.
       for n in 0..<2 {
         let name = "cloud_deletes:" + n.to_string()
@@ -885,7 +939,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Ok(_) => ()
           }
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
+          if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
           host_runtime::cancel(shutdown_started)
+          host_runtime::cancel(wal_ckpt_stop)
+          wal_ckpt_start.close()
           // Drain AgentsDoor within shared absolute monotonic deadlines anchored at `stop_at[0]` so total shutdown
           // (copies/exporter + agents drain/503 flush + plane.stop(3 s) + sessions stop(10 s) + margin) <= STOP_MOST_MS (20 s).
           let served_until = clock_monotonic_us()
@@ -942,6 +999,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   for b in boxes { b.release(w) }
   if let Some(ub) = mcp_unix_box { ub.release(w) }
   if let Some(ab) = al_unix_box { ab.release(w) }
+  if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
   let _ = db.close()
   if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
 }

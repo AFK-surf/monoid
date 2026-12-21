@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_core"
 import "host_sessions"
 import "host_shim"
+import "host_upkeep"
 import "nodepath"
 import "sql_db"
 import "station_store"
@@ -187,12 +188,13 @@ fn v12_disk_archive_remover(archive_dir : String) -> (Int64) -> Unit {
 }
 
 let SCHEMA_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
+let SCHEMA_STARTUP_BUSY_BUDGET_MS : Int = 30000
 let SCHEMA_NONFATAL_BUSY_TIMEOUT_MS : Int = 250
 
 // A current station can still have a backfill holding a write transaction
 // when the next process starts, or an exiting child (e.g. replica-export)
 // finishing a WAL-close checkpoint with a transient exclusive lock.
-// Wait up to 5 s for schema version check / fresh init, then drop busy_timeout
+// Wait in 5 s slices for up to 30 s for the version check / fresh init, then drop busy_timeout
 // back to 250 ms before best-effort non-fatal DDLs on an existing DB so hot
 // handovers under BEGIN IMMEDIATE never stall startup. (`nonfatal_busy_ms` is that 250 ms but where a test holding the
 // write lock asks for less: each such DDL gives way the same, only sooner.)
@@ -200,30 +202,60 @@ fn open_schema_db_detail(
   path : String,
   now_ms : Int64,
   nonfatal_busy_ms~ : Int = SCHEMA_NONFATAL_BUSY_TIMEOUT_MS,
+  startup_busy_slice_ms~ : Int = SCHEMA_STARTUP_BUSY_TIMEOUT_MS,
+  startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
+  no_ckpt_on_close~ : Bool = false,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
 ) -> Result[(Option[String], Bool), String] {
-  let db = match sql_db::Db::create(path, wait_ms=SCHEMA_STARTUP_BUSY_TIMEOUT_MS) {
-    Ok(db) => db
-    Err(e) => return Err("open schema: " + e.message)
-  }
   let data_dir = if path.ends_with("/stillfail.db") {
     path.slice(0, path.length() - "/stillfail.db".length())
   } else {
     nodepath::dirname("/", path)
   }
   let archive_dir = data_dir + "/archive"
+  let slice = if startup_busy_slice_ms < 1 { 1 } else { startup_busy_slice_ms }
+  let budget = if startup_busy_budget_ms < slice { slice } else { startup_busy_budget_ms }
+  let max_attempts = 1 + (budget - 1) / slice
+  let started_us = clock_monotonic_us()
+  let mut attempt = 1
+  let retry = fn(e : sql_db::SqlError) -> Bool {
+    sql_db::is_busy(e) && attempt < max_attempts &&
+    (clock_monotonic_us() - started_us) / 1000L < budget.to_int64()
+  }
+  let mut opened = sql_db::Db::create(path, wait_ms=slice)
+  while opened.is_err() {
+    if let Err(e) = opened {
+      if !retry(e) { return Err("open schema: " + e.message) }
+      on_busy_wait()
+      attempt = attempt + 1
+      opened = sql_db::Db::create(path, wait_ms=slice)
+    }
+  }
+  let db = match opened { Ok(d) => d; Err(e) => return Err("open schema: " + e.message) }
+  if no_ckpt_on_close { let _ = db.set_no_ckpt_on_close(true) }
   let mut fresh_schema = false
-  let check = match station_store::user_version(db) {
-    Ok(v) if v >= station_store::SCHEMA_VERSION => Ok(v)
-    Ok(_) => {
+  let mut check = station_store::user_version(db)
+  while true {
+    // Another process may finish the migration while we wait. Read the version again on each retry.
+    fresh_schema = false
+    if let Ok(v) = check {
+      if v >= station_store::SCHEMA_VERSION { break }
       fresh_schema = true
-      station_store::init_schema(
+      check = station_store::init_schema(
         db,
+        wait_ms=slice,
         now_ms=now_ms,
         read_archive=Some(v12_disk_archive_reader(data_dir, archive_dir)),
         remove_archive=Some(v12_disk_archive_remover(archive_dir)),
       )
     }
-    Err(e) => Err(e)
+    match check {
+      Ok(_) => break
+      Err(e) => if !retry(e) { break }
+    }
+    on_busy_wait()
+    attempt = attempt + 1
+    check = station_store::user_version(db)
   }
   if path.ends_with("/stillfail.db") {
     let data = path.slice(0, path.length() - "/stillfail.db".length())
@@ -357,16 +389,29 @@ fn open_schema_db(
   path : String,
   now_ms : Int64,
   nonfatal_busy_ms~ : Int = SCHEMA_NONFATAL_BUSY_TIMEOUT_MS,
+  startup_busy_slice_ms~ : Int = SCHEMA_STARTUP_BUSY_TIMEOUT_MS,
+  startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
+  no_ckpt_on_close~ : Bool = false,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
 ) -> Result[Option[String], String] {
-  match open_schema_db_detail(path, now_ms, nonfatal_busy_ms=nonfatal_busy_ms) {
+  match open_schema_db_detail(path, now_ms, nonfatal_busy_ms=nonfatal_busy_ms,
+    startup_busy_slice_ms=startup_busy_slice_ms, startup_busy_budget_ms=startup_busy_budget_ms,
+    no_ckpt_on_close=no_ckpt_on_close, on_busy_wait=on_busy_wait) {
     Ok((warn, _)) => Ok(warn)
     Err(e) => Err(e)
   }
 }
 
-fn open_schema(w : World, path : String) -> Result[Bool,String] {
+fn open_schema(w : World, path : String, on_busy_wait~ : () -> Unit = fn() -> Unit { () }) -> Result[Bool,String] {
   // (a store that cannot have them now still opens: a member's read that needs one is refused, never the station)
-  let (warn, fresh) = match open_schema_db_detail(path, clock_now_ms(w)) {
+  let mut warned = false
+  let (warn, fresh) = match open_schema_db_detail(path, clock_now_ms(w), no_ckpt_on_close=true, on_busy_wait=fn() -> Unit {
+    if !warned {
+      warned = true
+      host_upkeep::station_log_warn(w, "station", "open schema waiting on database lock", [])
+    }
+    on_busy_wait()
+  }) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
