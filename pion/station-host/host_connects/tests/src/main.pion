@@ -433,6 +433,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     if let Err(e) = run_e2e_step(w, "telegram_connect_stop_e2e", test_telegram_connect_stop_e2e(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "telegram_token_refused_e2e", test_telegram_token_refused_e2e(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "telegram_react_e2e", test_telegram_react_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_album_e2e", test_telegram_album_e2e(w, base)) { return fail(w, e) }
     return 0
   }
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
@@ -721,6 +722,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   }
   match test_telegram_react_e2e(w) {
     Ok(_) => io_println(w, "PASS: telegram_react_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_album_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_album_e2e")
     Err(e) => return fail(w, e)
   }
   let without_comma_ws = core_a || core_part_b || (args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws")

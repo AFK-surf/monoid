@@ -129,14 +129,14 @@ fn OpenedPackPending::advance_over_chat_writes(
 }
 
 // read_opened_pack checks the parent's live prefix. Writes to other chat_opened rows do not affect it.
-fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit { let _ = self.flush_limit(db, 0) }
+fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Unit { let _ = self.flush_limit(db, 0, ws_ok~) }
 
 // One list written at most (those that no longer stand let go of without counting): whether any are still held.
-fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql) -> Bool { self.flush_limit(db, 1) }
+fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool { self.flush_limit(db, 1, ws_ok~) }
 
 // A list kept whose edges are all written (`pack_edges_len` of those asked) writes only the edges that moved: those
 // repaired (`pack_dirty`) and those asked since. Asked ones are only ever added to an entry, never taken out.
-fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int) -> Bool {
+fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool {
   let mut left = limit
   for k in self.pending.keys() {
     if limit > 0 && left <= 0 { break }
@@ -145,7 +145,10 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let entry = p.entry
     if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.id != p.entry_id ||
     db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
-    db.table_generation("workspace") != p.ws_gen || db.soon_rollback_count() != p.losses { continue }
+    db.soon_rollback_count() != p.losses { continue }
+    if db.table_generation("workspace") != p.ws_gen {
+      match ws_ok { Some(check) if check(entry) => (); _ => continue }
+    }
     let stale : Map[String, Bool] = Map::new()
     for tk in p.stale.keys() { stale.set(tk, true) }
     for tk in entry.dirty_targets.keys() { stale.set(tk, true) }

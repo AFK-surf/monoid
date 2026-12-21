@@ -37,7 +37,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   v.show(fn() { agents().length() > 0 }, fn(a) { info_agents_node(a, agents) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let opened = signals::computed(fn(_) {
     match view() {
-      Some(cv) if cv.opened.length() > 0 => Some(cv.opened_text)
+      Some(cv) if cv.opened_count() > 0 => Some(cv.opened_text)
       _ => None
     }
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")

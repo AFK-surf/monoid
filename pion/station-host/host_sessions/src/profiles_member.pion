@@ -319,149 +319,6 @@ fn is_pool_copy(p : base_codec::Json) -> Bool { is_borrowed(p) && field(prop(p,"
 fn claude_artifacts_enabled(p : base_codec::Json) -> Bool { !is_pool_copy(p) && !(prop(p,"claudeArtifacts") is Bool(false)) }
 fn claude_subscription(p : base_codec::Json) -> Bool { field(p,"runtime") == "claude" && field(prop(p,"access"),"kind") == "subscription" }
 
-// Profile `id`'s check and allowance as kept (`profile_status`, as `profile_status_load_one` keeps it).
-let STATUS_WRITE_BATCH_MS : Int64 = 250L
-let STATUS_WRITE_RETRY_MS : Int64 = 1000L
-
-struct PendingStatusRow {
-  check_json : Option[(String, Option[Int64])]
-  quota_json : Option[(String, Option[Int64])]
-}
-
-struct PendingStatusWrites {
-  rows : Map[String, PendingStatusRow]
-  order : Array[String]
-  mut due_at : Int64
-}
-
-fn PendingStatusWrites::new() -> PendingStatusWrites {
-  PendingStatusWrites::{ rows: Map::new(), order: [], due_at: -1L }
-}
-
-fn PendingStatusWrites::queue(self : PendingStatusWrites, id : String, check_patch : Option[(String, Option[Int64])], quota_patch : Option[(String, Option[Int64])], now_mono : Int64) -> Unit {
-  if check_patch.is_none() && quota_patch.is_none() { return }
-  let old = match self.rows.get(id) {
-    Some(row) => row
-    None => {
-      self.order.push(id)
-      PendingStatusRow::{ check_json: None, quota_json: None }
-    }
-  }
-  self.rows.set(id, PendingStatusRow::{
-    check_json: if check_patch.is_some() { check_patch } else { old.check_json },
-    quota_json: if quota_patch.is_some() { quota_patch } else { old.quota_json },
-  })
-  // The first answer sets the deadline. A stream of answers must not postpone it.
-  if self.due_at < 0L { self.due_at = now_mono + STATUS_WRITE_BATCH_MS }
-}
-
-fn PendingStatusWrites::clear(self : PendingStatusWrites) -> Unit {
-  self.rows.clear()
-  self.order.clear()
-  self.due_at = -1L
-}
-
-fn PendingStatusWrites::drop(self : PendingStatusWrites, id : String) -> Unit {
-  if !self.rows.contains(id) { return }
-  let _ = self.rows.remove(id)
-  if self.rows.length() == 0 { self.clear(); return }
-  // A profile recreated in this batch gets one new position at the end.
-  for i in 0..<self.order.length() {
-    if self.order[i] == id { self.order.remove(i); break }
-  }
-}
-
-fn ProfileDoor::status_writes_delay(self : ProfileDoor, now_mono : Int64) -> Int64 {
-  self.tokens.status_writes.delay(now_mono)
-}
-
-fn PendingStatusWrites::delay(self : PendingStatusWrites, now_mono : Int64) -> Int64 {
-  if self.due_at < 0L || self.rows.length() == 0 { return -1L }
-  if now_mono >= self.due_at { 0L } else { self.due_at - now_mono }
-}
-
-// Only the four fixed column names below can enter the statement. Omit untouched
-// columns from both clauses, including quota_at for provider quota reads.
-fn PendingStatusRow::write(self : PendingStatusRow, db : sql_db::Db, id : String) -> Result[Int, sql_db::SqlError] {
-  let params = [base_codec::json_str(id)]
-  let cols : Array[String] = ["profile"]
-  let values : Array[String] = ["?1"]
-  let updates : Array[String] = []
-  let add = fn(name : String, value : base_codec::Json) -> Unit {
-    params.push(value)
-    cols.push(name)
-    values.push("?" + params.length().to_string())
-    updates.push(name + "=excluded." + name)
-  }
-  match self.check_json {
-    Some((s, at)) => {
-      add("check_json", base_codec::json_str(s))
-      match at { Some(ts) => add("checked_at", sql_db::int64_to_json(ts)); None => () }
-    }
-    None => ()
-  }
-  match self.quota_json {
-    Some((s, at)) => {
-      add("quota_json", base_codec::json_str(s))
-      match at { Some(ts) => add("quota_at", sql_db::int64_to_json(ts)); None => () }
-    }
-    None => ()
-  }
-  db.run_profile_status_profile("INSERT INTO profile_status(" + cols.join(",") + ") VALUES(" + values.join(",") + ") ON CONFLICT(profile) DO UPDATE SET " + updates.join(","), params, id)
-}
-
-fn ProfileDoor::flush_status_writes(self : ProfileDoor, db : sql_db::Db, now_mono : Int64) -> Result[Int, sql_db::SqlError] {
-  let batch = self.tokens.status_writes
-  if batch.rows.length() == 0 { return Ok(0) }
-  let write = fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let mut n = 0
-    for id in batch.order {
-      match batch.rows.get(id) {
-        Some(row) => { let _ = row.write(t, id)?; n += 1 }
-        None => ()
-      }
-    }
-    Ok(n)
-  }
-  let identity = fn(e : sql_db::SqlError) -> sql_db::SqlError { e }
-  let result = if db.autocommit() { db.tx_err(write, identity) } else { db.savepoint_err("profile_status_batch", write, identity) }
-  match result {
-    Ok(_) => batch.clear()
-    Err(_) => batch.due_at = now_mono + STATUS_WRITE_RETRY_MS
-  }
-  result
-}
-
-// A synchronous writer must not leave an older answer for the same profile in the queue.
-fn ProfileDoor::flush_pending_profile(self : ProfileDoor, db : sql_db::Db, id : String) -> Unit {
-  if self.tokens.status_writes.rows.contains(id) { let _ = self.flush_status_writes(db, clock_monotonic_us() / 1000L) }
-}
-
-fn ProfileDoor::flush_status_writes_due(self : ProfileDoor, db : sql_db::Db, now_mono : Int64) -> Result[Int, sql_db::SqlError] {
-  if self.status_writes_delay(now_mono) == 0L { self.flush_status_writes(db, now_mono) } else { Ok(0) }
-}
-
-fn ProfileDoor::status_of_with_pending(self : ProfileDoor, db : sql_db::Db, id : String) -> (Option[base_codec::Json], Option[base_codec::Json]) {
-  let (c, q) = status_of(db, id)
-  match self.tokens.status_writes.rows.get(id) {
-    None => (c, q)
-    Some(row) => (
-      match row.check_json { Some((s, _)) => status_object(s); None => c },
-      match row.quota_json { Some((s, _)) => status_object(s); None => q }
-    )
-  }
-}
-
-fn ProfileDoor::queue_checked(self : ProfileDoor, id : String, check : base_codec::Json, quota_text : String, borrowed : Bool, now_ms : Int64, now_mono : Int64) -> Unit {
-  let quota = if borrowed || quota_text == "" { None } else {
-    match base_codec::json_parse(quota_text) {
-      Ok(Obj(fs)) => Some((base_codec::json_stringify(base_codec::json_obj(fs)), Some(now_ms)))
-      _ => None
-    }
-  }
-  self.tokens.status_writes.queue(id, Some((base_codec::json_stringify(check), Some(now_ms))), quota, now_mono)
-}
-
 fn status_object(text : String) -> Option[base_codec::Json] {
   match base_codec::json_parse(text) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None }
 }
@@ -586,7 +443,8 @@ fn check_models_or_efforts_moved(prev_check : Option[base_codec::Json], check : 
       let efforts_moved = base_codec::json_stringify(prop(prev, "modelEfforts")) != base_codec::json_stringify(prop(check, "modelEfforts"))
       let defaults_moved = base_codec::json_stringify(prop(prev, "modelEffortDefaults")) != base_codec::json_stringify(prop(check, "modelEffortDefaults"))
       let names_moved = base_codec::json_stringify(prop(prev, "acpModelNames")) != base_codec::json_stringify(prop(check, "acpModelNames"))
-      prev_models != found_models || names_moved || efforts_moved || defaults_moved
+      let errors_moved = base_codec::json_stringify(prop(prev, "modelEffortErrors")) != base_codec::json_stringify(prop(check, "modelEffortErrors"))
+      prev_models != found_models || names_moved || efforts_moved || defaults_moved || errors_moved
     }
     None => false
   }
@@ -1239,8 +1097,14 @@ fn ProfileDoor::uncheck_outdated_for(self : ProfileDoor, w : World, id : String,
 }
 
 fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, deadline_fn~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None }, machine_logins~ : Option[host_upkeep::MachineLogins] = None) -> Bool {
+  self.done_result(w,db,owner,done,overview_for,deadline_fn~,machine_logins~).1
+}
+
+// A current check can resume a suspended turn without changing the overview.
+fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, deadline_fn~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None }, machine_logins~ : Option[host_upkeep::MachineLogins] = None) -> (Bool,Bool) {
+  let mut unchanged = false
   let overview = fn(ask : Option[host_mesh::MemberAsk]) -> OverviewBuild { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
-  match done {
+  let accepted = match done {
     LoginPageOpened(token,id,generation,screen,nothing) => {
       if id.starts_with("machine:") { self.machine_page_opened(id.slice(8,id.length()),generation,token,screen,nothing); false }
       else { self.page_opened(id,generation,token,screen,nothing) }
@@ -1303,7 +1167,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let home = match config_profile(w,self.data,id) { Some(p) => home_of_profile(self.data,p); None => "" }
       let gen_stale = home != "" && check_generation_stale(w,self.tokens,id,home,generation)
       match self.checked_stale_or_missing(db, id, ticket, home, gen_stale, owner.wall_ms(w)) {
-        Some(kept) => { self.release_agy(db,token,owner.wall_ms(w),None,read=false); answer_json(ask, kept); for f in followers { answer_json(Some(f), kept) }; return false }
+        Some(kept) => { self.release_agy(db,token,owner.wall_ms(w),None,read=false); answer_json(ask, kept); for f in followers { answer_json(Some(f), kept) }; return (false,false) }
         None => ()
       }
       let background = ask.is_none() && followers.length() == 0
@@ -1379,6 +1243,8 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       if profile_restricted == "" {
         self.checked_follow_up_quota_at(Some(w), db, owner, id, follow_quota, next_state, prev_quota, prof_opt, clock_now_ms(w))
       }
+      unchanged = background && !skip_keep && !self.logins.dirty && profile_restricted == "" && quota_text == "" &&
+      !follow_quota && !stored_is_restricted_blocked(prev_quota) && same_background_check(prev_check,check,prev_quota)
       true
     }
     QuotaResetDone(token,id,key,status,body_text,quota_text,notify_share) => {
@@ -1416,7 +1282,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       }
       changed
     }
-    Probed(token,id,generation,info,kind,ticket) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind,ticket)
+    Probed(token,id,generation,info,kind,ticket) => return self.probe_result(Some(w),db,owner,self.asker(token),id,generation,info,kind,ticket,clock_now_ms(w))
     OutsideRestrictedVerified(id,login_gen,kind,reason) => self.apply_outside_restricted_verified(Some(w),db,id,login_gen,kind,reason,owner.wall_ms(w))
     HostSaid(token,id,as_check,text,why,_) => self.handle_host_said(w, db, token, id, as_check, text, why, owner.mono_ms())
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
@@ -1452,17 +1318,22 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     LoginPolled(id,run_id,outcome) => self.logins.on_interactive_polled(id, run_id, outcome)
     LoginFinished(id,run_id,res) => self.apply_interactive_login_finished(id, run_id, res)
   }
+  (accepted,accepted && !unchanged)
 }
 
 // A probe ended (accounts/index.ts `#tokenQuota` after its probe): what it told kept where nothing newer came meanwhile.
 fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64, now : Int64) -> Bool {
+  self.probe_result(w_opt,db,owner,ask,id,generation,info,kind,ticket,now).1
+}
+
+fn ProfileDoor::probe_result(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64, now : Int64) -> (Bool,Bool) {
   let waiters = self.tokens.take_quota_waiters(ticket)
   let answer_all = fn(j : base_codec::Json) -> Unit {
     answer_json(ask, j)
     for w_ask in waiters { answer_json(Some(w_ask), j) }
   }
   self.flush_pending_profile(db, id)
-  let (_,stored) = status_of(db,id)
+  let (prior_check,stored) = status_of(db,id)
   let prof_opt = profile_from_config(w_opt,self.data,id)
   let now_generation = match prof_opt { Some(p) => match setup_token_at(home_of_profile(self.data,p), now) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }; None => "" }
   match self.probed_early_exit(db, id, ticket, generation, prof_opt.is_some(), now_generation, ask.is_some(), now) {
@@ -1471,7 +1342,7 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
         Some(j) => answer_all(j)
         None => if waiters.length() > 0 { answer_all(stored.unwrap_or(base_codec::json_null())) }
       }
-      return false
+      return (false,false)
     }
     None => ()
   }
@@ -1479,7 +1350,7 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
     Some(p) => p
     None => {
       if ask.is_some() || waiters.length() > 0 { answer_all(stored.unwrap_or(base_codec::json_null())) }
-      return false
+      return (false,false)
     }
   }
   let reading = self.reading(owner,id,generation,stored)
@@ -1488,7 +1359,7 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
     self.settle_lent_health_for(db, id, false, now)
     let (_, next_q) = status_of(db, id)
     answer_all(next_q.unwrap_or(base_codec::json_null()))
-    return true
+    return (true,true)
   }
   if kind == "told" {
     match RateLimitInfo::from_json(info) {
@@ -1497,10 +1368,11 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
           let kept = q.to_json_value()
           keep_quota_at(db,id,kept,now)
           self.tokens.told_now(owner,id,generation)
-          if quota_moved(stored,kept) { self.status_moved(id) }
+          let moved = quota_moved(stored,kept)
+          if moved { self.status_moved(id) }
           self.settle_lent_health_for(db, id, false, now)
           answer_all(kept)
-          return true
+          return (true,moved || !same_profile_quota(stored,kept,prior_check,now))
         }
         None => ()
       }
@@ -1515,11 +1387,7 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
   let q = match reading { Some(q) => q; None => self.not_told_at(w_opt,db,id,stored,now) }
   self.settle_lent_health_for(db, id, false, now)
   answer_all(q)
-  true
-}
-
-fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64) -> Bool {
-  self.probed_at(Some(w), db, owner, ask, id, generation, info, kind, ticket, clock_now_ms(w))
+  (true,reading.is_none())
 }
 
 // A token taken for a new profile (in home `trial`) made a Claude subscription (accounts/index.ts

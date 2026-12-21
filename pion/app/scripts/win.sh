@@ -61,6 +61,10 @@ if [ -z "${STILLFAIL_IN_WIN_SH:-}" ]; then
 fi
 # the app's directory, for this machine
 built_dir() {
+  if [ -n "${STILLFAIL_WIN_BUILT_DIR:-}" ]; then
+    echo "${STILLFAIL_WIN_BUILT_DIR%/}"
+    return
+  fi
   local d=$A/out/pion-ui/windows
   [ "$ARCH" = x64 ] || d=$d-$ARCH
   echo "$d"
@@ -169,7 +173,8 @@ res() {
   local n=${INVAR_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
   local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
   [ -f "$icon" ] || { echo "win.sh: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --ico $icon, on a Mac)" >&2; return 1; }
-  local id name exe dir company schemes extra r=$A/out/win-res
+  local id name exe dir company schemes extra r=${STILLFAIL_WIN_RES_DIR:-$A/out/win-res}
+  r=${r%/}
   variant || return 1
   rm -rf "$r" && mkdir -p "$r"
   cp "$icon" "$r/app.ico"
@@ -466,8 +471,18 @@ RC
   cp "$updater_bin" "$out/files/stillfail-updater.exe"
   local dlls=() d
   for d in $(app_dlls); do dlls+=("$built/$d"); done
-  check_crt "$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}" || return 1
-  check_machine "$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}" || return 1
+  local checks=("$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}")
+  local pid_crt pid_machine rc_crt=0 rc_machine=0
+  check_crt "${checks[@]}" > "$out/check-crt.log" 2>&1 &
+  pid_crt=$!
+  check_machine "${checks[@]}" > "$out/check-machine.log" 2>&1 &
+  pid_machine=$!
+  wait "$pid_crt" || rc_crt=$?
+  wait "$pid_machine" || rc_machine=$?
+  cat "$out/check-crt.log" "$out/check-machine.log"
+  rm -f "$out/check-crt.log" "$out/check-machine.log"
+  [ "$rc_crt" = 0 ] || return "$rc_crt"
+  [ "$rc_machine" = 0 ] || return "$rc_machine"
   cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
   cp "${dlls[@]}" "$out/files/"

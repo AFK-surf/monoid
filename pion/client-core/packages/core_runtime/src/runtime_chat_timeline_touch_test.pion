@@ -66,6 +66,7 @@ test "runtime: a chat's agent's timeline read with nothing a chat reads changed 
 fn rctt_outline(mixed : Bool) -> Int {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
   let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
   let db = match open_checked_account_db(h.sh, "account-u-a") {
     Ok((db, false)) => db

@@ -347,9 +347,12 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   c.backup.s3.push(station_replica::NormalizedS3Target::{
     id: "s3-1",
     name: "s3-1",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: "bk",
+    broker_domain: "",
+    broker_token: "",
     prefix: "",
     force_path_style: true,
     access_key_id: "ak",

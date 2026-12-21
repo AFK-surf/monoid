@@ -156,23 +156,15 @@ fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String
 
 fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : String, doc : Option[String]) -> Unit {
   row_cache_on_opt_str_write(db, CACHE_ACCOUNT_DOC, "account_doc", before_gen, name, doc)
-  // (what was parsed of `name` goes at once; what was parsed of other rows is kept across this write alone, as
-  // `row_cache_on_write` keeps their text)
+  // A changed layer invalidates itself and its dependent view. Other rows survive this one known write.
   db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + name)
-  if !row_cache_trusted(db) || db.is_closed() {
-    return
-  }
+  if name == PREFS_OVERLAY_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_DOC_NAME) }
+  if name == PREFS_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_BASE_CACHE_NAME) }
   let after_gen = db.table_generation("account_doc")
-  if after_gen != before_gen + 1L {
-    return
-  }
+  if !row_cache_trusted(db) || db.is_closed() || after_gen != before_gen + 1L { return }
   for key in db.json_caches.keys() {
-    if !key.starts_with(CACHE_ACCOUNT_DOC_JSON_PREFIX) {
-      continue
-    }
-    match db.json_caches.get(key) {
-      Some((cached_gen, doc_json)) if cached_gen == before_gen => db.json_caches.set(key, (after_gen, doc_json))
-      _ => ()
+    if key.starts_with(CACHE_ACCOUNT_DOC_JSON_PREFIX) && db.json_caches.get(key) is Some((gen, cached)) && gen == before_gen {
+      db.json_caches.set(key, (after_gen, cached))
     }
   }
 }

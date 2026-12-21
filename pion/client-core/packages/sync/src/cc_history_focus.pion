@@ -17,7 +17,16 @@ pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json, d
   let was_shown = self.attend_shown()
   let touched = self.focus_window_said(params)
   self.set_output_in_view(self.attend_shown())
-  self.chat_open_note_focus(params, was_shown, defer_marks_push=defer_marks_push)
+  let cleared : Array[(String, Option[Int], Option[String])] = []
+  self.chat_open_note_focus(params, was_shown, defer_marks_push=defer_marks_push, cleared_out=Some(cleared))
+  // Keep the session selector of a window already naming the cleared thread.
+  for target in cleared {
+    let mut found = false
+    for old in touched {
+      if old.0 == target.0 && old.1 == target.1 { found = true; break }
+    }
+    if !found { touched.push(target) }
+  }
   self.focus_chats_told(touched)
   if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
     self.resources_tune()

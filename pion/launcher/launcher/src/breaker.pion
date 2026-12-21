@@ -38,7 +38,13 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
   if prev.kind != "" {
     fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
     info("falling back to a cold start of the last known good Pion " + prev.version)
-  } else { fields = fields + ",\"fallbackEngine\":\"node\"" }
+  } else if node_available(w, s.c) {
+    fields = fields + ",\"fallbackEngine\":\"node\""
+  } else {
+    fields = fields + ",\"fallbackEngine\":\"none\""
+    if e.kind == "pion-prev" { fields = fields + ",\"fallbackPionVersion\":" + quote(e.version) }
+    info("no fallback engine available; entering self-heal backoff")
+  }
   s.c.latch = "{" + fields + "}\n"
   s.c.durable = put(s.c.run + "engine-circuit-breaker.json", s.c.latch)
   event(w, s, "engine_circuit_breaker_tripped", fields)

@@ -184,7 +184,8 @@ test "backup removal: manual cleanup checks the target again before it runs" (w 
 
 fn renamed_target(t : station_replica::NormalizedS3Target) -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
-    id: "alias", name: t.name, endpoint: t.endpoint, region: t.region, bucket: t.bucket, prefix: t.prefix,
+    id: "alias", name: t.name, kind: t.kind, endpoint: t.endpoint, region: t.region, bucket: t.bucket,
+    broker_domain: t.broker_domain, broker_token: t.broker_token, prefix: t.prefix,
     encryption_key: t.encryption_key, force_path_style: t.force_path_style, include_transcripts: t.include_transcripts,
     access_key_id: t.access_key_id, secret_access_key: t.secret_access_key,
   }

@@ -104,6 +104,19 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
         fail_kind=if reason == "auth" { TurnFailKind::Auth } else { TurnFailKind::ModelUnsupported }, on_start=launch)
     }
     debug_assert(handled && has_suspended_turn(owner, "s") && starts.length() == 0, "suspended " + reason)
+    if reason == "open" {
+      engine.tr.drain()
+      let frames : Array[String] = []
+      (engine.tr.as_transport().set_on_frame)(fn(frame) {
+        match base_codec::json_get(frame.head, "changes") {
+          Some(rows) => frames.push(base_codec::json_stringify(rows))
+          None => ()
+        }
+      })
+      debug_assert(pending_failover_started(engine, base_codec::json_str("s")) is Ok(true), "accepted pending turn")
+      engine.tr.drain()
+      debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s\"}]"], "one complete session change from the store")
+    }
     if reason == "model_unsupported" { debug_assert(fo_notices(db, "s").length() == 0, "no notice before ready") }
     owner.borrow.lent.set(lend_key("copy", "ws1"), Ok(""))
     settle_borrowed_failover_waiters(None, None, engine, db, owner, 200L)

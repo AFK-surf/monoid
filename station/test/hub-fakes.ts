@@ -2,7 +2,7 @@
 // runtimes that script turns in-process, a real Store, and a hub over them in a temporary data directory.
 import { type Clock, Effect, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
@@ -342,7 +342,7 @@ export const reply = (to: InboundMessage, ts: string, text: string, over: Partia
 
 /// `workspaces`: those the station is in, its home one first; a session's link names its own.
 /// `askToName`: asked to name an untitled chat as its turn ends (off unless a test looks at it).
-export type Setup = { maxNudges?: number; askToName?: boolean; maxWarmClaude?: number; warmMinutes?: number; teamRequireMention?: boolean; link?: boolean; cold?: ColdStorage; clock?: Clock.Clock; place?: { workspace: string; station: string }; workspaces?: string[]; fileStore?: boolean; toolsHeard?: Map<string, number>; projectsOn?: () => boolean; isRig?: (ws: string | null) => boolean };
+export type Setup = { maxNudges?: number; askToName?: boolean; maxWarmClaude?: number; warmMinutes?: number; teamRequireMention?: boolean; link?: boolean; cold?: ColdStorage; clock?: Clock.Clock; place?: { workspace: string; station: string }; workspaces?: string[]; fileStore?: boolean; seedDb?: string; toolsHeard?: Map<string, number>; projectsOn?: () => boolean; isRig?: (ws: string | null) => boolean };
 
 /// A TestClock for a rig (its hub's, its store's, its sessions'): `adjust(ms)` moves it on, and what was due by then runs.
 /// `asked()` counts the waits begun on it; `begun(n)` resolves once `n` have, each then sleeping on it (an adjust
@@ -413,6 +413,7 @@ export class Rig {
     this.config = hubConfig(this.raw, this.dir);
     // In a file, as a station's: the sessions' actors read and write it themselves where they run in the reader
     // (sessions/mb-actor.ts), which one in memory would keep from them (`fileStore: false`: in memory all the same).
+    if (o.seedDb) copyFileSync(o.seedDb, join(this.dir, "stillfail.db"));
     this.store = Store.open(o.fileStore !== false ? join(this.dir, "stillfail.db") : ":memory:", null, o.clock);
     const chats = new Map<string, ChatSurface>([
       ["cl", this.chat],

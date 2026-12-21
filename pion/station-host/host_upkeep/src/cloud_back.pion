@@ -473,6 +473,7 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
 struct CloudSource {
   replay_owners : Array[String]
   client : station_replica::S3Client
+  sink : station_replica::ReplicaSink
   key : Bytes
   mut catalog : Option[Catalog]
   mut reopened : Bool
@@ -547,11 +548,12 @@ fn cloud_source(
     for t in targets {
       if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
       let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send)
+      let sink = station_replica::sink_for_target(t, client, fn() -> Int64 { now }, send)?
       if r.evicted_at.is_none() { continue }
       assert_receipt_target(db,r,t,origin)?
       if replay_key!="" {
         if pending_cloud_replay(db,r.ws,delete_target_scope(t),r.origin,replay_key).is_none() { continue }
-        let cat = Catalog::open(client,r.ws,r.origin,None)?
+        let cat = Catalog::open(client,r.ws,r.origin,None,sink=Some(sink))?
         if cat.get("a:"+r.archive_id)? is None {
           let snapshot = replay_member_set(db,r.conversation_key)?
           let _ = replay_archive_owners(db,r,cat,None,replay_key)?
@@ -559,7 +561,7 @@ fn cloud_source(
           return Ok(None)
         }
       }
-      return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key)?))
+      return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key,sink=Some(sink))?))
 
     }
   }

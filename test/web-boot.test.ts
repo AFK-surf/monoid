@@ -1759,6 +1759,8 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   assert.deepEqual(compressedProgress, [[minimalWasm.byteLength, undefined]]);
 
   // Deterministic WebAssembly.LinkError must never be retried
+  // The mock rejects before it consumes the stream. A pending pull can still arm the stall timer.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let linkFetches = 0;
   const origInstantiateStreaming = WebAssembly.instantiateStreaming;
   WebAssembly.instantiateStreaming = (async () => {
@@ -1777,6 +1779,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
     }),
     WebAssembly.LinkError,
   );
+  t.mock.timers.tick(5000);
   assert.equal(linkFetches, 1, "LinkError must not retry fetching Wasm");
 });
 

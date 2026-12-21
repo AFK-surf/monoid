@@ -261,6 +261,7 @@ test "a station's setting: let go of as the workspace's authorization moves, the
 
 /// Maple's core on real SQLite (`sqlite_shell`), its database made as the app makes it, its kept accounts made whole.
 fn pst_real_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st1 : ChStation, ov : String = pst_ov(false, false, 30, true, [])) -> ClientCore {
+  s.seed_empty_account("acct-puts")
   let h = match store::open_account_db(s.sh, "acct-puts") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)

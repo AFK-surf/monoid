@@ -1157,13 +1157,11 @@ fn Slice1Router::handle_account_doc(self : Slice1Router, id : Int64, params : ba
   match store::get_account_doc(self.db, name) {
     sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     sql::SqlResult::Ok(None) => CoreEvent::Ok(id, base_codec::json_null(), None)
-    sql::SqlResult::Ok(Some(raw)) => {
-      let parsed = match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_str(raw)
-      }
-      CoreEvent::Ok(id, parsed, None)
+    sql::SqlResult::Ok(Some(_)) if name == "prefs" => match store::get_device_prefs(self.db) {
+      sql::SqlResult::Ok(doc) => CoreEvent::Ok(id, doc, None)
+      sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     }
+    sql::SqlResult::Ok(Some(raw)) => CoreEvent::Ok(id, parse_json_or_str(raw), None)
   }
 }
 

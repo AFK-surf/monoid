@@ -20,6 +20,10 @@ let X11_POOL_FB_HEIGHT : Int = 900
 let X11_POOL_H264_FPS : Int = 60
 let X11_POOL_H264_INIT_BITRATE : Int = 2000000
 let X11_POOL_H264_MIN_BITRATE : Int = 400000
+let X11_POOL_PREFLIGHT_TIMEOUT_MS : Int = 10000
+let X11_POOL_PREFLIGHT_LOOPBACK_URL : String = "http://127.0.0.1:80/"
+let X11_POOL_PREFLIGHT_TRACE_URL : String = "https://cloudflare.com/cdn-cgi/trace"
+let X11_POOL_WEBRTC_ARG : String = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 
 let X11_POOL_ALLOCATED_DISPLAYS : Mutex[Map[Int, Bool]] = Mutex::new(Map::new())
 
@@ -187,6 +191,386 @@ fn x11_pool_build_xauth(host : String, display_num : Int, cookie : Bytes) -> Byt
   bytes
 }
 
+/// Computes Chromium `intl.accept_languages` / `intl.selected_languages` for a BCP-47 tag.
+fn x11_pool_accept_languages(lang : String) -> String {
+  let trimmed = lang.trim()
+  let dash = trimmed.index_of("-")
+  let base = if dash > 0 { trimmed.slice(0, dash) } else { trimmed }
+  let base_lower = station_common::ascii_lower(base)
+  if base_lower == "en" {
+    if station_common::ascii_lower(trimmed) == "en" { return "en" }
+    return trimmed + ",en"
+  }
+  trimmed + "," + base_lower + ",en-US,en"
+}
+
+fn x11_pool_norm_locale(raw : String) -> String {
+  let s = station_common::ascii_lower(raw.trim())
+  let mut out = ""
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let keep = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+    if keep { out = out + s.slice(i, i + 1) }
+  }
+  out
+}
+
+/// Resolves POSIX `LANG`/`LC_ALL` and `LANGUAGE` values from a BCP-47 language tag.
+/// When `available_locales` (from `locale -a`) is supplied and does not contain the candidate,
+/// falls back to `en_US.UTF-8` if present, otherwise `C.UTF-8`.
+fn x11_pool_resolve_posix_locale(
+  egress_lang : String,
+  available_locales : Option[Array[String]] = None,
+) -> (String, String) {
+  let trimmed = egress_lang.trim()
+  let dash = trimmed.index_of("-")
+  let base = if dash > 0 { trimmed.slice(0, dash) } else { trimmed }
+  let posix_base = trimmed.replace("-", "_")
+  let candidate = posix_base + ".UTF-8"
+  let language = if trimmed == base { base } else { posix_base + ":" + base }
+  match available_locales {
+    Some(avail) => {
+      let has = fn(loc : String) -> Bool {
+        let target = x11_pool_norm_locale(loc)
+        for entry in avail {
+          if x11_pool_norm_locale(entry) == target { return true }
+        }
+        false
+      }
+      if has(candidate) { return (candidate, language) }
+      if has("en_US.UTF-8") { return ("en_US.UTF-8", language) }
+      ("C.UTF-8", language)
+    }
+    None => (candidate, language)
+  }
+}
+
+fn x11_pool_list_system_locales(w : World, env_map : Map[String, String]) -> Array[String] {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["locale", "-a"], env_map, 2000, 131072) {
+    Ok(out) => {
+      let res : Array[String] = []
+      for raw_line in out.split("\n") {
+        let line = raw_line.trim()
+        if line != "" { res.push(line) }
+      }
+      res
+    }
+    Err(_) => []
+  }
+}
+
+fn x11_pool_merge_json_obj(
+  base : base_codec::Json,
+  updates : Array[(String, base_codec::Json)],
+) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let keys_updated : Array[String] = []
+  for kv in updates {
+    let (k, _) = kv
+    keys_updated.push(k)
+  }
+  match base {
+    Obj(fields) => {
+      for kv in fields {
+        let (k, v) = kv
+        if !keys_updated.contains(k) { out.push((k, v)) }
+      }
+    }
+    _ => ()
+  }
+  for kv in updates { out.push(kv) }
+  base_codec::json_obj(out)
+}
+
+/// Pre-writes `<profile_dir>/Default/Preferences` (`0700` dir, `0600` file), shallow-merging any existing JSON.
+/// Always enables third-party cookies for OAuth flows and disables non-proxied WebRTC UDP.
+fn x11_pool_write_preferences(profile_dir : String, egress_lang : String = "") -> Result[Unit, String] {
+  let default_dir = profile_dir + "/Default"
+  let prefs_path = default_dir + "/Preferences"
+  if !station_sys::mkdir_p(default_dir) {
+    return Err("could not create pool browser Default directory")
+  }
+  let _ = station_sys::chmod(default_dir, 448)
+  let existing = match station_sys::read_file_strict(prefs_path) {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(Obj(fields)) => base_codec::json_obj(fields)
+      _ => base_codec::json_obj([])
+    }
+    Err(_) => base_codec::json_obj([])
+  }
+  let cur_profile = base_codec::json_get(existing, "profile").unwrap_or(base_codec::json_obj([]))
+  let cur_webrtc = base_codec::json_get(existing, "webrtc").unwrap_or(base_codec::json_obj([]))
+  let new_profile = x11_pool_merge_json_obj(cur_profile, [("cookie_controls_mode", base_codec::json_int(0))])
+  let new_webrtc = x11_pool_merge_json_obj(cur_webrtc, [
+    ("ip_handling_policy", base_codec::json_str("disable_non_proxied_udp")),
+    ("multiple_routes_enabled", base_codec::json_bool(false)),
+    ("nonproxied_udp_enabled", base_codec::json_bool(false)),
+  ])
+  let updates : Array[(String, base_codec::Json)] = [
+    ("profile", new_profile),
+    ("webrtc", new_webrtc),
+  ]
+  let lang = egress_lang.trim()
+  if lang != "" {
+    let accept = x11_pool_accept_languages(lang)
+    let cur_intl = base_codec::json_get(existing, "intl").unwrap_or(base_codec::json_obj([]))
+    let new_intl = x11_pool_merge_json_obj(cur_intl, [
+      ("accept_languages", base_codec::json_str(accept)),
+      ("selected_languages", base_codec::json_str(accept)),
+    ])
+    updates.push(("intl", new_intl))
+  }
+  let merged = x11_pool_merge_json_obj(existing, updates)
+  let payload = (base_codec::json_stringify(merged) + "\n").to_bytes()
+  if !station_sys::write_file_mode(prefs_path, payload, 384) {
+    return Err("could not write pool browser Preferences")
+  }
+  let _ = station_sys::chmod(prefs_path, 384)
+  Ok(())
+}
+
+fn x11_pool_redact_proxy_url(s : String) -> String {
+  let scheme_end = s.index_of("://")
+  if scheme_end < 1 { return "[redacted]" }
+  let rest = s.slice(scheme_end + 3, s.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      end = i
+      break
+    }
+  }
+  let authority = rest.slice(0, end)
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  if host_port == "" { "[redacted]" } else { host_port }
+}
+
+fn x11_pool_is_ip_literal(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 45 { return false }
+  if s.contains(":") {
+    for i in 0..<n {
+      let c = s.code_unit_at(i)
+      let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c == 58 || c == 46
+      if !ok { return false }
+    }
+    return true
+  }
+  let parts = s.split(".")
+  if parts.length() != 4 { return false }
+  for p in parts {
+    if p.length() < 1 || p.length() > 3 { return false }
+    if p.length() > 1 && p.code_unit_at(0) == 48 { return false }
+    let mut v = 0
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+      v = v * 10 + (c - 48)
+    }
+    if v > 255 { return false }
+  }
+  true
+}
+
+/// Parses the `ip=` line from a Cloudflare `/cdn-cgi/trace` response body.
+fn x11_pool_parse_trace_ip(body : String) -> Option[String] {
+  for raw_line in body.split("\n") {
+    let line = raw_line.trim()
+    if !line.starts_with("ip=") { continue }
+    let v = line.slice(3, line.length()).trim()
+    if x11_pool_is_ip_literal(v) { return Some(v) }
+    return None
+  }
+  None
+}
+
+fn x11_pool_parse_ipv4_octets(s : String) -> Option[Array[Int]] {
+  let parts = s.split(".")
+  if parts.length() != 4 { return None }
+  let out : Array[Int] = []
+  for p in parts {
+    if p.length() < 1 || p.length() > 3 { return None }
+    if p.length() > 1 && p.code_unit_at(0) == 48 { return None }
+    let mut v = 0
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return None }
+      v = v * 10 + (c - 48)
+    }
+    if v > 255 { return None }
+    out.push(v)
+  }
+  Some(out)
+}
+
+fn x11_pool_parse_hex16(s : String) -> Option[Int] {
+  if s.length() < 1 || s.length() > 4 { return None }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let d = if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { return None }
+    v = v * 16 + d
+  }
+  Some(v)
+}
+
+fn x11_pool_parse_ipv6_half(part : String) -> Option[Array[Int]] {
+  let out : Array[Int] = []
+  if part == "" { return Some(out) }
+  let toks = part.split(":")
+  for i in 0..<toks.length() {
+    let tok = toks[i]
+    if tok.contains(".") {
+      if i != toks.length() - 1 { return None }
+      let v4 = match x11_pool_parse_ipv4_octets(tok) {
+        Some(b) => b
+        None => return None
+      }
+      out.push(v4[0])
+      out.push(v4[1])
+      out.push(v4[2])
+      out.push(v4[3])
+    } else {
+      let w16 = match x11_pool_parse_hex16(tok) {
+        Some(v) => v
+        None => return None
+      }
+      out.push((w16 >> 8) & 255)
+      out.push(w16 & 255)
+    }
+  }
+  Some(out)
+}
+
+fn x11_pool_parse_ipv6_bytes(s : String) -> Option[Array[Int]] {
+  let trimmed = s.trim()
+  let dcolon = trimmed.index_of("::")
+  if dcolon >= 0 {
+    let right_raw = trimmed.slice(dcolon + 2, trimmed.length())
+    if right_raw.contains("::") { return None }
+    let left_raw = trimmed.slice(0, dcolon)
+    let left = match x11_pool_parse_ipv6_half(left_raw) { Some(b) => b; None => return None }
+    let right = match x11_pool_parse_ipv6_half(right_raw) { Some(b) => b; None => return None }
+    if left.length() + right.length() > 16 { return None }
+    let out : Array[Int] = []
+    for b in left { out.push(b) }
+    let pad = 16 - left.length() - right.length()
+    for _ in 0..<pad { out.push(0) }
+    for b in right { out.push(b) }
+    return Some(out)
+  }
+  let full = match x11_pool_parse_ipv6_half(trimmed) { Some(b) => b; None => return None }
+  if full.length() != 16 { return None }
+  Some(full)
+}
+
+fn x11_pool_same_ip(a : String, b : String) -> Bool {
+  let ta = a.trim()
+  let tb = b.trim()
+  if ta.contains(":") && tb.contains(":") {
+    match (x11_pool_parse_ipv6_bytes(ta), x11_pool_parse_ipv6_bytes(tb)) {
+      (Some(ba), Some(bb)) => {
+        for i in 0..<16 {
+          if ba[i] != bb[i] { return false }
+        }
+        return true
+      }
+      _ => return false
+    }
+  }
+  station_common::ascii_lower(ta) == station_common::ascii_lower(tb)
+}
+
+/// Fail-closed egress proxy preflight (injectable HTTP requester for offline unit tests).
+fn x11_pool_run_egress_preflight_with(
+  proxy_url : String,
+  expected_ip : Option[String],
+  get_env : (String) -> Option[String],
+  http_get : (String, String, Int) -> Result[(Int, String), String],
+) -> Result[String, String] {
+  if get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_SKIP").unwrap_or("") == "1" {
+    return Ok(expected_ip.unwrap_or("0.0.0.0"))
+  }
+  let loopback_url = match get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_LOOPBACK_URL") {
+    Some(u) if u.trim() != "" => u.trim()
+    _ => X11_POOL_PREFLIGHT_LOOPBACK_URL
+  }
+  let trace_url = match get_env("STILLFAIL_POOL_EGRESS_PREFLIGHT_TRACE_URL") {
+    Some(u) if u.trim() != "" => u.trim()
+    _ => X11_POOL_PREFLIGHT_TRACE_URL
+  }
+  let safe_proxy = x11_pool_redact_proxy_url(proxy_url)
+
+  // Check 1: loopback target through proxy must NOT return 2xx.
+  match http_get(loopback_url, proxy_url, X11_POOL_PREFLIGHT_TIMEOUT_MS) {
+    Ok((status, _)) if status >= 200 && status < 300 => {
+      return Err("egress proxy preflight failed: loopback target was reachable")
+    }
+    _ => ()
+  }
+
+  // Check 2: upstream trace liveness and IP check.
+  let trace_body = match http_get(trace_url, proxy_url, X11_POOL_PREFLIGHT_TIMEOUT_MS) {
+    Ok((status, body)) if status >= 200 && status < 300 => body
+    _ => return Err("egress proxy preflight failed: upstream trace unreachable via " + safe_proxy)
+  }
+  let ip = match x11_pool_parse_trace_ip(trace_body) {
+    Some(v) => v
+    None => return Err("egress proxy preflight failed: empty egress ip via " + safe_proxy)
+  }
+  match expected_ip {
+    Some(exp) if exp.trim() != "" && !x11_pool_same_ip(ip, exp) => {
+      return Err("egress proxy preflight failed: egress ip " + ip + " did not match expected " + exp.trim() + " via " + safe_proxy)
+    }
+    _ => ()
+  }
+  Ok(ip)
+}
+
+fn x11_pool_run_egress_preflight(
+  w : World,
+  stop : host_runtime::CancelToken,
+  proxy_url : String,
+  expected_ip : Option[String],
+) -> Result[String, String] {
+  x11_pool_run_egress_preflight_with(
+    proxy_url,
+    expected_ip,
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    fn(url : String, pxy : String, timeout_ms : Int) -> Result[(Int, String), String] {
+      match http_request_cancel_proxy(w, stop, "GET", url, [], "", timeout_ms, HttpProxyMode::Proxy(pxy)) {
+        Ok((status, body, _)) => Ok((status, body))
+        Err(e) => Err(e)
+      }
+    },
+  )
+}
+
+fn x11_pool_remove_tree(w : World, path : String) -> Unit {
+  if path == "" || path == "/" { return }
+  match station_sys::read_dir(path) {
+    Some(names) => {
+      for name in names {
+        if name == "." || name == ".." { continue }
+        x11_pool_remove_tree(w, path + "/" + name)
+      }
+      let _ = station_sys::rmdir(path)
+    }
+    None => {
+      let _ = fs_remove(w, path)
+    }
+  }
+}
+
 /// Builds Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
 /// When `transparent_egress` is true (`pool-netns` transparent veth+SNAT mode), omits `--proxy-server`
 /// and `--proxy-bypass-list` so Chromium connects directly inside its isolated netns without proxy flags.
@@ -196,11 +580,17 @@ fn x11_pool_chromium_args(
   width : Int = 1280,
   height : Int = 900,
   transparent_egress : Bool = false,
+  egress_lang : String = "",
 ) -> Array[String] {
   let args = ["--user-data-dir=" + profile]
   if !transparent_egress {
     args.push("--proxy-server=@POOL_PROXY_URL@")
     args.push("--proxy-bypass-list=<-loopback>")
+  }
+  args.push(X11_POOL_WEBRTC_ARG)
+  let lang_trim = egress_lang.trim()
+  if lang_trim != "" {
+    args.push("--lang=" + lang_trim)
   }
   args.push("--window-position=0,0")
   args.push("--window-size=" + width.to_string() + "," + height.to_string())
@@ -232,9 +622,14 @@ fn x11_pool_launch_args(
   egress_source_ip : String = "",
   egress_dns : String = "",
   callback_port : Int = 0,
+  egress_timezone : String = "",
+  egress_lang : String = "",
+  available_locales : Option[Array[String]] = None,
 ) -> (String, Array[String]) {
   let src_ip = egress_source_ip.trim()
   let dns_ip = egress_dns.trim()
+  let tz_val = egress_timezone.trim()
+  let elang = egress_lang.trim()
   let transparent_egress = src_ip != ""
   let args = [
     "-n",
@@ -267,11 +662,25 @@ fn x11_pool_launch_args(
     args.push("--env")
     args.push("HOME=" + home)
   }
-  args.push("--env")
-  args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  if elang != "" {
+    let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
+    args.push("--env")
+    args.push("LANG=" + posix)
+    args.push("--env")
+    args.push("LC_ALL=" + posix)
+    args.push("--env")
+    args.push("LANGUAGE=" + language)
+  } else {
+    args.push("--env")
+    args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  }
+  if tz_val != "" {
+    args.push("--env")
+    args.push("TZ=" + tz_val)
+  }
   args.push("--")
   args.push(chromium)
-  for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress) { args.push(arg) }
+  for arg in x11_pool_chromium_args(profile, initial_url, width, height, transparent_egress, egress_lang=elang) { args.push(arg) }
   ("sudo", args)
 }
 
@@ -287,7 +696,12 @@ fn x11_pool_open_tab_args(
   xauthority : String,
   home : String = "",
   lang : String = "en_US.UTF-8",
+  egress_timezone : String = "",
+  egress_lang : String = "",
+  available_locales : Option[Array[String]] = None,
 ) -> (String, Array[String]) {
+  let tz_val = egress_timezone.trim()
+  let elang = egress_lang.trim()
   let args = [
     "-n",
     helper,
@@ -305,8 +719,22 @@ fn x11_pool_open_tab_args(
     args.push("--env")
     args.push("HOME=" + home)
   }
-  args.push("--env")
-  args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  if elang != "" {
+    let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
+    args.push("--env")
+    args.push("LANG=" + posix)
+    args.push("--env")
+    args.push("LC_ALL=" + posix)
+    args.push("--env")
+    args.push("LANGUAGE=" + language)
+  } else {
+    args.push("--env")
+    args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  }
+  if tz_val != "" {
+    args.push("--env")
+    args.push("TZ=" + tz_val)
+  }
   args.push("--")
   args.push(chromium)
   args.push("--user-data-dir=" + profile)
@@ -1240,7 +1668,35 @@ fn run_pool_x11_in(
     let _ = ready.send(Err("the sign-in did not give an allowed browser URL"))
     return
   }
+  if let Some(proxy_url) = ask.egress_proxy_url {
+    if proxy_url.trim() != "" {
+      match x11_pool_run_egress_preflight(w, ask.life.stop, proxy_url, ask.egress_expected_ip) {
+        Ok(_) => ()
+        Err(msg) => {
+          browser.end("error")
+          browser.commands.release(w)
+          let _ = ready.send(Err(msg))
+          return
+        }
+      }
+    }
+  }
   let _ = station_sys::mkdir_p(run_dir)
+  let _ = station_sys::chmod(run_dir, 448)
+  // Ephemeral profile inside run_dir so it is always destroyed on browser exit (no residual cookies/history).
+  let _ = profile
+  let ephemeral_profile = run_dir + "/profile"
+  let _ = station_sys::mkdir_p(ephemeral_profile)
+  let _ = station_sys::chmod(ephemeral_profile, 448)
+  let egress_tz = ask.egress_timezone.unwrap_or("")
+  let egress_lg = ask.egress_lang.unwrap_or("")
+  if let Err(pref_err) = x11_pool_write_preferences(ephemeral_profile, egress_lang=egress_lg) {
+    x11_pool_remove_tree(w, run_dir)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err(pref_err))
+    return
+  }
   let display_num = match x11_pool_reserve_display(w) {
     Some(n) => n
     None => {
@@ -1327,7 +1783,8 @@ fn run_pool_x11_in(
   let use_upstream_proxy = ask.egress_proxy_url.is_some()
   let launch_src_ip = if use_upstream_proxy { "" } else { ask.egress_source_ip.unwrap_or("") }
   let launch_dns = if use_upstream_proxy { "" } else { ask.egress_dns.unwrap_or("") }
-  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0))
+  let avail_locales : Option[Array[String]] = if egress_lg.trim() != "" { Some(x11_pool_list_system_locales(w, env_map)) } else { None }
+  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, ephemeral_profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height, egress_source_ip=launch_src_ip, egress_dns=launch_dns, callback_port=ask.pool_port.unwrap_or(0), egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
   // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
   let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
     program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),
@@ -1837,7 +2294,7 @@ fn run_pool_x11_in(
               }
               Some(PoolBrowserAction::Open(raw_url)) => {
                 if let Some(u) = pool_resolve_tab_url(raw_url) {
-                  let (op_prog, op_argv) = x11_pool_open_tab_args(helper, uid, gid, chromium, profile, u, display, xauth_path, home=host_home, lang=host_lang)
+                  let (op_prog, op_argv) = x11_pool_open_tab_args(helper, uid, gid, chromium, ephemeral_profile, u, display, xauth_path, home=host_home, lang=host_lang, egress_timezone=egress_tz, egress_lang=egress_lg, available_locales=avail_locales)
                   let cmd_all = [op_prog]
                   for a in op_argv { cmd_all.push(a) }
                   let _ = linux_run_group_command(w, ask.life.stop, cmd_all, env_map, 10000, 4096)
@@ -2059,9 +2516,7 @@ fn run_pool_x11_in(
   x11_pool_stop_child(w, xvfb, 1500L)
   proxy.close(w)
   x11_pool_release_display(display_num)
-  let _ = fs_remove(w, xauth_path)
-  let _ = fs_remove(w, egress_sock)
-  let _ = fs_remove(w, run_dir)
+  x11_pool_remove_tree(w, run_dir)
   browser.commands.release(w)
   ask.life.notify_pool_browser()
 }

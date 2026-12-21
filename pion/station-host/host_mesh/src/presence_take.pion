@@ -14,6 +14,14 @@ enum BurstEnd {
   InboxClosed
 }
 
+fn PlaneInbox::burst_next(self : PlaneInbox) -> Result[Option[PlaneMessage], Unit] {
+  match self.actor_answers.try_recv() {
+    Ok(Some(answer)) => Ok(Some(answer))
+    _ if self.take_network_changed() => Ok(Some(PlaneMessage::NetworkChanged))
+    _ => self.input.try_recv()
+  }
+}
+
 // `first` and what is ready after it, up to `PLANE_BURST` messages, each handed to `take` (true where it looked at
 // the mesh files itself); stopped by a stop, a probe's wake (the round looks at the disk for it) or the inbox
 // closing, never waiting for more. Says how it ended and whether a message looked at the disk.
@@ -79,10 +87,10 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     DuplexReadAck(token) => p.duplex_read_ack(token)
     DuplexClosed(token) => p.duplex_closed_from_app(token)
     Told(token,status,kind,body) => p.member_told(token,status,kind,body)
-    Streamed(token,status,kind,first,gone) => p.stream_open(token,status,kind,first,gone=gone)
-    More(token,text,end) => p.stream_more(token,text,end)
-    MoreMany(tokens,text) => p.hub_many(tokens,text)
-    ReadyForMore(token) => p.member_ready_when_drained(token)
+    Streamed(token,status,kind,first,gone) => { p.dispatch_drop_streams(p.inbox); p.stream_open(token,status,kind,first,gone=gone) }
+    More(token,text,end) => { p.dispatch_drop_streams(p.inbox); p.stream_more(token,text,end) }
+    MoreMany(tokens,text) => { p.dispatch_drop_streams(p.inbox); p.hub_many(tokens,text) }
+    ReadyForMore(token) => { p.dispatch_drop_streams(p.inbox); p.member_ready_when_drained(token) }
     Own(ports) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.inbox.set_own_ports(all) }
     CommitRigDue(ws_csv, rig_only_cleaned, reply) => {
       let ws_list : Array[String] = []

@@ -861,6 +861,8 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
     t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(ui::move_most_ms)
     t.tap_text("GPT-6.2 Sol")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !(worker_value("GPT-6.2 Sol") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:870: the Workers' own at \{dmath::format_double_shortest(w)}: " + said()) }
     if !(worker_value("使用 Router 模型") is None) { panic("assertion failed at settings_wbtest.mbt:871: expected true") }

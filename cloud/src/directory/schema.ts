@@ -137,7 +137,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // off of its members' app (JSON of `WorkspaceUiConfig`), NULL for none. operator_provision: 1 when the admin made it
   // letting platform operators make its provisioning keys without being its owners (stations.ts), NULL when not or
   // once its owners turned that off.
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT", "operator_provision INTEGER"]) {
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT", "operator_provision INTEGER", "transport_mode TEXT"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   db.ctx.storage.sql.exec(`

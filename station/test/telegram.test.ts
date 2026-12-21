@@ -12,14 +12,15 @@ import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, Teleg
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { describeStep, mediaGroupJson, postPlan } from "../src/telegram/plan.ts";
 import { type ReactOutcome, type ReactStep, nextWant, reactStep, reactionParams, reactionTarget, shownAfter } from "../src/telegram/reaction.ts";
+import { ALBUM_IDLE_MS, ALBUM_MOST_MS, MAX_ALBUM_ITEMS, albumGroup, albumKey, albumRuns, albumStep, mergeAlbum } from "../src/telegram/album.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, parseUpdate, pickKeyboard, pickStep, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, answeredEdit, formatCard, forwardName, parseUpdate, pickKeyboard, pickStep, passDue, repliedOf, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { PrivateFile } from "../src/ops/files.ts";
-import { tr } from "../src/ops/i18n.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import type { ChatEvent, Handler } from "../src/sessions/chat.ts";
 import { Hub, Retiring } from "../src/sessions/hub.ts";
 import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
@@ -2985,5 +2986,253 @@ describe("telegram working reactions", () => {
     for (const t of v.step) assert.deepEqual(reactStep(t.want, t.shown), t.out, `${t.want} ${t.shown}`);
     for (const t of v.shownAfter) assert.equal(shownAfter(t.step as ReactStep, t.outcome as ReactOutcome), t.out, `${t.step.kind} ${t.outcome}`);
     for (const t of v.params) assert.equal(JSON.stringify(reactionParams(t.chat, t.message, t.on)), t.out);
+  });
+});
+
+describe("telegram albums", () => {
+  /// `n` items of one album (update ids from `first`, message ids from `first + 40`), the first with a caption.
+  const album = (group: string, first: number, n: number, over: (i: number) => Json = () => ({}), chat: Json = PRIVATE) =>
+    Array.from({ length: n }, (_, i) => ({
+      update_id: first + i,
+      message: { message_id: first + 40 + i, from: ALICE, chat, media_group_id: group, photo: [{ file_id: `p${first + i}`, file_unique_id: `u${first + i}`, width: 800, height: 600, file_size: 100 }], ...(i === 0 ? { caption: `album ${group}` } : {}), ...over(i) },
+    }));
+  const texts = (w: World) => w.received.map((e) => (e.type === "message" ? `${e.message.ts}:${e.message.files?.length ?? 0}:${e.message.text}` : `${e.type}:${(e as Json).ts}`));
+
+  it("merges an album's photos and its caption into one message on the first photo's id, and keeps no offset past it until then", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([update(1, message(10, "a")), ...album("g", 2, 3)]);
+      await settle();
+      assert.deepEqual(texts(w), ["10:0:a"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      assert.deepEqual(w.fake.offsets(), [null, 2]);
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), ["10:0:a", "42:3:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+  });
+
+  it("takes an album of ten at once, with no wait", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, MAX_ALBUM_ITEMS));
+      await settle();
+      assert.deepEqual(texts(w), ["42:10:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2 + MAX_ALBUM_ITEMS);
+      assert.deepEqual(w.fake.offsets(), [null, 12]);
+    });
+  });
+
+  it("takes an album whose later items come with the next batch as one message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 1));
+      await settle();
+      assert.deepEqual(texts(w), []);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), [], "it grew: held again");
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 3));
+      await settle();
+      assert.deepEqual(texts(w), ["42:3:album g"]);
+      assert.deepEqual(w.fake.offsets(), [null, null, null, 5]);
+    });
+  });
+
+  it("delivers an album that keeps growing after 1.5 s at most", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 1));
+      await settle();
+      for (let n = 2; n <= 3; n++) {
+        await w.time.adjust(ALBUM_IDLE_MS);
+        await settle();
+        w.fake.push(album("g", 2, n));
+        await settle();
+        assert.deepEqual(texts(w), [], `${n} items: held`);
+      }
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      assert.equal(ALBUM_MOST_MS, 3 * ALBUM_IDLE_MS);
+      w.fake.push(album("g", 2, 4));
+      await settle();
+      assert.deepEqual(texts(w), ["42:4:album g"]);
+    });
+  });
+
+  it("takes what comes between an album's items in order: the album so far, then the other message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), update(4, message(60, "between"))]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g", "60:0:between"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), ...album("h", 4, 2)]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4, "the second album is held, no offset kept past it");
+    });
+  });
+
+  it("says a forwarded album's origin once, in the station's language", async () => {
+    await withWorld({}, async (w) => {
+      const origin = { forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Zed" } };
+      w.fake.push(album("g", 2, MAX_ALBUM_ITEMS, () => origin));
+      await settle();
+      const said = tr(stationLang(), "station.telegram.forwardedFrom", { name: "Zed" });
+      assert.deepEqual(texts(w), [`42:10:${said}\nalbum g`]);
+    });
+  });
+
+  it("keeps what an album's reply quotes for its one message, and nothing for items not taken", async () => {
+    await withWorld({}, async (w) => {
+      const to = (id: number) => ({ reply_to_message: { message_id: id, from: { id: 55, is_bot: false, first_name: "Bob" }, chat: PRIVATE, text: `original ${id}` } });
+      w.fake.push([...album("g", 2, 2, (i) => (i === 1 ? to(5) : {})), ...album("h", 4, 2, () => to(6))]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      const thread = { channel: "tg_987654321", threadTs: "tg_987654321" };
+      assert.deepEqual(await w.surface().quoted(thread, "5"), { ts: "5", user: "55", text: "original 5", fromBot: false });
+      assert.equal(await w.surface().quoted(thread, "6"), null, "the held album leaves no record");
+      await w.surface().stop();
+      assert.equal(await w.surface().quoted(thread, "6"), null);
+    });
+  });
+
+  it("a stop while an album is held delivers nothing, keeps no offset past it, and asks nothing more", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.surface().stop();
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      assert.equal(w.fake.of("getUpdates").length, 1);
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: w.key, token: TOKEN, botId: "123456", username: "my_bot", state: w.parts.telegramState, users: () => new Set([String(ALICE.id)]), fetch: w.fake.fetch, clock: w.time.clock });
+      try {
+        await surface.start(async (event) => void w.received.push(event));
+        await settle();
+        assert.deepEqual(w.fake.offsets(), [null, null]);
+      } finally {
+        await surface.stop();
+      }
+    });
+  });
+
+  it("a 409 while an album is held delivers nothing; reconnected, the album comes whole", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push({ status: 409, description: "Conflict: terminated by other getUpdates request" });
+      await settle();
+      assert.equal(w.surface().socket().halted, true);
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      await w.surface().refreshIdentity();
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("an album the hub does not keep comes again whole and is taken once", async () => {
+    let fail = true;
+    let tries = 0;
+    await withWorld({ receive: async () => { tries++; if (fail) { fail = false; throw new Error("busy"); } } }, async (w) => {
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.equal(tries, 1, "taken without another wait, and failed");
+      assert.equal(w.parts.telegramState.offset(w.key), null);
+      await w.time.adjust(1000);
+      await settle();
+      w.fake.push(album("g", 2, 2));
+      await settle();
+      assert.equal(tries, 2);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("an edited album caption changes the first item's message", async () => {
+    await withWorld({}, async (w) => {
+      w.fake.push([...album("g", 2, 2), update(4, { message_id: 42, from: ALICE, chat: PRIVATE, media_group_id: "g", caption: "new caption" }, "edited_message")]);
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g", "changed:42"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 5);
+    });
+  });
+
+  it("cuts a batch as it goes: a person unbound by an earlier item in it has no album delivered", async () => {
+    const BOB = { id: 77, is_bot: false, first_name: "Bob" };
+    const bobs = (first: number, n: number) => album("g", first, n, () => ({ from: BOB }), { id: 77, type: "private" });
+    let w: World | undefined;
+    const got: ChatEvent[] = [];
+    w = await world({
+      users: [{ id: String(ALICE.id), name: "Alice", by: "a", at: 1 }, { id: "77", name: "Bob", by: "a", at: 1 }],
+      receive: async (_c, event) => {
+        got.push(event);
+        w!.config.update((doc) => {
+          doc.connects[0].telegram.users = doc.connects[0].telegram.users.filter((u: Json) => u.id !== "77");
+        });
+      },
+    });
+    try {
+      w.fake.push([update(1, message(10, "unbind Bob")), ...bobs(2, MAX_ALBUM_ITEMS)]);
+      await settle();
+      assert.deepEqual(got.map((e) => (e.type === "message" ? e.message.text : e.type)), ["unbind Bob"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 2 + MAX_ALBUM_ITEMS);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it("cuts a batch as it goes: a person who pairs in it and sends an album after is heard as one message", async () => {
+    await withWorld({ users: [] }, async (w) => {
+      const made = await w.parts.pairings.start("mybot", null, "alice@example.com", "Alice");
+      const EVE = { id: 5, is_bot: false, first_name: "Eve" };
+      const eves = () => album("g", 2, 2, () => ({ from: EVE }), { id: 5, type: "private" });
+      w.fake.push([update(1, message(10, `/start ${made.code}`, { from: EVE }, { id: 5, type: "private" })), ...eves()]);
+      await settle();
+      assert.deepEqual(texts(w), []);
+      assert.equal(w.parts.telegramState.offset(w.key), 2);
+      await w.time.adjust(ALBUM_IDLE_MS);
+      await settle();
+      w.fake.push(eves());
+      await settle();
+      assert.deepEqual(texts(w), ["42:2:album g"]);
+      assert.equal(w.parts.telegramState.offset(w.key), 4);
+    });
+  });
+
+  it("groups, merges and waits for album items as the vectors say (shared with the Pion station)", () => {
+    const a = vectors.albums;
+    assert.deepEqual(a.constants, { most: MAX_ALBUM_ITEMS, idleMs: ALBUM_IDLE_MS, mostMs: ALBUM_MOST_MS });
+    const users = new Set<string>(vectors.parse.users);
+    for (const v of a.groups) {
+      const parsed = parseUpdate(v.update, vectors.parse.bot, users);
+      assert.equal(parsed.type, v.parsed, v.name);
+      assert.equal(albumKey(albumGroup(v.update), parsed), v.key, v.name);
+    }
+    for (const v of a.runs) assert.deepEqual(albumRuns(v.keys), v.out, v.name);
+    for (const v of a.merges) {
+      const members = v.updates.map((u: Json) => ({ parsed: parseUpdate(u, vectors.parse.bot, users, v.forwardedFrom), origin: forwardName(u.message?.forward_origin) }));
+      assert.deepEqual(JSON.parse(JSON.stringify(mergeAlbum(members, v.forwardedFrom))), v.out, v.name);
+      // (one item merges to what its own parse says)
+      if (members.length === 1) assert.equal(JSON.stringify(mergeAlbum(members, v.forwardedFrom)), JSON.stringify(members[0]!.parsed), v.name);
+    }
+    for (const v of a.steps) assert.deepEqual(albumStep(v.wait, v.open, v.now), v.out, v.name);
   });
 });

@@ -419,7 +419,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
     Some(pending) => {
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       run.pending = None
-      match left { Some(n) => told_session_pending(owner, key, n); None => () }
+      match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }
     None => ()
   }
@@ -475,6 +475,22 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       should_deliver_after_turn_ack(db, owner, key, r)
     }
     _ => false
+  }
+}
+
+// Keep the rejected deliveries queued for the next turn. Retrying this batch in the same turn could reject it again.
+fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) -> Unit {
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => {
+      if r.direct_in_flight() {
+        r.direct_ack = 0
+      } else {
+        r.pending = None
+        r.clear_unread()
+      }
+      r.steerable = false
+    }
+    _ => ()
   }
 }
 
@@ -1029,6 +1045,12 @@ fn preturn_prepare_turn(
   true
 }
 
+// A deferred failover can accept a quietly opened turn before any runner sets running.
+fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Result[Bool, String] {
+  let _ = e.store("notify", [keyarg])
+  Ok(true)
+}
+
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
@@ -1071,16 +1093,21 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let kind = if batch.deliveries.length() == 0 { "input" } else { "message" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       cancel_waiting(owner, key)
-      e.start_turn_for(now.to_int64(), turn, keyarg, kind, by)?
+      e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
       if thawing.is_some() { consume_restore_error(key) }
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key)) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w)) { return Ok(true) }
+          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w)) {
+            return pending_failover_started(e, keyarg)
+          }
           owner.borrow.release_slot(key)
           owner.borrow.sync_local_active(owner)
           owner.failed_input.set(key, newest)
-          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner))?
+          if let Err(failure) = finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+            let _ = pending_failover_started(e, keyarg)
+            return Err(failure)
+          }
           return Ok(false)
         }
         Ok(_) => {

@@ -39,7 +39,7 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   let cat = ca_catalog(cloud,receipt)
   let m = live_ok(cat.manifest(receipt.manifest_key,ca_catalog_value(cat,receipt.manifest_key)))
   debug_assert(m.members==["s2"] && m.conversation_key=="s2","only survivor")
-  let src = CloudSource::{client:cat.client,key:cat.key,origin:cat.origin,manifest:m,catalog:Some(cat),reopened:false,replay_owners:[]}
+  let src = CloudSource::{client:cat.client,sink:cat.sink,key:cat.key,origin:cat.origin,manifest:m,catalog:Some(cat),reopened:false,replay_owners:[]}
   let found : Array[String] = []
   for a in m.attachments {
     debug_assert(a.session=="s2","no attachment belongs to the deleted member")

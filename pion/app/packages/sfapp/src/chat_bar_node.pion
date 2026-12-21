@@ -992,11 +992,11 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let led_subchats = fn() {
     match view() {
-      Some(v) => sfpages::led_subchats(v.opened)
-      Option::None => []
+      Some(v) => v.led_subchats_count()
+      Option::None => 0
     }
   }
-  let has_subchats = fn() { led_subchats().length() > 0 }
+  let has_subchats = fn() { led_subchats() > 0 }
   let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
   let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(if shows() { gpus_held.get() } else { None }) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   let has_gpus = fn() { gpus.get().items.length() > 0 }
@@ -1229,7 +1229,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         sc_slot.show(fn() { has_jobs() || driven() }, at_once=true, seg_sep(fn() { if driven() { 1 } else { 0 } }, 2), loc="src/sfapp/chat_bar_node.pion@stillfail")
         let tone = fn() {
           match view() {
-            Some(v) => sfpages::opened_summary_tone(v.opened)
+            Some(v) => v.opened_summary_tone()
             Option::None => ""
           }
         }
@@ -1238,7 +1238,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           segs.made(2, k)
           sf::hover_ground_node(k)
           sf::icon_node(k, "spawned", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-          sf::words_node(k, fn() { led_subchats().length().to_string() }, fn() { small_composer_pill_count }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          sf::words_node(k, fn() { led_subchats().to_string() }, fn() { small_composer_pill_count }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
           sfpages::subchats_summary_mark_node(k, tone)
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore

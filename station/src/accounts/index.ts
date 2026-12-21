@@ -172,6 +172,47 @@ const MODELS_EVERY_MS = 60 * 60_000;
 const STATUS_WRITE_BATCH_MS = 250;
 /// Backoff before retrying a failed background profile_status/profile_quota_hours batch commit.
 const STATUS_WRITE_RETRY_MS = 1_000;
+// Like model_effort_error.pion, never forward arbitrary launch or ACP output to shared accounts.
+const catalogDiagnostics = new Set([
+  "agy acp said nothing",
+  "agy acp answered past its frame bound",
+  "agy acp did not answer in time",
+  "Antigravity CLI could not load its model catalog: connection failed",
+  "model/list omitted data",
+  "oversized Codex reply",
+  "model/list exceeded page limit",
+  "model/list repeated its cursor",
+  "codex app-server disconnected",
+  "codex app-server timed out",
+  "codex app-server refused model/list",
+  "probe_exited",
+  "probe_timed_out",
+  "empty_catalog",
+  "too_old",
+  "oversized_reply",
+  "launch_failed",
+  "connection refused",
+  "connection failed",
+  "rate limit exceeded",
+  "service unavailable",
+  "permission denied",
+  "authentication required",
+  "unauthorized",
+  "timeout",
+]);
+
+function publicEffortError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const msg = Array.from(raw.replace(/\s+/gu, " ").trim()).slice(0, 240).join("").trimEnd();
+  if (catalogDiagnostics.has(msg)) return msg;
+  if (/timed out|timeout/i.test(msg)) return "probe_timed_out";
+  if (/enoent|no such file|spawn/i.test(msg)) return "launch_failed";
+  if (/unauthorized|authentication/i.test(msg)) return "authentication required";
+  if (/connection refused/i.test(msg)) return "connection refused";
+  if (/refused/i.test(msg)) return "probe_refused";
+  return "catalog_probe_failed";
+}
+
 /// Whether two profile checks carry identical content apart from their `checkedAt` stamp (and `before` was already
 /// stamped and kept), so unchanged background rechecks skip redundant SQLite commits and overview pushes.
 function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck): boolean {
@@ -660,7 +701,7 @@ export class Accounts {
         const pid = typeof profile?.id === "string" ? profile.id : "";
         const run = async () => {
           const { token } = await this.claudeToken(profile);
-          return claudeProbe(this.env, profile.home, token, timeoutMs);
+          return claudeProbe(this.env, profile.home, token, timeoutMs, profile);
         };
         return pid !== "" ? withProfileEgress(pid, run) : run();
       });
@@ -1237,17 +1278,6 @@ export class Accounts {
       } else {
         throw new Refusal(400, "maxConcurrentSessions must be a positive integer or null");
       }
-      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
-      const givenMost = get("contextDefault");
-      let contextDefault: number | undefined;
-      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault) ?? undefined;
-      else if (givenMost !== null) {
-        try {
-          contextDefault = contextAsked(givenMost, lang) ?? undefined;
-        } catch (e) {
-          throw new Refusal(400, e instanceof Error ? e.message : String(e));
-        }
-      }
       const givenProtection = get("newAccountProtection");
       let newAccountProtection: boolean | undefined;
       if (givenMaxSessions !== undefined || givenProtection === false) {
@@ -1351,6 +1381,18 @@ export class Accounts {
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
+      const contextRuntime = runtimesFor(next.access, next.runtime).includes("claude") ? "claude" : "";
+      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
+      const givenMost = get("contextDefault");
+      let contextDefault: number | undefined;
+      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault, contextRuntime) ?? undefined;
+      else if (givenMost !== null) {
+        try {
+          contextDefault = contextAsked(givenMost, lang, contextRuntime) ?? undefined;
+        } catch (e) {
+          throw new Refusal(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       if (contextDefault !== undefined) next.contextDefault = contextDefault;
       if (fast === true) next.fast = true;
       if (!enabled) next.enabled = false;
@@ -1500,9 +1542,10 @@ export class Accounts {
         }
         if (given.contextDefault === null) delete nextLocal.contextDefault;
         else {
-          const asked = contextDefaultOf(given.contextDefault);
+          const contextRuntime = upstreamProfile.runtimes.includes("claude") ? "claude" : "";
+          const asked = contextDefaultOf(given.contextDefault, contextRuntime);
           if (asked === null) throw invalidSettings();
-          const upstreamMax = contextDefaultOf(existing.contextDefault);
+          const upstreamMax = contextDefaultOf(existing.contextDefault, contextRuntime);
           if (upstreamMax !== null && asked > upstreamMax) {
             throw saidRefusal(lang, 400, "station.refused.profile.poolContextLimit", { max: upstreamMax });
           }
@@ -2636,6 +2679,7 @@ export class Accounts {
         !sameModels(before.models, check.models) ||
         JSON.stringify(before.acpModelNames ?? null) !== JSON.stringify(check.acpModelNames ?? null) ||
         JSON.stringify(before.modelEfforts ?? null) !== JSON.stringify(check.modelEfforts ?? null) ||
+        JSON.stringify(before.modelEffortErrors ?? null) !== JSON.stringify(check.modelEffortErrors ?? null) ||
         JSON.stringify(before.modelEffortDefaults ?? null) !== JSON.stringify(check.modelEffortDefaults ?? null)
       ) &&
       profile !== undefined &&
@@ -2695,6 +2739,7 @@ export class Accounts {
       models: null,
       checkedAt: 0,
     };
+    if (previous?.modelEffortErrors !== undefined) check.modelEffortErrors = previous.modelEffortErrors;
     if (previous !== undefined && previous.models !== null) {
       check.models = previous.models;
       if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
@@ -2920,6 +2965,14 @@ export class Accounts {
       lang,
     );
     if (served !== undefined && servedAddress === undefined && check.models === null) check.models = this.checks.get(id)?.models ?? null;
+    // Keep errors for runtimes not probed this time. A successful probe can return no effort map.
+    const errors = { ...check.modelEffortErrors };
+    for (const [rt, error] of Object.entries(this.checks.get(id)?.modelEffortErrors ?? {})) {
+      if (rt === profile.runtime || profile.runtimes.some(runtime => runtime === rt)) errors[rt] ??= error;
+    }
+    for (const runtime of Object.keys(check.modelEfforts ?? {})) {
+      if (check.modelEffortErrors?.[runtime] === undefined) delete errors[runtime];
+    }
     // Codex capabilities kept for each account, including providers whose model ids came from their API.
     const codexSubscription = kind === "subscription" && profile.runtime === "codex";
     // Whether its models are those listed before, not read this time (`modelsPlan` stays theirs).
@@ -2928,11 +2981,13 @@ export class Accounts {
     if ((check.state === "ok" || check.state === "unknown") && profile.runtimes.includes("codex") && codex) {
       try {
         const catalog = await codex.models(profile);
+        delete errors.codex;
         if (codexSubscription && check.models === null) check.models = catalog.models;
         check.modelEfforts = { codex: Object.fromEntries(catalog.efforts) };
         if (catalog.defaults !== undefined) check.modelEffortDefaults = { codex: Object.fromEntries(catalog.defaults) };
         if (catalog.ultrafastModels !== undefined) check.codexUltrafastModels = catalog.ultrafastModels;
       } catch (e) {
+        errors.codex = publicEffortError(e);
         // A temporary listing failure does not erase a saved selection in the clients.
         const previous = this.checks.get(id);
         if (previous) {
@@ -2990,9 +3045,12 @@ export class Accounts {
         } else {
           check.models = await agy.models(profile);
         }
+        if (check.models.length === 0) errors.agy = "empty_catalog";
+        else delete errors.agy;
         check.state = "ok";
         check.detail = tr(lang, "station.profile.works", { n: check.models.length });
       } catch (e) {
+        errors.agy = publicEffortError(e);
         const error = (e as Error).message;
         check.models = null;
         const verify = kind === "subscription" ? agyVerify(error) : null;
@@ -3035,7 +3093,9 @@ export class Accounts {
       try {
         const kiro = this.deps.kiro()!;
         const catalog = kiro.catalog ? await kiro.catalog(profile) : check.models === null ? { models: await kiro.models(profile) } : null;
+        if (catalog !== null && catalog.models.length === 0) errors.kiro = "empty_catalog";
         if (catalog !== null && catalog.models.length > 0) {
+          delete errors.kiro;
           if (check.models === null) check.models = catalog.models;
           if (catalog.efforts !== undefined) check.modelEfforts = { kiro: catalog.efforts };
           if (catalog.defaults !== undefined && Object.keys(catalog.defaults).length > 0) check.modelEffortDefaults = { kiro: catalog.defaults };
@@ -3045,6 +3105,7 @@ export class Accounts {
           }
         }
       } catch (e) {
+        errors.kiro = publicEffortError(e);
         // (its session not opened this time: the levels its models were found to offer stay)
         const previous = this.checks.get(id);
         if (check.state === "unknown") check.models = previous?.models ?? null;
@@ -3057,11 +3118,14 @@ export class Accounts {
     if (profile.runtime === "fx" && check.state === "ok" && this.deps.fx?.()) {
       try {
         const catalog = await this.deps.fx()!.catalog(profile);
+        if (catalog.models.length === 0) errors.fx = "empty_catalog";
+        else delete errors.fx;
         if (catalog.models.length > 0) {
           if (check.models === null) check.models = catalog.models;
           check.modelEfforts = { fx: catalog.efforts };
         }
       } catch (e) {
+        errors.fx = publicEffortError(e);
         const previous = this.checks.get(id);
         if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
         log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
@@ -3070,6 +3134,8 @@ export class Accounts {
     if (profile.runtime === "vibe" && this.deps.vibe?.()) {
       try {
         const catalog = await this.deps.vibe()!.catalog(profile);
+        if (catalog.models.length === 0) errors.vibe = "empty_catalog";
+        else delete errors.vibe;
         Object.assign(check, {
           state: "ok",
           detail: tr(lang, "station.profile.signedIn"),
@@ -3078,6 +3144,7 @@ export class Accounts {
           checkedAt: wall.now(),
         });
       } catch (e) {
+        errors.vibe = publicEffortError(e);
         const msg = (e as Error).message || String(e);
         Object.assign(check, {
           state: isVibeAuthFailure(msg) && accessKind(profile) === "subscription" ? "needs_login" : "failed",
@@ -3087,6 +3154,8 @@ export class Accounts {
         });
       }
     }
+    if (Object.keys(errors).length > 0) check.modelEffortErrors = errors;
+    else delete check.modelEffortErrors;
     if (kind !== "service" && profile.runtime !== "acp") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
@@ -3229,6 +3298,7 @@ export class Accounts {
       }
       this.checkKept(profile.id, order);
       check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
+      if (previous?.modelEffortErrors !== undefined) check.modelEffortErrors = previous.modelEffortErrors;
       if (previous !== undefined && previous.models !== null) {
         check.models = previous.models;
         if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
@@ -3463,12 +3533,12 @@ export class Accounts {
     // (none lent yet, run out, refused) it comes with its host's check.
     if (borrowed(profile) && accessKind(profile) === "subscription" && this.deps.shared) {
       const now = this.background.now();
-      let own = profile.runtime === "codex" ? await lentCodexUsage(profile.home, now, this.urls).catch(() => null) : null;
+      let own = profile.runtime === "codex" ? await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, now, this.urls)).catch(() => null) : null;
       if (profile.runtime === "codex" && (own === null || own.signedOut) && this.deps.shared.lendCodex) {
         try {
           // A revoked token may still have days until its expiry. Ask the host now, without falling back to that token.
           await this.deps.shared.lendCodex(profile, true);
-          const refreshed = await lentCodexUsage(profile.home, this.background.now(), this.urls);
+          const refreshed = await withProfileEgress(profile.id, () => lentCodexUsage(profile.home, this.background.now(), this.urls));
           if (refreshed?.state === "ok") {
             own = refreshed;
             await this.deps.codex?.()?.loginChanged?.(id);
@@ -4084,7 +4154,7 @@ export class Accounts {
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
         // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts):
         // 0 for the model's whole window, so a client knows this station takes it.
-        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault) ?? 0 } : {}),
+        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault, p.runtimes.includes("claude") ? "claude" : "") ?? 0 } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).

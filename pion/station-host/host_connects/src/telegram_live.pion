@@ -4,7 +4,8 @@
 // offset kept (telegram_state.pion), so what the station was killed in the middle of comes again and the hub's
 // `(thread, ts)` drops it. Telegram gives a bot's updates to one reader: another reader's request ends this one's (409),
 // and the polling then stops until a person reconnects it, as it does for a refused token (`SocketEvent::AuthFailed`).
-// Sending is telegram_send.pion's; the calls are telegram_api.pion's.
+// Sending is telegram_send.pion's; the calls are telegram_api.pion's. A batch's updates are handed over, and their offsets kept,
+// by telegram_batch.pion: an album (`media_group_id`) as one message, one at the end of a batch held while it may still grow.
 //
 // Inbound events: kind "telegram" (a message, `quoted` the message it answers, `files_json` its files, their `url` the
 // `tg-file:<file_id>` that `telegram_download` takes), "telegram-edit" (a message changed), and "telegram-pair" (a person
@@ -53,21 +54,6 @@ pub fn telegram_next_wait(wait_ms : Int64) -> Int64 {
   if n > TG_MAX_BACKOFF_MS { TG_MAX_BACKOFF_MS } else { n }
 }
 
-fn tg_update_id(update : base_codec::Json) -> Option[Int64] {
-  match base_codec::json_get(update, "update_id") {
-    Some(base_codec::Json::Num(n, repr)) => {
-      if repr != "" && !repr.contains(".") {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => return Some(v)
-          None => ()
-        }
-      }
-      Some(n.to_int64())
-    }
-    _ => None
-  }
-}
-
 /// What a processed batch says of the connect's status, as the status stands (`told`: it says the state file cannot be
 /// kept): that it cannot, that it can be again, or nothing new.
 pub enum TgBatchStatus {
@@ -103,53 +89,6 @@ pub struct TgTold {
 /// a backoff's do, so a batch that still fails says it again (Node's `notKept` on every failed batch).
 pub fn telegram_told_after_error(t : TgTold, said : Bool) -> TgTold {
   TgTold::{ unwritable: false, not_kept: if said { false } else { t.not_kept } }
-}
-
-/// The offset the worker keeps in memory beside the file's: a state file that is there but cannot be read or written is
-/// never written over, so without this the same updates would be asked for again at once, for ever.
-pub struct TgOffsetMem {
-  mut at : Option[Int64]
-  /// The last offset could not be kept in the file (said as the connect's transient error).
-  mut unwritten : Bool
-}
-
-pub fn TgOffsetMem::new() -> TgOffsetMem { TgOffsetMem::{ at: None, unwritten: false } }
-
-/// The next update to ask for: the larger of the file's offset and the one this worker holds.
-pub fn telegram_ask_offset(data : String, bot_key : String, mem : TgOffsetMem) -> Option[Int64] {
-  match (telegram_state_offset(data, bot_key), mem.at) {
-    (Some(a), Some(b)) => Some(if a > b { a } else { b })
-    (Some(a), None) => Some(a)
-    (None, m) => m
-  }
-}
-
-/// Hands each update of a batch to `handle`, keeping its offset (`update_id + 1`) once it was handled. A failed one
-/// stops the batch with its offset kept, so it comes again. Gives how many were handled.
-pub fn telegram_process_updates(
-  data : String,
-  bot_key : String,
-  updates : Array[base_codec::Json],
-  mem : TgOffsetMem,
-  handle : (base_codec::Json) -> Result[Unit, String],
-) -> Result[Int, String] {
-  let mut handled = 0
-  for update in updates {
-    match handle(update) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-    match tg_update_id(update) {
-      Some(id) => {
-        let next = id + 1L
-        mem.at = match mem.at { Some(m) if m > next => Some(m); _ => Some(next) }
-        mem.unwritten = !telegram_state_set_offset(data, bot_key, next)
-      }
-      None => ()
-    }
-    handled = handled + 1
-  }
-  Ok(handled)
 }
 
 /// The Telegram users the connect admits, read afresh from config.json for each update (fail closed: none when the
@@ -240,6 +179,10 @@ struct TgRun {
   mut misses : Array[String]
   /// The pairing the batch's update stopped on (a batch handles its updates in order: it is the one to come again).
   mut pending : Option[TgPendingPair]
+  /// The album a batch ended in that was held, as it stood (`station_connects::tg_album_step`), and how long to wait for
+  /// more of it: 0 when the batch held none.
+  mut album : Option[station_connects::TgAlbumWait]
+  mut hold_ms : Int64
 }
 
 /// Sends a pairing event and waits for the actor's word. An unsettled one with the event sent is kept in `run` under its
@@ -345,7 +288,7 @@ pub fn run_telegram_worker(
   let is_current = fn() -> Bool {
     !host_runtime::cancelled(stop) && tg_binding_users(w, data, cfg, expected_fp).is_some()
   }
-  let run = TgRun::{ misses: [], pending: None }
+  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   let status = fn(ev : SocketEvent) -> Unit {
     if is_current() {
       let _ = handle.apply_socket_event(cfg.id, ev)
@@ -373,14 +316,54 @@ pub fn run_telegram_worker(
     }
     Ok(())
   }
-  let handle_update = fn(update : base_codec::Json) -> Result[Unit, String] {
+  // The users the connect admits, while it runs and its token is not refused (a token refused while a batch ran: the rest of
+  // it is not taken, and its offset stays).
+  let users_now = fn() -> Result[Array[String], String] {
     if !is_current() { return Err("telegram connect stopped") }
-    // (a token refused while the batch ran: the rest of it is not taken, and its offset stays)
     if host_runtime::cancelled(halt) { return Err("telegram token refused") }
-    let users = match tg_binding_users(w, data, cfg, expected_fp) {
-      Some(u) => u
-      None => return Err("telegram connect stopped")
+    match tg_binding_users(w, data, cfg, expected_fp) {
+      Some(u) => Ok(u)
+      None => Err("telegram connect stopped")
     }
+  }
+  let forwarded_from = fn() -> String {
+    host_upkeep::config_lang(w, data).tr("station.telegram.forwardedFrom", [("name", "{name}")])
+  }
+  // A message of a person, said to the sessions actor (`replied_from`: the message whose reply quotes another).
+  let deliver_event = fn(ev : station_connects::TgEvent, user : station_connects::TgUser, title : Option[String], replied_from : Option[base_codec::Json]) -> Result[Unit, String] {
+    telegram_note_person(data, cfg.id, user.id, user.name, true, hc_wall_ms())
+    telegram_note_handle(cfg.id, user.id, user.handle)
+    handle.people.learn(cfg.id, user.id, user.name)
+    match (ev, title) {
+      (Message(m), Some(t)) => telegram_note_channel(data, cfg.id, m.channel, t, hc_wall_ms())
+      _ => ()
+    }
+    let out = match ev {
+      Message(m) => {
+        let quoted = match m.quoted {
+          Some(q) => q
+          None => ""
+        }
+        // (Telegram has no way to fetch a message: what the reply quotes is kept here for the sessions actor, who takes it
+        // as it brings the reply in, `telegram_take_replied`)
+        if quoted != "" {
+          match replied_from {
+            Some(msg) => match station_connects::tg_replied_of(msg, cfg.telegram_bot_id) {
+              Some(r) => telegram_record_replied(cfg.id, m.channel, m.ts, r.text, tg_files_json(r.files))
+              None => ()
+            }
+            None => ()
+          }
+        }
+        tg_event(cfg, "telegram", m.channel, m.thread_ts, m.ts, m.user, m.text, m.addressed, tg_files_json(m.files), quoted)
+      }
+      Changed(channel, thread_ts, ts, text) => tg_event(cfg, "telegram-edit", channel, thread_ts, ts, user.id, text, false, "", "")
+    }
+    if !deliver(out) { return Err("telegram inbound delivery not durably accepted") }
+    Ok(())
+  }
+  let handle_update = fn(update : base_codec::Json) -> Result[Unit, String] {
+    let users = users_now()?
     // An update stopped on a pairing whose word was late is answered from that word, before it is parsed.
     match run.settle_pending(tg_update_id(update), stop, TG_TAKEN_MS) {
       Some((p, got)) => {
@@ -389,8 +372,7 @@ pub fn run_telegram_worker(
       }
       None => ()
     }
-    let forwarded = host_upkeep::config_lang(w, data).tr("station.telegram.forwardedFrom", [("name", "{name}")])
-    match station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users, forwarded_from=forwarded) {
+    match station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users, forwarded_from=forwarded_from()) {
       Ignore => Ok(())
       Pair(code, user, chat) => {
         // A person not paired tries a code: heard only while the connect has a code to guess, and not at all after too
@@ -481,39 +463,54 @@ pub fn run_telegram_worker(
         telegram_edit_answered(w, stop, token, chat_s, msg_s, cb.text, cb.entities, words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]))
         Ok(())
       }
-      Event(ev, user, title) => {
-        telegram_note_person(data, cfg.id, user.id, user.name, true, hc_wall_ms())
-        telegram_note_handle(cfg.id, user.id, user.handle)
-        handle.people.learn(cfg.id, user.id, user.name)
-        match (ev, title) {
-          (Message(m), Some(t)) => telegram_note_channel(data, cfg.id, m.channel, t, hc_wall_ms())
-          _ => ()
-        }
-        let out = match ev {
-          Message(m) => {
-            let quoted = match m.quoted {
-              Some(q) => q
-              None => ""
-            }
-            // (Telegram has no way to fetch a message: what the reply quotes is kept here for the sessions actor, who takes it
-            // as it brings the reply in, `telegram_take_replied`)
-            if quoted != "" {
-              match base_codec::json_get(update, "message") {
-                Some(msg) => match station_connects::tg_replied_of(msg, cfg.telegram_bot_id) {
-                  Some(r) => telegram_record_replied(cfg.id, m.channel, m.ts, r.text, tg_files_json(r.files))
-                  None => ()
-                }
-                None => ()
-              }
-            }
-            tg_event(cfg, "telegram", m.channel, m.thread_ts, m.ts, m.user, m.text, m.addressed, tg_files_json(m.files), quoted)
-          }
-          Changed(channel, thread_ts, ts, text) => tg_event(cfg, "telegram-edit", channel, thread_ts, ts, user.id, text, false, "", "")
-        }
-        if !deliver(out) { return Err("telegram inbound delivery not durably accepted") }
-        Ok(())
-      }
+      Event(ev, user, title) => deliver_event(ev, user, title, base_codec::json_get(update, "message"))
     }
+  }
+  // The album an update is of (none for any that is not), read as the batch reaches it.
+  let key_of = fn(update : base_codec::Json) -> Option[String] {
+    let group = station_connects::tg_album_group(update)
+    if group == "" { return None }
+    // (a pairing code left unsettled is read again by its own update: never as an item of an album)
+    match run.pending {
+      Some(p) => if tg_update_id(update) == Some(p.update_id) { return None }
+      None => ()
+    }
+    match users_now() {
+      Ok(users) => station_connects::tg_album_key(group, station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users, forwarded_from=forwarded_from()))
+      Err(_) => None
+    }
+  }
+  // An album's items said as the one message they merge to, its reply's quote the first item's that has one.
+  let take = fn(updates : Array[base_codec::Json]) -> Result[Unit, String] {
+    let users = users_now()?
+    let forwarded = forwarded_from()
+    let members : Array[station_connects::TgAlbumMember] = []
+    for u in updates {
+      members.push(station_connects::TgAlbumMember::{
+        msg: base_codec::json_get(u, "message").unwrap_or(base_codec::json_null()),
+        parsed: station_connects::tg_parse_update(u, cfg.telegram_bot_id, cfg.telegram_username, users, forwarded_from=forwarded),
+      })
+    }
+    match station_connects::tg_album_merge(members, forwarded) {
+      Event(ev, user, title) => {
+        let mut replied : Option[base_codec::Json] = None
+        for m in members {
+          match m.parsed {
+            Event(Message(x), _, _) => if replied is None && x.quoted is Some(_) { replied = Some(m.msg) }
+            _ => ()
+          }
+        }
+        deliver_event(ev, user, title, replied)
+      }
+      _ => Ok(())
+    }
+  }
+  // A batch's last album, which may still grow: held (and for how long) as `tg_album_step` says.
+  let hold = fn(open : station_connects::TgAlbumOpen) -> Bool {
+    let step = station_connects::tg_album_step(run.album, open, clock_monotonic_us() / 1000L)
+    run.album = Some(step.wait)
+    run.hold_ms = step.ms
+    step.ms > 0L
   }
   let mem = TgOffsetMem::new()
   let mut wait_ms = TG_INITIAL_BACKOFF_MS
@@ -589,7 +586,8 @@ pub fn run_telegram_worker(
           connected = true
           status(SocketEvent::Opened(cfg.telegram_bot_id))
         }
-        let taken = telegram_process_updates(data, bot_key, updates, mem, handle_update)
+        run.hold_ms = 0L
+        let taken = telegram_process_updates(data, bot_key, updates, mem, handle_update, key_of, take, hold)
         // (a token refused during the batch says so before any status of the batch's own)
         if host_runtime::cancelled(halt) && is_current() {
           halted = true
@@ -631,6 +629,10 @@ pub fn run_telegram_worker(
             sleep_cancellable(w, poll_stop, wait_ms)
             wait_ms = telegram_next_wait(wait_ms)
           }
+        }
+        if run.hold_ms > 0L {
+          // timer: burst debouncing: an album's later items come as updates of their own, and Telegram marks no end of one
+          sleep_cancellable(w, poll_stop, run.hold_ms)
         }
       }
     }

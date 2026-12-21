@@ -236,7 +236,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_WIN_READER",
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64", "updater:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
@@ -1557,7 +1557,7 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   const patterns = pathsBlock[1]!.trim().split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
   const matches = actionsPaths(patterns);
   const watchedParts = [...new Set(missingWanted(["--linux", "--mac"]).map(([part]) => part))];
-  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli"]) {
+  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli", "updater"]) {
     assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
   }
   // The key test above compares this listing with git for every part and target.
@@ -2225,6 +2225,25 @@ exec "${process.execPath}" "$@"
   assert.equal(pr.linux_readers_matrix, '{"include":[]}');
   assert.equal(runNativesPlan("refs/pull/42/merge", {}, "pull_request").linux_matrix, '{"include":[]}');
   const queue = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42", stationFlags, "merge_group");
+  const fromHost = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42",
+    { station: "true", station_host_macos_build: "true" }, "merge_group");
+  assert.equal(fromHost.mac_bundle_from_host, "true");
+  assert.equal(fromHost.natives_mac_station_pion, "ready");
+  assert.doesNotMatch(fromHost.branch_manifests!, /natives-mac-station-pion/);
+  assert.doesNotMatch(fromHost.missing_mac_main_list!, /station-pion:/);
+  for (const other of [pr, mainOut, queue, runNativesPlan("refs/heads/topic",
+    { station: "true", station_host_macos_build: "true" }, "workflow_dispatch")]) {
+    assert.equal(other.mac_bundle_from_host, "false");
+  }
+  const smoke = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42",
+    { release_smoke: "true", station_host_macos_build: "true" }, "merge_group");
+  for (const ordinary of [queue, smoke]) {
+    assert.equal(ordinary.natives_mac_station_pion, "needed");
+    assert.match(ordinary.branch_manifests!, /natives-mac-station-pion/);
+  }
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    assert.ok((queue.linux_host_matrix! + queue.linux_matrix!).includes(`updater:${target}`), target);
+  }
   assert.match(queue.linux_matrix!, /win32-arm64/);
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_readers_matrix!, /station-pion:linux-arm64/);
@@ -2265,7 +2284,7 @@ exec "${process.execPath}" "$@"
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
 
   const stationAndHost = runNativesPlan("refs/heads/feat/station-host", { station: "true", station_host_macos: "true" });
-  assert.equal(stationAndHost.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64");
+  assert.equal(stationAndHost.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
 
   // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
   const winTestBranch = runNativesPlan("refs/heads/feat/win-host-test", {
@@ -2632,9 +2651,9 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
   const src = readFileSync(join(root, "scripts/native.ts"), "utf8");
   const calls = [...src.matchAll(/run\("bash", \[join\(ROOT, "([^"]+)"\)[^\n]*\{ env: pionGitAuthEnv\(env\) \}\);/g)].map((m) => m[1]);
   assert.deepEqual(calls.sort(), [
-    "pion/cli/scripts/build.sh", "pion/launcher/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
+    "pion/cli/scripts/build.sh", "pion/launcher/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh", "pion/updater/scripts/build.sh",
   ]);
-  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 6, "the definition and the five Pion builders' calls");
+  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 7, "the definition and the six Pion builders' calls");
 });
 
 test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
@@ -2940,6 +2959,7 @@ test("every Add-MpPreference in the workflows goes on when Defender is unavailab
 function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> {
   const lines = text.split("\n");
   const out: Array<{ name: string; runsOn: string; strategy: string; steps: string[] }> = [];
+  const stepLists = new Map<string, string[]>();
   let inJobs = false;
   let cur: { name: string; lines: string[] } | null = null;
   for (const line of lines) {
@@ -2974,9 +2994,16 @@ function parseWorkflowJobs(text: string): Array<{ name: string; runsOn: string; 
       const rm = /^    runs-on:\s*(.+?)\s*$/.exec(ln);
       if (rm) runsOn = rm[1]!;
       if (/^    strategy:\s*(?:#.*)?$/.test(ln)) { inStrat = true; inSteps = false; continue; }
-      if (/^    steps:\s*(?:#.*)?$/.test(ln)) {
+      const list = /^    steps:\s*(?:([&*])([\w-]+)\s*)?(?:#.*)?$/.exec(ln);
+      if (list) {
         inStrat = false;
-        inSteps = true;
+        inSteps = list[1] !== "*";
+        if (list[1] === "&") stepLists.set(list[2]!, steps);
+        if (list[1] === "*") {
+          const shared = stepLists.get(list[2]!);
+          assert.ok(shared, `${raw.name} references unknown steps *${list[2]}`);
+          steps.push(...shared);
+        }
         continue;
       }
       if (/^    [A-Za-z0-9_-]+:/.test(ln)) {
@@ -3017,8 +3044,8 @@ test("every macOS job disables Spotlight only on GitHub-hosted runners and marks
       const spot = j.steps[spotIdx]!;
       assert.match(
         spot,
-        /if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = "github-hosted" \]; then\s+sudo mdutil -a -i off >\/dev\/null 2>&1 \|\| true\s+fi/,
-        `${f}::${j.name} must guard sudo mdutil with RUNNER_ENVIRONMENT == github-hosted`,
+        /if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = "github-hosted" \]; then\s+sudo mdutil -a -i off >\/dev\/null 2>&1 \|\| true\s+fi <\/dev\/null >\/dev\/null 2>&1 &/,
+        `${f}::${j.name} must run mdutil in the background only on GitHub-hosted runners`,
       );
       assert.match(
         spot,

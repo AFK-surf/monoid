@@ -1257,6 +1257,7 @@ test "b6e3 station-os [4]: the briefs list rows read show a station without a ma
 test "b6e3 pending startup: load_pending_and_changing uses pending_unlisted index and skips listed rows" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pending-unlisted-startup")
   let opened = match store::open_account_db(s.sh, "pending-unlisted-startup") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.to_string())

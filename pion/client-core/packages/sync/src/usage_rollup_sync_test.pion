@@ -677,6 +677,7 @@ test "P1-3 regression: clock rollback (existing rollup maxDay > today) and read-
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("urs-p13-ro-acct")
   let h = match store::open_account_db(sh.sh, "urs-p13-ro-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)

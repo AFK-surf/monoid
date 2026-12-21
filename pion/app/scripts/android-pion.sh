@@ -26,6 +26,8 @@
 #   STILLFAIL_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as the MoonBit app's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
 #   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
+#   ANDROID_PION_SAVE_JNI / ANDROID_PION_PREBUILT_JNI: save or reuse the checked libraries and runtime
+#            between the two brands of the same release job. Never take a manifest from another build.
 #   ANDROID_PION_STAGE_ONLY=1: stage Java, res-invar, proguard-rules.pro, AndroidManifest.xml, apk.json and apk.lock
 #            into $ANDROID_PION_OUT (default out/pion-ui/android) without NDK, native linking, or platform/apk
 #            (used by scripts/check-android-java.py so the PR compile gate shares this exact staging logic).
@@ -63,11 +65,40 @@ rm -rf "${apk:?}" "$OUT/java" "$OUT/res-invar"
 mkdir -p "$OUT"
 if [ "$STAGE_ONLY" != 1 ]; then
   mkdir -p "$jni" "$apk/assets"
-  # the Pion core's one .so of its own: the Rust shell (zero Hermes / fbjni / JSI / core.hbc)
-  SHELL_DIR="${STILLFAIL_SHELL_DIR:-$(cd "$SF_SRC" && node scripts/native.ts path shell android-arm64)}"
-  [ -f "$SHELL_DIR/libstillfail_shell.so" ] || { echo "android-pion.sh: no $SHELL_DIR/libstillfail_shell.so" >&2; exit 1; }
-  cp "$SHELL_DIR/libstillfail_shell.so" "$jni/libstillfail_shell.so"
-  chmod u+w "$jni/libstillfail_shell.so"
+  prebuilt=${ANDROID_PION_PREBUILT_JNI:-}
+  save=${ANDROID_PION_SAVE_JNI:-}
+  snapshot() {
+    ln -f "$1" "$2" 2>/dev/null || cp -f "$1" "$2"
+  }
+  check_names() {
+    for bad in libhermes.so libstillfail_hermes.so libjsi.so libfbjni.so libc++_shared.so core.hbc; do
+      if [ -e "$1/$bad" ] || [ -L "$1/$bad" ]; then
+        echo "android-pion.sh: STILLFAIL_CORE=pion must not ship $bad" >&2
+        exit 1
+      fi
+    done
+  }
+  if [ -n "$prebuilt" ]; then
+    [ -d "$prebuilt" ] || { echo "android-pion.sh: missing JNI directory $prebuilt" >&2; exit 1; }
+    check_names "$prebuilt"
+    for f in libinvar_android.so libstillfail_shell.so pion_rt.o; do
+      if [ ! -f "$prebuilt/$f" ] || [ ! -s "$prebuilt/$f" ] || [ -L "$prebuilt/$f" ]; then
+        echo "android-pion.sh: invalid JNI input $prebuilt/$f" >&2
+        exit 1
+      fi
+    done
+    mkdir -p "$OUT/ui"
+    rm -f "$OUT/ui/pion_rt.o"
+    snapshot "$prebuilt/libinvar_android.so" "$jni/libinvar_android.so"
+    snapshot "$prebuilt/libstillfail_shell.so" "$jni/libstillfail_shell.so"
+    snapshot "$prebuilt/pion_rt.o" "$OUT/ui/pion_rt.o"
+  else
+    # the Pion core's one .so of its own: the Rust shell (zero Hermes / fbjni / JSI / core.hbc)
+    SHELL_DIR="${STILLFAIL_SHELL_DIR:-$(cd "$SF_SRC" && node scripts/native.ts path shell android-arm64)}"
+    [ -f "$SHELL_DIR/libstillfail_shell.so" ] || { echo "android-pion.sh: no $SHELL_DIR/libstillfail_shell.so" >&2; exit 1; }
+    cp "$SHELL_DIR/libstillfail_shell.so" "$jni/libstillfail_shell.so"
+    chmod u+w "$jni/libstillfail_shell.so"
+  fi
 fi
 
 # invar's checkout at pion/app's pin (its host package's, as pionc fetch resolves it; ANDROID_PION_INVAR overrides)
@@ -119,70 +150,114 @@ cp "$DELTA" "$OUT/java/dev/mbui/Delta.java"
 cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 
 if [ "$STAGE_ONLY" != 1 ]; then
-# Pion's runtime allocates with mimalloc, as MoonBit's did in the MoonBit app's libmbui.so (the same release by its checksum, built
-# the same way through android/mimalloc_android.c): pion_rt.c
-# built with PION_RT_MALLOC/CALLOC/REALLOC/FREE naming mimalloc's, for what the runtime owns alone (its slabs, objects
-# and backings; pion_ptr_alloc/pion_ptr_free and libc's own buffers stay libc's, as C on either side frees them). No
-# override of malloc: the JVM, the shell and the host's C keep scudo, and mimalloc's symbols stay hidden.
-MI_VERSION=2.1.7
-MI=${STILLFAIL_BUILD_CACHE:-$HOME/Library/Caches/stillfail-build}/mimalloc-$MI_VERSION
-if [ ! -f "$MI/src/static.c" ]; then
-  mkdir -p "$(dirname "$MI")"
-  mi_tmp=$(mktemp -d "$MI.XXXXXX")
-  trap 'rm -rf "$mi_tmp"' EXIT
-  curl -fsSL --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors -o "$mi_tmp/mimalloc.tar.gz" \
-    "https://github.com/microsoft/mimalloc/archive/refs/tags/v$MI_VERSION.tar.gz"
-  [ "$(shasum -a 256 "$mi_tmp/mimalloc.tar.gz" | awk '{print $1}')" = 0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d ] \
-    || { echo "android-pion.sh: mimalloc: not the release asked for" >&2; exit 1; }
-  tar xzf "$mi_tmp/mimalloc.tar.gz" -C "$mi_tmp"
-  # (another build may have put it there meanwhile: theirs kept)
-  if [ -d "$MI" ]; then
-    rm -rf "$mi_tmp"
-  else
-    mv "$mi_tmp/mimalloc-$MI_VERSION" "$MI" 2>/dev/null || true
-    rm -rf "$mi_tmp"
+if [ -z "$prebuilt" ]; then
+  # Pion's runtime allocates with mimalloc, as MoonBit's did in the MoonBit app's libmbui.so (the same release by its checksum, built
+  # the same way through android/mimalloc_android.c): pion_rt.c
+  # built with PION_RT_MALLOC/CALLOC/REALLOC/FREE naming mimalloc's, for what the runtime owns alone (its slabs, objects
+  # and backings; pion_ptr_alloc/pion_ptr_free and libc's own buffers stay libc's, as C on either side frees them). No
+  # override of malloc: the JVM, the shell and the host's C keep scudo, and mimalloc's symbols stay hidden.
+  MI_VERSION=2.1.7
+  MI=${STILLFAIL_BUILD_CACHE:-$HOME/Library/Caches/stillfail-build}/mimalloc-$MI_VERSION
+  if [ ! -f "$MI/src/static.c" ]; then
+    mkdir -p "$(dirname "$MI")"
+    mi_tmp=$(mktemp -d "$MI.XXXXXX")
+    trap 'rm -rf "$mi_tmp"' EXIT
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors -o "$mi_tmp/mimalloc.tar.gz" \
+      "https://github.com/microsoft/mimalloc/archive/refs/tags/v$MI_VERSION.tar.gz"
+    [ "$(shasum -a 256 "$mi_tmp/mimalloc.tar.gz" | awk '{print $1}')" = 0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d ] \
+      || { echo "android-pion.sh: mimalloc: not the release asked for" >&2; exit 1; }
+    tar xzf "$mi_tmp/mimalloc.tar.gz" -C "$mi_tmp"
+    # (another build may have put it there meanwhile: theirs kept)
+    if [ -d "$MI" ]; then
+      rm -rf "$mi_tmp"
+    else
+      mv "$mi_tmp/mimalloc-$MI_VERSION" "$MI" 2>/dev/null || true
+      rm -rf "$mi_tmp"
+    fi
+    [ -f "$MI/src/static.c" ] || { echo "android-pion.sh: mimalloc: cache publish failed at $MI" >&2; exit 1; }
+    trap - EXIT
   fi
-  [ -f "$MI/src/static.c" ] || { echo "android-pion.sh: mimalloc: cache publish failed at $MI" >&2; exit 1; }
-  trap - EXIT
-fi
-"$CC" -O3 -fPIC -DNDEBUG -DMI_SECURE=0 -fvisibility=hidden -I"$MI/include" -I"$MI/src" \
-  -c "$A/android/mimalloc_android.c" -o "$OUT/mimalloc.o"
+  cc_version=$("$CC" --version)
+  mi_key=$(set -o pipefail; { printf '%s\n' "$MI_VERSION" "${cc_version%%$'\n'*}"; cat "$A/android/mimalloc_android.c"; } | shasum -a 256 | cut -c1-24)
+  mi_obj="$(dirname "$MI")/mimalloc-o-$MI_VERSION-$mi_key.o"
+  if [ ! -s "$mi_obj" ]; then
+    trap 'rm -f "$mi_obj.tmp.$$"' EXIT
+    "$CC" -O3 -fPIC -DNDEBUG -DMI_SECURE=0 -fvisibility=hidden -I"$MI/include" -I"$MI/src" \
+      -c "$A/android/mimalloc_android.c" -o "$mi_obj.tmp.$$"
+    mv -f "$mi_obj.tmp.$$" "$mi_obj"
+    trap - EXIT
+    for old in "$(dirname "$MI")"/mimalloc-o-*.o; do
+      [ "$old" = "$mi_obj" ] || rm -f "$old"
+    done
+  fi
+  cp -f "$mi_obj" "$OUT/mimalloc.o"
 
-# (PION_RT_LIB emptied: a libpionrt.a the environment names, the host's or one built without these flags, would be
-# linked in place of the runtime built here for Android with mimalloc)
-rm -f "$OUT/ui/pion_rt.o"
-PION_RT_LIB= \
-PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
-STILLFAIL_CORE=pion STILLFAIL_UI_WORK=$OUT/ui sh "$D/link-stillfail.sh" android "$jni/libinvar_android.so" \
-  "$OUT/mimalloc.o" -L"$jni" -lstillfail_shell
-# Gate: STILLFAIL_CORE=pion ships only libinvar_android.so + libstillfail_shell.so and zero core.hbc.
-for bad in libhermes.so libstillfail_hermes.so libjsi.so libfbjni.so libc++_shared.so; do
-  [ ! -e "$jni/$bad" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship $bad" >&2; exit 1; }
-done
+  # (PION_RT_LIB emptied: a libpionrt.a the environment names, the host's or one built without these flags, would be
+  # linked in place of the runtime built here for Android with mimalloc)
+  rm -f "$OUT/ui/pion_rt.o"
+  PION_RT_LIB= \
+  PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
+  STILLFAIL_CORE=pion STILLFAIL_UI_WORK=$OUT/ui sh "$D/link-stillfail.sh" android "$jni/libinvar_android.so" \
+    "$OUT/mimalloc.o" -L"$jni" -lstillfail_shell
+fi
+check_names "$jni"
 [ ! -e "$apk/assets/core.hbc" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship core.hbc" >&2; exit 1; }
-# (its libraries as linked, before platform/apk strips them (--strip-unneeded): a local symbol of the engine's is
-# seen here, which the packed APK's check below no longer could)
-READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" \
-  sh "$D/check-zero-hermes.sh" linux "$jni" "$jni/"*.so || exit 1
-# (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
-# mimalloc.o's initializers keep it whether or not the runtime calls it)
-[ -f "$OUT/ui/pion_rt.o" ] || { echo "android-pion.sh: link-stillfail.sh built no runtime at $OUT/ui/pion_rt.o" >&2; exit 1; }
-"$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --undefined-only "$OUT/ui/pion_rt.o" | grep -q '^ *U mi_malloc$' \
-  || { echo "android-pion.sh: the Pion runtime (pion_rt.o) does not allocate with mimalloc" >&2; exit 1; }
+# Only the first build in this job writes the manifest. shasum -c alone accepts a partial list.
+if [ -n "$prebuilt" ] && { [ -e "$prebuilt/.verified.sha256" ] || [ -L "$prebuilt/.verified.sha256" ]; }; then
+  (
+    cd "$prebuilt"
+    if [ ! -f .verified.sha256 ] || [ -L .verified.sha256 ] ||
+      ! perl -0777 -e 'exit 1 unless <> =~ /\A[0-9a-f]{64}  libinvar_android\.so\n[0-9a-f]{64}  libstillfail_shell\.so\n[0-9a-f]{64}  pion_rt\.o\n\z/' .verified.sha256; then
+      echo "android-pion.sh: invalid JNI manifest in $prebuilt" >&2
+      exit 1
+    fi
+    shasum -a 256 -c .verified.sha256 > /dev/null
+  )
+else
+  # (its libraries as linked, before platform/apk strips them (--strip-unneeded): a local symbol of the engine's is
+  # seen here, which the packed APK's check below no longer could)
+  READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" \
+    sh "$D/check-zero-hermes.sh" linux "$jni" "$jni/"*.so || exit 1
+  # (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
+  # mimalloc.o's initializers keep it whether or not the runtime calls it)
+  [ -f "$OUT/ui/pion_rt.o" ] || { echo "android-pion.sh: link-stillfail.sh built no runtime at $OUT/ui/pion_rt.o" >&2; exit 1; }
+  "$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --undefined-only "$OUT/ui/pion_rt.o" | grep -q '^ *U mi_malloc$' \
+    || { echo "android-pion.sh: the Pion runtime (pion_rt.o) does not allocate with mimalloc" >&2; exit 1; }
+  if [ -z "$prebuilt" ] && [ -n "$save" ]; then
+    mkdir -p "$save"
+    rm -f "$save/.verified.sha256"
+    snapshot "$jni/libinvar_android.so" "$save/libinvar_android.so"
+    snapshot "$jni/libstillfail_shell.so" "$save/libstillfail_shell.so"
+    snapshot "$OUT/ui/pion_rt.o" "$save/pion_rt.o"
+    (cd "$save" && shasum -a 256 libinvar_android.so libstillfail_shell.so pion_rt.o > .verified.sha256.tmp &&
+      mv -f .verified.sha256.tmp .verified.sha256)
+  fi
+fi
 T1=$(now)
 # (its function symbols, as the MoonBit app's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
 # APK's packing strips it; never the build's failure)
-if [ -n "${STILLFAIL_SYMBOLS:-}" ]; then
-  rm -f "$STILLFAIL_SYMBOLS"
-  NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm"
-  if mkdir -p "$(dirname "$STILLFAIL_SYMBOLS")" && "$NM" -n --defined-only "$jni/libinvar_android.so" > "$OUT/symbols.nm" \
-    && awk '$2 ~ /^[tTwW]$/ { print $1, $3 }' "$OUT/symbols.nm" | xz -6 > "$STILLFAIL_SYMBOLS.part" \
-    && [ -s "$STILLFAIL_SYMBOLS.part" ] && mv "$STILLFAIL_SYMBOLS.part" "$STILLFAIL_SYMBOLS"; then
-    echo "android-pion.sh: symbols $(size "$STILLFAIL_SYMBOLS") bytes ($(awk '$2 ~ /^[tTwW]$/' "$OUT/symbols.nm" | wc -l | tr -d ' ') functions): $STILLFAIL_SYMBOLS"
-  else
-    rm -f "$STILLFAIL_SYMBOLS.part"
-    echo "android-pion.sh: warning: no symbols written to $STILLFAIL_SYMBOLS" >&2
+syms_pid=
+wait_symbols() {
+  if [ -n "$syms_pid" ]; then
+    wait "$syms_pid" || true
+    syms_pid=
   fi
+}
+if [ -n "${STILLFAIL_SYMBOLS:-}" ]; then
+  (
+    rm -f "$STILLFAIL_SYMBOLS"
+    NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm"
+    if mkdir -p "$(dirname "$STILLFAIL_SYMBOLS")" && "$NM" -n --defined-only "$jni/libinvar_android.so" > "$OUT/symbols.nm" \
+      && awk '$2 ~ /^[tTwW]$/ { print $1, $3 }' "$OUT/symbols.nm" | xz -6 > "$STILLFAIL_SYMBOLS.part" \
+      && [ -s "$STILLFAIL_SYMBOLS.part" ] && mv -f "$STILLFAIL_SYMBOLS.part" "$STILLFAIL_SYMBOLS"; then
+      echo "android-pion.sh: symbols $(size "$STILLFAIL_SYMBOLS") bytes ($(awk '$2 ~ /^[tTwW]$/' "$OUT/symbols.nm" | wc -l | tr -d ' ') functions): $STILLFAIL_SYMBOLS"
+    else
+      rm -f "$STILLFAIL_SYMBOLS.part"
+      echo "android-pion.sh: warning: no symbols written to $STILLFAIL_SYMBOLS" >&2
+    fi
+  ) &
+  syms_pid=$!
+  trap wait_symbols EXIT
 fi
 fi
 
@@ -271,4 +346,5 @@ ls -la "$APK_FILE"
   printf '%s\n' "$sos" | sed "s|^|$OUT/apk-libs/|" | tr '\n' '\0' |
     READELF="$NDK_BIN/llvm-readelf" NM="$NDK_BIN/llvm-nm" xargs -0 sh "$D/check-zero-hermes.sh" linux "$OUT/apk-libs" || exit 1
 }
+wait_symbols
 echo "android-pion.sh: STILLFAIL_UI=pion STILLFAIL_CORE=$STILLFAIL_CORE APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"

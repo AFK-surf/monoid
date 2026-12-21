@@ -858,13 +858,16 @@ test "parity(vault-mine): the agents' writers of an older store, copied in steps
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, author_kind TEXT, author TEXT, PRIMARY KEY (thread, n))"), "letters")
   let _ = vm_ok(db.run("INSERT INTO thread_sessions VALUES (1, 's')", []), "joined")
   // 300 messages of two other agents and the chat's own, 70 letters: more than a step of each.
-  for i in 0..<300 {
-    let who = if i % 3 == 0 { "z9" } else if i % 3 == 1 { "a1" } else { "s" }
-    let _ = vm_ok(db.run("INSERT INTO entries VALUES (1, ?1, 'message', 'agent', ?2, 0)", [base_codec::json_int(i), text(who)]), "said")
-  }
-  for i in 0..<70 {
-    let _ = vm_ok(db.run("INSERT INTO letters VALUES (1, ?1, 'agent', 'm5')", [base_codec::json_int(i)]), "letter")
-  }
+  vm_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<300 {
+      let who = if i % 3 == 0 { "z9" } else if i % 3 == 1 { "a1" } else { "s" }
+      let _ = t.run("INSERT INTO entries VALUES (1, ?1, 'message', 'agent', ?2, 0)", [base_codec::json_int(i), text(who)])?
+    }
+    for i in 0..<70 {
+      let _ = t.run("INSERT INTO letters VALUES (1, ?1, 'agent', 'm5')", [base_codec::json_int(i)])?
+    }
+    Ok(())
+  }), "seed old messages and letters")
   vm_ok(station_store::install_agent_writers(db), "install")
   debug_assert(!station_store::agent_writers_ready(db) && station_store::agent_writers_of(db, "s", 9) is None, "not before it is copied")
   let mut steps = 0

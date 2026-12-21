@@ -2112,6 +2112,76 @@ fn max0(x : Double) -> Double {
   if x < 0.0 { 0.0 } else { x }
 }
 
+/// Each batch contains only message references, in the same order as the driver's pending Reads.
+/// An empty batch still takes a Read. Notice bodies stay out of the handover.
+fn vibe_steer_snapshot(a : Actor) -> base_codec::Json {
+  let batches : Array[base_codec::Json] = []
+  let unread_limit = a.unread.length() - a.unread_preparing
+  let handed_limit = a.steered_unread.length() - a.steered_unread_preparing
+  let mut unread = 0
+  let mut handed = 0
+  for i in 0..<a.steer_batches.length() {
+    let batch = a.steer_batches[i]
+    let entries : Array[base_codec::Json] = []
+    while handed < handed_limit {
+      let record = a.steered_unread[handed]
+      if record.seq > batch.steered_upto {
+        break
+      }
+      handed = handed + 1
+      let message = record.handed
+      let apart = is_opt_json_true(sessions_core::jget(message, "apart"))
+      let ts = if !apart && unread < unread_limit {
+        let stamp = sessions_core::field_of(a.unread[unread], "ts")
+        unread = unread + 1
+        stamp
+      } else {
+        base_codec::json_null()
+      }
+      entries.push(base_codec::json_obj([
+        ("thread", sessions_core::field_of(message, "thread")),
+        ("n", sessions_core::field_of(message, "n")),
+        ("apart", sessions_core::jbool(apart)),
+        ("ts", ts),
+      ]))
+    }
+    batches.push(base_codec::json_arr(entries))
+  }
+  base_codec::json_arr(batches)
+}
+
+fn take_vibe_steers(a : Actor, snap : base_codec::Json) -> Unit {
+  let batches = match sessions_core::jget(snap, "vibeSteerBatches") {
+    Some(base_codec::Json::Arr(batches)) => batches
+    _ => return
+  }
+  for i in 0..<batches.length() {
+    let entries = match batches[i] {
+      base_codec::Json::Arr(entries) => entries
+      _ => continue
+    }
+    let mut unread = 0
+    let mut up_to = 0
+    for j in 0..<entries.length() {
+      let message = entries[j]
+      let thread = sessions_core::field_of(message, "thread")
+      let n = sessions_core::field_of(message, "n")
+      let apart = is_opt_json_true(sessions_core::jget(message, "apart"))
+      let handed = base_codec::json_obj([("thread", thread), ("n", n), ("apart", sessions_core::jbool(apart))])
+      a.steered_seq = a.steered_seq + 1
+      up_to = a.steered_seq
+      a.steered.push(handed)
+      a.steered_unread.push(SteeredUnread::{ seq: up_to, handed: handed })
+      if !apart {
+        a.unread.push(message)
+        unread = unread + 1
+      }
+    }
+    a.steer_batch_seq = a.steer_batch_seq + 1
+    a.steer_batches.push(SteerBatch::{ id: a.steer_batch_seq, unread_count: unread, steered_upto: up_to, notices_upto: 0 })
+  }
+}
+
 /// Handover snapshot (`actor_run.mbt:1169-1221`).
 pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   let now = self.gen.counters.now
@@ -2284,6 +2354,9 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   if carried {
     fields.push(("noticeRuns", base_codec::json_arr(nrs)))
   }
+  if a.runtime == "vibe" && is_some(a.turn) && a.steer_batches.length() > 0 {
+    fields.push(("vibeSteerBatches", vibe_steer_snapshot(a)))
+  }
 
   if switching {
     fields.push(("switching", sessions_core::jbool(true)))
@@ -2413,6 +2486,9 @@ pub fn ActorsGen::adopt(
   }
   a.turn_text = str_or(sessions_core::str_of(sessions_core::jget(snap, "turnText")), "")
   a.phase = if is_some(a.turn) { "running" } else { "idle" }
+  if runtime == "vibe" && is_some(a.turn) {
+    take_vibe_steers(a, snap)
+  }
   a.deferred_end = match sessions_core::jget(snap, "deferredEnd") {
     Some(base_codec::Json::Obj(_)) => {
       let d = sessions_core::field_of(snap, "deferredEnd")

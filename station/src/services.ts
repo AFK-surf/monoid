@@ -308,7 +308,7 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.
-      admin.attachWorkloadStore(store.db, () => events.workloadChanged());
+      admin.attachWorkloadStore(store.db, () => events.workloadChanged(), { deferFlush: true });
       yield* Effect.addFinalizer(() => Effect.promise(async () => {
         await admin.flushWorkload();
         admin.attachWorkloadStore(null);

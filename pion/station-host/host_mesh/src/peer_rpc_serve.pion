@@ -588,7 +588,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
   let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_v2_only_fields(env.request) } else { env.request }
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,hub_inbox_scope:None,hub_inbox_required:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Queued => {
       self.serial = token
@@ -667,6 +667,24 @@ pub fn PlaneInbox::ask_file_to(
     return false
   }
   true
+}
+
+pub fn PlaneInbox::try_ask_file_to(
+  self : PlaneInbox,
+  ws : Option[String],
+  peer : String,
+  request : base_codec::Json,
+  file : station_sys::ReadOnlyFile,
+  reply : Reply,
+  allow_rig~ : Bool = false,
+  keep_on_no_bytes~ : Bool = false,
+) -> Bool {
+  let msg = PlaneMessage::AskFile(ws, peer, base_codec::json_stringify(request), file.handle, file.size, allow_rig, keep_on_no_bytes, reply)
+  if self.input.try_send(move msg) { return true }
+  // Only a no_bytes reply lets the caller reuse the file. Admission errors are final.
+  let _ = file.close()
+  reply.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
+  false
 }
 
 fn Reply::tell_no_bytes_checked(self : Reply, why : String) -> Bool {

@@ -6,8 +6,24 @@ import "store"
 import "views"
 import "ws_records"
 
+/// How many workspaces' folders' records `folder_doc` keeps parsed.
+let FOLDER_DOCS_KEPT : Int = 16
+
+/// Workspace `ws`'s folders' record (`choose_record`'s), parsed only as its kept text moves: the very value parsed of
+/// the same text before (`ChatsWindows.folder_docs`), so what is made of it is told the same by reference.
 fn ClientCore::folder_doc(self : ClientCore,ws : String) -> b::Json {
-  self.choose_record("ws:" + ws + ":folders").unwrap_or(ws_records::empty_folders())
+  let key = "ws:" + ws + ":folders"
+  self.observe_choice_record(key)
+  let (owner,name) = match choose_record_at(key) { Some(at) => at; None => return ws_records::empty_folders() }
+  if owner.length() == 0 || !self.can_read_workspace(owner) { return ws_records::empty_folders() }
+  guard store::get_workspace_pref(self.db,owner,name) is sql::SqlResult::Ok(Some(raw)) else { return ws_records::empty_folders() }
+  let docs = self.chats_windows.folder_docs
+  match docs.get(key) { Some((was,doc)) if physical_equal(was,raw) || was == raw => return doc; _ => () }
+  guard b::json_parse(raw) is b::JsonParseResult::Ok(doc) else { return ws_records::empty_folders() }
+  // (a few workspaces' at most: past them, those held let go of)
+  if docs.length() >= FOLDER_DOCS_KEPT && !docs.contains(key) { docs.clear() }
+  docs.set(key,(raw,doc))
+  doc
 }
 
 fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json) -> Option[b::Json] {

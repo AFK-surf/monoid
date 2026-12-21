@@ -415,6 +415,7 @@ fn open_login(station : String, id : String) -> Unit {
 fn close_overlays() -> Unit {
   lower_sheet()
   sfbase::app.menu = false
+  clear_notice_drawer_state()
   sf::close_all_presented()
   sfbase::close_now()
   sfpages::publish_close()

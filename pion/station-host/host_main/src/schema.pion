@@ -230,8 +230,29 @@ fn open_schema_db_detail(
     let _ = station_sys::unlink(data + "/search.db")
   }
   if check.is_ok() {
+    let existing : Map[String, Bool] = Map::new()
     if !fresh_schema {
       let _ = db.set_busy_timeout_ms(nonfatal_busy_ms)
+      let objects = [
+        ("table", "thread_mentions"), ("table", "session_compactions"),
+        ("table", "signin_asks"), ("index", "signin_asks_by_session"),
+        ("table", "moved_in_sessions"), ("table", "cut_off_let_be"), ("table", "cap_admitted"),
+        ("table", "profile_spent"), ("index", "profile_spent_until"),
+        ("table", "inbox_state"), ("table", "sidebar_orders"),
+        ("table", "kept_sends"), ("index", "kept_sends_at"),
+        ("table", "session_read_back"), ("table", "session_stations"),
+      ]
+      // On a failed read, run all the original DDL.
+      match db.has_schemas(objects) {
+        Ok(found) => {
+          for i in 0..<objects.length() {
+            if found[i] { existing.set(objects[i].1, true) }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if !fresh_schema && !existing.contains("thread_mentions") {
       match db.exec(station_store::THREAD_MENTIONS_DDL) {
         Ok(_) => ()
         Err(e) =>
@@ -253,45 +274,69 @@ fn open_schema_db_detail(
     if !fresh_schema {
       let _ = station_store::ensure_thread_project_rev_column(db)
       let _ = station_store::ensure_thread_auto_project_column(db)
-      match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
-        Ok(_) => ()
-        Err(e) =>
-        if !sql_db::is_busy(e) {
-          db.close()
-          return Err("open schema: " + e.message)
+      if !existing.contains("session_compactions") {
+        match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
+          Ok(_) => ()
+          Err(e) =>
+          if !sql_db::is_busy(e) {
+            db.close()
+            return Err("open schema: " + e.message)
+          }
         }
       }
       let _ = station_store::add_card_outcomes_nonblocking(db)
     }
-    let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
-    let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
+    if !existing.contains("signin_asks") {
+      let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
+    }
+    if !existing.contains("signin_asks_by_session") {
+      let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
+    }
     if !fresh_schema {
       // (the chats put in here by a hand-over or move, never cleared (station_store core_ddl): on a store from before it)
-      let _ = db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")
+      if !existing.contains("moved_in_sessions") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")
+      }
       // (the chats cut off by a restart a person let be (station_store core_ddl, host_sessions `dismiss_interrupted`): on a
       // store from before it)
-      let _ = db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)")
+      if !existing.contains("cut_off_let_be") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)")
+      }
       // (the chats a person started past their account's concurrency cap (station_store core_ddl, host_sessions
       // `cap_admitted`): on a store from before it)
-      let _ = db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+      if !existing.contains("cap_admitted") {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+      }
       // (accounts whose allowance a turn ran into (station_store core_ddl, host_sessions `failover_state.pion`): on a
       // store from before it; one not made here for a lock is made as the account pick first touches it)
-      let _ = db.exec(station_store::PROFILE_SPENT_DDL)
+      if !existing.contains("profile_spent") || !existing.contains("profile_spent_until") {
+        let _ = db.exec(station_store::PROFILE_SPENT_DDL)
+      }
       // (per-person inbox triage state (station_store core_ddl, host_sessions `inbox_state.pion`): on a store from before it)
-      let _ = db.exec(station_store::INBOX_STATE_DDL)
-      let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
+      if !existing.contains("inbox_state") {
+        let _ = db.exec(station_store::INBOX_STATE_DDL)
+      }
+      if !existing.contains("sidebar_orders") {
+        let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
+      }
       // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
-      let _ = db.exec(station_store::KEPT_SENDS_DDL)
+      if !existing.contains("kept_sends") || !existing.contains("kept_sends_at") {
+        let _ = db.exec(station_store::KEPT_SENDS_DDL)
+      }
     }
     let _ = host_sessions::install_site_signin_save_index(db)
     if !fresh_schema {
       let _ = station_store::add_cloud_archive(db)
       // (a context rotated to go on afresh (station_store `run_v13_migrations`, store.ts `addReadBack`): on a store from
       // before it)
-      let _ = db.exec(station_store::SESSION_READ_BACK_DDL)
+      if !existing.contains("session_read_back") {
+        let _ = db.exec(station_store::SESSION_READ_BACK_DDL)
+      }
       // (the stations a native chat may be handed to by itself (station_store core_ddl, host_sessions
       // `session_stations.pion`): on a store from before it)
-      let _ = db.exec(station_store::SESSION_STATIONS_DDL)
+      if !existing.contains("session_stations") {
+        let _ = db.exec(station_store::SESSION_STATIONS_DDL)
+      }
       // (a v13 store from before `usage_cache_dirty (since_at, rev)`: upgraded in place here when unlocked, and again by
       // host_sessions' usage maintenance while a hot handover holds the write lock; no write once current)
       let _ = station_store::install_usage_cache(db, now_ms)

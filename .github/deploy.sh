@@ -13,8 +13,38 @@
 # between clouds, cloud/src/move.ts). STILLFAIL_CI_NATIVE_R2=on lets monoid CI issue a temporary credential for the CI bucket.
 set -eu
 cd "$(dirname "$0")/.."
-pnpm install --frozen-lockfile --prefer-offline > /dev/null
-(cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+# Only the static builds in deploy.py's static_build_commands need the root install.
+needs_root() {
+  first=1
+  build=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --skip-build|--check) return 1 ;;
+      --google) [ "$#" -gt 1 ] || return 1; shift ;;
+      -*) ;;
+      *)
+        case "$first:$1" in 1:promote-web|1:refresh-ci-r2-signer) return 1 ;; esac
+        case "$1" in web|web-beta|admin|preview) build=1 ;; esac
+        first=0 ;;
+    esac
+    shift
+  done
+  [ "$first" = 1 ] || [ "$build" = 1 ]
+}
+
+install_deps() { pnpm install --frozen-lockfile --prefer-offline > /dev/null; }
+if needs_root "$@"; then
+  install_deps &
+  root_pid=$!
+  (cd cloud && install_deps) &
+  cloud_pid=$!
+  status=0
+  wait "$root_pid" || status=$?
+  wait "$cloud_pid" || status=$?
+  [ "$status" = 0 ] || exit "$status"
+else
+  (cd cloud && install_deps)
+fi
 
 dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/stillfail-deploy.XXXXXX")
 trap 'rm -rf "$dir"' EXIT

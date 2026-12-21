@@ -111,6 +111,8 @@ export type LoginJob = {
   pool?: true;
   /// Internal structured OAuth callback refusal for pool sign-in error classification alone (set only when `pool === true`).
   callbackError?: string;
+  /// Internal flag for pool sign-in error classification when the runtime CLI binary is missing (set only when `pool === true`).
+  cliMissing?: true;
 };
 
 /// A sign-in's tab in the station's browser (logins/pages.ts) is known by this.
@@ -420,7 +422,7 @@ export class LoginManager {
     return this.pages?.poolBrowser(pageKey(profile)) ?? null;
   }
 
-  async openPoolPage(profile: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<PoolBrowserLike> {
+  async openPoolPage(profile: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<PoolBrowserLike> {
     const running = this.jobs.get(profile);
     if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
     await this.#openPage(profile, running.lang, null, true, egress);
@@ -429,7 +431,7 @@ export class LoginManager {
     return browser;
   }
 
-  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<string> {
+  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<string> {
     const running = this.jobs.get(profile);
     if (!running || Boolean(running.job.pool) !== pool) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
@@ -656,9 +658,10 @@ export class LoginManager {
       }
       void dropStage();
       running.exited = true;
+      const cliMissing = (e as NodeJS.ErrnoException).code === "ENOENT";
       const error = tr(lang, "station.login.cannotRun", { error: (e as Error).message });
-      this.finish(id, "failed", error);
-      return { ...job, state: "failed", error };
+      this.finish(id, "failed", error, undefined, undefined, cliMissing);
+      return { ...job, state: "failed", error, ...(job.pool === true && cliMissing ? { cliMissing: true } : {}) };
     }
     running.child = child;
     running.exited = false;
@@ -673,9 +676,10 @@ export class LoginManager {
       void dropStage();
       // Recorded like any other failure, so the page shows why.
       running.exited = true;
+      const cliMissing = (spawned as NodeJS.ErrnoException).code === "ENOENT";
       const error = tr(lang, "station.login.cannotRun", { error: spawned.message });
-      this.finish(id, "failed", error);
-      return { ...job, state: "failed", error };
+      this.finish(id, "failed", error, undefined, undefined, cliMissing);
+      return { ...job, state: "failed", error, ...(job.pool === true && cliMissing ? { cliMissing: true } : {}) };
     }
     // A later failure to write (the command gone) is its end's to say.
     child.stdin?.on("error", () => {});
@@ -711,7 +715,8 @@ export class LoginManager {
       // Its page in the station's browser may say what the command does not (Claude Code: only that no code came), and
       // the tab goes with the sign-in: read before it does.
       const refused = callbackError(this.pages?.askedOf(pageKey(id)) ?? null) ?? callbackError(this.pages?.urlOf(pageKey(id)) ?? null);
-      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`, undefined, refused);
+      const cliMissing = code === 127 && current.job.state === "starting" && current.job.url === null && current.job.userCode === null && refused === null;
+      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`, undefined, refused, cliMissing);
     });
     log.info("login", "login started", { profile: id, runtime: profile.runtime });
     this.emit(id);
@@ -1387,7 +1392,7 @@ export class LoginManager {
     else this.cancel(profile);
   }
 
-  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd, callbackRefused?: string | null) {
+  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd, callbackRefused?: string | null, cliMissing?: boolean) {
     const running = this.jobs.get(profile);
     if (!running) return;
     this.jobs.delete(profile);
@@ -1449,7 +1454,13 @@ export class LoginManager {
       });
     }
     void this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"), String(running.run));
-    this.finished.set(profile, { ...running.job, state, error, ...(running.job.pool === true && callbackRefused ? { callbackError: callbackRefused } : {}) });
+    this.finished.set(profile, {
+      ...running.job,
+      state,
+      error,
+      ...(running.job.pool === true && callbackRefused ? { callbackError: callbackRefused } : {}),
+      ...(running.job.pool === true && cliMissing === true ? { cliMissing: true } : {}),
+    });
     log.info("login", "login ended", { profile, state, error });
     this.emit(profile);
   }

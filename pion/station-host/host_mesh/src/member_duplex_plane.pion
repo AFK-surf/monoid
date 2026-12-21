@@ -187,7 +187,16 @@ fn Plane::duplex_read_ack(self : Plane, token : Int64) -> Unit {
     self.drain_reverse_reqs()
     return
   }
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_read_ack(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.in_inflight > 0 { d.in_inflight -= 1 }
   self.duplex_maybe_read(token)
 }
@@ -319,7 +328,16 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
 }
 
 fn Plane::duplex_write_push(self : Plane, token : Int64, data : String) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_write_push(id, data)
+        None => ()
+      }
+      return
+    }
+  }
   if d.closed || d.out_finishing { return }
   let b = data.to_bytes()
   if b.length() == 0 {
@@ -336,7 +354,16 @@ fn Plane::duplex_write_push(self : Plane, token : Int64, data : String) -> Unit 
 }
 
 fn Plane::duplex_finish(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_finish(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.closed || d.out_finishing { return }
   d.out_finishing = true
   self.duplex_write_next(token)
@@ -385,8 +412,17 @@ fn Plane::duplex_end_done(self : Plane, token : Int64, ok : Bool) -> Unit {
   }
 }
 
-fn Plane::duplex_reset_from_app(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+fn Plane::duplex_reset_from_app(self : Plane, token : Int64, why~ : String = "reset") -> Unit {
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_reset_from_app(id, why)
+        None => ()
+      }
+      return
+    }
+  }
   self.duplex_cut(token, d)
 }
 
@@ -404,7 +440,16 @@ fn Plane::duplex_finish_drain(self : Plane, token : Int64, d : MemberDuplex) -> 
 }
 
 fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_closed_from_app(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.out_finished && !d.in_eof {
     // Keep draining peer read-half until peer EOF so front_link observes eof_delivered
     // and reclaims its stream socket without resetting and truncating our outbound FIN data.

@@ -19,6 +19,11 @@ fn tg_test_updates(text : String) -> Array[base_codec::Json] {
   }
 }
 
+// A batch with no album in it: no update is of one, so the album closures are never asked.
+fn tg_test_process(data : String, key : String, updates : Array[base_codec::Json], mem : TgOffsetMem, handle : (base_codec::Json) -> Result[Unit, String]) -> Result[Int, String] {
+  telegram_process_updates(data, key, updates, mem, handle, fn(_u : base_codec::Json) -> Option[String] { None }, fn(_us : Array[base_codec::Json]) -> Result[Unit, String] { Err("no album") }, fn(_o : station_connects::TgAlbumOpen) -> Bool { false })
+}
+
 test "telegram state file is Node's bytes: compact, ordered, no newline" (w : World) {
   station_sys::set_world(w)
   let data = make_temp_dir("tg_state")
@@ -114,17 +119,17 @@ test "telegram updates: an offset is kept only after delivery, and a failed upda
   let updates = tg_test_updates("[{\"update_id\":100},{\"update_id\":101},{\"update_id\":102}]")
   let seen : Array[Int] = []
   // the second update is not durably taken: the first is kept, the rest wait
-  let first = telegram_process_updates(data, key, updates, TgOffsetMem::new(), fn(u : base_codec::Json) -> Result[Unit, String] {
+  let first = tg_test_process(data, key, updates, TgOffsetMem::new(), fn(u : base_codec::Json) -> Result[Unit, String] {
     seen.push(seen.length())
     if seen.length() == 2 { Err("not durably accepted") } else { Ok(()) }
   })
   debug_assert(first is Err(_), "a failed update stops the batch")
   debug_assert(telegram_state_offset(data, key) == Some(101L), "only the delivered one is kept")
   // replay (as after a restart): the same batch from the kept offset is delivered, the kept one is not given again
-  let again = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":101},{\"update_id\":102}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  let again = tg_test_process(data, key, tg_test_updates("[{\"update_id\":101},{\"update_id\":102}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   debug_assert(again is Ok(2), "the rest is delivered")
   debug_assert(telegram_state_offset(data, key) == Some(103L), "offset past the last")
-  let none = telegram_process_updates(data, key, [], TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Err("never") })
+  let none = tg_test_process(data, key, [], TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Err("never") })
   debug_assert(none is Ok(0), "an empty batch is nothing")
 }
 
@@ -255,7 +260,7 @@ test "telegram updates: with a state file that cannot be read the offset is held
   let key = "ws|1|bot"
   debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "not json".to_bytes(), mode=384), "an unreadable state file")
   let mem = TgOffsetMem::new()
-  let got = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":100},{\"update_id\":101}]"), mem, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":100},{\"update_id\":101}]"), mem, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   debug_assert(got is Ok(2), "both were handled")
   debug_assert(telegram_state_offset(data, key).is_none(), "the file says none")
   debug_assert(mem.unwritten, "the failed write is told")
@@ -267,7 +272,7 @@ test "telegram updates: with a state file that cannot be read the offset is held
   mem2.at = Some(50L)
   debug_assert(telegram_state_set_offset(fresh, key, 70L), "kept")
   debug_assert(telegram_ask_offset(fresh, key, mem2) == Some(70L), "the file's offset is larger")
-  let _ = telegram_process_updates(fresh, key, tg_test_updates("[{\"update_id\":60}]"), mem2, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  let _ = tg_test_process(fresh, key, tg_test_updates("[{\"update_id\":60}]"), mem2, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   debug_assert(!mem2.unwritten, "a kept write is no word")
 }
 
@@ -368,19 +373,19 @@ test "telegram status comes back to open once the state file can be written agai
   let mem = TgOffsetMem::new()
   let ok = fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) }
   let first_was = mem.unwritten
-  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":100}]"), mem, ok)
+  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":100}]"), mem, ok)
   debug_assert(telegram_batch_status(first_was, mem.unwritten) is Unwritable, "the first batch says the file cannot be kept")
   let again_was = mem.unwritten
-  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":101}]"), mem, ok)
+  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":101}]"), mem, ok)
   debug_assert(telegram_batch_status(again_was, mem.unwritten) is Same, "a batch as unwritable as the one before says nothing more")
   // the file is mended: the next batch keeps its offset, and the connect is open again
   debug_assert(station_sys::unlink(path), "the bad file removed")
   let mended_was = mem.unwritten
-  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":102}]"), mem, ok)
+  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":102}]"), mem, ok)
   debug_assert(telegram_batch_status(mended_was, mem.unwritten) is Writable, "the offset is kept again: open")
   debug_assert(telegram_state_offset(data, key) == Some(103L), "the file has the offset")
   let steady_was = mem.unwritten
-  let _ = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":103}]"), mem, ok)
+  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":103}]"), mem, ok)
   debug_assert(telegram_batch_status(steady_was, mem.unwritten) is Same, "a batch kept as the one before says nothing more")
 }
 
@@ -404,7 +409,7 @@ test "telegram: an update the handler answers Ok to moves the offset on past it,
     seen.push(tg_update_id(u).unwrap_or(0L))
     Ok(())
   }
-  let got = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":10},{\"update_id\":11}]"), mem, take)
+  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":10},{\"update_id\":11}]"), mem, take)
   debug_assert(got is Ok(2) && seen == [10L, 11L], "both were taken")
   debug_assert(telegram_state_offset(data, key) == Some(12L), "the offset is past the second")
   let restarted = TgOffsetMem::new()
@@ -417,7 +422,7 @@ test "telegram: an update the handler answers Ok to moves the offset on past it,
     seen2.push(tg_update_id(u).unwrap_or(0L))
     Err("telegram inbound delivery not durably accepted")
   }
-  let failed = telegram_process_updates(data2, key, tg_test_updates("[{\"update_id\":20},{\"update_id\":21}]"), mem2, flaky)
+  let failed = tg_test_process(data2, key, tg_test_updates("[{\"update_id\":20},{\"update_id\":21}]"), mem2, flaky)
   debug_assert(failed is Err(_) && seen2 == [20L], "the second is not taken")
   debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
 }
@@ -435,13 +440,13 @@ test "a refusal whose notice fails stops the batch at it; the next chat's update
     if id == 31L { Err("telegram inbound delivery not durably accepted") } else { Ok(()) }
   }
   let batch = tg_test_updates("[{\"update_id\":30},{\"update_id\":31},{\"update_id\":32}]")
-  let first = telegram_process_updates(data, key, batch, mem, failing)
+  let first = tg_test_process(data, key, batch, mem, failing)
   debug_assert(first is Err(_) && seen == [30L, 31L], "stopped at the refusal: the next chat's update is not handled")
   debug_assert(telegram_state_offset(data, key) == Some(31L) && telegram_ask_offset(data, key, mem) == Some(31L), "the offset stays at the refusal's update")
   // the notice goes this time (or can never go): the refusal is acked and the next chat's update follows in the same batch
   let seen2 : Array[Int64] = []
   let taking = fn(u : base_codec::Json) -> Result[Unit, String] { seen2.push(tg_update_id(u).unwrap_or(0L)); Ok(()) }
-  let again = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":31},{\"update_id\":32}]"), mem, taking)
+  let again = tg_test_process(data, key, tg_test_updates("[{\"update_id\":31},{\"update_id\":32}]"), mem, taking)
   debug_assert(again is Ok(2) && seen2 == [31L, 32L], "both are taken")
   debug_assert(telegram_state_offset(data, key) == Some(33L), "the offset is past the next chat's update")
 }
@@ -545,7 +550,7 @@ test "telegram deliver: only the actor's own false is a refusal: a stop, a close
   let key = "ws|1|bot"
   let stop2 = host_runtime::CancelToken::new()
   host_runtime::cancel(stop2)
-  let got = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":5}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] {
+  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":5}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] {
     if inbound_taken(inbound2, ev, stop2, wait_ms=TG_TAKEN_MS) { Ok(()) } else { Err("telegram inbound delivery not durably accepted") }
   })
   debug_assert(got is Err(_) && telegram_state_offset(data, key).is_none(), "not taken: the offset is not moved")
@@ -577,7 +582,7 @@ fn tgp_first_unsettled(run : TgRun, inbound : Channel[ConnectInboundEvent]) -> C
 }
 
 test "telegram pairing late word, read again after the user is bound: the first ack decides, nothing is sent again" {
-  let run = TgRun::{ misses: [], pending: None }
+  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
   let ack = tgp_first_unsettled(run, inbound)
   debug_assert(inbound.recv_timeout(1L) is Ok(Some(_)), "the first read sent the event once")
@@ -593,7 +598,7 @@ test "telegram pairing late word, read again after the user is bound: the first 
 }
 
 test "telegram pairing read again before the actor answered: reused ack, the code is not sent twice, no wrong-code miss" {
-  let run = TgRun::{ misses: [], pending: None }
+  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
   let ack = tgp_first_unsettled(run, inbound)
   let _ = inbound.recv_timeout(1L)
@@ -614,7 +619,7 @@ test "telegram pairing read again before the actor answered: reused ack, the cod
 }
 
 test "telegram pairing: the actor's false on the kept ack is a refusal, another update drops the pending one" {
-  let run = TgRun::{ misses: [], pending: None }
+  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
   let ack = tgp_first_unsettled(run, inbound)
   let _ = ack.send(false)
@@ -630,7 +635,7 @@ test "telegram pairing: the actor's false on the kept ack is a refusal, another 
   debug_assert(run.settle_pending(Some(43L), host_runtime::CancelToken::new(), 10L) is None && run.pending.is_none(), "an update that is not the pending one leaves it behind")
   let closed : Channel[ConnectInboundEvent] = Channel::new(8)
   closed.close()
-  let run2 = TgRun::{ misses: [], pending: None }
+  let run2 = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
   debug_assert(tg_pair_begin(run2, closed, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 100L) is Unsettled && run2.pending.is_none(), "a closed queue keeps nothing: the next read sends it")
 }
 

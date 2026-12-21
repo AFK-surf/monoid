@@ -14,10 +14,16 @@ import "station_store"
 
 // A station notice coded `key` (actor.ts `postNotice`: its words in the station's language, its code beside them) in the
 // session's chat: the thread of its last turn, else its own chat. False where it has none.
-fn post_session_notice(w : World, db : sql_db::Db, data : String, key : String, words_key : String, failed~ : Bool = false, args~ : Array[(String,String)] = []) -> Result[Bool,sql_db::SqlError] {
+fn post_session_notice(w : World, db : sql_db::Db, data : String, key : String, words_key : String, failed~ : Bool = false, args~ : Array[(String,String)] = [], hub_inbox_key : Option[station_store::HubInboxScope] = None) -> Result[Bool,sql_db::SqlError] {
   let said = host_upkeep::config_lang(w,data).tr(words_key,args)
+  let now = clock_now_ms(w)
   db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    post_session_notice_in_tx(t,said,key,words_key,failed,clock_now_ms(w),args=args)
+    if hub_inbox_check_dup_tx(t, hub_inbox_key, now)? {
+      return Ok(false)
+    }
+    let out = post_session_notice_in_tx(t,said,key,words_key,failed,now,args=args)?
+    hub_inbox_commit_tx(t, hub_inbox_key, now)?
+    Ok(out)
   })
 }
 
@@ -234,6 +240,58 @@ fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, job
   }, upto=upto)
 }
 
+fn stop_wait_in_tx(t : sql_db::Db, key : String, refill : Bool) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run_outflow_session(
+    "UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' " +
+    "WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) " +
+    "AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))",
+    [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })],
+    key,
+  )?
+  Ok(n > 0)
+}
+
+fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  match t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [k])? {
+    Some(_) => ()
+    None => return Ok((false, None))
+  }
+  let handed = station_store::pending_handed_db(t, key, limit=1000)?
+  if handed.is_empty() { return Ok((false, None)) }
+  let now = sql_db::int64_to_json(at)
+  let mut marked = 0
+  for h in handed {
+    let sql = if h.apart {
+      "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    } else {
+      "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    }
+    marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k])?
+  }
+  let left = station_store::count_pending_in_tx(t, key)?
+  Ok((marked > 0, Some(left)))
+}
+
+fn peek_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
+  match owner.failover.pending_borrowed_failover.get(key) {
+    Some(p) => return Some(p.turn)
+    None => ()
+  }
+  match owner.failover.pending_afresh_carry.get(key) {
+    Some((_, p)) => return Some(p.turn)
+    None => ()
+  }
+  for pid in owner.failover.auth_recheck_waiters.keys() {
+    for wt in owner.failover.auth_recheck_waiters[pid] {
+      if wt.key == key {
+        return Some(wt.run.turn)
+      }
+    }
+  }
+  None
+}
+
 fn stop_remote_connect_sessions(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -244,14 +302,287 @@ fn stop_remote_connect_sessions(
   workspace : String,
   now_ms : Int64,
   post_notice : (String) -> Result[Unit, (Int, String)],
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+  notice_text : String = "Stopped.",
 ) -> Result[Unit, (Bool, String)] {
+  match hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now=now_ms) {
+    Ok(true) => {
+      hub_dup.push(true)
+      return Ok(())
+    }
+    Ok(false) => ()
+    Err(msg) => return Err((sql_db::is_busy(sql_db::sql_error(0, msg)), msg))
+  }
   let args = [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread), base_codec::json_str(workspace)]
   let rows = match db.all("SELECT m.session FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(s.ws,?4)=?4 AND m.left_at IS NULL LIMIT 200", args) {
     Ok(rs) => rs
     Err(e) => return Err((sql_db::is_busy(e), e.message))
   }
-  for row in rows {
-    let key = text_column(row, "session")
+  if rows.length() == 0 {
+    match hub_inbox_commit_noop(db, hub_inbox_key, now_ms, relay_key=hub_relay_key) {
+      Ok(dup) => {
+        if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(dup) }
+        return Ok(())
+      }
+      Err(msg) => return Err((sql_db::is_busy(sql_db::sql_error(0, msg)), msg))
+    }
+  }
+  if hub_inbox_key.is_some() || hub_relay_key.is_some() {
+    match station_store::hub_inbox_ensure(db) {
+      Ok(_) => ()
+      Err(e) => return Err((sql_db::is_busy(e), e.message))
+    }
+    // ZERO side effects before `db.tx`: inspect waiting jobs, stop schedules in-tx,
+    // record durable `stop_job` / `stop_turn` intents + relay dedup + receipt atomically.
+    let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
+    let mut is_dup = false
+    let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
+    let post_jobs : Array[(String, Bool, Bool, Int)] = []
+    let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      is_dup = false
+      effects.clear()
+      post_jobs.clear()
+      if hub_inbox_check_dup_tx(t, hub_inbox_key, now_ms, relay_key=hub_relay_key)? {
+        is_dup = true
+        return Ok(())
+      }
+      let mut action_idx = 0
+      for i in 0..<rows.length() {
+        let key = text_column(rows[i], "session")
+        match t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)])? {
+          Some(_) => ()
+          None => return Err(sql_db::sql_error(-1, "unknown session " + key))
+        }
+        let had_wait = owner.waiting.contains(key)
+        let active_run = owner.active.get(key)
+        let is_active = active_run.is_some()
+        let suspended_turn = peek_suspended_turn(owner, key)
+        if !is_active && suspended_turn.is_none() {
+          let waiting = had_wait || is_waiting_in_db(t, key)?
+          if waiting {
+            let jids = station_store::running_wait_job_ids(t, key)?
+            for jid in jids {
+              let is_sched = match t.first(
+                "SELECT 1 AS x FROM jobs WHERE id = ?1 AND kind = 'schedule'",
+                [base_codec::json_str(jid)],
+              ) {
+                Ok(Some(_)) => true
+                Ok(None) => false
+                Err(e) if e.message.contains("no such column") => false
+                Err(e) => return Err(e)
+              }
+              if is_sched {
+                let stopped_sched = job_runs::schedule_stop_in_tx(t, jid, now_ms)?
+                if stopped_sched {
+                  let idx = action_idx
+                  match action_scope {
+                    Some(ak) => {
+                      let _ = station_store::hub_inbox_put_action_tx(t, ak, "stop_job", key, 0L, 0L, now_ms, seq_idx=idx, target_id=jid)?
+                      action_idx += 1
+                    }
+                    None => ()
+                  }
+                  post_jobs.push((jid, true, true, idx))
+                }
+              } else {
+                let idx = action_idx
+                match action_scope {
+                  Some(ak) => {
+                    let _ = station_store::hub_inbox_put_action_tx(t, ak, "stop_job", key, 0L, 0L, now_ms, seq_idx=idx, target_id=jid)?
+                    action_idx += 1
+                  }
+                  None => ()
+                }
+                post_jobs.push((jid, false, false, idx))
+              }
+            }
+          }
+        }
+        let active_intent : Option[(String, Int)] = match (active_run, action_scope) {
+          (Some(run), Some(ak)) => {
+            let idx = action_idx
+            let _ = station_store::hub_inbox_put_action_tx(t, ak, "stop_turn", key, 0L, 0L, now_ms, seq_idx=idx, target_id=run.turn)?
+            action_idx += 1
+            Some((run.turn, idx))
+          }
+          _ => None
+        }
+        match suspended_turn {
+          Some(turn_id) => {
+            // Mirror `settle_waiting_turn` DB updates atomically inside this tx (no owner mutation yet).
+            let _ = t.run_outflow_session(
+              "UPDATE turns SET ended_at=?1, outcome=?2, detail=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",
+              [sql_db::int64_to_json(now_ms), base_codec::json_str("aborted"), base_codec::json_str("other: stopped"), base_codec::json_str(turn_id), base_codec::json_str(key)],
+              key,
+            )?
+            let _ = t.run(
+              "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
+              [base_codec::json_str(key)],
+            )?
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let (dropped, left) = drop_pending_in_tx(t, key, now_ms)?
+            let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
+            effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
+          }
+          None => {
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
+            let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
+            let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
+            let keep_failed_retry = if !is_active && !stopped_wait && !stopped_tools_retry && !warming && !held {
+              match owner.failed_input.get(key) {
+                Some(failed_mark) => match pending_newest_for(t, owner, key) {
+                  Ok(v) => v == Some(failed_mark)
+                  Err((_, msg)) => return Err(sql_db::sql_error(-1, msg))
+                }
+                None => false
+              }
+            } else {
+              false
+            }
+            let (dropped, left) = if keep_failed_retry { (false, None) } else { drop_pending_in_tx(t, key, now_ms)? }
+            if stopped_tools_retry {
+              let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
+            }
+            if !is_active && (dropped || stopped_wait || stopped_tools_retry) {
+              let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
+            }
+            effects.push((key, stopped_wait, dropped, stopped_tools_retry, left, None, keep_failed_retry, active_intent))
+          }
+        }
+      }
+      hub_inbox_commit_tx(t, hub_inbox_key, now_ms, relay_key=hub_relay_key)?
+      Ok(())
+    })
+    match tx_res {
+      Err(e) => return Err((sql_db::is_busy(e), e.message))
+      Ok(()) => ()
+    }
+    if is_dup {
+      hub_dup.push(true)
+      return Ok(())
+    }
+    hub_dup.push(false)
+    let mut left_pending = false
+    // Apply idempotent job stops strictly AFTER SQLite commit.
+    for pj in post_jobs {
+      let (jid, is_sched, stopped_sched, idx) = pj
+      let job_done = if is_sched {
+        if stopped_sched {
+          jobs.end_once(jid, now_ms)
+          (jobs.on_notice_committed)(jid)
+        }
+        true
+      } else {
+        match jobs.stop(jid, now_ms) {
+          Ok(_) => true
+          Err(e) => e.starts_with("unknown job:")
+        }
+      }
+      if job_done {
+        match action_scope {
+          Some(ak) => if station_store::hub_inbox_mark_action_done(db, ak, now_ms, seq_idx=idx).is_err() { left_pending = true }
+          None => ()
+        }
+      } else {
+        left_pending = true
+      }
+    }
+    // Apply idempotent in-memory / process cancellations strictly AFTER SQLite commit.
+    for eff in effects {
+      let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
+      match suspended_turn {
+        Some(_) => {
+          let _ = take_suspended_turn(owner, key)
+          owner.borrow.release_slot(key)
+          let _ = owner.nudging.remove(key)
+          told_rows(owner, [comma_session_row(key)])
+          surface_asked(db, owner, key)
+          owner.inbox_changed = true
+          wake_turn_waiters(owner, key)
+          match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+          cancel_model_switch(owner, key)
+          cancel_waiting(owner, key)
+          let _ = owner.failed_input.remove(key)
+          match left { Some(n) => told_session_pending(owner, key, n); None => () }
+          if stopped_wait { told_session(owner, key) }
+        }
+        None => {
+          cancel_model_switch(owner, key)
+          let _ = owner.switching.remove(key)
+          match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
+          let _ = owner.afresh_pending.remove(key)
+          cancel_waiting(owner, key)
+          net_forget(owner, key)
+          let _ = owner.failover.refill_failures.remove(key)
+          let _ = owner.failover.overloaded_retries.remove(key)
+          if owner.failover.cap_queue.remove(key) { owner.borrow.release_slot(key) }
+          if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
+          let _ = owner.nudging.remove(key)
+          owner.failover.tools.reset_restarts(key)
+          let tools_cancelled = owner.failover.tools.cancel_retry(key)
+          match left { Some(n) => told_session_pending(owner, key, n); None => () }
+          if stopped_wait || tools_cancelled { told_session(owner, key) }
+          match owner.active.get(key) {
+            Some(run) => {
+              let allowed = match active_intent { Some((tid, _)) => run.turn == tid; None => true }
+              if allowed {
+                let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
+                owner.stopping.set(key, run.turn)
+                host_runtime::cancel(run.stop)
+                if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
+                  wake()
+                }
+                if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
+              }
+            }
+            None => {
+              stop_parked_rate_limit_run(owner, key)
+              let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
+              if stopped_wait || tools_cancelled || warming {
+                match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+              }
+            }
+          }
+          match (active_intent, action_scope) {
+            (Some((tid, idx)), Some(ak)) => {
+              // Keep `stop_turn` pending until the runner is gone AND SQLite shows the turn ended.
+              let active_matches = match owner.active.get(key) {
+                Some(run) => run.turn == tid
+                None => false
+              }
+              if active_matches || session_has_left_runner(owner, key) {
+                left_pending = true
+              } else {
+                let still_open = match db.first(
+                  "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+                  [base_codec::json_str(tid), base_codec::json_str(key)],
+                ) {
+                  Ok(Some(_)) => true
+                  Ok(None) => false
+                  Err(_) => true
+                }
+                if still_open {
+                  left_pending = true
+                } else if station_store::hub_inbox_mark_action_done(db, ak, now_ms, seq_idx=idx).is_err() {
+                  left_pending = true
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    if left_pending {
+      hub_actions_mark_dirty(owner.data, now_ms + 500L)
+    }
+    return Ok(())
+  }
+  for i in 0..<rows.length() {
+    let key = text_column(rows[i], "session")
     match stop_session_at(db, owner, key, jobs, now_ms, fn() -> Result[Unit, (Int, String)] { post_notice(key) }) {
       Ok(()) => ()
       Err((_, msg)) => return Err((false, msg))
@@ -262,17 +593,16 @@ fn stop_remote_connect_sessions(
 
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
-fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true) -> Result[Unit,String] {
+fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => {
       e.app.gen().counters.now = now_ms.to_double()
-      e.store("endTurn",[id,base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])?
+      finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key)) })?
     }
-    Ok(None) => ()
+    Ok(None) => finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) })?
     Err(err) => return Err(err.message)
   }
-  e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   if !say { return Ok(()) }
   let said = match w_opt {
     Some(w) => host_upkeep::config_lang(w,data).tr("station.notice.stopped",[])
@@ -283,8 +613,8 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
   }) { Err(err) => Err(err.message); Ok(_) => Ok(()) }
 }
 
-fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true) -> Result[Unit,String] {
-  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say)
+fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
+  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say,lengths~)
 }
 
 fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {

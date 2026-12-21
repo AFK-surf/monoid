@@ -475,7 +475,7 @@ fn UsageCounter::sweep_once(
   }
 }
 
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, idle_trim_wait_ms~ : Int64 = host_runtime::IDLE_TRIM_WAIT_MS) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
@@ -488,11 +488,21 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   let counter = builders_usage::Counter::new(client, db, "/")
   // (the writer's lock left free a moment between two transactions the counter split; not once the station stops)
   counter.pace = builders_usage::TxPace::{ ..counter.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }
-  let state = readops_core::ReaderState::new(client, "/")
+  let held : Array[readops_core::ReaderState] = []
   // (the positions it keeps between passes, told for `stillfail heap` after each)
   let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
-  while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
+  let mut trimmed_idle = true
+  while !host_runtime::cancelled(stop) {
+    let (got, idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[Bool] { self.wake.recv() },
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+      wait_ms=idle_trim_wait_ms,
+      on_idle=fn() -> Unit { held.clear(); db.release_memory() },
+    )
+    trimmed_idle = idle
+    if got.is_none() || host_runtime::cancelled(stop) { break }
     let (keys, batch) = self.pending.with_lock(fn(pending) {
       let keys = pending.keys()
       let batch : Array[(String, Int64)] = []
@@ -509,9 +519,13 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     }; _ => () }
     let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
+    if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
+    let state = held[0]
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
     kept_files.set(counter.kept_files())
+    host_runtime::trim_thread_if_due()
   }
+  held.clear()
   kept_files.forget()
   self.dead.store(1)
   wake()

@@ -31,17 +31,32 @@ fn retry_gate_file(data : String) -> String { data + "/replica/retry-gate.json" 
 // What an S3 target's backoff is bound to (retry-gate.ts `s3RetryFingerprint`): the SHA-256 hex of each field as
 // `<utf-8 bytes>:<value>\n`.
 pub fn s3_retry_fingerprint(target : station_replica::NormalizedS3Target) -> String {
-  let parts = [
-    target.endpoint,
-    target.region,
-    target.bucket,
-    target.prefix,
-    if target.force_path_style { "path" } else { "vhost" },
-    target.access_key_id,
-    target.secret_access_key,
-    target.encryption_key,
-    if target.include_transcripts { "1" } else { "0" },
-  ]
+  let parts = if target.kind == "broker" {
+    [
+      "broker",
+      target.endpoint,
+      target.region,
+      target.broker_domain,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.broker_token,
+      "",
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  } else {
+    [
+      target.endpoint,
+      target.region,
+      target.bucket,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.access_key_id,
+      target.secret_access_key,
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  }
   let sb = StringBuilder::new()
   for p in parts {
     sb.write_string(p.to_bytes().length().to_string())

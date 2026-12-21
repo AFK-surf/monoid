@@ -110,10 +110,13 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 // kept across runs: Flow::start says which the next recording has before its first frame
 // moved to 00_init_order.pion: legacy_chat_jobs, legacy_workspace_marks
 
+let legacy_opened_summary : signals::Ref[Bool] = signals::ref_new(false)
+
 ///|
 /// Share subscriptions only for topics this recording asked in full alone.
 pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
+  legacy_opened_summary.v = !r.has_opened_summary()
   legacy_workspace_marks.v = !r.has_marks_summary()
   legacy_chats_arc.v = !r.has_arc_chats()
 }
@@ -133,6 +136,7 @@ fn replay_topic_params(name : String, params : collections::OrderedMap[String, c
     return full
   }
   let out = sfbase::core_topic_params(name, params)
+  if name == "chat" && legacy_opened_summary.v { out.remove("openedSummary") }
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
   }

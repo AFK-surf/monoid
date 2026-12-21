@@ -1278,3 +1278,92 @@ fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store
     _ => None
   }
 }
+
+fn RowsMemo::commit_projects_for(self : RowsMemo, db : sql::Sql, gen_before : Int64, gen_after : Int64) -> Unit {
+  if self.projects is Some(c) && c.db_id == db.id { self.commit_projects(Some((gen_before, gen_after))) }
+}
+
+fn advance_list_span(list : ListReads, db : sql::Sql, gen_before : Int64, gen_after : Int64, advance_made~ : Bool = true) -> Unit {
+  list.count_gen = gen_after
+  if list.window_gen == gen_before { list.window_gen = gen_after }
+  if list.group_window is Some(gw) && gw.gen == gen_before {
+    list.group_window = Some(GroupWindow::{ ..gw, gen: gen_after })
+  }
+  if advance_made && list.made is Some(m) && physical_equal(m.db, db) && m.gens.length() > 0 && m.gens[0] == gen_before {
+    m.gens[0] = gen_after
+  }
+}
+
+/// Viewer marks affect presentation alone. The next projection checks each row's marks.
+pub fn RowsMemo::invalidate_marks(self : RowsMemo, station : String) -> Unit {
+  for key in self.list_keys {
+    let list = match self.lists.get(key) { Some(l) => l; None => continue }
+    if list.query is Some(q) && !q.stations.contains(station) { continue }
+    list.body = None
+    list.clear_told()
+  }
+}
+
+pub fn RowsMemo::advance_over_archived_only(self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64, changed~ : Bool = true) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before || !self.fleet.guard_.matches_gens(db, [gen_after]) { return }
+  self.advance_live_lists(db, station, gen_before, gen_after, 0, [], changed)
+  self.forget_fleet_archive(station)
+}
+
+pub fn RowsMemo::advance_over_unread(self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64, changed : Int, legacy : Int, ids : Array[String]) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before || !self.fleet.guard_.matches_gens(db, [gen_after]) { return }
+  if station == "" {
+    self.count_commit(None, rows_complete=false)
+  } else if legacy != 0 || changed < 0 {
+    self.count_commit(Some((gen_before, gen_after)), rows_complete=false)
+    self.invalidate_station(station)
+  } else {
+    self.advance_live_lists(db, station, gen_before, gen_after, changed, ids, false)
+  }
+}
+
+/// Archive pages leave live rows intact but may change their openers. A read
+/// changes only the named live rows and summaries that depend on unread.
+fn RowsMemo::advance_live_lists(self : RowsMemo, db : sql::Sql, station : String, first : Int64, last : Int64, unread : Int, ids : Array[String], archive_changed : Bool) -> Unit {
+  if ids.length() >= unread && self.row_gen_to == first && self.row_db is Some(d) && physical_equal(d, db) {
+    self.row_gen_to = last
+    if unread > 0 {
+      for id in ids {
+        let key = memo_key(station, id)
+        if self.row_touched.length() >= memo_max_entries && !self.row_touched.contains(key) { self.break_row_span(); break }
+        self.row_touched.set(key, last)
+      }
+    }
+  } else {
+    self.break_row_span()
+  }
+  self.fleet.commit(Some((first, last)))
+  self.commit_projects_for(db, first, last)
+  if unread > 0 && self.projects is Some(c) && c.db_id == db.id { c.projects.drop(station) }
+  for key in self.list_keys {
+    let list = match self.lists.get(key) { Some(l) => l; None => continue }
+    if list.db_id != db.id { continue }
+    if list.count_gen != first || (unread > 0 && list.query.is_none()) {
+      list.drop_reads()
+      list.count_gen = -1L
+      continue
+    }
+    if unread > 0 && list.query is Some(q) && q.stations.contains(station) {
+      list.count_gen = last
+      list.body = None
+      list.clear_told()
+      list.overlay_shrink = false
+      if list.filter.unread { list.counts.remove(station) }
+      list.drop_groups(station)
+      if list.filter.unread || list.group_by_project {
+        list.drop_window()
+      } else if list.window_gen == first {
+        list.window_gen = last
+      }
+    } else {
+      let drop_body = archive_changed && list.opener_keys.length() > 0
+      advance_list_span(list, db, first, last, advance_made=!drop_body)
+      if drop_body { list.body = None }
+    }
+  }
+}

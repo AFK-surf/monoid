@@ -1584,6 +1584,7 @@ pub fn core_topic_params(name : String, params : collections::OrderedMap[String,
   }
   let out = params.copy()
   out.set("compact", codec::Json::True)
+  if name == "chat" { out.set("openedSummary", codec::Json::True) }
   out
 }
 

@@ -589,10 +589,7 @@ pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
 
 /// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
 pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
-  match row_cache_get_account_doc(db, name) {
-    Some(hit) => return sql::SqlResult::Ok(hit)
-    None => ()
-  }
+  if row_cache_get_account_doc(db, name) is Some(hit) { return sql::SqlResult::Ok(hit) }
   let read_gen = db.table_generation("account_doc")
   match row_typed(db, sql_account_doc_one(), [sql::SqlParam::Text(name)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -625,75 +622,40 @@ fn opt_i64_typed(v : Option[Int64]) -> sql::SqlParam {
 
 /// Upsert an `account_doc` row (`name`, `json`, optional `confirmed` timestamp). One this wrote last, `json` and
 /// `confirmed` the same, where nothing has written the table since, is not written again.
-pub fn put_account_doc(
-  db : sql::Sql,
-  name : String,
-  json : String,
-  confirmed : Option[Int64] = None,
-) -> sql::SqlResult[Unit] {
-  if !db.is_closed() {
-    match row_cache_get_account_doc_exact(db, name) {
-      Some((prev_confirmed, prev_json)) if prev_confirmed == confirmed && prev_json == json => return sql::SqlResult::Ok(())
-      _ => ()
-    }
-  }
-  let before_gen = db.table_generation("account_doc")
-  match db.run_typed(sql_account_doc_put(), [
-    sql::SqlParam::Text(name),
-    sql::SqlParam::Text(json),
-    opt_i64_typed(confirmed),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_on_account_doc_write(db, before_gen, name, Some(json))
-      row_cache_on_account_doc_exact_write(db, before_gen, name, Some((confirmed, json)))
-      sql::SqlResult::Ok(())
-    }
-  }
+pub fn put_account_doc(db : sql::Sql, name : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  write_account_doc(db, name, Some((confirmed, json)), db.table_generation("account_doc"), fn(q, ps) { db.run_typed(q, ps) })
 }
 
-/// `put_account_doc` in a burst's transaction (a write that may wait for the account's deferred commit): the row caches
-/// kept across it as `put_account_doc` keeps them. One this wrote last, the same, is left unwritten only where
-/// `row_cache_skips_same` holds of it. Its rollback, whole or to its savepoint, moves every table's generation
-/// (`Sql::note_write`), so nothing kept of it outlives one.
-pub fn put_account_doc_in_burst(
-  b : sql::Burst,
-  name : String,
-  json : String,
-  confirmed : Option[Int64] = None,
-) -> sql::SqlResult[Unit] {
-  if !b.db.is_closed() {
-    match row_cache_get_account_doc_exact(b.db, name) {
-      Some((prev_confirmed, prev_json)) if prev_confirmed == confirmed && prev_json == json => return sql::SqlResult::Ok(())
-      _ => ()
-    }
-  }
-  let before_gen = b.db.table_generation("account_doc")
-  match b.run_typed(sql_account_doc_put(), [
-    sql::SqlParam::Text(name),
-    sql::SqlParam::Text(json),
-    opt_i64_typed(confirmed),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_on_account_doc_write(b.db, before_gen, name, Some(json))
-      row_cache_on_account_doc_exact_write(b.db, before_gen, name, Some((confirmed, json)))
-      sql::SqlResult::Ok(())
-    }
-  }
+/// Use the burst's transaction; rollback invalidates both caches through the table generation.
+pub fn put_account_doc_in_burst(b : sql::Burst, name : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  write_account_doc(b.db, name, Some((confirmed, json)), b.db.table_generation("account_doc"), fn(q, ps) { b.run_typed(q, ps) })
 }
 
-/// Delete an `account_doc` row by `name`.
 pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
-  let before_gen = db.table_generation("account_doc")
-  match db.run_typed(sql_account_doc_delete(), [sql::SqlParam::Text(name)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_on_account_doc_write(db, before_gen, name, None)
-      row_cache_on_account_doc_exact_write(db, before_gen, name, None)
-      sql::SqlResult::Ok(())
+  delete_account_doc_with(db, name, fn(q, ps) { db.run_typed(q, ps) })
+}
+
+pub fn delete_account_doc_in_burst(b : sql::Burst, name : String) -> sql::SqlResult[Unit] {
+  delete_account_doc_with(b.db, name, fn(q, ps) { b.run_typed(q, ps) })
+}
+
+fn delete_account_doc_with(db : sql::Sql, name : String, run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+  write_account_doc(db, name, None, db.table_generation("account_doc"), run)
+}
+
+fn write_account_doc(db : sql::Sql, name : String, row : Option[(Option[Int64], String)], gen : Int64, run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+  let key = sql::SqlParam::Text(name)
+  let (stmt, params, doc) = match row {
+    Some((confirmed, text)) => {
+      if !db.is_closed() && row_cache_get_account_doc_exact(db, name) == row { return sql::SqlResult::Ok(()) }
+      (sql_account_doc_put(), [key, sql::SqlParam::Text(text), opt_i64_typed(confirmed)], Some(text))
     }
+    None => (sql_account_doc_delete(), [key], None)
   }
+  if run(stmt, params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  row_cache_on_account_doc_write(db, gen, name, doc)
+  row_cache_on_account_doc_exact_write(db, gen, name, row)
+  sql::SqlResult::Ok(())
 }
 
 /// Upsert a workspace roster record (`workspace` table).
@@ -886,7 +848,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
 /// Fetch one station document by `(address, kind)`.
 pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overview") -> sql::SqlResult[Option[StationDocRow]] {
   if kind == "overview" && (has_overview_profiles(db) || has_overview_fields(db)) {
-    return row_typed(db, overview_one(db), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
+    return get_station_overview_doc(db, address)
   }
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }

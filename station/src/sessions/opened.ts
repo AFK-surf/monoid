@@ -26,7 +26,7 @@ import { sendable, sendAlong } from "./peer-files.ts";
 import { RUNTIME_KINDS, type RuntimeKind } from "../agents/runtime.ts";
 import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts";
 import { sameModel } from "./config.ts";
-import { contextAsked } from "./context-cap.ts";
+import { contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
 import { type Opened, STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
@@ -55,7 +55,7 @@ type RuntimeName = RuntimeKind;
 /// How a turn of an opened chat ended, as its opener is told.
 export type Settled = "all_done" | "need_human" | "failed" | "stopped";
 
-type Made = { session: string; link: string | null; thread: string };
+type Made = { contextWarning?: string; session: string; link: string | null; thread: string };
 
 /// chat_create `for`: whether the opener leads the chat (`me`) or opens it for its person (`person`).
 function ledOf(args: Json): boolean {
@@ -176,7 +176,7 @@ function boundHere(hub: Hub, ws: string | null, pm: PresetModel, name: string) {
   if (runtime === undefined || !RUNTIMES.includes(runtime as RuntimeName)) throw new Error(`the preset ${name} runs ${pm.model}, which no account on the station it is opened on runs`);
   return {
     choice: { runtime: runtime as RuntimeName, model: pm.model, effort: pm.effort ?? null, bound: true },
-    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: pm.context ?? null, profile: pm.profile ?? null, profiles: pm.profiles ?? null },
+    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: contextDefaultOf(pm.context), profile: pm.profile ?? null, profiles: pm.profiles ?? null },
   };
 }
 
@@ -234,12 +234,18 @@ async function stationNamed(hub: Hub, key: string, named: string | null): Promis
   return found.id === here ? null : found.id;
 }
 
+function openedWarning(hub: Hub, child: string): string | undefined {
+  const row = hub.store.getSession(child);
+  return row?.context ? lowContextWarning(row.model ?? hub.accounts.profile(row.profile)?.model ?? null, row.context) : undefined;
+}
+
 /// What the agent is told of a chat it opened.
 function opened(made: Made, station: string | null, again: boolean, led: boolean): string {
   const where = station === null ? "this station" : `station ${station}`;
   const first = again ? `This key already opened ${made.link ?? made.session} (${made.thread} on ${where}); nothing new was opened or sent.` : `Opened ${made.link ?? made.session} (${made.thread} on ${where}); its agent is ${made.session}.`;
-  if (!led) return `${first} It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work.`;
-  return `${first} You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read.`;
+  const warning = made.contextWarning ? "\n" + made.contextWarning : "";
+  if (!led) return `${first} It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work.${warning}`;
+  return `${first} You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read.${warning}`;
 }
 
 /// Says in the opener's chat, for people, that it opened a chat (the station's words, like its notices).
@@ -323,7 +329,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const fast = typeof args.fast === "boolean" ? args.fast : null;
   const speed = modelSpeed(args.speed);
   if (args.speed != null && speed === null) throw new Error("speed must be standard, fast or ultrafast");
-  const context = contextAsked(args.context ?? undefined, stationLang()) ?? null;
+  const context = contextInput(args.context ?? undefined, stationLang()) ?? null;
   // A preset is taken as it is, as a person opening a chat with it in the app takes it (the user, 2026-11-14: 「有预设
   // 就只能直接用预设，或者设置用户也能手动指定的部分，没有特权」): where it names its model configuration nothing of it is
   // given beside it; where it names stations, the chat opens on one of them (the one, where it names one).
@@ -374,10 +380,12 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const before = hub.store.openedWith("", key, k, there ?? "");
   if (before !== null) {
     let thread = before.child;
+    let contextWarning: string | undefined;
     if (there === null && hub.store.getSession(before.child) !== null) {
       const chat = sessionThreadOf(hub, before.child);
       await sendHere(before.child, chat);
       thread = addressOf(chat);
+      contextWarning = openedWarning(hub, before.child);
     }
     let again = true;
     // Recorded before its first message went (a notice of its turn may come back before that message's answer does):
@@ -394,10 +402,11 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
         throw new Error(`opened ${before.link ?? before.child} on station ${there}, but whether its first message came was not learned: ${why}. Call chat_create again with the same key: it sends it once, if it has not arrived`);
       }
       if (typeof made?.thread === "string") thread = made.thread;
+      contextWarning = typeof made?.contextWarning === "string" ? made.contextWarning : undefined;
       again = made?.said === true;
       await sendThere(call, made, before.child, before.link);
     }
-    return opened({ session: before.child, link: before.link, thread }, there, again, before.led !== false);
+    return opened({ session: before.child, link: before.link, thread, contextWarning }, there, again, before.led !== false);
   }
   // Resolve the calling session's `sub`:
   // 1. Persisted `session_creators.sub` (new sessions)
@@ -444,7 +453,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
     await sendHere(child, thread);
     await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
-    return opened({ session: child, link, thread: addressOf(thread) }, null, false, led);
+    return opened({ session: child, link, thread: addressOf(thread), contextWarning: openedWarning(hub, child) }, null, false, led);
   }
 
   const call = peersOf(hub, key)!;
@@ -473,7 +482,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const child = typeof made?.session === "string" ? made.session : "";
   if (child === "") throw new Error(`station ${there} answered without the chat it opened`);
   const link = typeof made?.link === "string" ? made.link : null;
-  const result: Made = { session: child, link, thread: typeof made?.thread === "string" ? made.thread : child };
+  const result: Made = { contextWarning: typeof made?.contextWarning === "string" ? made.contextWarning : undefined, session: child, link, thread: typeof made?.thread === "string" ? made.thread : child };
   // Recorded before its first message goes: its agent may end its turn there, and that station tell this one
   // (`noticeForPeer`, which finds it by this record), before the message's own answer comes back here.
   hub.store.insertOpened({ childStation: there, child, parentStation: "", parent: key, key: k, title, link, led });
@@ -499,7 +508,8 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   const answer = async (child: string): Promise<Json> => {
     const thread = sessionThreadOf(hub, child);
     const said = await openerSaid(hub, thread.thread.id, `${peer}/${parent}`, false);
-    return { session: child, link: hub.link(child) ?? null, thread: addressOf(thread), said };
+    const contextWarning = openedWarning(hub, child);
+    return { ...(contextWarning ? { contextWarning } : {}), session: child, link: hub.link(child) ?? null, thread: addressOf(thread), said };
   };
   if (before !== null && hub.store.getSession(before.child) !== null && (ws === null || hub.inWorkspace(before.child, ws))) return answer(before.child);
   if (before !== null) throw new Error(`the chat key ${k} opened here is gone (deleted, or of another workspace): use another key`);
@@ -521,7 +531,7 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   const more = {
     fast: typeof request?.fast === "boolean" ? (request.fast as boolean) : null,
     speed: modelSpeed(request?.speed),
-    context: contextAsked(request?.context ?? undefined, stationLang()) ?? null,
+    context: contextInput(request?.context ?? undefined, stationLang()) ?? null,
     ...(selected !== null ? { profile: selected.id } : {}),
     ...(copy !== null ? { presetCopy: copy } : {}),
     ...bound?.more,

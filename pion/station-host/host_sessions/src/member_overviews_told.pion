@@ -90,7 +90,7 @@ fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Vie
   if changed {
     for token in self.clients.keys() {
       let c = self.clients[token]
-      if overview_key(c.ask.viewer,c.lang) == key { let _ = c.ask.more(project_sse_piece(c.compat, frame), false) }
+      if overview_key(c.ask.viewer,c.lang) == key { let _ = c.ask.try_more(project_sse_piece(c.compat, frame), false) }
     }
   }
   Some(frame)

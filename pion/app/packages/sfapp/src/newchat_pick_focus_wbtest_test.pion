@@ -114,6 +114,10 @@ fn npf_pick(t : ui::Tester, control : String, pick : String, control_start? : Bo
   guard sf::presenting() else { return Err("\{control} opened nothing: \{npf_buttons(t)}") }
   npf_tap(t, pick, start=pick_start.unwrap_or(false))?
   npf_rest(t)
+  if control == "Opus" {
+    npf_tap(t, "确认")?
+    npf_rest(t)
+  }
   guard !sf::presenting() else { return Err("\{pick} in \{control}'s left it open: \{npf_buttons(t)}") }
   Ok(())
 }
@@ -191,6 +195,9 @@ test "a desk's new chat: a model's configuration and one searched and taken by E
   t2.draw()
   t2.type_text("Sonnet")
   t2.draw()
+  t2.key(ui::key_code_enter)
+  npf_rest(t2)
+  if !sf::presenting() { panic("search result must stay in draft") }
   t2.key(ui::key_code_enter)
   npf_rest(t2)
   if sf::presenting() { panic("assertion failed: search's Enter left it open: \{npf_buttons(t2)}") }
@@ -360,6 +367,9 @@ test "a desk's new chat by the keyboard: each control pressed by Enter and a row
     t.key(ui::key_code_enter)
     npf_rest(t)
     t.run_for(late + ui::move_most_ms)
+    if at == 2 {
+      match npf_keys_to(t, "确认") { Ok(_) => (), Err(e) => { failed.push(e); continue } }
+    }
     if sf::presenting() {
       failed.push("\{name}: \{row} by Enter left it open")
       continue
@@ -416,6 +426,10 @@ test "a desk's new chat with a screen reader: each choice activated and picked g
     }
     npf_rest(t)
     t.run_for(late + ui::move_most_ms)
+    if at == 2 {
+      t.act_on(t.get(.Button, label="确认"), .Activate)
+      npf_rest(t)
+    }
     if sf::presenting() {
       failed.push("\{name}: \{pick} left it open")
     } else if npf_focus_at(t) != at {

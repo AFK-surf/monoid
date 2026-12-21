@@ -123,7 +123,7 @@ test "the station's own and shared models are shown first; other stations are as
         if !(t.query(.Button, label="GPT-6") is Some(_)) { panic("assertion failed at model_pop_test.mbt:106: expected true") }
         if !(sffixture::new_fix.model == "claude-opus-5-5") { panic("assert_eq failed at model_pop_test.mbt:107: the filter never selects a model") }
         let audit_all = t.audit()
-        t.click(.Button, label="Opus 5.5")
+        t.key(ui::key_escape)
         t.run_for(ui::move_most_ms)
         // The Medium fixture keeps its sidebar over the new chat. Close it before opening the model panel again.
         if t.query(.Button, has="Opus 5.5") is Option::None {
@@ -176,6 +176,59 @@ test "wide, short names: the model's panel as wide as what it holds, not as wide
 }
 
 ///|
+test "a spent model's note stays inside its virtualized row after searching and scrolling to the end" {
+  let spent = codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("quota exhausted"))]))
+  let marker = "virtual-row"
+  let t = sfapptest::screen_in("newchat-providers-model", sfapptest::corner_windows[0], "zh", source=Some(fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name != "pick" {
+        return got
+      }
+      match got.value {
+        Some(codec::Json::Object(o)) => {
+          let out = o.copy()
+          match o.get("options") {
+            Some(codec::Json::Array(xs)) => {
+              out.set("options", codec::Json::Array(collections::arr_map(xs, fn(x) {
+                match x {
+                  codec::Json::Object(m) => {
+                    let row = m.copy()
+                    row.set("name", codec::Json::String(marker + " " + settings::text(Some(x), "name")))
+                    if settings::text(Some(x), "model") == "gpt-oss-2" {
+                      row.set("spent", spent)
+                    }
+                    codec::Json::Object(row)
+                  }
+                  other => other
+                }
+              })))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)) }
+        }
+        _ => got
+      }
+    } }
+  }), loc="src/sfapp_pages_test/model_pop_test.mbt:179:11-179:102@stillfail")
+  t.run_for(sfapptest::squeeze_opening)
+  t.click(.TextField, label="搜索模型")
+  t.type_text(marker)
+  t.run_for(sfapptest::squeeze_opening)
+  t.scroll_to_end()
+  t.run_for(sfapptest::squeeze_opening)
+  if !t.at_end() {
+    panic("assertion failed at model_pop_test.mbt:222: virtualized picker did not reach its measured end")
+  }
+  let note = collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == "quota exhausted" })))
+  let row = t.get(.Button, label=marker + " gpt-oss 2").rect
+  if !(note.2 >= row.1 && note.2 + note.4 <= row.1 + row.3 + 0.5) {
+    panic("assertion failed at model_pop_test.mbt:220: spent note escaped its row: note=\{repr_tuple([dmath::format_double_shortest(note.1), dmath::format_double_shortest(note.2), dmath::format_double_shortest(note.3), dmath::format_double_shortest(note.4)])}, row=\{repr_tuple([dmath::format_double_shortest(row.0), dmath::format_double_shortest(row.1), dmath::format_double_shortest(row.2), dmath::format_double_shortest(row.3)])}")
+  }
+}
+
+///|
 test "choosing a frequent model fades the model words with the panel" {
   let t = model_pop("newchat-crowded-model")
   let (x, y, w, h) = t.get(view::Role::Dialog).rect
@@ -200,6 +253,8 @@ test "choosing a frequent model fades the model words with the panel" {
   if !(!before.is_empty()) { panic("assertion failed at model_pop_test.mbt:173: those used most are titled") }
   let ink = collections::opt_unwrap(collections::arr_last(before)).2
   t.click(.Button, label="GPT-6 Astra · Medium")
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(motion::pop_out_ms / 2.0)
   let faded = collections::arr_filter(t.drawn_instances(), fn(a) {
     is_panel_surface(a) && a[5] == original[5] &&
@@ -230,6 +285,8 @@ test "a model choice shows the speed fallback reported by the core" {
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.mbt:206:11-206:101@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   t.click(.Button, label="GPT-6 Astra · Medium")
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(sfapptest::squeeze_opening)
   if !(t.find("Ultrafast 不可用，已改用标准速度。") is Some(_)) { panic("assertion failed at model_pop_test.mbt:210: expected true") }
 }
@@ -237,16 +294,19 @@ test "a model choice shows the speed fallback reported by the core" {
 ///|
 test "a frequent model with a different runtime is applied as its panel leaves without the contents jumping" {
   let t = model_pop("newchat-crowded-model")
+  if t.find("DeepSeek Harness").is_none() { panic("the initial model shows its DeepSeek runtime") }
+  t.click(.Button, label="GPT-6 Astra · Medium")
+  t.run_for(ui::move_most_ms)
+  if t.find("DeepSeek Harness").is_some() || t.find("确认").is_none() { panic("the Codex draft replaces the DeepSeek runtime and offers confirmation") }
   let before = collections::opt_unwrap(t.find("常用搭配"))
   let words = fn(name : String) { collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == name }))) }
   let heading = words("常用搭配")
   let row = words("SWE-2")
   let other = words("DeepSeek V4.1 Flash")
-  if !(t.find("DeepSeek Harness") is Some(_)) { panic("assertion failed at model_pop_test.mbt:221: expected true") }
-  t.click(.Button, label="GPT-6 Astra · Medium")
+  t.click(.Button, label="确认")
   if !(sffixture::new_fix.model == "gpt-6-astra") { panic("assert_eq failed at model_pop_test.mbt:223") }
   if !(t.find("常用搭配") == Some(before)) { panic("assert_eq failed at model_pop_test.mbt:224: the model rows stay where they were as the panel starts to close") }
-  if !(t.find("DeepSeek Harness") is Some(_)) { panic("assertion failed at model_pop_test.mbt:225: the leaving panel keeps the runtime that was shown") }
+  if t.find("确认").is_none() { panic("the leaving panel keeps its confirmation button") }
   t.run_for(motion::pop_out_ms / 2.0)
   // The rows' layout stays fixed while the panel fades and shrinks: drawn smaller with it, all alike (as much smaller
   // as its words are), never laid out anew.
@@ -256,7 +316,7 @@ test "a frequent model with a different runtime is applied as its panel leaves w
   let k = heading_out.4 / heading.4
   if !(((row_out.2 - heading_out.2) - k * (row.2 - heading.2)).abs() < 1.0) { panic("assertion failed at model_pop_test.mbt:233: the model rows keep their layout") }
   if !(((other_out.2 - heading_out.2) - k * (other.2 - heading.2)).abs() < 1.0) { panic("assertion failed at model_pop_test.mbt:234: the other model row keeps its layout") }
-  if !(t.find("DeepSeek Harness") is Some(_)) { panic("assertion failed at model_pop_test.mbt:235: the runtime stays with the leaving panel") }
+  if !(t.find("DeepSeek Harness") is None) { panic("assertion failed at model_pop_test.mbt:235: the leaving panel does not revert to the previous runtime") }
   // Open it again while the first panel is still leaving: the new one has its own, current contents.
   t.tap_text("GPT-6 Astra")
   t.run_for(motion::pop_ms)
@@ -354,10 +414,14 @@ test "wide, crowded, the panel gone up from its control: the configuration used 
   if !(wholly_in_view(t, first)) { panic("assertion failed at model_pop_test.mbt:336: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])}") }
   if !(first.1 + first.3 <= foot.1) { panic("assertion failed at model_pop_test.mbt:337: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])} over the foot's \{repr_tuple([dmath::format_double_shortest(foot.0), dmath::format_double_shortest(foot.1), dmath::format_double_shortest(foot.2), dmath::format_double_shortest(foot.3)])}") }
   t.click(.Button, label="GPT-6 Astra · Medium")
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(motion::presence_in_ms)
   let saves = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })
   if !(saves.length() == 1) { panic("assert_eq failed at model_pop_test.mbt:341: \{repr_array(collections::arr_map(saves, fn(x) { repr_tuple([utf16::debug_quote(x.0), x.1.stringify()]) }))}") }
-  let p = Some(saves[0].1)
+  if settings::field(Some(saves[0].1), "model").is_some() { panic("confirm must submit only the picker identity") }
+  let drafts = collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::field(Some(c.1), "model").is_some() })
+  let p = Some(collections::opt_unwrap(collections::arr_last(drafts)).1)
   if !((settings::text(p, "model"), settings::text(p, "runtime"), settings::text(p, "effort")) == ("gpt-6-astra", "codex", "medium")) { panic("assert_eq failed at model_pop_test.mbt:343") }
   if !((settings::field(p, "fast"), settings::field(p, "context")) == (Some(codec::Json::Null), Some(codec::Json::Null))) { panic("assert_eq failed at model_pop_test.mbt:344") }
 }
@@ -410,7 +474,7 @@ test "a long frequent configuration gives the model name room first" {
     if !(t.query(.Button, label="从常用搭配移除 " + label) is Some(_)) { panic("assertion failed at model_pop_test.mbt:398: expected true") }
     t.click(.Button, label=label)
     t.run_for(motion::presence_in_ms)
-    if !(sffixture::new_fix.model == "gpt-6") { panic("assert_eq failed at model_pop_test.mbt:401") }
+    if !(sffixture::new_fix.d_model == "gpt-6") { panic("assert_eq failed at model_pop_test.mbt:401") }
   }
 }
 
@@ -448,11 +512,15 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   if !(words_in(t, off, "High · 300K") is Some(_)) { panic("assertion failed at model_pop_test.mbt:437: Opus 5.5's High · 300K") }
   // pressed: all of it made what it runs on in one save, the panel closed
   t.click(.Button, label="Opus 5.5 · High · 300K")
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(motion::presence_in_ms)
   if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at model_pop_test.mbt:441: its panel closed") }
   let saves = collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })
   if !(saves.length() == 1) { panic("assert_eq failed at model_pop_test.mbt:443: \{repr_array(collections::arr_map(saves, fn(x) { repr_tuple([utf16::debug_quote(x.0), x.1.stringify()]) }))}") }
-  let p = Some(saves[0].1)
+  if settings::field(Some(saves[0].1), "model").is_some() { panic("confirm must submit only the picker identity") }
+  let drafts = collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::field(Some(c.1), "model").is_some() })
+  let p = Some(collections::opt_unwrap(collections::arr_last(drafts)).1)
   if !((settings::text(p, "model"), settings::text(p, "runtime"), settings::text(p, "effort")) == ("claude-opus-5-5", "claude", "high")) { panic("assert_eq failed at model_pop_test.mbt:445") }
   if !(settings::field(p, "fast") == Some(codec::Json::Null)) { panic("assert_eq failed at model_pop_test.mbt:446") }
   if !(settings::field(p, "context") == Some(codec::Json::Number(300000.0, Option::None))) { panic("assert_eq failed at model_pop_test.mbt:447") }
@@ -520,13 +588,15 @@ test "wide, few models: the configuration it runs on pressed sends nothing; anot
   let t = model_pop_calls("newchat-model", calls)
   t.click(.Button, label="Opus 5.5 · High")
   t.run_for(motion::presence_in_ms)
-  if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at model_pop_test.mbt:508: its panel closed") }
+  if t.query(view::Role::Dialog).is_none() { panic("the first click stays in the picker") }
   if !(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() == 0) { panic("assert_eq failed at model_pop_test.mbt:509: \{repr_array(collections::arr_map(calls, fn(x) { repr_tuple([utf16::debug_quote(x.0), x.1.stringify()]) }))}") }
   let t = model_pop_calls("newchat-model", calls)
   t.click(.Button, label="GPT-6 · Medium")
+  t.draw()
+  t.click(.Button, label="GPT-6 · Medium")
   t.run_for(motion::presence_in_ms)
   if !((sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context) == ("gpt-6", "codex", "medium", "")) { panic("assert_eq failed at model_pop_test.mbt:513") }
-  let p = Some(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })[0].1)
+  let p = Some(collections::opt_unwrap(collections::arr_last(collections::arr_filter(calls, fn(c) { c.0 == "pick.set" && settings::field(Some(c.1), "model").is_some() }))).1)
   if !(settings::field(p, "context") == Some(codec::Json::Null)) { panic("assert_eq failed at model_pop_test.mbt:515") }
   let faults = t.audit()
   if !faults.is_empty() {
@@ -626,7 +696,7 @@ test "wide: how hard it thinks picked in the panel is made what it runs on at on
   for pair in [("Low", "low"), ("Max", "max")] { let (label, effort) = pair;
     t.click(.Radio, label=label)
     t.run_for(sfapptest::squeeze_opening)
-    if !(sffixture::new_fix.effort == effort) { panic("assert_eq failed at model_pop_test.mbt:610") }
+    if !(sffixture::new_fix.d_effort == effort) { panic("assert_eq failed at model_pop_test.mbt:610") }
     let now = t.get(view::Role::Dialog).rect
     if !(now.0 == opened.0 && now.2 == opened.2) { panic("assertion failed at model_pop_test.mbt:612: \{label} picked: \{repr_tuple([dmath::format_double_shortest(now.0), dmath::format_double_shortest(now.1), dmath::format_double_shortest(now.2), dmath::format_double_shortest(now.3)])}, opened \{repr_tuple([dmath::format_double_shortest(opened.0), dmath::format_double_shortest(opened.1), dmath::format_double_shortest(opened.2), dmath::format_double_shortest(opened.3)])}") }
   }
@@ -644,7 +714,7 @@ test "wide: how much context sits in the right column under effort; one click ap
   if !(steps == [("完整 · 1M", Some(.On)), ("500K", Some(.Off)), ("300K", Some(.Off)), ("200K", Some(.Off))]) { panic("assert_eq failed at model_pop_test.mbt:625") }
   t.click(.Radio, label="300K")
   t.run_for(sfapptest::squeeze_opening)
-  if !(sffixture::new_fix.context == "300000") { panic("assert_eq failed at model_pop_test.mbt:628") }
+  if !(sffixture::new_fix.d_context == "300000") { panic("assert_eq failed at model_pop_test.mbt:628") }
   if !(t.get(.Radio, label="300K").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:629") }
   if !(t.get(.Radio, label="完整 · 1M").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:630") }
 }
@@ -660,9 +730,9 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
         Some(codec::Json::Object(o)) => {
           let m = o.copy()
           m.set("sidekicks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("text", codec::Json::String("无")), ("model", codec::Json::String("claude-opus-5-5"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("swe-2-medium")), ("text", codec::Json::String("SWE-2 · Medium")), ("model", codec::Json::String("fusion-claude-opus-5-5-sidekick-swe-2-medium")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("devin")), ("name", codec::Json::String("Cognition"))])))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("swe-2-high")), ("text", codec::Json::String("SWE-2 · High")), ("model", codec::Json::String("fusion-claude-opus-5-5-sidekick-swe-2-high")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("devin")), ("name", codec::Json::String("Cognition"))])))]))]))
-          m.set("sidekickNow", codec::Json::String(if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
+          m.set("sidekickNow", codec::Json::String(if sffixture::new_fix.d_model == "fusion-claude-opus-5-5-sidekick-swe-2-medium" {
             "swe-2-medium"
-          } else if sffixture::new_fix.model == "fusion-claude-opus-5-5-sidekick-swe-2-high" {
+          } else if sffixture::new_fix.d_model == "fusion-claude-opus-5-5-sidekick-swe-2-high" {
             "swe-2-high"
           } else {
             ""
@@ -688,12 +758,12 @@ test "wide: Devin's sidekick at the foot opens a secondary model-by-effort panel
   if !(t.query(.Button, label="SWE-2") is Some(_)) { panic("assertion failed at model_pop_test.mbt:678: expected true") }
   t.click(.Button, label="SWE-2")
   t.run_for(sfapptest::squeeze_opening)
-  if !((sffixture::new_fix.model, sffixture::new_fix.runtime) == ("fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin")) { panic("assert_eq failed at model_pop_test.mbt:681") }
+  if !((sffixture::new_fix.d_model, sffixture::new_fix.d_runtime) == ("fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin")) { panic("assert_eq failed at model_pop_test.mbt:681") }
   if !(t.get(.Radio, label="Medium").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:682") }
   if !(t.get(.Radio, label="High").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:683") }
   t.click(.Radio, label="High")
   t.run_for(sfapptest::squeeze_opening)
-  if !((sffixture::new_fix.model, sffixture::new_fix.runtime) == ("fusion-claude-opus-5-5-sidekick-swe-2-high", "devin")) { panic("assert_eq failed at model_pop_test.mbt:686") }
+  if !((sffixture::new_fix.d_model, sffixture::new_fix.d_runtime) == ("fusion-claude-opus-5-5-sidekick-swe-2-high", "devin")) { panic("assert_eq failed at model_pop_test.mbt:686") }
   if !(t.get(.Radio, label="High").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:687") }
   t.click(.Button, label="副模型")
   t.run_for(sfapptest::squeeze_opening)
@@ -743,22 +813,22 @@ test "Ultrafast can be selected and cleared on small and large screens with larg
         if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:731") }
         t.click(.Button, label="Ultrafast " + sf::t("web-main.model.ultrafastNote"))
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:734") }
+        if !(sffixture::new_fix.d_speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:734") }
         t.click(.Button, label="Ultrafast")
         t.run_for(sfapptest::squeeze_opening)
         t.click(.Button, label="标准")
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:739") }
+        if !(sffixture::new_fix.d_speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:739") }
       } else {
         if !(t.get(.Radio, label="标准").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:741") }
         if !(t.get(.Radio, label="Ultrafast").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:742") }
         t.click(.Radio, label="Ultrafast")
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:745") }
+        if !(sffixture::new_fix.d_speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:745") }
         if !(t.get(.Radio, label="Ultrafast").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:746") }
         t.click(.Radio, label="标准")
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:749") }
+        if !(sffixture::new_fix.d_speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:749") }
         if !(t.get(.Radio, label="标准").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:750") }
       }
       if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:752") }
@@ -776,7 +846,7 @@ test "Claude run mode can be changed in the model settings on small and large sc
       t.run_for(sfapptest::squeeze_opening)
       t.click(item, label=mode)
       t.run_for(sfapptest::squeeze_opening)
-      if !(sffixture::new_fix.tui == Some(mode == "TUI")) { panic("assert_eq failed at model_pop_test.mbt:767") }
+      if !(sffixture::new_fix.d_tui == Some(mode == "TUI")) { panic("assert_eq failed at model_pop_test.mbt:767") }
     }
     let checkbox : view::Role = if win.0 == "phone" { .Button } else { .MenuItemCheckbox }
     for enabled in [true, false] {
@@ -853,6 +923,9 @@ test "wide, search: matches maker and runtime tokens, Escape clears before closi
   t.run_for(sfapptest::squeeze_opening)
   t.key(ui::key_code_enter)
   t.run_for(motion::presence_in_ms)
+  if t.query(view::Role::Dialog).is_none() { panic("Enter drafts a search result") }
+  t.key(ui::key_code_enter)
+  t.run_for(motion::presence_in_ms)
   if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at model_pop_test.mbt:853: Enter closed the panel after picking") }
   if !(sffixture::new_fix.model == "gpt-oss-2") { panic("assert_eq failed at model_pop_test.mbt:854") }
 }
@@ -890,6 +963,9 @@ test "wide, keys and mouse: the model's panel opened over the focused composer h
     if !(t.get(.TextField, label="搜索模型").value == "") { panic("assert_eq failed at model_pop_test.mbt:888") }
     t.type_text("openai")
     t.run_for(sfapptest::squeeze_opening)
+    t.key(ui::key_code_enter)
+    t.run_for(motion::presence_in_ms)
+    if t.query(view::Role::Dialog).is_none() { panic("Enter drafts a search result") }
     t.key(ui::key_code_enter)
     t.run_for(motion::presence_in_ms)
     if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at model_pop_test.mbt:893: Enter picked a model and closed the panel") }
@@ -1324,7 +1400,7 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
           let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array(options)), ("combos", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String("claude-fable-5")), ("runtime", codec::Json::String("claude")), ("effort", codec::Json::String("xhigh")), ("name", codec::Json::String("Fable 5")), ("text", codec::Json::String("CC · " + eff_w("xhigh"))), ("selected", (if (cur_effort.v == "xhigh" && !cur_tui.v && !cur_fast.v && cur_ctx.v == "") { codec::Json::True } else { codec::Json::False }))]))])), ("liked", codec::Json::Array([codec::Json::String("claude-opus-5-5")])), ("makers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("title", codec::Json::String("Anthropic")), ("count", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai")), ("title", codec::Json::String("OpenAI")), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gemini")), ("title", codec::Json::String("Google")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", codec::Json::False), ("showRuntime", codec::Json::True), ("otherStations", codec::Json::False), ("value", codec::Json::Object(draft)), ("valueOption", options[2]), ("draft", codec::Json::Object(draft)), ("option", codec::Json::String("claude-fable-5")), ("runtimes", codec::Json::Array([codec::Json::String("claude")])), ("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high"), codec::Json::String("xhigh"), codec::Json::String("max")])), ("claudeModeAvailable", codec::Json::True), ("defaultTui", codec::Json::False), ("fastAvailable", codec::Json::True), ("fastPlan", codec::Json::False), ("contexts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("text", codec::Json::String(full_ctx()))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("500000")), ("text", codec::Json::String("500K"))]))])), ("contextNow", codec::Json::String(cur_ctx.v)), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("Claude Max")), ("runtime", codec::Json::String("claude"))]))])), ("who", codec::Json::String(sf::t("web-main.model.selectAll"))), ("autoNote", codec::Json::String("")), ("changed", codec::Json::False), ("was", codec::Json::Array([])), ("becomes", codec::Json::Array([])), ("modelText", codec::Json::String("Fable 5")), ("accountText", codec::Json::String("")), ("accountNote", codec::Json::String("")), ("accountWarn", codec::Json::False), ("saveText", codec::Json::String(""))]))
           sfbase::Topic::{ value: Some(v), error: Option::None, version: cur_ver }
         }, call: fn(name, params, done) {
-          if name == "pick.save" {
+          if name == "pick.set" && settings::field(Some(params), "open").is_none() {
             match settings::field(Some(params), "tui") {
               Some(codec::Json::True) => cur_tui.v = true
               Some(codec::Json::False) => cur_tui.v = false
@@ -1448,7 +1524,7 @@ test "wide: Runtime chip words_min_w and older-core fallback without usualMost k
     let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("options", codec::Json::Array(options)), ("combos", codec::Json::Array([])), ("liked", codec::Json::Array([codec::Json::String("claude-sonnet-4-6")])), ("makers", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("title", codec::Json::String("Anthropic")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("runtimeFixed", codec::Json::False), ("showRuntime", codec::Json::False), ("value", codec::Json::Object(draft)), ("valueOption", options[0]), ("draft", codec::Json::Object(draft)), ("option", codec::Json::String("claude-opus-4-6")), ("runtimes", codec::Json::Array([codec::Json::String("agy"), codec::Json::String("claude")])), ("efforts", codec::Json::Array([codec::Json::String("low"), codec::Json::String("high"), codec::Json::String("max")])), ("claudeModeAvailable", codec::Json::False), ("fastAvailable", codec::Json::False), ("fastPlan", codec::Json::False), ("contexts", codec::Json::Array([])), ("contextNow", codec::Json::String("")), ("accounts", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("name", codec::Json::String("A1")), ("runtime", codec::Json::String(cur_rt.v))]))])), ("who", codec::Json::String(sf::t("web-main.model.selectAll"))), ("autoNote", codec::Json::String("")), ("changed", codec::Json::False), ("was", codec::Json::Array([])), ("becomes", codec::Json::Array([])), ("modelText", codec::Json::String("Opus 4.6")), ("accountText", codec::Json::String("")), ("accountNote", codec::Json::String("")), ("accountWarn", codec::Json::False), ("saveText", codec::Json::String(""))]))
     sfbase::Topic::{ value: Some(v), error: Option::None, version: cur_ver }
   }, call: fn(name, params, done) {
-    if name == "pick.save" {
+    if name == "pick.set" && settings::field(Some(params), "open").is_none() {
       match settings::field(Some(params), "runtime") {
         Some(codec::Json::String(r)) => cur_rt.v = r
         _ => ()
@@ -1518,7 +1594,7 @@ test "model_triple virtualizes 250-model search list, scrolls off-screen keyboar
       _ => got
     }
   }, call: fn(name, params, done) {
-    if name == "pick.save" {
+    if name == "pick.set" && settings::field(Some(params), "open").is_none() {
       saved.push(settings::text(Some(params), "model"))
       done(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::True)]))))
     } else {
@@ -1663,5 +1739,145 @@ test "model picker rows and combo rows keep a unified full-row hover and keyboar
   sf::set_comma_look(false)
   if fails.length() > 0 {
     panic(fails.join("; "))
+  }
+}
+
+test "a rejected model confirmation keeps the panel and the draft for retry" {
+  let base = sfapp::fixture_app("newchat-model")
+  let attempts = signals::ref_new(0)
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.save" { attempts.v += 1 }
+    if name == "pick.save" && attempts.v == 1 {
+      done(Err(codec::Json::String("offline")))
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion@stillfail")
+  t.run_for(sfapptest::squeeze_opening)
+  let original = sffixture::new_fix.model
+  t.click(.Button, label="GPT-6 · Medium")
+  t.draw()
+  t.click(.Button, label="确认")
+  t.run_for(sfapptest::squeeze_opening)
+  if attempts.v != 1 || t.query(.Dialog).is_none() || sffixture::new_fix.model != original || sffixture::new_fix.d_model != "gpt-6" {
+    panic("a failed save must keep the draft and the committed model")
+  }
+  t.click(.Button, label="确认")
+  t.run_for(sfapptest::squeeze_opening)
+  if attempts.v != 2 || t.query(.Dialog).is_some() || sffixture::new_fix.model != "gpt-6" {
+    panic("retry must commit the same draft and close the panel")
+  }
+}
+
+/// Exercise the model row with the sparse usual values returned by older histories.
+test "model row drafts clear missing settings and preserve new chat default TUI" {
+  for of_name in ["new", "session:s-1"] {
+    let base = sfapp::fixture_app("newchat")
+    let drafts : Array[codec::Json] = []
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+      settings::fixture_followed()
+      let snap = base.topic(topic, params).get().snapshot()
+      if topic != "pick" { return snap }
+      match snap.value {
+        Some(codec::Json::Object(original)) => {
+          let m = original.copy()
+          m.set("options", codec::Json::Array(collections::arr_map(settings::items(snap.value, "options"), fn(o) {
+            match o {
+              codec::Json::Object(fields) => {
+                let opt = fields.copy()
+                opt.set("usual", if settings::text(Some(o), "model") == "gpt-6" {
+                  codec::Json::Object(collections::ordered_map_from_array([("effort", codec::Json::String("medium"))]))
+                } else { codec::Json::Null })
+                codec::Json::Object(opt)
+              }
+              _ => o
+            }
+          })))
+          sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+        }
+        _ => snap
+      }
+    }, call: fn(name, params, done) {
+      if name == "pick.set" && settings::field(Some(params), "model").is_some() { drafts.push(params) }
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(sfapptest::squeeze_opening)
+    sfpages::open_triple_panel(src, "ws1/st1", of_name, .At(500.0, 200.0, 80.0, 40.0))
+    t.run_for(sfapptest::squeeze_opening)
+    for label in ["GPT-6", "Sonnet 5"] {
+      t.click(.Button, label=label)
+      t.draw()
+      let p = Some(collections::opt_unwrap(collections::arr_last(drafts)))
+      for key in ["runtime", "effort", "fast", "speed", "context"] {
+        let expected = if key == "effort" && label == "GPT-6" { codec::Json::String("medium") } else { codec::Json::Null }
+        if settings::field(p, key) != Some(expected) { panic(label + ": wrong draft " + key) }
+      }
+      let tui = if of_name != "new" && label == "GPT-6" { Some(codec::Json::Null) } else { None }
+      if settings::field(p, "tui") != tui { panic(label + ": wrong draft TUI in " + of_name) }
+    }
+  }
+}
+
+test "model confirmation allows a Claude mode-only change without a listed model" {
+  let base = sfapp::fixture_app("newchat-model")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    settings::fixture_followed()
+    let snap = base.topic(name, params).get().snapshot()
+    if name != "pick" { return snap }
+    match snap.value {
+      Some(codec::Json::Object(original)) => {
+        let m = original.copy()
+        m.set("option", codec::Json::Null)
+        m.set("changed", codec::Json::True)
+        m.set("claudeModeAvailable", codec::Json::True)
+        m.set("value", codec::Json::Object(collections::ordered_map_from_array([("tui", codec::Json::False)])))
+        m.set("draft", codec::Json::Object(collections::ordered_map_from_array([("tui", codec::Json::True)])))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(sfapptest::squeeze_opening)
+  if t.get(.Button, label="确认").disabled { panic("the mode change can be confirmed") }
+}
+
+test "clicking the selected model keeps edited effort through desktop double-click confirmation" {
+  let calls = []
+  let t = model_pop_calls("newchat-model", calls)
+  t.click(.Radio, label="Low")
+  t.draw()
+  t.click(.Button, label="Opus 5.5")
+  t.draw()
+  if sffixture::new_fix.d_effort != "low" || sffixture::new_fix.effort != "high" {
+    panic("the first click preserves the edited draft without committing it")
+  }
+  t.click(.Button, label="Opus 5.5")
+  t.run_for(motion::pop_ms)
+  if sffixture::new_fix.effort != "low" || t.query(view::Role::Dialog).is_some() { panic("the second click commits Low and closes the panel") }
+  if collections::arr_filter(calls, fn(c) { c.0 == "pick.save" }).length() != 1 { panic("the draft was saved once") }
+}
+
+///|
+test "desktop session model warning fits the open panel and clears the model rows" {
+  let src = sfapp::fixture_app("newchat")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(sfapptest::squeeze_opening)
+  sfpages::open_triple_panel(src, "ws1/st1", "session:s-1", .At(500.0, 200.0, 80.0, 40.0))
+  t.run_for(sfapptest::squeeze_opening)
+  let before_w = t.get(view::Role::Dialog).rect.2
+  t.click(.Button, label="GPT-6")
+  t.run_for(sfapptest::squeeze_opening)
+  let faults = t.audit()
+  if faults != [] { panic(faults.join("\n")) }
+  let after_w = t.get(view::Role::Dialog).rect.2
+  if after_w > before_w + 1.0 { panic("the account warning widens the model panel: \{before_w} -> \{after_w}") }
+  let warning = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with("当前账号「Claude 订阅」无法运行") }))
+  if warning.3 <= 0.0 || warning.4 <= 0.0 { panic("the account warning has no visible text") }
+  for name in ["GPT-6", "Sonnet 5", "Opus 5.5"] {
+    let row = t.get(.Button, label=name).rect
+    if warning.2 <= row.1 + row.3 + sf::panel_pad { panic("the account warning overlaps the model rows") }
   }
 }

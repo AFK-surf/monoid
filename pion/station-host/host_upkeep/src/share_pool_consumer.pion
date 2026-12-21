@@ -473,6 +473,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
     _ => return refused(400, "name must be a string of at most 120 characters")
   }
   let home = self.rosters.home
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }
     if jstr(h, "source") == "local" && jstr(h, "station") == station && cws == as_ws {
@@ -506,6 +507,7 @@ fn Sharing::put_pool_host(self : Sharing, w : Option[World], as_ws : String, bod
 
 // DELETE /pool/hosts/:station (accounts.ts `DELETE /pool/hosts/:station`, index.ts `deletePoolHost`).
 fn Sharing::delete_pool_host(self : Sharing, w : Option[World], as_ws : String, station : String) -> host_http::Reply {
+  if self.pool_read_error.is_some() { return refused(500, POOL_NOT_KEPT) }
   let home = self.rosters.home
   for h in pool_array(self.pool, "hosts") {
     let cws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { home }

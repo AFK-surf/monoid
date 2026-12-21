@@ -206,7 +206,14 @@ fn marks_kept_skipped() -> MarksKeptState {
 }
 
 fn marks_kept_state_of(id : String, json : String, unread_col : Option[Int], lang : String) -> MarksKeptState {
-  let raw = marks_kept_record(json)
+  marks_kept_state_of_parsed(id, marks_kept_record(json), unread_col, lang)
+}
+
+fn marks_kept_state_text_of_parsed(id : String, raw : base_codec::Json, unread_col : Option[Int], lang : String) -> String {
+  marks_kept_state_of_parsed(id, raw, unread_col, lang).text(lang)
+}
+
+fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : Option[Int], lang : String) -> MarksKeptState {
   if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return marks_kept_skipped() }
   let thread = j_opt_int(raw, "thread")
   let unread = match unread_col {

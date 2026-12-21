@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -427,7 +428,7 @@ fn ch_session(core : ClientCore) -> Unit {
   ))
 }
 
-test "pick of a chat: saved by asking its station, put back where that fails; its account picked again" {
+test "pick of a chat: saved by asking its station, draft kept where that fails; its account picked again" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -444,9 +445,10 @@ test "pick of a chat: saved by asking its station, put back where that fails; it
   st1.answer("POST", "/sessions/s-1/settings", 500, "{\"error\":\"down\"}")
   let _ = rt.run_ready()
   ch_must(ch_s(ch_later(core, 2), "error") != "absent", "refused")
-  ch_must(ch_text(ch_pick(core, 4, ch_st("st1"), "session:s-1"), ["draft", "model"]) == "claude-opus-5-5", "put back")
+  let refused = ch_pick(core, 4, ch_st("st1"), "session:s-1")
+  ch_must(ch_text(refused, ["draft", "model"]) == "claude-sonnet-5-5" && ch_text(refused, ["value", "model"]) == "claude-opus-5-5" && ch_s(refused, "changed") == "true", "failed save retains the draft for retry")
   // asked again and taken
-  let _ = ch_call(core, 5, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\",\"model\":\"claude-sonnet-5-5\"}")
+  let _ = ch_call(core, 5, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\"}")
   let _ = rt.run_ready()
   st1.answer("POST", "/sessions/s-1/settings", 200, "{}")
   let _ = rt.run_ready()
@@ -465,6 +467,24 @@ test "pick of a chat: saved by asking its station, put back where that fails; it
   ch_must(none == i18n::tr("zh", "core-logic.choose.repick.none"), "none: " + none)
 }
 
+test "a model change clears the old options and cancel restores the saved chat" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  ch_session(core)
+  let st = ch_st("st1")
+  let head = "{\"station\":\"" + st + "\",\"of\":\"session:s-1\","
+  let _ = ch_ok(core, 1, "pick.set", head + "\"effort\":\"high\",\"fast\":true,\"context\":300000,\"tui\":true,\"runtime\":\"claude\",\"profile\":\"p1\"}")
+  let _ = ch_ok(core, 2, "pick.set", head + "\"model\":\"gpt-6-astra\"}")
+  let key = choose_pick_key(st, "session:s-1")
+  let draft = match core.choose.drafts.get(key) { Some(d) => d; None => panic("missing draft") }
+  for field in ["effort", "fast", "context", "tui", "runtime"] {
+    ch_must(!present::cj_in(draft, field), "stale model option: " + field)
+  }
+  ch_must(ch_s(draft, "profile") == "p1", "keep explicit account")
+  let _ = ch_ok(core, 3, "pick.set", head + "\"open\":false}")
+  let pick = ch_pick(core, 4, st, "session:s-1")
+  ch_must(ch_s(pick, "changed") == "false" && ch_text(pick, ["draft", "model"]) == "claude-opus-5-5", "cancel restores the saved model")
+}
+
 test "pick.borrow: another station's model borrowed, shown in its control on its way, saved as its copy comes" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
@@ -474,6 +494,7 @@ test "pick.borrow: another station's model borrowed, shown in its control on its
   ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
   let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"otherStations\":true,\"model\":\"gemini-4-neon\"}")
   let p = ch_pick(core, 2, ch_st("st1"), "new")
+  ch_must(ch_s(p, "effortNote") == "absent", "a borrowed model has no local effort note")
   ch_must(ch_text(p, ["borrow", "allowed"]) == "true" && ch_s(p, "otherStations") == "true", "borrowable: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
   let (_, first) = ch_refused(core, 3, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
   ch_must(first == i18n::tr("zh", "core-logic.choose.borrow.first"), "borrowed first: " + first)

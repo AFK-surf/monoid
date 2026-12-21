@@ -123,8 +123,11 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
   let target = station_replica::NormalizedS3Target::{
     id: "t1",
     name: "test-s3",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     region: "us-east-1",
     prefix: "pfx",
     access_key_id: "ak",

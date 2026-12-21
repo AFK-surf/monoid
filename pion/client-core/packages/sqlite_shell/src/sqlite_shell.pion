@@ -226,11 +226,24 @@ fn SqliteShell::uri_of(self : SqliteShell, name : String) -> String {
   "file:sqlite-shell-" + self.serial.to_string() + "-" + name + "?mode=memory&cache=shared"
 }
 
+// Match sql_native's temporary storage on every connection, including the keepers.
+fn shell_open_db(path : String, flags : Int) -> Result[sqlite_ffi::Db, sqlite_ffi::SqliteError] {
+  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => return Err(e)
+  }
+  if db.exec("PRAGMA temp_store = MEMORY") is Err(e) {
+    let _ = db.close()
+    return Err(e)
+  }
+  Ok(db)
+}
+
 /// The caller owns the temporary file and removes it after dispose.
 pub fn SqliteShell::keep_wal_file(self : SqliteShell, name : String, path : String) -> Unit {
   if self.has(name) || name == ":memory:" { panic("expected a new named database") }
   let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
-  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+  let db = match shell_open_db(path, flags) {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
@@ -242,7 +255,7 @@ pub fn SqliteShell::keep_wal_file(self : SqliteShell, name : String, path : Stri
 fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi::Db, String] {
   let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   if name == ":memory:" {
-    return match sqlite_ffi::Db::open(":memory:", flags, busy_timeout_ms=0) {
+    return match shell_open_db(":memory:", flags) {
       Ok(db) => Ok(db)
       Err(e) => Err(e.message)
     }
@@ -251,14 +264,14 @@ fn SqliteShell::connect(self : SqliteShell, name : String) -> Result[sqlite_ffi:
     Some((_, path)) => path
     None => {
       let path = self.uri_of(name)
-      match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) {
+      match shell_open_db(path, flags) {
         Ok(keeper) => self.kept.set(name, (keeper, path))
         Err(e) => return Err(e.message)
       }
       path
     }
   }
-  match sqlite_ffi::Db::open(uri, flags, busy_timeout_ms=0) {
+  match shell_open_db(uri, flags) {
     Ok(db) => Ok(db)
     Err(e) => Err(e.message)
   }

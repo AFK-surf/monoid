@@ -53,6 +53,7 @@ fn mh_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> M
 
 test "load_moved_hops_bounded answers each pair key for key as moved_stations_for" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-hops")
   let db = mh_ok(store::open_account_db(s.sh, "moved-hops")).db
   let empty = mh_same(db, [("ws/a", "s0"), ("ws/b", "s0")], "empty")
   mh_must(empty.length() == 0, "none moved")
@@ -96,6 +97,7 @@ test "load_moved_hops_bounded answers each pair key for key as moved_stations_fo
 
 test "load_moved_hops_bounded: hundreds of stations' moves, each walk as moved_stations_for; past the limit none" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-hops-many")
   let db = mh_ok(store::open_account_db(s.sh, "moved-hops-many")).db
   let targets : Array[(String, String)] = []
   for i in 0..<300 {

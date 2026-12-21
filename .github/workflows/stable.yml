@@ -141,6 +141,7 @@ jobs:
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the stable Android app with its original signing key
         env:
+          ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh --stable android
@@ -165,6 +166,7 @@ jobs:
         id: monoid-build
         continue-on-error: true
         env:
+          ANDROID_PION_PREBUILT_JNI: ${{ runner.temp }}/android-jni
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/monoid
         run: |
@@ -242,10 +244,10 @@ jobs:
     steps:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup
@@ -330,10 +332,10 @@ jobs:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -871,10 +873,10 @@ jobs:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # its build is the commits in the history
@@ -1230,7 +1232,7 @@ jobs:
     env:
       WANT: >-
         pion-reader:linux-x64 station-pion:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 screen-linux:linux-x64 launcher:win32-x64
-        mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:linux-x64 cli:win32-x64
+        mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:linux-x64 updater:linux-x64 cli:win32-x64 updater:win32-x64
     steps: &station-natives-linux-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -1243,6 +1245,9 @@ jobs:
           missing=""
           for want in $WANT; do
             case "${want%%:*}" in
+              updater)
+                grep -q stillfail-updater scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
+                ;;
               station-pion|shell-apple-station)
                 grep -q stillfail-station-pion scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
                 ;;
@@ -1349,7 +1354,7 @@ jobs:
       - if: steps.staged.outputs.need_build != ''
         uses: ./.ci-workflow/.github/actions/setup-native-linux
         with: { parts: "${{ steps.staged.outputs.need_build }}" }
-      - if: steps.staged.outputs.need_build != '' && (contains(steps.staged.outputs.need_build, 'pion-reader:') || contains(steps.staged.outputs.need_build, 'station-pion:') || contains(steps.staged.outputs.need_build, 'cli:') || contains(steps.staged.outputs.need_build, 'runner:') || contains(steps.staged.outputs.need_build, 'launcher:'))
+      - if: steps.staged.outputs.need_build != '' && (contains(steps.staged.outputs.need_build, 'pion-reader:') || contains(steps.staged.outputs.need_build, 'station-pion:') || contains(steps.staged.outputs.need_build, 'cli:') || contains(steps.staged.outputs.need_build, 'updater:') || contains(steps.staged.outputs.need_build, 'runner:') || contains(steps.staged.outputs.need_build, 'launcher:'))
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1386,7 +1391,7 @@ jobs:
       contents: write # the release native-artifacts' assets
       actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64 cli:linux-arm64
+      WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64 cli:linux-arm64 updater:linux-arm64
     steps: *station-natives-linux-steps
 
   station-natives-win:
@@ -1411,7 +1416,7 @@ jobs:
       contents: write # the release native-artifacts' assets
       actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 cli:win32-arm64
+      WANT: pion-reader:win32-arm64 station-pion:win32-arm64 launcher:win32-arm64 mesh:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 cli:win32-arm64 updater:win32-arm64
     steps: *station-natives-linux-steps
 
   station-natives-mac:
@@ -1423,14 +1428,14 @@ jobs:
       contents: write # the release native-artifacts' assets
       actions: read # branch pipeline R2 native manifests
     env:
-      WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64
+      WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
     steps:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           ref: '${{ needs.plan.outputs.sha }}'
@@ -1493,10 +1498,10 @@ jobs:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
@@ -1704,10 +1709,10 @@ jobs:
     steps:
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: ./.github/actions/node

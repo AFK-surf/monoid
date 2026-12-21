@@ -100,8 +100,12 @@ test("a profile's default most context: set by putProfile, cleared by null, vali
   const viewer = { id: "u1", email: "owner@example.com", name: "Owner", role: "owner", home: true, workspace: "w1" } as any;
   const raw = () => config.raw().profiles.find((p: any) => p.id === "gem");
   try {
-    for (const bad of [99_999, 400_000.5, "400000", -1, 20_000_000]) await assert.rejects(() => accounts.putProfile("gem", { contextDefault: bad }, viewer));
+    for (const bad of [31_999, 400_000.5, "400000", -1, 2_147_483_648]) await assert.rejects(() => accounts.putProfile("gem", { contextDefault: bad }, viewer));
     assert.equal(raw()?.contextDefault, undefined);
+    for (const contextDefault of [50_000, 20_000_000]) {
+      await accounts.putProfile("gem", { contextDefault }, viewer);
+      assert.equal(raw()?.contextDefault, contextDefault);
+    }
     await accounts.putProfile("gem", { contextDefault: 400_000 }, viewer);
     assert.equal(raw()?.contextDefault, 400_000);
     assert.equal((accounts.profilesView(viewer).find((p: any) => p.id === "gem") as any)?.contextDefault, 400_000);
@@ -125,7 +129,7 @@ test("a chat's own most context goes before its profile's default, on the runtim
   assert.equal(contextOfRun("agy", 200_000, null), 200_000);
   assert.equal(contextOfRun("claude", null, null), undefined);
   assert.equal(contextOfRun("cursor", 200_000, 400_000), undefined);
-  assert.equal(contextDefaultOf(50_000), null);
+  assert.equal(contextDefaultOf(50_000, "claude"), null);
   assert.equal(contextDefaultOf(400_000), 400_000);
   assert.equal(contextDefaultOf(undefined), null);
 });

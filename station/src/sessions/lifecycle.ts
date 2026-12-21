@@ -383,7 +383,8 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   } else profile = pickAccount(profiles);
   const effort = options.effort ? options.effort : null;
   checkSpeed(runtime, options.speed, options.speed === "ultrafast" && hub.accounts.supportsUltrafast(profile, model), lang);
-  checkContext(runtime, options.context, lang);
+  const context = options.context ?? null;
+  checkContext(runtime, context, lang, model ?? profile.model);
   if (effort !== null) {
     const allowed = hub.accounts.modelEfforts(runtime, model, wantedProfiles, (p) => here.has(p.id));
     if (!allowed.includes(effort)) throw new Error(`effort must be one of ${allowed.join(", ")}`);
@@ -418,7 +419,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
     speed: options.speed ?? null,
-    context: options.context ?? null,
+    context,
     workspace,
     cwd: null,
     runtimeSessionId: null,

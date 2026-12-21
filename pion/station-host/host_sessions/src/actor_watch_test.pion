@@ -157,3 +157,35 @@ test "actorWatch appends pressure after the fatal handover message" {
   let stop = watch_failure_message("stop overdue", label, "the next station taking over", pressure)
   debug_assert(stop == "sessions actor: stop overdue, on its round (store, remote programs, timers, connects) (archive); the process ends without it, the next station taking over" + pressure, "stop prefix and pressure")
 }
+
+test "actorWatch names each stopping sub-step in logs and the handover failure message" {
+  let steps = [
+    (SUB_STOP_SETTLE, "settle"),
+    (SUB_STOP_LENGTHS_FLUSH, "lengths_flush"),
+    (SUB_STOP_HANDOVER, "hand_over"),
+    (SUB_STOP_HANDOVER_ONCE, "hand_over:once"),
+    (SUB_STOP_HANDOVER_LEASES, "hand_over:leases"),
+    (SUB_STOP_HANDOVER_RUNNERS, "hand_over:runners"),
+    (SUB_STOP_HANDOVER_SESSIONS, "hand_over:sessions"),
+    (SUB_STOP_HANDOVER_WRITE, "hand_over:write"),
+    (SUB_STOP_HANDOVER_MODELS, "hand_over:models"),
+    (SUB_STOP_POOLS, "pools_stop"),
+    (SUB_STOP_PROFILES_FLUSH, "profiles_flush"),
+    (SUB_STOP_ACTIVE_LEASES, "active_leases"),
+    (SUB_STOP_TAR_WAITERS, "tar_waiters"),
+    (SUB_STOP_FINISH_ACTIVE, "finish_active"),
+    (SUB_STOP_SCOPE_JOIN, "scope_join")
+  ]
+  for pair in steps {
+    let (sub, name) = pair
+    debug_assert(sub_step_name(STEP_STOPPING, sub) == name, name)
+    let label = step_label(STEP_STOPPING, 0, sub_step=sub)
+    let expected = "stopping (settling turns, writing the handover, joining workers) (" + name + ")"
+    debug_assert(label == expected, "label " + name)
+    let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, 0, 20000L, "", sub_step=sub))
+    debug_assert(station_common::json_str_field(fields, "subStep") == Some(name), "subStep " + name)
+    debug_assert(station_common::json_str_field(fields, "step") == Some(expected), "step " + name)
+    let msg = watch_failure_message("still stopping after 20 s", label, "the next station taking over", "")
+    debug_assert(msg == "sessions actor: still stopping after 20 s, on " + expected + "; the process ends without it, the next station taking over", "message " + name)
+  }
+}

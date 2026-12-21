@@ -49,23 +49,26 @@ fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, h
   }
 }
 
-// The S3 target `id` of config.json's `backup`, its client and its key, wired to the copies handle's cancel token.
-fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Option[(station_replica::S3Client, Bytes, station_replica::NormalizedS3Target)] {
+// The S3 target `id` of config.json's `backup`, its client, sink, and its key, wired to the copies handle's cancel token.
+fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Result[Option[(station_replica::S3Client, station_replica::ReplicaSink, Bytes, station_replica::NormalizedS3Target)], String] {
   for t in station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
     if t.id != id { continue }
-    let client = station_replica::S3Client::new(t, fn() -> Int64 { clock_now_ms(w) }, fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) })
-    return Some((client, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t))
+    let now_fn = fn() -> Int64 { clock_now_ms(w) }
+    let send_fn = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
+    let client = station_replica::S3Client::new(t, now_fn, send_fn)
+    let sink = station_replica::sink_for_target(t, client, now_fn, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }))?
+    return Ok(Some((client, sink, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t)))
   }
-  None
+  Ok(None)
 }
 
-fn live_read_catalog(client : station_replica::S3Client, ws : String, origin : String, data : String) -> Result[Catalog,String] {
+fn live_read_catalog(client : station_replica::S3Client, ws : String, origin : String, data : String, sink : Option[station_replica::ReplicaSink] = None) -> Result[Catalog,String] {
   let read = if data == "" { None } else { Some(catalog_read(None,client.target,ws,origin,data=data)?) }
-  Catalog::open(client,ws,origin,None,read=read)
+  Catalog::open(client,ws,origin,None,read=read,sink=sink)
 }
 
-fn live_restore(client : station_replica::S3Client, ws : String, origin : String, gen : String, data : String = "") -> Result[(LiveView,LiveHead),String] {
-  let cat = live_read_catalog(client,ws,origin,data)?
+fn live_restore(client : station_replica::S3Client, ws : String, origin : String, gen : String, data : String = "", sink : Option[station_replica::ReplicaSink] = None) -> Result[(LiveView,LiveHead),String] {
+  let cat = live_read_catalog(client,ws,origin,data,sink=sink)?
   let view = LiveView::new(client,ws,origin,cat)?
   let key = match cat.get("h:"+gen)? {
     Some("-") => return Err("The S3 copy has retired")
@@ -124,9 +127,15 @@ pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String
 fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool, retry : Bool = true) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   // (where it is read from: an S3 target's, this station's own copies, another station's)
-  let s3 = if from.starts_with("s3:") { match s3_source(w, data, from.slice(3, from.length()), self.stop_token) { Some(x) => Some(x); None => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured")) } } else { None }
+  let s3 = if from.starts_with("s3:") {
+    match s3_source(w, data, from.slice(3, from.length()), self.stop_token) {
+      Ok(Some(x)) => Some(x)
+      Ok(None) => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured"))
+      Err(e) => return Err(("error", e))
+    }
+  } else { None }
   let source = match s3 {
-    Some((client,_,_)) => match live_restore(client,ws,origin,gen,data=data) {
+    Some((client,sink,_,_)) => match live_restore(client,ws,origin,gen,data=data,sink=Some(sink)) {
       Ok(src) => Some(src)
       Err(e) => return Err(("error",e))
     }
@@ -144,7 +153,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   let check = fn() -> Result[Unit,String] {
     match source {
       Some((view,h)) => {
-        let fresh = live_read_catalog(view.client,ws,origin,data)?
+        let fresh = live_read_catalog(view.client,ws,origin,data,sink=Some(view.cat.sink))?
         let expected = if h.legacy { None } else { Some(h.key) }
         if live_revision(view.cat) != live_revision(fresh) || fresh.get("h:"+gen)? != expected { return Err("The S3 copy changed. Restore it again.") }
         if h.legacy && view.read_head(gen,h.key)?.digest != h.digest { return Err("The S3 copy changed. Restore it again.") }
@@ -184,7 +193,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
       match remove_tree_under_root(data, copy_dir(data)) {
         Ok(_) => {
           match source {
-            Some((view,_)) if retry => match live_read_catalog(view.client,ws,origin,data) {
+            Some((view,_)) if retry => match live_read_catalog(view.client,ws,origin,data,sink=Some(view.cat.sink)) {
               Ok(fresh) if live_revision(view.cat) != live_revision(fresh) => return self.bring(w,data,plane,here,ws,origin,gen,from,restart,retry=false)
               _ => ()
             }

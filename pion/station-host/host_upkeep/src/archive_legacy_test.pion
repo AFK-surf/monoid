@@ -27,7 +27,7 @@ test "legacy eviction checks the Node station's v1 bytes without tags or writes"
   let refs : Map[String,Bool] = Map::new()
   for k in catalog_refs(m) { refs.set(k,true) }
   let verify = fn(manifest : station_replica::CloudManifest) -> Result[Unit,String] {
-    let source = CloudSource::{ client:client,key:key,origin:ctx.origin,manifest:manifest,catalog:None,reopened:true,replay_owners:[] }
+    let source = CloudSource::{ client:client,sink:client.to_sink(),key:key,origin:ctx.origin,manifest:manifest,catalog:None,reopened:true,replay_owners:[] }
     source.verify_legacy(refs,fn() -> Unit {})
   }
   live_ok(verify(m))

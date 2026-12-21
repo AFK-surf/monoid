@@ -86,7 +86,7 @@ test "history batch: held keys, legacy turns, ordering and failed reads on both 
 test "longJobs batch: a single member skips the creator until a shared view asks" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "hl-creator", fresh_schema=true)
+  let core = or_core(rt, sh, "hl-creator")
   let db = core.db
   jcm_run(db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','c',0,1,'{\"creator\":{\"email\":\"lin@example.com\"}}')")
   db.verified_tables.remove("chat_creator")

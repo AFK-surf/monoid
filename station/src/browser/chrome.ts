@@ -492,7 +492,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     const known = had.headlessAgent;
     const agent = headless && known && known.binary === binary && known.mtimeMs === mtimeMs ? known.agent : undefined;
     // Shared background station Chrome runs niced so software rendering does not starve the station; interactive
-    // per-account/login Chrome (`o.profile` set) runs at normal priority to avoid login/anti-bot timing stalls.
+    // per-account/login Chrome (`o.profile` set) runs at normal priority to avoid interactive sign-in timing stalls.
     const launchArgs = chromeArgs({ profile, port, headless, userAgent: agent, extra: o.extraArgs });
     const [program, given] = chromeLaunchCommand(binary, launchArgs, o.nice ?? o.profile === undefined);
     // (in the agents' cgroup scope where there is one: jobs/agent-scope.ts)

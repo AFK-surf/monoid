@@ -67,6 +67,12 @@ struct State {
   mut retiring : Child
   mut exit : Int
   mut stopping : Bool
+  mut heal_at : Int64
+  mut heal_delay : Int64
+  mut heal_installing : Bool
+  mut heal_install_deadline : Int64
+  mut heal_poll : Int64
+  mut heal_app_stamp : String
   mut restart : Int64
   mut delay : Int64
   mut failures : Int
@@ -97,6 +103,8 @@ fn publish(w : World, s : State) -> Unit {
   if can_publish(s) {
     let a = s.current
     a.taken = true
+    clear_heal(s)
+    s.heal_delay = s.times.heal_backoff
     s.mesh_since = never
     s.mesh_ready = never
     a.by = never
@@ -106,7 +114,7 @@ fn publish(w : World, s : State) -> Unit {
     let origin = if s.renewed_from > 1 { ",\"renewedFrom\":" + s.renewed_from.to_string() } else { "" }
     let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
     if !put(s.c.run + "station.json", line) { io_eprintln(w, "could not publish station.json") } else {
-      info("Node " + a.id.to_string() + " has taken over")
+      info(engine_label(a.engine.kind) + " " + a.id.to_string() + " has taken over")
     }
   }
 }
@@ -156,7 +164,7 @@ fn ready(s : State, a : Child, t : Int64, version : String) -> Unit {
     if old.id > 1 {
       old.ending = true
       old.by = t + s.times.exit
-      info("handing over from Node " + old.id.to_string() + " to Node " + a.id.to_string())
+      info("handing over from " + engine_label(old.engine.kind) + " " + old.id.to_string() + " to " + engine_label(a.engine.kind) + " " + a.id.to_string())
       tell(old, "handover")
     }
   }

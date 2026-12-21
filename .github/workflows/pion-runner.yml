@@ -83,8 +83,31 @@ jobs:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
 
+      - name: Cache Zig sysroot
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig
+          key: pion-runner-zig-sysroot-v1-0.16.0
+
+      - name: Key Cargo cache by compiler, target and lockfile
+        id: cargo-key
+        run: |
+          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            station/native/runner/target
+          key: pion-runner-linux-x64-${{ steps.cargo-key.outputs.key }}
+          restore-keys: pion-runner-linux-x64-
+
       - name: Run isolated Linux tests and cross-build three targets
         env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/station/native/runner/target
           PION_REQUIRE_PINNED: "1"
           STILLFAIL_NATIVE_CACHE: ${{ runner.temp }}/native
         run: |
@@ -155,10 +178,10 @@ jobs:
 
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

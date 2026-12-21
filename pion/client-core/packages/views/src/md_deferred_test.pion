@@ -6,6 +6,7 @@ import "sql"
 
 test "fresh and prepared Markdown write identical rows and a rolled back replacement is never read" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("md-deferred")
   let db = cab_ok(store::open_account_db(s.sh, "md-deferred")).db
   let md = store::MdStore::new(db, "ws/a")
   let text = "# Test\n\n**星** 😀 [link](https://example.com)"

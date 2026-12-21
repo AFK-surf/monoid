@@ -6,6 +6,7 @@ import "store"
 // Twelve stations of one workspace, two in five rows a sub-chat, one in thirteen hidden, a few pinned, every
 // `last_active` shared by three rows (so most boundaries are tied), each row its own thread and session.
 fn apart_db(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
   let db = window_ok(store::open_account_db(s.sh, name)).db
   // (the covering `chat_recent` an app's runtime makes: `core_runtime`'s `account_db.pion`)
   window_ok(db.exec(store::sql_ensure_chat_window_indexes()))

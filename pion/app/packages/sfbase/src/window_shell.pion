@@ -322,6 +322,7 @@ fn window_shell_gone(wid : Int) -> Unit {
     viz_close(display_prefix("publish"))
     release_preview()
     if workspace {
+      remote_space_close_shell(dying=true)
       // Pages opened from this workspace now navigate in the first shell. A chat keeps its display.
       for w in window_shells.keys() {
         if window_shell_of(w) == wid { window_shells.remove(w) }

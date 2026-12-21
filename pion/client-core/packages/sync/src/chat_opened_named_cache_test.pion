@@ -596,7 +596,7 @@ test "T3: untracked bursts with write_opened_targets preserve other stations and
 test "T4: archive_page_put on station A preserves station B opened_meta, opened_pack, and job_chats_memo" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-onc-t4", 0, fresh_schema=true)
+  let core = co_open(rt, s, "acct-onc-t4", 0)
   let db = core.db
   let tb = onc_seed_station(core, rt, "ws/b", "sb-", 32)
   let ta = [("ws/a", "sub-0"), ("ws/a", "arch-a1")]
@@ -823,7 +823,7 @@ test "opened named log keeps the new owner when the previous owner writes or dro
 test "opened named log matches cold reads across 400 owners, rewrites, removal and rollback" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "opened-owners", 0, fresh_schema=true)
+  let core = co_open(rt, s, "opened-owners", 0)
   let targets = onc_seed_station(core, rt, CO_ST, "owner-", 400)
   let other = onc_seed_station(core, rt, "ws/b", "owner-", 3)
   let p = core.opened_meta

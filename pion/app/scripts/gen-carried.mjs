@@ -202,14 +202,15 @@ function strings(src) {
   return out;
 }
 
-export function generateCarried(ROOT, check, output = console) {
+// Only copies with the same read-only catalog can share these maps. Each CLI run reads its own.
+export function generateCarried(ROOT, check, output = console, shared = {}) {
   const A = path.join(ROOT, "pion/app");
   const problems = [];
   // (what nothing here may write over: a key the tables say that a catalog has no words for, a table not found or not
   // the others' keys; it fails either way, nothing written)
   const fatal = [];
 
-  const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(ROOT, dir)]));
+  const cats = shared.catalog ??= new Map(LANGS.map(([, dir]) => [dir, catalog(ROOT, dir)]));
   // the catalog's parts (its files' names): a string under one (`<part>.` then more) that no catalog has words for is a key
   // the app would show as it is, the words never written. Not the station's (`station.*`: the calls the core takes are
   // named so too, and the app says none of its words), nor a count's of one (`<key>.one`, its key's).
@@ -355,7 +356,7 @@ export function generateCarried(ROOT, check, output = console) {
   {
     const WRAPPERS = ["cloud.notice.block", "cloud.notice.failed", "cloud.notice.plain.link", "cloud.notice.plain.image", "cloud.notice.plain.file"];
     const dir = path.join(ROOT, "client/i18n/catalog");
-    const all = new Map(LANGS.map(([, l]) => [l, pushWords(l, dir)]));
+    const all = shared.push ??= new Map(LANGS.map(([, l]) => [l, pushWords(l, dir)]));
     const holes = (v) => {
       const forms = typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).filter((f) => typeof f === "string") : [];
       return [...new Set(forms.flatMap((f) => [...f.matchAll(/\{(\w+)\}/g)].map((m) => m[1])))].sort().join(",");

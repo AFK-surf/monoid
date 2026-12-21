@@ -73,10 +73,22 @@ const PROFILE_ID = /^[0-9A-Za-z_.:@+-]{1,256}$/;
 const URL_MOST = 4096;
 const USER_CODE = /^[A-Z0-9]{3,16}(?:-[A-Z0-9]{3,16}){0,3}$/;
 const IP_LITERAL_CHARS = /^[0-9A-Fa-f:.]{2,45}$/;
+const EGRESS_TIMEZONE = /^[A-Za-z0-9_+./-]{1,64}$/;
+const EGRESS_LANG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 /// Strict IPv4 or IPv6 literal check (no brackets, zone IDs, CIDR, whitespace, or shell metacharacters).
 export function isPoolIpLiteral(v: unknown): v is string {
   return typeof v === "string" && IP_LITERAL_CHARS.test(v) && isIP(v) !== 0;
+}
+
+/// Validates an IANA timezone identifier for isolated browser sessions (no control chars or whitespace).
+export function isPoolTimezone(v: unknown): v is string {
+  return typeof v === "string" && EGRESS_TIMEZONE.test(v);
+}
+
+/// Validates a BCP-47 language tag (e.g. `en-US`, `vi-VN`, max 32 chars) for isolated browser sessions.
+export function isPoolLang(v: unknown): v is string {
+  return typeof v === "string" && v.length <= 32 && EGRESS_LANG.test(v);
 }
 
 const POOL_PROXY_URL_MOST = 2048;
@@ -165,6 +177,7 @@ export const POOL_LOGIN_WORDS = {
   saveFailed: "could not save profile",
   accountOnHold: "account is on hold",
   accessDenied: "access denied by provider",
+  cliMissing: "runtime CLI is not installed on this station",
   failed: "sign-in failed",
   replaced: "sign-in was replaced on this station",
   gone: "sign-in is no longer on this station",
@@ -315,11 +328,12 @@ export function callbackErrorWord(refused: string | null | undefined): string | 
   return null;
 }
 
-/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: a structured OAuth callback refusal, its
-/// deadline, else that it failed (what it said kept in the station's log alone).
-function failedWords(raw: string | null, callbackRefused?: string | null): string {
+/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: a structured OAuth callback refusal, a
+/// missing runtime CLI, its deadline, else that it failed (what it said kept in the station's log alone).
+function failedWords(raw: string | null, callbackRefused?: string | null, cliMissing?: boolean): string {
   const cb = callbackErrorWord(callbackRefused);
   if (cb !== null) return cb;
+  if (cliMissing === true) return POOL_LOGIN_WORDS.cliMissing;
   if (raw !== null && LANGS.some((l) => POOL_LOGIN_TIMED_OUT.some((k) => raw === tr(l, k)))) return POOL_LOGIN_WORDS.timedOut;
   return POOL_LOGIN_WORDS.failed;
 }
@@ -339,7 +353,7 @@ const only = (o: Record<string, unknown>, keys: string[], what: string) => {
 /// A sign-in asked for: a new account of `runtime` (`enterprise`: a company's Google account, the Antigravity CLI's
 /// alone), or profile `profile_id` signed in again (its `runtime` checked against the profile's where both are given);
 /// with a code to apply at once, by its sequence or not, and optional egress proxy URL or IP/DNS for `pool-netns`.
-export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number; egress_source_ip?: string; egress_dns?: string; egress_proxy_url?: string };
+export type PoolLoginStart = { id: string; runtime?: PoolLoginRuntime; profile_id?: string; enterprise?: boolean; code?: string; code_seq?: number; egress_source_ip?: string; egress_dns?: string; egress_proxy_url?: string; egress_timezone?: string; egress_lang?: string; egress_expected_ip?: string };
 /// A `login` of `PUT /v1/pool/config` (DESIGN-CONTRACT §3.2): what the console wants of its sign-in, put again as it
 /// stands; `code_seq` alone (0 before any code, or once the console let a code go) asks no code to be typed in.
 export type PoolLoginDirective = PoolLoginStart & { action: "run" | "cancel" };
@@ -382,13 +396,25 @@ function startOf(o: Record<string, unknown>, what: string, needSeq: boolean): Po
     if (!isPoolProxyUrl(o.egress_proxy_url)) throw new PoolLoginRefused(400, `${what}: egress_proxy_url must be a valid http:// private or loopback IP literal URL with port`);
     out.egress_proxy_url = o.egress_proxy_url;
   }
+  if (o.egress_timezone !== undefined && o.egress_timezone !== null) {
+    if (!isPoolTimezone(o.egress_timezone)) throw new PoolLoginRefused(400, `${what}: egress_timezone must be a valid IANA timezone identifier`);
+    out.egress_timezone = o.egress_timezone;
+  }
+  if (o.egress_lang !== undefined && o.egress_lang !== null) {
+    if (!isPoolLang(o.egress_lang)) throw new PoolLoginRefused(400, `${what}: egress_lang must be a valid BCP-47 language tag`);
+    out.egress_lang = o.egress_lang;
+  }
+  if (o.egress_expected_ip !== undefined && o.egress_expected_ip !== null) {
+    if (!isPoolIpLiteral(o.egress_expected_ip)) throw new PoolLoginRefused(400, `${what}: egress_expected_ip must be a valid IPv4 or IPv6 literal`);
+    out.egress_expected_ip = o.egress_expected_ip;
+  }
   return out;
 }
 
 /// `POST /v1/pool/logins`'s body, or why not.
 export function parsePoolLoginStart(body: unknown): PoolLoginStart {
   if (!isObject(body)) throw new PoolLoginRefused(400, "a pool login is a JSON object");
-  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "pool login");
+  only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "pool login");
   return startOf(body, "pool login", false);
 }
 
@@ -403,7 +429,7 @@ export function parsePoolLoginCode(body: unknown): { code: string; seq?: number 
 /// A config's `login`, or why not (share/pool.ts `parsePoolConfig` words it as a PoolConfigError).
 export function parsePoolLoginDirective(v: unknown): PoolLoginDirective {
   if (!isObject(v)) throw new PoolLoginRefused(400, "login must be an object");
-  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url"], "login");
+  only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "login");
   if (v.action === "cancel") {
     if (typeof v.id !== "string" || !ID.test(v.id)) throw new PoolLoginRefused(400, "login: id must be an id of at most 128 characters");
     return { id: v.id, action: "cancel" };
@@ -429,7 +455,7 @@ export type PoolLoginDeps = {
   submitCode(key: string, code: string): Promise<LoginJob>;
   browserAvailable?(): boolean;
   browser?(key: string): PoolBrowserLike | null;
-  openBrowser?(key: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean }): Promise<PoolBrowserLike>;
+  openBrowser?(key: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<PoolBrowserLike>;
   /// Whether `egress_strict` is enabled (defaults to `isPoolEgressStrict()`).
   egressStrict?: () => boolean;
   changes?: (listener: () => void) => () => void;
@@ -461,10 +487,13 @@ type Entry = {
   endedAt: number | null;
   /// Whether it is one of the kept (started, or read back): a refusal said in its place is not, and its id may start.
   kept: boolean;
-  /// Optional transparent egress IP/DNS or explicit proxy URL carried on the login directive.
+  /// Optional transparent egress IP/DNS or explicit proxy URL and browser environment carried on the login directive.
   egressSourceIp?: string;
   egressDns?: string;
   egressProxyUrl?: string;
+  egressTimezone?: string;
+  egressLang?: string;
+  egressExpectedIp?: string;
 };
 /// One that ended, kept POOL_LOGIN_KEPT_MS for its id asked again: its public fields alone (no link, no code).
 type Recent = Omit<PoolLoginSnapshot, "url" | "user_code" | "browser_available" | "browser_open"> & { ended_at: number };
@@ -898,11 +927,14 @@ export class PoolLogins {
           throw new PoolLoginRefused(409, "egress_strict requires egress_proxy_url or egress_source_ip for pool browser launch");
         }
         const egress =
-          e.egressProxyUrl !== undefined || e.egressSourceIp !== undefined || strict
+          e.egressProxyUrl !== undefined || e.egressSourceIp !== undefined || e.egressTimezone !== undefined || e.egressLang !== undefined || e.egressExpectedIp !== undefined || strict
             ? {
                 ...(e.egressProxyUrl !== undefined ? { proxyUrl: e.egressProxyUrl } : {}),
                 ...(e.egressSourceIp !== undefined ? { sourceIp: e.egressSourceIp } : {}),
                 ...(e.egressDns !== undefined ? { dnsServer: e.egressDns } : {}),
+                ...(e.egressTimezone !== undefined ? { timezone: e.egressTimezone } : {}),
+                ...(e.egressLang !== undefined ? { lang: e.egressLang } : {}),
+                ...(e.egressExpectedIp !== undefined ? { expectedIp: e.egressExpectedIp } : {}),
                 ...(strict ? { strict: true } : {}),
               }
             : undefined;
@@ -1011,7 +1043,7 @@ export class PoolLogins {
         if (asked.egress_proxy_url !== undefined) clearLoginEgressOverride(asked.profile_id);
         throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
       }
-      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}) };
+      entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}), ...(asked.egress_timezone !== undefined ? { egressTimezone: asked.egress_timezone } : {}), ...(asked.egress_lang !== undefined ? { egressLang: asked.egress_lang } : {}), ...(asked.egress_expected_ip !== undefined ? { egressExpectedIp: asked.egress_expected_ip } : {}) };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
         if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) {
@@ -1026,7 +1058,7 @@ export class PoolLogins {
     } else {
       const runtime = asked.runtime!;
       const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }, loginOpts));
-      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}) };
+      entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true, ...(asked.egress_source_ip !== undefined ? { egressSourceIp: asked.egress_source_ip } : {}), ...(asked.egress_dns !== undefined ? { egressDns: asked.egress_dns } : {}), ...(asked.egress_proxy_url !== undefined ? { egressProxyUrl: asked.egress_proxy_url } : {}), ...(asked.egress_timezone !== undefined ? { egressTimezone: asked.egress_timezone } : {}), ...(asked.egress_lang !== undefined ? { egressLang: asked.egress_lang } : {}), ...(asked.egress_expected_ip !== undefined ? { egressExpectedIp: asked.egress_expected_ip } : {}) };
       if (this.#leftMeanwhile(gen)) {
         if (!(await this.deps.dropLogin(key))) {
           this.#entries.set(asked.id, entry);
@@ -1175,7 +1207,7 @@ export class PoolLogins {
       state = job.state;
       if (job.state === "failed") {
         log.warn("share", "a pool sign-in failed", { login: e.id, error: job.error });
-        error = failedWords(job.error, job.callbackError);
+        error = failedWords(job.error, job.callbackError, job.cliMissing);
       } else if (waitingForCode(job.state)) error = e.codeError;
       if (e.fresh && job.state === "done") {
         const made = this.deps.pending(e.key);

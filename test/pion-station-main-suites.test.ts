@@ -198,6 +198,10 @@ function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count"
     test("fixture case", () => ${mode === "hang" ? "new Promise(() => setInterval(() => {}, 60000))" : "true"});`);
   // Suppress even the TAP header in the hang case. Use an unusual exit code to catch 'if !' / rc=1.
   writeFileSync(join(dir, "node"), `#!/bin/bash
+if [[ "$1" == scripts/native.ts ]]; then
+  echo .
+  exit 0
+fi
 if [[ "$1" == --import ]]; then
   case "$FIXTURE" in
     hang)
@@ -303,4 +307,54 @@ test("station e2e names a hung case and stops it even with empty TAP", linux, t 
   const pid = Number(hung.stderr.match(/unfinished fixture\.test\.mjs pid=(\d+)/)?.[1]);
   assert.ok(pid > 1, hung.stderr);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("station e2e samples a file that starts after the process snapshot", linux, t => {
+  const dir = scratch(t);
+  const progress = resolve("pion/station-host/tests/e2e/ci-progress.py");
+  // Freeze the monitor clock two seconds before timeout. Release the child through stdin
+  // only when the monitor checks the remaining budget after the snapshot.
+  const monitor = String.raw`
+import os, runpy, subprocess, sys, tempfile, time
+from pathlib import Path
+
+reader, writer = os.pipe()
+os.dup2(reader, 0)
+def ticks():
+    files = Path(os.environ["STILLFAIL_TEST_HUNG"]) / "files"
+    files.write_text('{"event":"start","file":"early","pid":0,"runner":0,"born":"0","ready":false}\n'
+                     '{"event":"start","file":"bad","pid":1,"runner":0,"born":"0"}\n')
+    yield 0
+    os.write(writer, b"x")
+    while True:
+        yield 0.1
+
+time.time = ticks().__next__
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0])
+`;
+  writeFileSync(join(dir, "late.py"), String.raw`
+import json, os, signal
+from pathlib import Path
+
+signal.alarm(5)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2])
+os.read(0, 1)
+directory = Path(os.environ["STILLFAIL_TEST_HUNG"])
+born = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
+with (directory / "files").open("a") as log:
+    print(json.dumps(dict(event="start", file="late", pid=os.getpid(), runner=os.getppid(), born=born, ready=True)), file=log)
+signal.sigwait([signal.SIGUSR2])
+(directory / str(os.getpid())).write_text("late child received SIGUSR2")
+raise SystemExit(37)
+`);
+  // Keep both parents alive for the monitor's wrapper and runner checks.
+  const result = spawnSync("python3", ["-c", monitor, progress, "2",
+    "bash", "-c", "bash -c 'python3 late.py; exit $?'; exit $?", "--test"], {
+    cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir },
+  });
+  assert.equal(result.status, 37, result.stderr);
+  assert.match(result.stderr, /late child received SIGUSR2/);
+  assert.equal(result.stderr.match(/e2e sample skipped pid=0:/g)?.length, 1, result.stderr);
+  assert.equal(result.stderr.match(/e2e sample unavailable pid=1:/g)?.length, 1, result.stderr);
 });

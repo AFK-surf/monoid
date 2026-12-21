@@ -25,7 +25,25 @@ pub enum PoolEgressRoute {
   EgressDefault
   EgressProxy(String, Array[String])
   EgressBind(String, Option[String], Array[String])
+  EgressCgroup(String)
   EgressRefused(String)
+}
+
+/// Validates a Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_./-]{1,200}$`, no `..`).
+/// Validates a Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_.@/-]{1,200}$`, allowing systemd `user@<uid>.service`, no `..`).
+pub fn pool_is_cgroup_path(s : String) -> Bool {
+  let prefix = "/sys/fs/cgroup/"
+  if !s.starts_with(prefix) { return false }
+  let tail = s.slice(prefix.length(), s.length())
+  let n = tail.length()
+  if n < 1 || n > 200 { return false }
+  if s.contains("..") { return false }
+  for i in 0..<n {
+    let c = tail.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 46 || c == 64 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
 }
 
 pub fn pool_is_egress_host(s : String) -> Bool {
@@ -231,6 +249,71 @@ pub fn pool_egress_publish(data : String, pool : base_codec::Json) -> Unit {
   POOL_EGRESS_LIVE.with_lock(fn(m) { m.set(data, snap) })
 }
 
+/// Publishes a fail-closed corrupt-pool sentinel for `data` when `<data>/share/pool.json` exists on disk
+/// but cannot be read or parsed, preventing startup from silently downgrading to open egress.
+pub fn pool_egress_publish_corrupt(data : String, reason : String) -> Unit {
+  if data == "" { return }
+  let snap = base_codec::json_stringify(base_codec::json_obj([
+    ("role", base_codec::json_str("pool")),
+    ("egress_strict", base_codec::json_bool(true)),
+    ("corrupt_reason", base_codec::json_str(reason)),
+  ]))
+  POOL_EGRESS_LIVE.with_lock(fn(m) { m.set(data, snap) })
+}
+
+pub enum PoolEgressTcpHubCmd {
+  EnsureBind(String, ImmArray[String], Channel[Result[String, String]])
+  EnsureUpstream(String, ImmArray[String], Channel[Result[String, String]])
+  OpenLogin(String, Channel[Result[(String, String), String]])
+  CloseLogin(String)
+}
+
+let POOL_EGRESS_TCP_HUB_CH : Mutex[Option[Channel[PoolEgressTcpHubCmd]]] = Mutex::new(None)
+
+/// Registers the process-lifetime loopback TCP egress proxy hub channel (wired by `host_connects::start_pool_egress_tcp_hub`).
+pub fn pool_egress_register_tcp_hub(ch : Channel[PoolEgressTcpHubCmd]) -> Unit {
+  let _ = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(Some(ch))
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+/// Clears the registered loopback TCP egress proxy hub channel when the proxy hub stops.
+pub fn pool_egress_clear_tcp_hub() -> Unit {
+  let _ = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(None)
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+fn pool_egress_ensure_bind_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(PoolEgressTcpHubCmd::EnsureBind(source_ip, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress TCP proxy")
+  }
+}
+
+fn pool_egress_ensure_upstream_proxy(upstream_url : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(PoolEgressTcpHubCmd::EnsureUpstream(upstream_url, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress TCP proxy")
+  }
+}
+
 /// Removes a `data` directory's in-memory egress snapshot (for tests / shutdown cleanup).
 pub fn pool_egress_unpublish(data : String) -> Unit {
   if data == "" { return }
@@ -266,7 +349,12 @@ pub fn pool_egress_for(
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
   let pool = match live {
     Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Obj(f)) => base_codec::json_obj(f)
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        let corrupt = jstr(obj, "corrupt_reason")
+        if corrupt != "" { return PoolEgressRoute::EgressRefused(corrupt) }
+        obj
+      }
       _ => return PoolEgressRoute::EgressRefused("in-memory pool egress snapshot is invalid; refusing outbound request")
     }
     None => match sh_read_json(w, data + "/share/pool.json") {
@@ -282,6 +370,11 @@ pub fn pool_egress_for(
     match base_codec::json_get(egress_map, k) {
       Some(Obj(_)) => {
         let entry = jget(egress_map, k)
+        let cgroup_opt = match base_codec::json_get(entry, "cgroup_path") {
+          Some(Null) | None => None
+          Some(Str(cg)) if pool_is_cgroup_path(cg) => Some(cg)
+          Some(_) => return PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid cgroup_path")
+        }
         match base_codec::json_get(entry, "proxy_url") {
           Some(Null) | None => ()
           Some(Str(u)) if pool_is_proxy_url(u) => {
@@ -296,6 +389,9 @@ pub fn pool_egress_for(
           let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
           let hosts = pool_egress_entry_hosts(entry)
           return PoolEgressRoute::EgressBind(ip, dns_opt, hosts)
+        }
+        if let Some(cg) = cgroup_opt {
+          return PoolEgressRoute::EgressCgroup(cg)
         }
       }
       _ => ()
@@ -325,6 +421,60 @@ pub fn pool_egress_for(
     return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + label + " has no egress proxy_url or source_ip configured")
   }
   PoolEgressRoute::EgressDefault
+}
+
+/// Resolves the optional Linux `cgroup_path` configured in `account_egress` for a profile.
+/// Returns `Ok(None)` while a temporary login egress override is active (or when no `cgroup_path` is set),
+/// and `Err(...)` fail-closed if `pool.json` is unreadable/corrupted or `cgroup_path` is invalid.
+pub fn pool_egress_cgroup_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  now_ms~ : Int64 = -1L,
+) -> Result[Option[String], String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(None) }
+  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    if pool_login_egress_override_get(data, k, now).is_some() {
+      return Ok(None)
+    }
+  }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool = match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        let corrupt = jstr(obj, "corrupt_reason")
+        if corrupt != "" { return Err(corrupt) }
+        obj
+      }
+      _ => return Err("in-memory pool egress snapshot is invalid; refusing outbound request")
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => base_codec::json_obj(f)
+      Ok(_) => return Err("pool.json is invalid (expected JSON object); refusing outbound request")
+      Err(e) => return Err("pool.json is unreadable or corrupted: " + e)
+    }
+  }
+  let egress_map = jget(pool, "account_egress")
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        match base_codec::json_get(entry, "cgroup_path") {
+          Some(Null) | None => ()
+          Some(Str(cg)) if pool_is_cgroup_path(cg) => return Ok(Some(cg))
+          Some(_) => return Err("account_egress." + k + ": invalid cgroup_path")
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(None)
 }
 
 fn pool_code(s : String, i : Int) -> Int { s.code_unit_at(i) }
@@ -648,7 +798,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
         let (pid, raw) = kv
         if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
         match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
-        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts"], "account_egress")?
+        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path"], "account_egress")?
         let efields : Array[(String, base_codec::Json)] = []
         let mut has_proxy = false
         match jget(raw, "proxy_url") {
@@ -667,6 +817,15 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
             efields.push(("source_ip", base_codec::json_str(ip)))
           }
           _ => return Err("account_egress: source_ip must be a valid IPv4 or IPv6 literal")
+        }
+        let mut has_cgroup = false
+        match jget(raw, "cgroup_path") {
+          Null => ()
+          Str(cg) if pool_is_cgroup_path(cg) => {
+            efields.push(("cgroup_path", base_codec::json_str(cg)))
+            has_cgroup = true
+          }
+          _ => return Err("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path")
         }
         if !has_proxy && src_ip == "" {
           return Err("account_egress: entry must specify proxy_url or source_ip")
@@ -730,8 +889,9 @@ fn pool_hosts_parsed(hosts_in : Array[base_codec::Json], what : String) -> Resul
   Ok(hosts)
 }
 
-// pool.json as kept (pool.ts `readPoolKept`'s fields; one that cannot be read: none).
-fn load_pool(w : Option[World], data : String) -> base_codec::Json {
+// pool.json as kept (pool.ts `readPoolKept`'s fields), distinguishing missing file (`None` error)
+// from an existing unreadable/corrupted file (`Some(reason)`) so startup never downgrades to open egress.
+fn load_pool_checked(w : Option[World], data : String) -> (base_codec::Json, Option[String]) {
   match sh_read_json(w, data + "/share/pool.json") {
     Ok(Obj(f)) => {
       let pool = pool_heard_fresh(base_codec::json_obj(f))
@@ -742,10 +902,17 @@ fn load_pool(w : Option[World], data : String) -> base_codec::Json {
       if jstr(pool, "role") == "pool" { base_codec::json_obj_set(obj_fields(pool), "hosts", base_codec::json_arr([])) }
       let pm = if jstr(pool, "profile_mode") == "console_only" && jstr(pool, "role") != "pool" { "console_only" } else { "standard" }
       base_codec::json_obj_set(obj_fields(pool), "profile_mode", base_codec::json_str(pm))
-      pool
+      (pool, None)
     }
-    _ => pool_empty()
+    Ok(_) => (pool_empty(), Some("pool.json is invalid (expected JSON object); refusing outbound request"))
+    Err(e) => (pool_empty(), Some("pool.json is unreadable or corrupted: " + e))
   }
+}
+
+// pool.json as kept (pool.ts `readPoolKept`'s fields; one that cannot be read: none).
+fn load_pool(w : Option[World], data : String) -> base_codec::Json {
+  let (pool, _) = load_pool_checked(w, data)
+  pool
 }
 
 // The managers' hosts of `pool` not made a record yet (pool.ts `legacyHostsOf`): those kept aside (`legacyHosts`) and
@@ -801,7 +968,15 @@ fn pool_empty() -> base_codec::Json {
   ])
 }
 
+fn Sharing::publish_pool_egress(self : Sharing) -> Unit {
+  match self.pool_read_error {
+    Some(reason) => pool_egress_publish_corrupt(self.data, reason)
+    None => pool_egress_publish(self.data, self.pool)
+  }
+}
+
 fn Sharing::save_pool(self : Sharing, w : Option[World]) -> Unit {
+  if self.pool_read_error.is_some() { return }
   if !sh_mkdir_p(w, self.data + "/share") { sh_log(w, "share: cannot create share directory"); return }
   match write_private(self.data + "/share/pool.json", base_codec::json_stringify(self.pool)) {
     Ok(_) => ()
@@ -912,7 +1087,7 @@ fn Sharing::pool_reach(self : Sharing) -> Unit {
   }
   self.plane.reach_pool(pairs)
   self.pool_said_role()
-  pool_egress_publish(self.data, self.pool)
+  self.publish_pool_egress()
 }
 
 fn pool_section(pool : base_codec::Json, k : String) -> Array[(String, base_codec::Json)] {
@@ -1093,8 +1268,9 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   // Kept before it is said taken (index.ts `putPoolConfig`): one not written stands only as far as it takes away, its
   // revision not confirmed (500), so a station started again never lends what was taken back here.
   let kept = self.write_pool(w, next)
+  if kept { self.pool_read_error = None }
   self.pool = if kept { next } else { self.pool_meet_resign(self.pool, next, home) }
-  pool_egress_publish(self.data, self.pool)
+  self.publish_pool_egress()
   if self.pool_role() != "pool" {
     pool_login_egress_override_clear_all(self.data)
   } else {
@@ -1141,7 +1317,7 @@ fn Sharing::pool_applied_ops_merged(self : Sharing) -> Array[String] {
 }
 
 fn Sharing::record_applied_profile_ops(self : Sharing, w : Option[World], ids : Array[String]) -> Unit {
-  if ids.length() == 0 { return }
+  if ids.length() == 0 || self.pool_read_error.is_some() { return }
   let merged = pool_applied_ops_of(self.pool)
   let mut added = false
   for id in ids {
@@ -1402,7 +1578,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),

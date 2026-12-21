@@ -405,7 +405,7 @@ fn MemberEvents::fail_shared(self : MemberEvents) -> Unit {
   self.reset_shared()
   self.log.clear()
   for token in self.clients.keys() {
-    let _ = self.clients[token].ask.more("", true)
+    let _ = self.clients[token].ask.try_more("", true)
   }
   for token in self.local_clients.keys() {
     self.local_clients[token].out.stop()
@@ -682,7 +682,17 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
     match base_codec::json_get(c, "type") {
       Some(base_codec::Json::Str("session")) => {
         let k = field(c, "key")
-        if k != "" {
+        let pending = base_codec::json_get(c, "pending")
+        let running_only = pending.is_some() && (base_codec::json_get(c, "running") is Some(base_codec::Json::Bool(true)))
+        if k != "" && running_only {
+          // Taking input invalidates an older summary. Preserve the change
+          // that requested it, without scheduling reads for an ack alone.
+          let st = self.shared.sessions
+          if (st.taken_inflight.contains(k) || st.pending_at.contains(k)) && !told_at.contains(k) {
+            told_at.set(k, told.length())
+            told.push(k)
+          }
+        } else if k != "" {
           match base_codec::json_get(c, "ws") {
             Some(ws) => {
               self.samples.clear_joined_ws()
@@ -695,10 +705,9 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           }
           if !session_set.contains(k) { session_set.set(k, true); sessions.push(k) }
           if !told_at.contains(k) { told_at.set(k, told.length()); told.push(k) }
-          // (its state, which the overview counts, may have changed: events.ts `sessionState`)
-          self.overview_soon()
+          if self.shared.pool.is_none() || self.shared.box.is_none() { self.overview_soon() }
         }
-        match base_codec::json_get(c, "pending") {
+        match pending {
           Some(p) => {
             if k != "" { self.shared.sessions.taken.set(k, self.shared.sessions.taken.get(k).unwrap_or(0L) + 1L) }
             self.tell("session-pending", base_codec::json_obj([("key", str(c, "key")), ("pending", p)]), sees("session", str(c, "key")), None)

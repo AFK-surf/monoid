@@ -425,15 +425,20 @@ fn ots_seed_split_kept(
   profiles_json : String,
   fs : Array[(String, base_codec::Json)],
   fields_json : Option[String] = None,
+  overlay : Option[(Array[(String, base_codec::Json)], Array[(String, base_codec::Json)])] = None,
+  slots : Option[Array[store::OverviewProfileText]] = None,
 ) -> Option[(Array[store::OverviewFieldText], Map[String, Int], Array[store::OverviewProfileText])] {
   // Validate both sources before borrowing any text. A deleted field has no position in fs,
   // and a newly added one has no position in the primary.
-  if fields_json is Some(packed) {
+  let sources = if fields_json is Some(packed) {
     let base = match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs
       _ => return None
     }
     let edits = match store::overview_field_texts(packed) { Some(xs) => xs; None => return None }
+    Some((base, edits))
+  } else { overlay }
+  if sources is Some((base, edits)) {
     let original : Array[(String, base_codec::Json)] = []
     for pair in base {
       let value = if base_codec::json_obj_get(edits, pair.0).is_some() { pair.1 } else {
@@ -441,7 +446,7 @@ fn ots_seed_split_kept(
       }
       original.push((pair.0, value))
     }
-    let (old, positions, items) = match ots_seed_split_kept(raw, profiles_json, original) {
+    let (old, positions, items) = match ots_seed_split_kept(raw, profiles_json, original, slots~) {
       Some(v) => v
       None => return None
     }
@@ -491,11 +496,18 @@ fn ots_seed_split_kept(
       }
       p = ots_literal(raw, start, ps.length().to_string())
       if p < 0 || p >= len { return None }
-      let items : Array[store::OverviewProfileText] = Array::with_capacity(ps.length())
-      if ots_array_end(profiles_json, 0, ps, Some(items), !profiles_json.contains("\\")) != profiles_json.length() {
-        return None
+      if slots is Some(items) {
+        if items.length() != ps.length() { return None }
+        for i in 0..<items.length() {
+          let item = items[i]
+          if !physical_equal(item.value, ps[i]) || ots_canonical_end(item.text, 0, item.value, !item.text.contains("\\")) != item.text.length() { return None }
+        }
+        profiles = slots
+      } else {
+        let items : Array[store::OverviewProfileText] = Array::with_capacity(ps.length())
+        if ots_array_end(profiles_json, 0, ps, Some(items), !profiles_json.contains("\\")) != profiles_json.length() { return None }
+        profiles = Some(items)
       }
-      profiles = Some(items)
       profiles_json
     } else {
       p = ots_canonical_end(raw, start, value, plain)

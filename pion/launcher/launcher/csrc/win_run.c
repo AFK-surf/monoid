@@ -266,3 +266,11 @@ int sf_import_socket(int index, const void *data, int len, int port) {
     }
     return 0;
 }
+
+const char *sf_platform(void) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return "win32-arm64";
+#else
+    return "win32-x64";
+#endif
+}

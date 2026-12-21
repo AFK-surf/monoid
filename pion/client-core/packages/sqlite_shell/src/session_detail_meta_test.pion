@@ -170,6 +170,7 @@ fn sdm_large_detail() -> String {
 
 test "changed large summaries reuse jobs until the codec needs the detail session" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-reuse")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-reuse")).db
   let st = "ws/a"
   sar_session(db, st, "k", 1, Some(sdm_summary("own")), None, Some(sdm_large_detail()))
@@ -201,6 +202,7 @@ test "changed large summaries reuse jobs until the codec needs the detail sessio
 
 test "cold reads of the kept rows answer as reads of the detail, and read none of it where a row answers" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-cold")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-cold")).db
   let st = "ws/a"
   let keys = sdm_seed(db, st)
@@ -264,8 +266,8 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
   }
   sdm_must(s.ran.length() == deep_at + 1, "single deep read")
   let overlay_before = sdm_cold(db, st, ["real-summary"], true)
-  let fast = ["plain", "own", "null-jobs", "array", "bad", "unicode", "long-summary", "depth-512-summary", "real-summary"]
-  let slow = ["empty-jobs", "jobs", "text-jobs", "dup", "no-summary", "bad-summary", "deep-summary", "many-braces-summary"]
+  let fast = ["empty-jobs", "plain", "own", "null-jobs", "array", "bad", "unicode", "long-summary", "depth-512-summary", "real-summary"]
+  let slow = ["jobs", "text-jobs", "dup", "no-summary", "bad-summary", "deep-summary", "many-braces-summary"]
   let fast_before = sdm_cold(db, st, fast, true)
   let slow_before = sdm_cold(db, st, slow, true)
   let _ = sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
@@ -284,6 +286,7 @@ test "cold reads of the kept rows answer as reads of the detail, and read none o
 
 test "each of the six triggers lets a session's row go, and its reads fall back to the detail" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-triggers")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-triggers")).db
   let st = "ws/a"
   let p = fn(k : String) -> Array[sql::SqlParam] { [sql::SqlParam::Text(st), sql::SqlParam::Text(k)] }
@@ -327,6 +330,7 @@ test "each of the six triggers lets a session's row go, and its reads fall back 
 
 test "a detail written writes its row at no other cost; summary and jobs writes keep it" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-write")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-write")).db
   let st = "ws/a"
   let answer = fn(connect : String) -> base_codec::Json {
@@ -365,6 +369,7 @@ test "a detail written writes its row at no other cost; summary and jobs writes 
 
 test "a session removed lets go of its own reads alone; a job patched keeps the others'" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-removed")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-removed")).db
   let a = "ws/a"
   let b = "ws/b"
@@ -374,6 +379,7 @@ test "a session removed lets go of its own reads alone; a job patched keeps the 
     }
   }
   let _ = sdm_fill(db, 16)
+  sdm_must(sdm_meta(db, a, "k1") == Some("12[1]\u{1e}slack"), "empty jobs before patch")
   let keys = ["k1", "k2"]
   let warm = fn() -> Unit {
     let _ = sdm_snapshot(db, a, keys)
@@ -425,12 +431,12 @@ test "a session removed lets go of its own reads alone; a job patched keeps the 
   s.dispose()
 }
 
-test "rows for details from before are made a few a step, read once, done once; drifted triggers make them again" {
+test "rows for details from before are made a few a step, done once; drifted triggers make them again" {
   let s = SqliteShell::new(effect::Runtime::new())
   let name = "sdm-fill"
   let db = sar_ok(store::open_account_db(s.sh, name)).db
   let st = "ws/a"
-  sdm_must(sdm_done(db) == Some("1") && !store::maint_session_detail_meta_pending(db), "an empty database is done at once")
+  sdm_must(sdm_done(db) == Some("2") && !store::maint_session_detail_meta_pending(db), "an empty database is done at once")
   let keys = sdm_seed(db, st)
   // (as a database whose details were written before the rows were kept)
   sdm_run(db, "DELETE FROM meta WHERE key = 'session_detail_meta_done'", [])
@@ -458,7 +464,7 @@ test "rows for details from before are made a few a step, read once, done once; 
   }
   sdm_must(steps == details / 3 + 1, "steps " + steps.to_string() + " of " + details.to_string())
   sdm_must(seen == details - inline, "every detail not held inline: " + seen.to_string())
-  sdm_must(sdm_done(db2) == Some("1") && !store::maint_session_detail_meta_pending(db2), "done")
+  sdm_must(sdm_done(db2) == Some("2") && !store::maint_session_detail_meta_pending(db2), "done")
   sdm_must(sdm_cold(db2, st, keys, true) == sdm_cold(db2, st, keys, false), "parity after the fill")
   db2.close()
   let from = s.ran.length()
@@ -470,7 +476,7 @@ test "rows for details from before are made a few a step, read once, done once; 
   let db4 = sar_ok(store::open_account_db(s.sh, name)).db
   sdm_must(sdm_rows(db4) == 0 && sdm_done(db4).is_none() && store::maint_session_detail_meta_pending(db4), "drift lets every row go")
   let _ = sdm_fill(db4, 16)
-  sdm_must(sdm_rows(db4) == seen && sdm_done(db4) == Some("1"), "made again")
+  sdm_must(sdm_rows(db4) == seen && sdm_done(db4) == Some("2"), "made again")
   sdm_run(db4, "UPDATE session_detail SET detail = '{}' WHERE station = ? AND key = 'plain'", [sql::SqlParam::Text(st)])
   sdm_must(sdm_meta(db4, st, "plain").is_none(), "the trigger made again lets go of a row")
   // A handle that did not open the database trusts the rows only where their triggers stand as made.
@@ -487,6 +493,7 @@ test "rows for details from before are made a few a step, read once, done once; 
 
 test "a detail's writer makes its row of the fields it wrote where sure of it, else SQLite does; both the same" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sdm-fields")
   let db = sar_ok(store::open_account_db(s.sh, "sdm-fields")).db
   let st = "ws/a"
   let parse = fn(text : String) -> base_codec::Json {
@@ -497,6 +504,7 @@ test "a detail's writer makes its row of the fields it wrote where sure of it, e
   }
   // (answer, made of its fields)
   let cases : Array[(String, Bool)] = [
+    ("{\"jobs\":[]}", true),
     ("{\"jobs\":[{\"id\":\"a\"}],\"session\":{\"connect\":\"slack\",\"key\":\"k\"},\"threads\":[{\"id\":4},{\"id\":12}]}", true),
     ("{\"session\":{\"connect\":\"a \\\"q\\\" \\\\ 中\"}}", true),
     ("{\"jobs\":\"[1]\",\"session\":\"s\"}", true),
@@ -544,6 +552,7 @@ fn sdm_count_keys(text : String) -> Bool {
 
 test "session detail existence reads kept metadata cold and the shared projection warm" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("exists-meta")
   let db = sar_ok(store::open_account_db(s.sh, "exists-meta")).db
   let st = "ws/a"
   let keys = sdm_seed(db, st)
@@ -577,6 +586,7 @@ test "session detail existence reads kept metadata cold and the shared projectio
 
 test "session detail existence follows removal and both rollback paths" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("exists-loss")
   let db = sar_ok(store::open_account_db(s.sh, "exists-loss")).db
   let st = "ws/a"
   sar_session(db, st, "k", 1, Some("{}"), None, Some("{}"))
@@ -602,6 +612,63 @@ test "session detail existence follows removal and both rollback paths" {
   sdm_run(db, del, [])
   store::session_removed_caches_preserved(db, before, st, "k")
   check(false)
+  db.close()
+  s.dispose()
+}
+
+test "old jobs rows upgrade in place and inline details use the same array rules" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "sdm-upgrade"
+  let old = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  let keys : Array[String] = []
+  for pair in [
+    ("empty", "{\"jobs\":[]}"),
+    ("full", "{\"jobs\":[{\"id\":\"j1\"}]}"),
+    ("text", "{\"jobs\":\"[]\"}"),
+    ("null", "{\"jobs\":null}"),
+    ("missing", "{}"),
+    ("other", "[]"),
+    ("first", "{\"jobs\":[],\"jobs\":[{\"id\":\"x\"}]}"),
+    ("last", "{\"jobs\":[{\"id\":\"x\"}],\"jobs\":[]}"),
+  ] {
+    for suffix in ["", "-overlay", "-inline"] {
+      let k = pair.0 + suffix
+      keys.push(k)
+      if suffix == "-inline" {
+        sar_session(old, st, k, 1, Some("{}"), Some(pair.1), None)
+      } else {
+        sar_session(old, st, k, 1, Some("{}"), None, Some(pair.1))
+        let m = match pair.0 { "other" => "0"; "missing" | "null" => "10\u{1e}"; _ => "11\u{1e}" }
+        sdm_run(old, "INSERT INTO session_detail_meta VALUES (?,?,?)", [sql::SqlParam::Text(st), sql::SqlParam::Text(k), sql::SqlParam::Text(m)])
+        if suffix == "-overlay" { sdm_overlay(old, st, k, "[{\"id\":\"kept\"}]") }
+      }
+    }
+  }
+  sdm_run(old, "UPDATE meta SET value='1' WHERE key='session_detail_meta_done'", [])
+  sdm_must(sdm_cold(old, st, keys, true) == sdm_cold(old, st, keys, false), "old rows")
+  old.close()
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  sdm_must(store::maint_session_detail_meta_pending(db) && sdm_rows(db) == 16, "queued without clearing")
+  sdm_must(sdm_meta(db, st, "empty") == Some("11\u{1e}") && sdm_meta(db, st, "other") == Some("0") && sdm_meta(db, st, "missing") == Some("10\u{1e}"), "kept on open")
+  let _ = sdm_fill(db, 3)
+  sdm_must(sdm_done(db) == Some("2"), "upgraded")
+  sdm_must(store::maint_session_detail_migrate(db, None, 16) is store::MaintStepped::More(false), "migrated")
+  for suffix in ["", "-inline"] {
+    sdm_must(sdm_meta(db, st, "empty" + suffix) == Some("12\u{1e}"), "empty array")
+    for key in ["first", "last", "text", "full"] {
+      sdm_must(sdm_meta(db, st, key + suffix) == Some("11\u{1e}"), key)
+    }
+  }
+  let overlays = sar_ok(db.all("SELECT key FROM session_detail_jobs WHERE key NOT LIKE '%-overlay' ORDER BY key"))
+  sdm_must(overlays.length() == 2 && sql::col_text(overlays[0], 0) == "full" && sql::col_text(overlays[1], 0) == "full-inline", "only unambiguous nonempty arrays")
+  sdm_must(sdm_cold(db, st, keys, true) == sdm_cold(db, st, keys, false), "after upgrade")
+  let fast = ["empty", "empty-inline", "full", "full-inline"]
+  let before = sdm_cold(db, st, fast, true)
+  let _ = sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
+  sdm_run(db, "UPDATE session_detail SET detail='{\"threadIds\":[999]}' WHERE key IN ('empty','empty-inline','full','full-inline')", [])
+  for key in ["full", "full-inline"] { sdm_overlay(db, st, key, "[{\"id\":\"j1\"}]") }
+  sdm_must(sdm_cold(db, st, fast, true) == before && sdm_cold(db, st, fast, false) != before, "fast reads skip detail")
   db.close()
   s.dispose()
 }

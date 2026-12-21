@@ -759,8 +759,7 @@ fn schedule_overloaded_wait(
   detail_tag : String,
 ) -> Bool {
   engine.app.gen().counters.now = now_ms.to_double()
-  let _ = engine.store("endTurn", [base_codec::json_str(turn), base_codec::json_str("failed"), base_codec::json_str(detail_tag), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double())])
-  let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+  if engine.end_turn(turn, "failed", base_codec::json_str(detail_tag), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) }
   owner.borrow.sync_local_active(owner)
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + secs * 1000L, seconds: secs })
   true
@@ -921,7 +920,15 @@ fn ended_failover_reason(owner : TurnOwner, key : String, turn : String, error :
   }
 }
 
-fn commit_account_switch_tx(
+let ACCOUNT_SWITCH_NOT_ELIGIBLE : Int = -7002
+
+enum AccountSwitchCommit {
+  SwitchCommitted(Map[String, base_codec::Json], Option[String])
+  NotEligible
+  SwitchDbErr(String)
+}
+
+fn commit_account_switch_tx_checked(
   db : sql_db::Db,
   owner : TurnOwner,
   key : String,
@@ -929,12 +936,12 @@ fn commit_account_switch_tx(
   next : String,
   now_ms : Int64,
   next_runtime~ : Option[String] = None,
-) -> Option[(Map[String, base_codec::Json], Option[String])] {
+) -> AccountSwitchCommit {
   let target = base_codec::json_str(key)
   let tx_res = db.tx(fn(t : sql_db::Db) -> Result[(Map[String, base_codec::Json], Option[String]), sql_db::SqlError] {
     let row = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0", [target])? {
       Some(r) => r
-      None => return Err(sql_db::SqlError::{ code: 0, message: "not_eligible" })
+      None => return Err(sql_db::SqlError::{ code: ACCOUNT_SWITCH_NOT_ELIGIBLE, message: "not_eligible" })
     }
     // (the runtime session it leaves kept, recorded with the account it ran on: its next start goes on afresh,
     // told to read back, as `starts_afresh_for` reads that record, session_context.pion)
@@ -949,18 +956,34 @@ fn commit_account_switch_tx(
       _ => switch_session_profile(t, key, row, next, from=Some(from_profile))?
     }
     if changed != 1 {
-      return Err(sql_db::SqlError::{ code: 0, message: "not_changed" })
+      return Err(sql_db::SqlError::{ code: ACCOUNT_SWITCH_NOT_ELIGIBLE, message: "not_changed" })
     }
     row_switched(t, key, row, match next_runtime { Some(rt) if rt != "" => rt; _ => row_runtime }, next)
     Ok((row, None))
   })
   let (row, afresh_note) = match tx_res {
     Ok(v) => v
-    Err(_) => return None
+    Err(e) if e.code == ACCOUNT_SWITCH_NOT_ELIGIBLE => return AccountSwitchCommit::NotEligible
+    Err(e) => return AccountSwitchCommit::SwitchDbErr(e.message)
   }
   told_session(owner, key)
   owner.read_back.set(key, true)
-  Some((row, afresh_note))
+  AccountSwitchCommit::SwitchCommitted(row, afresh_note)
+}
+
+fn commit_account_switch_tx(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  from_profile : String,
+  next : String,
+  now_ms : Int64,
+  next_runtime~ : Option[String] = None,
+) -> Option[(Map[String, base_codec::Json], Option[String])] {
+  match commit_account_switch_tx_checked(db, owner, key, from_profile, next, now_ms, next_runtime=next_runtime) {
+    AccountSwitchCommit::SwitchCommitted(row, afresh_note) => Some((row, afresh_note))
+    _ => None
+  }
 }
 
 fn apply_account_switch(

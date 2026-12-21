@@ -144,7 +144,7 @@ assert.match(plannedBlock, /^    runs-on: ubuntu-24\.04$/m);
 assert.doesNotMatch(plannedBlock, /uses: /, "nothing to check out or set up");
 assert.doesNotMatch(jobBlock(pipeline, "done"), /planned-out|scripts\/planned/, "done is left as it was");
 
-type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>; outputs?: Record<string, string> };
+type Run = { published?: string; ref?: string; cancelled?: boolean; results?: Record<string, string>; outputs?: Record<string, string> };
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
@@ -154,6 +154,7 @@ function planned(run: Run) {
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(PLANNED_NEEDS.includes(m[1]!), `planned-out reads needs.${m[1]}, which it must list`);
+    if (path === "needs.publish-mac-station-pion-mq.outputs.published") return run.published ?? "";
     return m[3] ? (m[1] === "plan" ? outputs[m[3]] ?? "" : "") : results[m[1]!];
   };
   const ctx: Ctx = { lookup, cancelled: !!run.cancelled, needs: PLANNED_NEEDS.map((n) => results[n]!) };
@@ -199,17 +200,17 @@ test("planned-out: the web app planned (web_beta) and app-web skipped fails main
 // waiting for another part; deployed/beta (done) moves only once every client part the plan
 // said to release is out (station releases live in beta-station.yml).
 const COMMON = ["plan", "changelog-build", "api", "static", "monoid-api"];
-const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
-  "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
-  "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], deltas: ["deltas-desktop"], planned: "mac_beta" },
-  "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], deltas: ["deltas-desktop-win"], planned: "win_beta" },
-  "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
+const PUTS: Record<string, { parts: string[]; chain: string[]; planned: string }> = {
+  "put-android": { parts: ["android"], chain: ["android"], planned: "android_beta" },
+  "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], planned: "mac_beta" },
+  "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], planned: "win_beta" },
+  "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], planned: "win_beta" },
 };
-const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
+const PART_JOBS = Object.values(PUTS).flatMap((p) => p.chain);
 const needsOf = (block: string) =>
   block.match(/^    needs: (.+)$/m)?.[1]?.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()) ?? [];
 
-function evalWorkflowJob(workflow: string, name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+function evalWorkflowJob(workflow: string, name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; published?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
   const block = jobBlock(workflow, name);
   const needs = needsOf(block);
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
@@ -226,12 +227,13 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
+    if (path === "needs.publish-mac-station-pion-mq.outputs.published") return opts.published ?? "";
     return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (m[3] === "missing_natives" ? "" : "false") : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
 
-function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
+function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; event?: string; fork?: boolean; draft?: boolean; published?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
   return evalWorkflowJob(pipeline, name, results, opts);
 }
 
@@ -295,6 +297,96 @@ test("the queue runs affected Linux suites and platform checks on the combined t
   assert.match(jobBlock(pipeline, "desktop-build"), /timeout-minutes: \$\{\{ github\.event_name != 'workflow_dispatch' && 5 \|\| 10 \}\}/);
 });
 
+test("Mac station reuse: publish reports a hit only after verification and upload", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mac-station-"));
+  try {
+    const file = join(dir, "stillfail-station-pion");
+    const output = join(dir, "output");
+    const run = (mode: string) => {
+      writeFileSync(output, "");
+      const r = spawnSync("bash", ["-c", `
+        node() {
+          case "$*" in
+            "scripts/native.ts key station-pion darwin-arm64") echo 0123456789abcdef01234567 ;;
+            "scripts/native.ts fetch station-pion darwin-arm64") echo "$RUNNER_TEMP" ;;
+            "scripts/native.ts ensure --publish station-pion:darwin-arm64") echo upload; [ "$MODE" != failed ] ;;
+            --input-type=module*) command node "$@" ;;
+            *) exit 2 ;;
+          esac
+        }
+        python3() {
+          [ "$*" = "scripts/ci_mq_native_artifact.py fetch --part station-pion --target darwin-arm64 --native-key 0123456789abcdef01234567 --inbox-dir $RUNNER_TEMP/mq-native-inbox --timeout 30" ] || exit 2
+          if [ "$MODE" = miss ]; then echo hit=false; else echo hit=true; fi
+        }
+        source scripts/mq-mac-station-pion.sh publish
+      `], { cwd: join(import.meta.dirname, ".."), encoding: "utf8",
+        env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, MODE: mode } });
+      return [r.status, r.stdout.includes("upload"), readFileSync(output, "utf8").trim()];
+    };
+    const binary = Buffer.alloc(56);
+    binary.writeUInt32LE(0xfeedfacf);
+    binary.writeUInt32LE(0x0100000c, 4);
+    writeFileSync(file, binary);
+    assert.deepEqual(run("miss"), [0, false, "published=false"]);
+    assert.deepEqual(run("hit"), [0, true, "published=true"]);
+    assert.deepEqual(run("failed"), [1, true, ""]);
+    // LC_SYMTAB with an unaligned symbol table must never reach the publisher.
+    [1, 24, 2, 24, 57, 1].forEach((n, i) => binary.writeUInt32LE(n, [16, 20, 32, 36, 40, 44][i]!));
+    writeFileSync(file, binary);
+    assert.deepEqual(run("invalid"), [1, false, ""]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Mac station reuse: only a confirmed main publication replaces the planned build", () => {
+  const mq = "publish-mac-station-pion-mq", mac = "natives-mac-station-pion";
+  const outputs = { natives_mac_station_pion: "needed" };
+  for (const event of [pr, queue, { event: "workflow_dispatch" }, { event: "push", ref: "refs/heads/topic" }]) {
+    assert.equal(evalJob(mq, {}, { ...event, outputs }), false);
+  }
+  assert.equal(evalJob(mq, {}, { outputs }), true);
+  assert.equal(evalJob(mq, {}, {}), false);
+  assert.equal(evalJob(mq, { plan: "failure" }, { outputs }), false);
+  assert.equal(evalJob(mac, { "natives-mac-shell-station": "cancelled" }, { outputs }), false);
+  assert.equal(evalJob(mac, {}, { cancelled: true, outputs }), false);
+  for (const result of ["success", "skipped", "failure", "cancelled"]) {
+    for (const published of ["true", "false", ""]) {
+      const hit = result === "success" && published === "true";
+      const opts = { outputs, published };
+      assert.equal(evalJob(mac, { [mq]: result }, opts), !hit, result + published);
+      for (const build of ["success", "skipped", "failure", "cancelled"]) {
+        const results = { [mq]: result, [mac]: build };
+        assert.equal(evalJob("done", results, opts), build === "success" || (hit && build === "skipped"));
+        if (build === "skipped") assert.equal(planned({ ...opts, results }), hit ? "success" : "failure");
+      }
+    }
+  }
+  for (const workflow of [pipeline, mainNatives]) {
+    const job = jobBlock(workflow, mq);
+    assert.match(job, /runs-on: ubuntu-24\.04/);
+    assert.match(job, /permissions:\n      contents: write\n      actions: read\n    outputs:/);
+    assert.doesNotMatch(job, /secrets\.|id-token:/);
+    assert.match(job, /run: timeout 75s bash scripts\/mq-mac-station-pion\.sh publish/);
+  }
+});
+
+test("Mac station reuse: only the queue bundle that needs the host waits for it", () => {
+  const bundle = "mac-build-from-host", host = "station-host-macos-build";
+  const opts = { ...queue, outputs: { station: "true", mac_bundle_from_host: "true" } };
+  assert.equal(evalJob("ui-windows", {}, opts), true);
+  assert.equal(evalJob("mac-build", {}, opts), false);
+  assert.equal(evalJob(bundle, {}, opts), true);
+  assert.equal(evalJob(bundle, {}, { ...opts, ...pr }), false);
+  for (const result of ["skipped", "failure", "cancelled"]) assert.equal(evalJob(bundle, { [host]: result }, opts), false);
+  assert.equal(evalJob(bundle, {}, { ...queue, outputs: { release_smoke: "true" } }), false);
+  assert.ok(!needsOf(jobBlock(pipeline, "mac-build")).includes(host));
+  assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(bundle));
+  const producer = jobBlock(pipeline, host);
+  assert.match(producer, /mq-mac-station-pion\.sh verify "\$binary"/);
+  assert.match(producer, /continue-on-error: \$\{\{ needs.plan.outputs.mac_bundle_from_host != 'true' \}\}/);
+  assert.match(jobBlock(pipeline, bundle), /steps: \*mac-bundle-steps/);
+  assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
+});
+
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
   const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station"];
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
@@ -319,20 +411,17 @@ test("put-*: each waits for its own part's chain alone, never for another part's
   assert.deepEqual([...pipeline.matchAll(/^  (put-[\w-]+):\n/gm)].map((m) => m[1]).sort(), Object.keys(PUTS).sort());
   for (const [name, p] of Object.entries(PUTS)) {
     const needs = needsOf(jobBlock(pipeline, name));
-    assert.deepEqual(needs.sort(), [...COMMON, ...p.chain, ...p.deltas].sort(), `${name}'s needs`);
-    for (const other of PART_JOBS.filter((j) => !p.chain.includes(j) && !p.deltas.includes(j))) {
+    assert.deepEqual(needs.sort(), [...COMMON, ...p.chain].sort(), `${name}'s needs`);
+    for (const other of PART_JOBS.filter((j) => !p.chain.includes(j))) {
       assert.ok(!needs.includes(other), `${name} waits for ${other}, another part's`);
     }
   }
 });
 
 test("put-*: a part whose own chain succeeded is put though another part is still running, failed or was cut", () => {
-  for (const [name, p] of Object.entries(PUTS)) {
+  for (const name of Object.keys(PUTS)) {
     // the others' results are not in its needs at all: what they do (running, failed, cancelled) cannot reach it
     assert.equal(evalJob(name, {}), true, `${name}: its chain succeeded`);
-    // its own deltas failing (continue-on-error) or skipped never hold its release back
-    for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "failure" }), true, `${name}: ${d} failed`);
-    for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "skipped" }), true, `${name}: ${d} skipped`);
     // an API or static not planned is no reason to wait
     assert.equal(evalJob(name, { api: "skipped", static: "skipped", "monoid-api": "skipped" }), true, `${name}: api, static skipped`);
   }
@@ -355,26 +444,22 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   assert.equal(steps.filter(([, s]) => s === "&put-steps").length, 1, "defined once");
   // the run artifacts the part jobs upload, and which put-* takes each
   const artifacts: Record<string, string> = {
-    "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win-arm64",
     "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win-arm64",
   };
   const uploads = [...pipeline.matchAll(/uses: actions\/upload-artifact@(\S+)\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)];
-  const delta = "deltas-${{ env.PART }}-SHA";
-  const expected = [...Object.keys(artifacts).filter((name) => name.startsWith("release-")), delta];
   const names = uploads.map(([, version, name]) => {
     assert.equal(version, "v7", `${name} must use actions/upload-artifact@v7`);
     return name!.replace("${{ github.sha }}", "SHA");
   });
-  assert.deepEqual(names.sort(), expected.sort(), "upload each release and the client delta declaration");
-  const glob = (g: string) => new RegExp(`^${g.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  assert.deepEqual(names.sort(), Object.keys(artifacts).sort());
+  assert.doesNotMatch(pipeline, /^  deltas-(?:android|desktop(?:-win(?:-arm64)?)?):|&deltas-steps/m);
+  assert.match(pipeline, /^  deltas-web:/m);
   for (const name of Object.keys(PUTS)) {
     const block = jobBlock(pipeline, name);
     const sha = (v: string) => v.replace("${{ github.sha }}", "SHA").replace(/^''$/, "");
-    const deltas = sha(block.match(/^      DELTAS: (.+)$/m)![1]!), releases = sha(block.match(/^      RELEASES: (.+)$/m)![1]!);
-    for (const [artifact, owner] of Object.entries(artifacts)) {
-      const takes = glob(deltas).test(artifact) || (releases !== "" && glob(releases).test(artifact));
-      assert.equal(takes, owner === name, `${name} ${takes ? "takes" : "misses"} ${artifact}`);
-    }
+    assert.doesNotMatch(block, /DELTAS:|env\.DELTAS/);
+    const release = sha(block.match(/^      RELEASES: (.+)$/m)![1]!);
+    assert.equal(release, Object.keys(artifacts).find((key) => artifacts[key] === name) ?? "");
     const hand = block.match(/^      HANDED: (.+)$/m)![1]!;
     for (const [other, p] of Object.entries(PUTS)) {
       if (other !== name) for (const j of p.chain) assert.ok(!hand.includes(`needs.${j}.`), `${name} unhands ${j}'s`);
@@ -389,6 +474,72 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   // (without the list release-put.sh deletes the staged copies it took back, inline)
   assert.match(putSteps, /run: STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"\n/);
 });
+
+function clientDeltaSteps() {
+  const steps = stepsOf(jobBlock(pipeline, "put-android"));
+  const index = steps.findIndex((step) => step.startsWith("      - id: deltas\n"));
+  assert.ok(index > 0);
+  const [make, put, release] = steps.slice(index, index + 3);
+  assert.ok(make && put && release);
+  assert.match(put, /^      - id: put-deltas\n/);
+  assert.match(release, /^      - id: put-release\n[\s\S]*STILLFAIL_STAGED_LIST=/);
+  return { make, put };
+}
+
+test("put-*: build deltas without credentials and upload all files before replacing the feed", () => {
+  const { make, put } = clientDeltaSteps();
+  for (const step of [make, put]) assert.match(step, /^        continue-on-error: true$/m);
+  assert.doesNotMatch(make, /CLOUDFLARE_API_TOKEN|secrets\.|^        env:/m);
+  assert.match(make, /node scripts\/release-deltas\.ts "\$RUNNER_TEMP\/release" --into "\$RUNNER_TEMP\/deltas" --deadline 150$/m);
+  assert.equal(stepIfOf(put), "steps.deltas.outcome == 'success'");
+  assert.match(put, /^        env:\n          CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}\n        run:/m);
+  assert.doesNotMatch(put, /MONOID_CLOUDFLARE_API_TOKEN/);
+  assert.match(put, /sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/deltas"[\s\S]*cp -a "\$RUNNER_TEMP\/deltas\/\." "\$RUNNER_TEMP\/release\/"/);
+});
+
+for (const mode of ["success", "make-fails", "upload-fails", "missing", "empty"]) {
+  test("put-*: inline deltas, " + mode, (t) => {
+    const { make, put } = clientDeltaSteps();
+    const dir = mkdtempSync(join(tmpdir(), "client-deltas-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "scripts"));
+    mkdirSync(join(dir, "release"));
+    const feed = join(dir, "release", "feed.json");
+    writeFileSync(feed, "original");
+    // Leave a complete-looking feed even on failure to detect a premature copy.
+    writeFileSync(join(dir, "node"), `#!/bin/sh
+set -eu
+[ "$MODE" != missing ] || exit 0
+mkdir "$4"
+[ "$MODE" != empty ] || exit 0
+echo patch > "$4/app.delta"
+printf amended > "$4/feed.json"
+[ "$MODE" != make-fails ] || exit 11
+`, { mode: 0o755 });
+    writeFileSync(join(dir, "scripts/release-put.sh"), `set -eu
+touch attempted
+[ "$1" = --files ]
+[ "$MODE" != upload-fails ] || exit 12
+if [ -f "$2/app.delta" ]; then mv "$2/app.delta" uploaded; fi
+`);
+    const run = (step: string) => {
+      const script = step.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: dir, env: { PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, MODE: mode }, encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, step === make ? (mode === "make-fails" ? 11 : 0) : (mode === "upload-fails" ? 12 : 0), result.stderr);
+      return result.status === 0 ? "success" : "failure";
+    };
+    const outcome = run(make);
+    assert.equal(readFileSync(feed, "utf8"), "original");
+    if (stepRuns(stepIfOf(put), {}, { "deltas.outcome": outcome })) run(put);
+    assert.equal(existsSync(join(dir, "attempted")), mode !== "make-fails" && mode !== "missing");
+    assert.equal(existsSync(join(dir, "uploaded")), mode === "success");
+    assert.deepEqual(readdirSync(join(dir, "release")), ["feed.json"]);
+    assert.equal(readFileSync(feed, "utf8"), mode === "success" ? "amended" : "original");
+  });
+}
 
 // A rerun of the run's failed jobs, as GitHub does it: each job that failed or was cancelled, and every job that needs
 // one of them, runs again; the rest keep their results and outputs (a build's hand key among them).
@@ -551,6 +702,24 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
   assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
   assert.match(waitBlock, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
   assert.match(waitBlock, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
+});
+
+test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
+  const mac = jobBlock(betaStation, "station-mac");
+  const merge = jobBlock(betaStation, "station");
+  assert.match(mac, /runs-on: macos-26/);
+  assert.match(mac, /MACOS_DEVELOPER_ID_KEYCHAIN_B64_1/);
+  assert.match(mac, /KEYCHAIN_PASSWORD_AFK/);
+  assert.match(mac, /release\.sh station --station-mac/);
+  assert.doesNotMatch(mac, /RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.match(merge, /runs-on: ubuntu-24\.04/);
+  assert.doesNotMatch(merge, /KEYCHAIN/);
+  assert.match(merge, /RELEASE_SIGNING_KEY/);
+  assert.match(merge, /release\.sh station --station-merge/);
+  assert.match(merge, /STILLFAIL_UNSTAGE_MATCH=stillfail-station-darwin-arm64\.tar\.gz /);
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evalStationJob("station", { "station-mac": result }, { outputs: { station: "true" } }), false);
+  }
 });
 
 test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
@@ -795,10 +964,17 @@ test("Android restores APK inputs by version and saves a cold build without stri
     "pion/app/android/apk.lock", "pion/app/android/apk.json", "pion/app/android/app/**",
     "pion/app/android/delta/**", "pion/app/android/host-res/**", "pion/app/pion.lock",
     "pion/app/scripts/android-pion.sh", "pion/app/scripts/platform/apk-proguard-android-optimize.txt",
-    "pion/tools/apptools/packages/apk/src/build.pion",
+    "pion/tools/apptools/packages/apk/src/build.pion", "pion/app/TOOLCHAIN", "pion/app/android/mimalloc_android.c",
   ]) assert.ok(inputs.includes(`'${path}'`), path);
   assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v3-\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
 
+  for (const workflow of [pipeline, stable]) {
+    const android = jobBlock(workflow, "android");
+    assert.ok(android.includes("ANDROID_PION_SAVE_JNI: ${{ runner.temp }}/android-jni"));
+    assert.ok(android.includes(workflow === pipeline
+      ? 'unset CLOUDFLARE_API_TOKEN; ANDROID_PION_PREBUILT_JNI="$RUNNER_TEMP/android-jni"'
+      : "ANDROID_PION_PREBUILT_JNI: ${{ runner.temp }}/android-jni"));
+  }
   const steps = jobBlock(pipeline, "android").split(/^      - /m);
   const budget = steps.find(step => step.startsWith("id: budget"));
   assert.ok(budget);
@@ -858,7 +1034,10 @@ done
         ANDROID_NDK_HOME: home, ANDROID_NDK_LATEST_HOME: latest },
     });
     assert.equal(readFileSync(join(dir, "downloads"), "utf8").trim(), want.join("\n"));
-    assert.equal(readFileSync(join(dir, "env"), "utf8").split("\n")[0], "ANDROID_NDK_HOME=" + join(dir, ndk));
+    const env = readFileSync(join(dir, "env"), "utf8").split("\n");
+    assert.equal(env[0], "ANDROID_NDK_HOME=" + join(dir, ndk));
+    assert.ok(env.includes("STILLFAIL_BUILD_CACHE=" + join(dir, ".cache/stillfail-apk/build")));
+    assert.ok(env.includes("APPTOOLS_CACHE=" + join(dir, ".cache/stillfail-apk/apptools")));
   }
   const release = readFileSync(new URL("../scripts/release.sh", import.meta.url), "utf8");
   file("scripts/release.sh", release);
@@ -1143,6 +1322,35 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
 const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
 
 for (const job of ["desktop-win", "desktop-win-arm64"]) {
+  test(`${job}: isolate both Windows builds and give only the put step the upload token`, () => {
+    const block = jobBlock(pipeline, job);
+    const steps = stepsOf(block);
+    const step = (name: string) => {
+      const found = steps.find(s => s.includes(name));
+      assert.ok(found, name);
+      return found;
+    };
+    const start = step("id: started");
+    assert.ok(start.includes("MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}"));
+    assert.match(start, /MONOID_CI.* = on .*&& .*MQ_PREBUILT_HIT.* = true .*then[\s\S]*nohup .*STILLFAIL_VARIANT=monoid-beta/);
+    const build = step("id: build\n");
+    for (const s of [start, build]) {
+      assert.match(s, /STILLFAIL_WIN_RES_DIR="\$RUNNER_TEMP\/monoid-res"/);
+      assert.match(s, /STILLFAIL_WIN_BUILT_DIR="\$RUNNER_TEMP\/monoid-built"/);
+    }
+    assert.match(build, /RELEASE_SIGNING_KEY:/);
+    assert.doesNotMatch(build, /CLOUDFLARE_API_TOKEN|win\.sh put/);
+    assert.match(build, /STILLFAIL_SETUP_OUT="\$RUNNER_TEMP\/monoid-setup"/);
+    assert.match(build, /STILLFAIL_UI_LIB=.*PION_RT_LIB=/);
+    assert.match(build, /still_rc=\$\?[\s\S]*wait "\$monoid"[\s\S]*monoid_packed=1/);
+    const put = step("name: Put its files");
+    assert.match(put, /CLOUDFLARE_API_TOKEN:/);
+    assert.doesNotMatch(put, /RELEASE_SIGNING_KEY/);
+    assert.match(step("id: monoid-upload"), /steps\.build\.outputs\.monoid_packed[\s\S]*compression-level: 0/);
+    assert.match(step(job === "desktop-win" ? "name: What a cut build" : "name: A cut build"), /build-monoid\/winpid.*taskkill/);
+    assert.match(block, /monoid: .*steps\.build\.outputs\.monoid_packed.*steps\.monoid-upload\.outcome/);
+  });
+
   test(`${job}: upload the feeds before the immutable put and replace artifacts on reruns`, () => {
     const steps = stepsOf(jobBlock(pipeline, job));
     const build = steps.findIndex((s) => /^        id: build$/m.test(s));
@@ -1695,6 +1903,8 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
                 visit("scripts/with-timeout.sh");
+                visit("scripts/mq-mac-station-pion.sh");
+                visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
               } else visit("pion/station-host/tests/windows_lifecycle.mjs");
             }
@@ -2037,16 +2247,18 @@ test("a sparse checkout widened over the network retries its lazy blob fetch", (
   // one (GIT_NO_LAZY_FETCH=1, which never fetches) may call git directly.
   const dir = new URL("../.github/workflows/", import.meta.url);
   const bare = /\bgit\b(?:\s+-c\s+\S+)*\s+sparse-checkout\s+(?:set|add|disable|reapply)\b/;
-  let wrapped = 0;
+  const wrapped: string[] = [];
   for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
     const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
     for (const [i, line] of lines.entries()) {
-      if (/scripts\/git-sparse-expand\.sh (?:set|add|disable)\b/.test(line)) wrapped++;
+      const op = line.match(/scripts\/git-sparse-expand\.sh (set|add|disable)\b/)?.[1];
+      if (op) wrapped.push(`${name} ${op}`);
       if (!bare.test(line) || /\bGIT_NO_LAZY_FETCH=1\s+git\b/.test(line)) continue;
       assert.fail(`${name}:${i + 1}: use bash scripts/git-sparse-expand.sh instead: ${line.trim()}`);
     }
   }
-  assert.ok(wrapped >= 4, `expected the four widened sparse checkouts to use git-sparse-expand.sh, saw ${wrapped}`);
+  assert.ok(wrapped.includes("pion-station-main.yml add"));
+  assert.ok(wrapped.filter((op) => op === "pion-station.yml set").length >= 2);
 });
 
 test("core workflows bound Git HTTP low-speed stalls at workflow level", () => {
@@ -2380,4 +2592,58 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
     }
   }
   assert.ok(hardenedCount >= 90, `expected >= 90 hardened checkout steps across the 5 workflows, got ${hardenedCount}`);
+});
+
+test("beta-station plans and waits for natives from the sparse checkout", () => {
+  assert.doesNotMatch(betaStation, /git-sparse-expand\.sh/);
+  const jobs = docs[".github/workflows/beta-station.yml"]!.jobs!;
+  for (const name of ["plan", "wait-natives"]) {
+    const checkouts = jobs[name]!.steps!.filter((s) => s.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkouts.length, 2, name);
+    for (const step of checkouts) {
+      assert.equal(step.with?.["sparse-checkout-cone-mode"], false);
+      assert.deepEqual(String(step.with?.["sparse-checkout"]).trim().split("\n"),
+        ["/.github/actions/node/", "/scripts/", "/.node-version", "/package.json", "/pion/station/TOOLCHAIN"]);
+    }
+  }
+});
+
+test("each station shard downloads only delta inputs and shares one worker pool and upload", () => {
+  const block = jobBlock(betaStation, "deltas-station");
+  assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
+  assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
+  assert.doesNotMatch(block, /tar\.xz/);
+  assert.ok(block.includes('platform_args+=(--platform "${platforms[i]}")'));
+  assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
+  assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
+  assert.equal(block.match(/release-put\.sh --files/g)?.length, 1);
+});
+
+test("preview publishes each successful Windows build only on main pushes", () => {
+  const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
+  const block = jobBlock(preview, "publish-windows");
+  assert.match(block, /^    needs: \[windows, windows-arm64\]$/m);
+  assert.match(jobBlock(preview, "windows-arm64-setup"), /^    needs: windows-arm64$/m);
+  const steps = docs[".github/workflows/preview.yml"]!.jobs!["publish-windows"]!.steps!;
+  const downloads = steps.filter(s => s.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(downloads.map(s => s.id), ["x64", "arm64"]);
+  const results = ["success", "failure", "skipped", "cancelled"];
+  for (const x of results) for (const a of results) {
+    for (const [event, ref] of [["push", "main"], ["push", "topic"], ["pull_request", "main"], ["workflow_dispatch", "main"]] as const) {
+      const values: Record<string, string> = {
+        "github.repository_owner": "AFK-surf", "github.ref": "refs/heads/" + ref, "github.event_name": event,
+        "needs.windows.result": x, "needs.windows-arm64.result": a, "steps.native.outcome": "success",
+      };
+      const ctx = { needs: [x, a], cancelled: false, lookup: (key: string) => values[key] };
+      const expected = event === "push" && ref === "main" ? [x === "success", a === "success"] : [false, false];
+      const run = runs(jobIf(block), ctx);
+      assert.equal(run, expected.some(Boolean));
+      assert.deepEqual(downloads.map(s => run && runs(s.if, { ...ctx, needs: [] })), expected);
+      assert.equal(runs(jobIf(block), { ...ctx, cancelled: true }), false);
+    }
+  }
+  // A failed first download must not suppress the second or its publish step.
+  const ctx = { needs: ["failure"], cancelled: false, lookup: (k: string) => k === "steps.x64.outcome" ? "failure" : "success" };
+  assert.ok(runs(downloads[1]!.if, ctx));
+  assert.ok(runs(steps.at(-1)!.if, ctx));
 });

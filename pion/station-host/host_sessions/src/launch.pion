@@ -536,7 +536,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let no_local = plugin_external || isolated
   if runtime == "acp" && no_local { return Err(host_upkeep::config_lang(w,data).tr("station.profile.acpRestrictedRefused",[])) }
   // (actor.ts `openOptions`: launch_open.pion)
-  let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), sep=path_sep(station_sys::os_name()))
+  let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
   let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
@@ -567,6 +567,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
     _ => ()
   }
+  let egress_cgroup = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
@@ -634,7 +635,13 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
     apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words)?
   } else { spec1 }
-  let spec = apply_pool_egress_route_to_launch(egress_route, spec2)?
+  let spec3 = if !in_process_runner {
+    apply_vibe_bridge_to_launch(spec2, assets, base_path, os)
+  } else { spec2 }
+  if runtime == "vibe" && !in_process_runner && spec3.bridge_script.is_none() {
+    io_eprintln(w, "WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.")
+  }
+  let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup)?
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {

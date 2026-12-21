@@ -99,6 +99,16 @@ fn mark_sparse(density : Option[WindowDensity]) -> Unit {
   match density { Some(d) => d.sparse = true; None => () }
 }
 
+/// How many stations a list found sparse merges station by station rather than read its prefix (again).
+let SPARSE_MERGE_MOST : Int = 16
+
+/// Whether a list of `stations` found sparse (`window_sparse`, as this read or one before found it) merges its window
+/// station by station (`merge_visible`, a seek each), its prefix not read (again): of a few stations, a prefix thinned by
+/// other workspaces' rows, sub-chats or hidden ones reads many more index rows than the window it finds.
+fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
+  stations <= SPARSE_MERGE_MOST && window_sparse(density)
+}
+
 /// The rows after an unpinned prefix, read on from its tail's time off the covering index as `visible_prefix` reads
 /// its head: one statement of at most `need * 3` and some index rows (160), whatever the stations or the prefix's depth.
 /// `None` where what was read cannot prove the window (the caller merges instead, and a list told `density` merges its

@@ -273,6 +273,24 @@ pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? :
 }
 
 ///|
+/// A menu item whose sole action is opening `submenu`: cascades beside the menu on a wide pointer Comma menu,
+/// and drills down in place (a level of the same popover or sheet, titled `title` or `label`) on touch, narrow
+/// screens, or default glass look. Prefer this over `menu_item_of(..., fn() { }, submenu=...)`.
+pub fn menu_submenu_of(label : String, submenu : () -> Array[Option[MenuItem]], icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, title? : String, from? : Beside, along? : view::Along) -> MenuItem {
+  let sub_title = match title {
+    Some(v) => v
+    Option::None => label
+  }
+  let anchor = match from {
+    Some(v) => v
+    Option::None => at_point(0.0, 0.0)
+  }
+  menu_item_of(label, fn() {
+    menu(submenu(), from=anchor, title=sub_title, along?=along)
+  }, icon?=icon, mark?=mark, danger?=danger, disabled?=disabled, disabled_by?=disabled_by, further=true, submenu=submenu)
+}
+
+///|
 /// The menu open now (one at a time, as Radix's are), by its key ("" none), and where a right click opened it: what
 /// reads the key whole (menu_open_key) told as it changes.
 // kept across runs: put back by parts_reset, as a run begins (run_begin)

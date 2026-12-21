@@ -40,6 +40,15 @@ test("read as code: a call in a string or a comment is none, a space before the 
   assert.equal(waits('assert.equal(waits("await sleep(5);"), 1);\nconst s = `setTimeout(f, 1)`;'), 0);
   assert.equal(waits("await sleep (5);\nsetTimeout\t(f, 1);\nawait until<string>(look, ok);"), 3);
   assert.equal(waits("x.sleep(5); Effect.sleep(5); await x.waitFor(ok);"), 1);
+  // Each syntax must reach the parser even when it is the only call in the file.
+  assert.equal(waits("until<string>(look, ok)"), 1);
+  for (const file of ["x.ts", "x.js"]) {
+    for (const src of ["obj.waitFor?.(ok)", "sleep_ms /* delay */ (1)", "sleep_us // next line\n(2)",
+      "until\u0085(ready)", "setInterval\u200b(f, 10)", "// sleep\nw\\u0061itFor(ok)"]) {
+      assert.equal(waits(src, file), 1, src);
+    }
+    assert.equal(waits("const untilNext = 0; const sleep = fn; const f = obj.waitFor;", file), 0);
+  }
   // Rust, Pion and C, by their tokens
   assert.equal(waits('let s = "thread::sleep(d)"; // sleep(d)\n/* sleep(d) /* nested */ sleep(d) */\nlet r = r#"sleep(d)"#;', "client/shell/src/tests.rs"), 0);
   assert.equal(waits("std::thread::sleep (d);\nlet c = 'x'; fn f<'a>(x: &'a str) { tokio::time::sleep(d).await }", "client/shell/src/tests.rs"), 2);

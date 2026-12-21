@@ -24,6 +24,7 @@ fn sdp_s(s : String) -> base_codec::Json {
 }
 
 fn sdp_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
   sdp_ok(store::open_account_db(s.sh, name)).db
 }
 

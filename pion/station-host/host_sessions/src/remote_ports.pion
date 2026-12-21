@@ -228,7 +228,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       if station=="" && (match base_codec::json_get(req,"method") { Some(Str("peers")) => true; _ => false }) {
         // The transport's roster of the workspace (peer.ts `roster`).
         match self.plane {
-          Some(p) => { let _ = p.roster_to(ws,self.pending(answered(reply))) }
+          Some(p) => { let _ = p.try_roster_to(ws,self.pending(answered(reply))) }
           None => reply(Ok(base_codec::json_obj([("workspace",base_codec::json_str("")),("stations",base_codec::json_arr([])),("current",base_codec::json_bool(false))])))
         }
         return
@@ -237,7 +237,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     }
     "cloudState" => reply(Ok(self.cloud_state()))
     "listStations" => match self.plane {
-      Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
+      Some(p) => { let _ = p.try_roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
     "sandboxes" => {
@@ -260,6 +260,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
           Some(below) => match (self.disk_fn)() { Some(sp) => sp.free < below; None => false }
           None => self.disk_low()
         }
+        if self.relieve_below.is_some() { self.note_upkeep_progress() }
         reply(Ok(base_codec::json_bool(low)))
         return
       }
@@ -284,7 +285,10 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
-    "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
+    "closeRoom" => {
+      self.note_upkeep_progress()
+      reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
+    }
     "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => self.remote_tree(op, arg_str(args,0), reply)
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {

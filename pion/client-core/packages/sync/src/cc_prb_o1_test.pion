@@ -308,6 +308,7 @@ test "chat_counts: legacy replace waits for a rebuild after derive" {
 
 test "chat_counts: filtered list and groups agree with fallback on overlapping overlays" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("prb-counts")
   let db = prb_counts_open(sh, true, false)
   let sep = StringBuilder::new()
   sep.write_byte(1 as Byte)

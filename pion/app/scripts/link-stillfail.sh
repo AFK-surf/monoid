@@ -207,6 +207,8 @@ trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} 2>/dev/null || true' 
 if [ "$USE_PREBUILT_BIN" = 1 ]; then
   RT="$STILLFAIL_PREBUILT_RT"
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
+elif [ "$PLATFORM" = windows ] && [ -n "$RT" ] && command -v cygpath > /dev/null 2>&1; then
+  RT="$(cygpath -m "$RT")"
 elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
@@ -247,6 +249,8 @@ if [ "$USE_PREBUILT_BIN" = 1 ]; then
   else
     echo "link-stillfail.sh: using prebuilt $PLATFORM ($TARGET) staticlib ($LIB) and runtime ($RT)"
   fi
+elif [ "$PLATFORM" = windows ] && [ -n "$LIB" ] && command -v cygpath > /dev/null 2>&1; then
+  LIB="$(cygpath -m "$LIB")"
 elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$LIB" ]; then
   case "$PLATFORM" in
     windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;

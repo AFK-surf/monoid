@@ -134,6 +134,12 @@ test "conn_pragmas: connection setup preserves table and shared generations" {
   db.set_query_observer(None)
   debug_assert(told == ["PRAGMA synchronous = NORMAL"] && cpp_setting(db, "synchronous") == 1, "observed normal")
   debug_assert(cpp_gens() == gens && db.table_generation("threads") == table, "normal preserved generations")
+  told.clear()
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { told.push(sql) }))
+  debug_assert(db.set_synchronous_full() is Ok(_), "full")
+  db.set_query_observer(None)
+  debug_assert(told == ["PRAGMA synchronous = FULL"] && cpp_setting(db, "synchronous") == 2, "observed full")
+  debug_assert(cpp_gens() == gens && db.table_generation("threads") == table, "full preserved generations")
   debug_assert(match db.first("PRAGMA journal_mode", []) { Ok(Some(r)) => sql_db::row_val(r, "journal_mode") is Str("off"); _ => false }, "offline journal")
   db.close()
 }

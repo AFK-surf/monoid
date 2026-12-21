@@ -87,10 +87,13 @@ test "switched_go_on and resume_turn fail over off a withdrawn pool profile inst
       Ok(Some(r)) => r
       _ => panic("missing s-pinned")
     }
+    let frames = capture_session_changes(engine)
     match resume_turn(w, s, engine, db, owner, srow2, "s-pinned", 2L, station_drivers::GO_ON_AFTER_SWITCH) {
       Ok(_) => ()
       Err((_, err)) => panic("resume_turn failed: " + err)
     }
+    engine.tr.drain()
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s-pinned\"}]"],frames.join(","))
     let row2 = match db.first("SELECT profile, profile_pinned FROM sessions WHERE key='s-pinned'", []) {
       Ok(Some(r)) => r
       _ => panic("missing s-pinned after")
@@ -128,7 +131,10 @@ test "waiting_timers non-refill wakeup fails over off a withdrawn profile before
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
 
+    let frames = capture_session_changes(engine)
     fire_due_waiting(w, s, engine, db, owner, 200L)
+    engine.tr.drain()
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s-wait\"}]"],frames.join(","))
 
     let row = match db.first("SELECT profile FROM sessions WHERE key='s-wait'", []) {
       Ok(Some(r)) => r

@@ -12,7 +12,7 @@ fn account_settle_login(root : String, id : String, home : String, page : host_c
   let now = 1000L
   ProfileLogin::{
     id, runtime: "codex", service: "", home, fresh: true, workspace: "ws-1", state: "done", url: None, user_code: None,
-    error: None, callback_error: None, started_at: now, expires_at: now + 60000L, created: None, create_error: None, child: None, event_id: 7L,
+    error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L, created: None, create_error: None, child: None, event_id: 7L,
     out_eof: true, err_eof: true, exited: true, exit_code: Some(0), raw_output: "", output: "", opened: root + "/opened",
     page, browser: true, screen: None, kiro: None, agy: None,
     words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",

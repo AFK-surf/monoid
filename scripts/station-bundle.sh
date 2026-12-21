@@ -12,7 +12,7 @@
 #                                                          services run)
 #   stillfail/station/{main.js, built workers and assets, mesh.node, stillfail-runner,
 #                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job,
-#                      and what bin/stillfail and bin/stillfail.cmd run),
+#                      and what bin/stillfail and bin/stillfail.cmd run), stillfail-updater, mar,
 #                      package.json, pion-rules/rules.wasm}
 #                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
 #                                                          macOS app for what macOS grants §4;
@@ -56,6 +56,7 @@ mesh="$(native mesh)"
 runner="$(native runner)"
 rescue="$(native rescue)"
 cli="$(native cli)"
+updater="$(native updater)"
 mar="$(native mar)"
 helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
 # The multi-call Pion binary (`stillfail-station-pion`, also serving `stillfail-pion` reader/builder/mesh-front modes).
@@ -85,7 +86,7 @@ cp "$mesh" "$runner" "$app/station/"
 [ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
 cp "$rescue" "$app/rescue/stillfail-rescue$x"
 cp "$station_pion" "$app/station/"
-cp "$cli" "$mar" "$app/station/"
+cp "$cli" "$updater" "$mar" "$app/station/"
 # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
 # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
 [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
@@ -105,11 +106,11 @@ if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
     "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
     "$app/rescue/stillfail-rescue" fail.still.rescue \
     "$app/station/stillfail-station-pion" fail.still.station-pion "$app/station/stillfail-cli" fail.still.cli \
-    "$app/station/mar" fail.still.mar \
+    "$app/station/stillfail-updater" fail.still.updater "$app/station/mar" fail.still.mar \
     "$hm/agent-desktop" fail.still.agent-desktop "$hm/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper \
     "$app/station/still.fail Helper.app" fail.still.helper >&2 ||
     { echo "::warning::the station's native parts were not signed (.github/sign-station.sh): ad hoc" >&2
-      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
+      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$updater" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
       rm -rf "$app/station/still.fail Helper.app"; cp -R "$helper" "$app/station/"; }
 fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here

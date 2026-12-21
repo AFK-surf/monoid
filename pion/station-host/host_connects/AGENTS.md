@@ -20,6 +20,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   A multi-select card's state is its own keyboard; the overlay beside the answered set (`telegram_answered.pion`) only lets presses quicker than Telegram's edits build on each other, so a restart or the other station reads the keyboard alone.
   A working thread's 👀 is one wanted state for each connect, channel and thread, set on the caller's thread before any job is queued (`telegram_react.pion`); one run at a time brings Telegram to it, so a clear that comes while a request is out still takes it off. Nothing is timed or retried, and a reaction Telegram refused (4xx) is not asked for again or taken off.
   A reply's quoted message is only what its own update carries (the Bot API cannot fetch a message), so the worker keeps it in a bounded process-wide table before delivery (`telegram_replied.pion`) and the sessions actor takes it once as it brings the reply in.
+  An album's items (`media_group_id`) are taken as one message, in order, at most ten. A batch that ends in an album that is not full holds it: nothing of it is taken and no offset is kept past its first item, so Telegram keeps it, and the worker asks again after a short quiet time (`telegram_batch.pion`); a stop or a refused token meanwhile takes nothing.
   A post's photos go out as an album and its short words as the first photo's caption, but a question's words only as `sendMessage` (`editMessageText` cannot change a photo's caption, and a card ends by editing its message).
   A call to Telegram that an existing connect makes outside its worker (a post, a download, "typing", a reaction, a card's end; not the requests that make a connect or check a token) takes its stop from `connect_call_stop(data, id, stop)` before it reads the connect's config. `run_connects` writes the connect's current run stop there, so stopping only this connect (disable, new token, reconnect, removal) also ends these calls; a write that turns it off or changes its token ends the run at once (`connect_run_cancel`), and a worker whose run was ended is never kept by a reload.
 - A Slack envelope or a Feishu frame of a message is answered only on the sessions actor's word that it is kept
@@ -64,7 +65,11 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   plaintext loopback callbacks only for the login's `callbackPort` with `Sec-Fetch-Dest: document` (blocking `/favicon.ico` and
   subresources). In `auto` mode, X11 is enabled only for Chrome or Chromium binaries whose managed policy directory exists
   (`/etc/opt/chrome/policies/managed` or `/etc/chromium/policies/managed`, where `pool-netns` mounts policies); unsupported
-  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies.
+  browsers or a missing directory fall back to CDP so no X11 browser runs without managed policies. Before launching Chromium,
+  X11 pool sign-in pre-writes `<profile>/Default/Preferences` (`cookie_controls_mode = 0`, WebRTC non-proxied UDP disabled,
+  `intl` languages when `egress_lang` is set), passes `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` plus optional
+  `--lang`/`TZ`/`LANG`/`LC_ALL`/`LANGUAGE` (with `en_US.UTF-8` → `C.UTF-8` locale fallback), cleans up the ephemeral profile
+  tree on exit, and when `egress_proxy_url` is set runs a fail-closed preflight (loopback blocked + Cloudflare trace IP check).
 - Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host

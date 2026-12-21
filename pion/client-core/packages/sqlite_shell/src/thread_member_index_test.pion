@@ -49,6 +49,7 @@ fn tmi_plan(db : sql::Sql, q : String) -> String {
 
 test "a thread's members are read by thread_member_thread, the same rows in the same order in a few steps" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("members-index")
   let db = tmi_ok(store::open_account_db(s.sh, "members-index")).db
   tmi_fill(db, 6000)
   let plan = tmi_plan(db, store::THREAD_MEMBERS)

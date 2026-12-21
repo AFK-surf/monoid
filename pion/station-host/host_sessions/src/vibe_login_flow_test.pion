@@ -7,7 +7,7 @@ import "host_connects"
 fn vibe_flow_login() -> ProfileLogin {
   ProfileLogin::{
     id: "vibe-sub", runtime: "vibe", service: "", home: "/tmp/nonexistent-vibe-flow/vibe-sub", fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, callback_error: None, started_at: 0L, expires_at: 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 0L, expires_at: 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 21L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,

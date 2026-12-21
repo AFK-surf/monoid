@@ -65,6 +65,7 @@ fn fhp_setup_wal_session(name : String) -> (Harness, sqlite_shell::SqliteShell, 
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account(name)
   let db = match store::open_account_db(h.sh, name) {
     sql::SqlResult::Ok(opened) => opened.db
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -133,7 +134,7 @@ fn fhp_open_unread(station : String) -> String {
   "{\"id\":101,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}"
 }
 
-fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : RuntimeSession, call : String, refresh : Bool) -> Unit {
+fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : RuntimeSession, call : String, changed : Bool) -> Unit {
   let from = sqlite.ran.length()
   pion_rt_test_set_mono_step(1L)
   send(h, sess, call)
@@ -143,9 +144,8 @@ fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : Runt
   for i in 0..<steps.turn_names.length() {
     if step_label(steps.turn_kinds[i], steps.turn_names[i]) == "refresh:chat" { rebuilt = true }
   }
-  fhp_must(rebuilt == refresh, "chat refresh " + call + emitted_text())
-  if refresh { return }
-  fhp_must(fhp_emitted_for(92L).length() == 0, "unchanged chat " + call)
+  fhp_must(!rebuilt, "chat refresh " + call + emitted_text())
+  if !changed { fhp_must(fhp_emitted_for(92L).length() == 0, "unchanged chat " + call) }
   let mut probes = 0
   for i in from..<sqlite.ran.length() {
     let q = sqlite.ran[i]
@@ -153,7 +153,8 @@ fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : Runt
     if q.starts_with("SELECT n FROM entry WHERE ") && q.contains("ORDER BY n DESC LIMIT 1") {
       probes += 1
     } else {
-      fhp_must(!q.contains("FROM entry ") && !q.contains("JOIN entry ") && !q.contains("session_detail"), call + q)
+      fhp_must(!q.contains("FROM entry ") && !q.contains("JOIN entry ") && !q.contains("session_detail") &&
+      !q.contains("chat_opened") && !q.contains("chat_linked_meta"), call + q)
     }
   }
   fhp_must(probes <= 1, "repeated tail query " + call)
@@ -239,6 +240,7 @@ test "B5-ck runtime: client.focus keeps the unread divider after a successful re
   pion_rt_test_emitted_clear()
   fhp_assert_focus(h, sqlite, sess, "{\"id\":103,\"call\":\"client.focus\",\"params\":{\"chat\":null}}", true)
   let left = emitted_view(92L, previous=accepted)
+  fhp_must(cn(cg(left, "thread"), "unread") == 0, "leave uses the committed unread count")
   fhp_must(base_codec::json_get(left, "unreadLine").is_none(), "leave clears divider " + emitted_text())
   sqlite.dispose()
 }
@@ -316,6 +318,7 @@ fn fhp_hide() -> String {
 fn fhp_visit(mode : String) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession, String, base_codec::Json) {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
   let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
   let db = match open_checked_account_db(h.sh, "account-u-a") {
     Ok((db, false)) => db
@@ -399,9 +402,10 @@ test "focus: clean thread and session readers hide and resume three times then r
     let text = base_codec::json_stringify(live)
     fhp_must(text.contains("live two") && text.contains("\"said\":true"), mode + text)
     pion_rt_test_emitted_clear()
-    pf_send(fhp_hide())
-    fhp_must(sess.runtime_subs.get(66L) is Some(sub) && sub.unseen_change, "said must be cleared")
-    pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+    fhp_assert_focus(h, sqlite, sess, fhp_hide(), false)
+    fhp_must(sess.runtime_subs.get(66L) is Some(sub) && sub.unseen_change && sub.unseen_focus_val.is_some(), "said must be cleared")
+    fhp_must(fus_lines(66L).length() == 0, "no hidden delivery")
+    fhp_assert_focus(h, sqlite, sess, visit_call(IT_WS1, st, "chat:c-42", 42), true)
     fsl_wakes(sess)
     let resumed = base_codec::json_stringify(emitted_view(66L, previous=live))
     fhp_must(resumed.contains("live two") && !resumed.contains("\"said\":true"), resumed)
@@ -435,4 +439,77 @@ test "focus: hidden changes reach the reader and switching on resume rebuilds bo
     set_current_session(None)
     sqlite.dispose()
   }
+}
+
+test "focus: a hidden write invalidates the pending visit and delivers the new message" {
+  let (h, sqlite, sess, st, first) = fhp_visit("thread")
+  pion_rt_test_emitted_clear()
+  fhp_live(h, sess, st)
+  let live = emitted_view(66L, previous=first)
+  pion_rt_test_emitted_clear()
+  pf_send(fhp_hide())
+  let sub = match sess.runtime_subs.get(66L) { Some(s) => s; None => panic("reader") }
+  fhp_must(sub.unseen_focus_val.is_some(), "pending visit")
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let data = "{\"id\":42,\"last\":3,\"entries\":[{\"thread\":42,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hidden three\",\"at\":1790000000002}]}"
+  fhp_must(ev.apply_sse_batch([wire::Event::{ id: None, name: "thread", data }]) is sql::SqlResult::Ok(_), "hidden write")
+  rgn_settle(h, sess)
+  fsl_wakes(sess)
+  fhp_must(sub.unseen_change && sub.unseen_focus_val.is_none() && fus_lines(66L).length() == 0, "pending visit invalidated")
+  pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+  fsl_wakes(sess)
+  let resumed = base_codec::json_stringify(emitted_view(66L, previous=live))
+  fhp_must(resumed.contains("hidden three") && !resumed.contains("\"said\":true"), resumed)
+  stop_runtime_session(sess)
+  set_current_session(None)
+  sqlite.dispose()
+}
+
+fn fhp_opened(sub : RuntimeSub) -> base_codec::Json {
+  match sub.last_val {
+    Some(view) => match base_codec::json_get(view, "opened") {
+      Some(items) => items
+      None => panic("missing opened")
+    }
+    None => panic("missing page")
+  }
+}
+
+test "focus: leaving a live visit shares opened and does not rebuild another reader" {
+  let (h, sqlite, sess, st, first) = fhp_visit("switch")
+  pion_rt_test_emitted_clear()
+  fhp_live(h, sess, st)
+  let live = emitted_view(66L, previous=first)
+  fhp_must(base_codec::json_stringify(live).contains("\"said\":true"), "live mark")
+  let sub = match sess.runtime_subs.get(66L) { Some(s) => s; None => panic("reader") }
+  let other = match sess.runtime_subs.get(67L) { Some(s) => s; None => panic("other") }
+  let opened = fhp_opened(sub)
+  other.source = None
+  pion_rt_test_emitted_clear()
+  fhp_assert_focus(h, sqlite, sess, "{\"id\":103,\"call\":\"client.focus\",\"params\":{\"chat\":null}}", true)
+  fsl_wakes(sess)
+  fhp_must(!base_codec::json_stringify(emitted_view(66L, previous=live)).contains("\"said\":true"), "cleared")
+  fhp_must(physical_equal(opened, fhp_opened(sub)), "shared opened")
+  fhp_must(other.source.is_none() && fus_lines(67L).length() == 0, "other reader untouched")
+  stop_runtime_session(sess)
+  set_current_session(None)
+  sqlite.dispose()
+}
+
+test "focus: a read confirmed in the background invalidates only the matching pending visit" {
+  let (h, sqlite, sess, st, _) = fhp_visit("switch")
+  fhp_live(h, sess, st)
+  pf_send(fhp_hide())
+  let sub = match sess.runtime_subs.get(66L) { Some(s) => s; None => panic("reader") }
+  fhp_must(sub.unseen_change && sub.unseen_focus_val.is_some(), "hidden visit")
+  sess.core.outbox.tell(sync::CoreEvent::ThreadReadChanged(st, 43, 1, 0))
+  rgn_settle(h, sess)
+  fhp_must(sub.unseen_focus_val.is_some(), "another thread")
+  fhp_must(store::update_thread_read(sess.core.db, st, 42, 2, 0) is sql::SqlResult::Ok(_), "commit read")
+  sess.core.outbox.tell(sync::CoreEvent::ThreadReadChanged(st, 42, 2, 0))
+  rgn_settle(h, sess)
+  fhp_must(sub.unseen_change && sub.unseen_focus_val.is_none(), "confirmed read")
+  stop_runtime_session(sess)
+  set_current_session(None)
+  sqlite.dispose()
 }

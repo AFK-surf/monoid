@@ -150,10 +150,10 @@ fn ClientCore::show_read_asked_ids(
     }
   })
   match res {
-    sql::SqlResult::Ok((true, _)) => {
+    sql::SqlResult::Ok((true, cleared_ids)) => {
       // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
       match cleared_cols[0] {
-        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread))
+        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread), ids=cleared_ids)
         None => ()
       }
       self.note_read_asked(st, thread, n)
@@ -271,6 +271,8 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
   self.ensure_search_chat_observer()
   let observed = self.chat_gen_now()
   let again = [-1L, 0L]
+  let restored : Map[String, Map[String, Bool]] = Map::new()
+  let undone_rows : Array[(String, String, Int)] = []
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let all = match read_asked_in(b) {
@@ -289,7 +291,13 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
         if again[0] < 0L { again[0] = b.db.table_generation("chat") }
         match b.run(store::sql_chat_row_unread_again(), params=[tone, base_codec::json_str(a.station), base_codec::json_str(r.0), base_codec::json_int(taken)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => again[1] = again[1] + 1L
+          sql::SqlResult::Ok(_) => {
+            again[1] = again[1] + 1L
+            undone_rows.push((a.station, r.0, a.thread))
+            let ids = restored.get(a.station).unwrap_or(Map::new())
+            ids.set(r.0, true)
+            restored.set(a.station, ids)
+          }
         }
       }
       undone.push((a.station, a.thread))
@@ -303,7 +311,16 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
     sql::SqlResult::Err(_) => []
     sql::SqlResult::Ok(_) => {
       if again[1] > 0L {
-        self.opened_over_unread("", store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: again[1], gen_before: again[0], gen_after: self.db.table_generation("chat") }, observed)
+        let after = opened_chat_gen(self.db)
+        self.opened_over_unread("", store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: again[1], gen_before: again[0], gen_after: after }, observed)
+        let stations = restored.keys()
+        for st in stations {
+          if restored.get(st) is Some(ids) { self.workspace_marks.changed(st, ids.keys()) }
+        }
+        if after - again[0] == again[1] {
+          self.workspace_marks.advance_over_chat_writes(self.db, "", Map::new(), again[0], after, drop_station_all=true, extra_stations=stations)
+          self.inbox_memo.advance_kept_over_undo(self.db, undone_rows, again[0], after)
+        }
       }
       for u in undone {
         self.read_recovery.asked.remove(rr_thread_key(u.0, u.1))

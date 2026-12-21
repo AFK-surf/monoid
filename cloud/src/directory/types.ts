@@ -240,6 +240,13 @@ export function cleanPicture(value: unknown, origins: string[]): string | null {
   return typeof value === "string" && origins.some((origin) => isIconUrl(origin, value)) ? value : null;
 }
 
+/** Validates an org workspace's `transport_mode` input: `"hub_only"` persists `"hub_only"`; `"hybrid"` or `null` clears back to default `null`; anything else fails 400 `invalid_transport_mode`. */
+export function parseTransportMode(value: unknown): "hub_only" | null {
+  if (value === null || value === "hybrid") return null;
+  if (value === "hub_only") return "hub_only";
+  return fail(400, "invalid_transport_mode");
+}
+
 /** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
  * `station_memberships` is deliberately excluded so it is never stored in `told`, diffed into pushed frames, or returned by mutations. */
 export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships" | "multi_workspace_warnings" | "ui_config"> & { rigs: RigView[]; /** Kept to be told against alone: never in a view or event (each reader is told `resolveUiConfig`'s). */ ui_policy?: WorkspaceUiPolicy };

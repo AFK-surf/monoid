@@ -45,12 +45,21 @@ struct ChatsWindows {
   /// The personal Arc list's rows read apart, as `chat` stands (`arc_folder_rows`, `arc_top_named`).
   arc_folders : store::DbKeyedCache[Array[store::ArcApartRow]]
   arc_tops : store::DbKeyedCache[ArcTopCached]
+  /// Each workspace's folders' record parsed, by the text it was parsed of (`folder_doc`).
+  folder_docs : Map[String, (String, base_codec::Json)]
+  /// The personal Arc lists made of their windows (`views::personal_arc_kept`).
+  arc_made : views::PersonalArcMemo
+  /// The lists' bodies their runtimes were looked up in last, by reference (`arc_known`).
+  known : Array[(base_codec::Json, base_codec::Json, Array[String])]
+  /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
+  mut top_named : Option[ArcTopNamed]
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
   ChatsWindows::{
     last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0,
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=8), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
+    folder_docs: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
   }
 }
 
@@ -62,8 +71,17 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.bases.clear()
   self.made.clear()
   self.turns.clear()
+  self.forget_made()
+}
+
+/// What the lists were made of and made, let go of: each read again and made anew as it is asked.
+fn ChatsWindows::forget_made(self : ChatsWindows) -> Unit {
   self.arc_folders.clear()
   self.arc_tops.clear()
+  self.folder_docs.clear()
+  self.arc_made.clear()
+  self.known.clear()
+  self.top_named = None
 }
 
 fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {

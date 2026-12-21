@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
@@ -581,6 +581,17 @@ test("--platform, one run a platform, then --merge: the feed as one run of every
   cpSync(w.rel, whole, { recursive: true });
   await run(whole, w.pub);
   const platforms = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+  for (const args of [["--platform", "linux-x64", "--platform", "win32-x64"], ["--platform", "linux-x64,win32-x64,linux-x64"]]) {
+    const dir = join(w.tmp, `batch-${args.length}`);
+    mkdirSync(dir);
+    cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
+    cli(w.rel, w.pub, ...args, "--into", dir);
+    assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")).sort(),
+      ["station-beta.deltas.linux-x64.json", "station-beta.deltas.win32-x64.json"]);
+    const merge = spawnSync(process.execPath, [script, "--merge", dir], { encoding: "utf8" });
+    assert.equal(merge.status, 0, merge.stderr);
+    assert.equal(readFileSync(join(dir, "station-beta.json"), "utf8"), readFileSync(join(whole, "station-beta.json"), "utf8"));
+  }
   const merged = (dir: string, only: string[]) => {
     cpSync(w.rel, dir, { recursive: true });
     for (const p of platforms) {
@@ -670,5 +681,186 @@ test("persistent --worker and Android DeltaBatch JVM verify multiple bases and r
     const madeOut = join(tmp, `applied-${d.from}.apk`);
     java(["apply", join(pub, APK(d.from)), join(rel, d.file), madeOut]);
     assert.ok(readFileSync(madeOut).equals(readFileSync(join(rel, APK(101)))), `android from ${d.from}`);
+  }
+});
+
+test("a missing Windows package does not stop Linux deltas in the same run", (t) => {
+  const w = world(t);
+  rmSync(join(w.rel, STATION.win));
+  const into = join(w.tmp, "partial");
+  cli(w.rel, w.pub, "--platform", "win32-x64,linux-x64", "--into", into);
+  assert.equal(json(into, "station-beta.deltas.linux-x64.json").deltas.length, 1);
+});
+
+test("--platform rejects empty and unknown entries", () => {
+  for (const p of ["", "linux-x64,", "linux-x64,unknown"]) {
+    const r = spawnSync(process.execPath, [script, "unused", "--platform", p], { encoding: "utf8" });
+    assert.match(r.stderr, /usage: release-deltas/);
+    assert.notEqual(r.status, 0);
+  }
+});
+
+for (const arch of ["x64", "arm64"]) test(`Windows preview (${arch}) checks the handoff before moving the feed`, async t => {
+  const tmp = mkdtempSync(join(tmpdir(), "preview-win-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const part = arch === "x64" ? "win" : "win-arm64";
+  const feed = part + "/mbui/latest.json";
+  const exe = (n: number) => `win/stillfail-mbui-${n}-${arch}-win.exe`;
+  const setup = `pion/app/out/setup${arch === "x64" ? "" : "-arm64"}`;
+  const bin = join(tmp, "bin");
+  const beta = "pion/app/scripts/beta.sh";
+  for (const path of [beta, "pion/app/scripts/check-zero-hermes.sh", "pion/app/scripts/preview-win.mjs",
+    "scripts/release-put.sh", "scripts/release-deltas.ts", "scripts/release-sign.ts", "scripts/release-included.ts",
+    "scripts/changelog.ts", "scripts/delta.ts", "shared/delta.ts", "shared/release-keys.ts", "shared/release-signed.ts"]) {
+    put(tmp, path, readFileSync(join(root, path)));
+  }
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "commit", "-qm", "fixture", "--allow-empty"], { cwd: tmp });
+  const program = (path: string, body: string) => {
+    put(tmp, path, "#!/bin/sh\nset -e\n" + body);
+    chmodSync(join(tmp, path), 0o755);
+  };
+  // Only the installer entry point and PE tools are stand-ins. Run the real
+  // signing, compression, checksum, delta, write-once and feed scripts.
+  const installer = setup + "/stillfail-setup-0.1.101.exe";
+  program(installer, 'cp "$RAW" "$2"\n#' + "X".repeat(32_000));
+  put(tmp, installer + ".raw", rawInstaller(winStub, winEntries(101).slice(0, 2)));
+  put(tmp, setup + "/files/app.exe", "app");
+  put(tmp, setup + "/files/app.dll", "dll");
+  program("bin/objdump", "echo kernel32.dll");
+  program("bin/sleep", "exit 0");
+  program("bin/pnpm", "exit 1");
+  program("bin/curl", `
+out= upload= status= method=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -w) shift; status=$1 ;;
+    -X) shift; method=$1 ;;
+    */objects/*) key=\${1#*/objects/} ;;
+    *) ;;
+  esac
+  shift
+done
+[ -n "\${key:-}" ] || exit 22
+obj=$BUCKET/$key
+if [ "$method" = DELETE ]; then
+  echo "$key" >> "$BUCKET/deletes"
+  rm -f "$obj"
+elif [ -n "$upload" ]; then
+  mkdir -p "$(dirname "$obj")"
+  cp "$upload" "$obj"
+  echo "$key" >> "$BUCKET/puts"
+  if command -v md5sum >/dev/null; then tag=$(md5sum "$obj" | cut -d' ' -f1); else tag=$(md5 -q "$obj"); fi
+  printf '{"etag":"%s"}' "$tag"
+elif [ -f "$obj" ]; then
+  cp "$obj" "$out"
+  [ -z "$status" ] || printf 200
+elif [ -n "$status" ]; then printf 404
+else exit 22
+fi`);
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const bucket = (run: string) => join(tmp, run, "releases");
+  const invoke = (run: string, cmd: string, cache = run, error?: RegExp, seconds = "60") => {
+    const r = spawnSync("bash", [beta, cmd, part], { cwd: tmp, encoding: "utf8", env: {
+      PATH: bin + ":" + process.env.PATH, RAW: join(tmp, installer + ".raw"), OBJDUMP: join(bin, "objdump"),
+      STILLFAIL_WIN_ARCH: arch, STILLFAIL_BUILD: "101", STILLFAIL_CACHE: join(tmp, cache, "cache"),
+      STILLFAIL_ORIGIN: join(tmp, run), BUCKET: bucket(run), CLOUDFLARE_API_TOKEN: "test", CLOUDFLARE_ACCOUNT_ID: "test",
+      STILLFAIL_RELEASE_KEYS: Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("base64"),
+      ...(cmd === "win" ? { RELEASE_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString() } : {}),
+      STILLFAIL_DELTA_FAST_BIN: fast ?? "", STILLFAIL_DELTAS_SECONDS: seconds,
+    } });
+    if (error) {
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, error);
+      t.diagnostic(arch + " rejected " + error.source);
+    } else assert.equal(r.status, 0, r.stderr + r.stdout);
+    return r.stdout;
+  };
+  const before = { versionCode: 100, file: exe(100) };
+  for (const run of ["old", "split"]) {
+    put(bucket(run), feed, before);
+    put(bucket(run), exe(100) + ".raw.zst", zstdCompressSync(rawInstaller(winStub, winEntries(100).slice(0, 2))));
+    invoke(run, "win");
+  }
+  invoke("old", "publish");
+  put(tmp, "split/cache/hand/stale", "old run");
+  const out = invoke("split", "put-files");
+  assert.equal(out.match(/by R2's own answer/g)?.length, 2);
+  const r2 = bucket("split"), hand = join(tmp, "split/cache/hand");
+  assert.deepEqual(readdirSync(hand).sort(), ["latest.json", "receipt"]);
+  assert.ok(readdirSync(hand).reduce((n, f) => n + statSync(join(hand, f)).size, 0) < 10_000);
+  const publish = (error?: RegExp, seconds = "60") => {
+    cpSync(hand, join(tmp, "ubuntu/cache/hand"), { recursive: true });
+    invoke("split", "publish-windows", "ubuntu", error, seconds);
+    const cache = join(tmp, "ubuntu/cache");
+    assert.ok(!readdirSync(cache, { recursive: true, encoding: "utf8" }).some(name => name.endsWith(".staged")));
+    assert.ok(!existsSync(join(r2, "deletes")), "permanent R2 objects must never be deleted");
+    if (error) {
+      assert.deepEqual(json(r2, feed), before);
+      assert.ok(!readFileSync(join(r2, "puts"), "utf8").includes(feed));
+    }
+  };
+  const path = join(r2, exe(101)), raw = path + ".raw.zst";
+  const original = readFileSync(path), compressed = readFileSync(raw);
+  rmSync(path);
+  publish(/could not get/);
+  writeFileSync(path, Buffer.alloc(original.length));
+  publish(/wrong installer/, "0");
+  writeFileSync(path, original);
+  rmSync(raw);
+  publish(/could not get/);
+  writeFileSync(raw, zstdCompressSync(winRaw(100)));
+  publish(/wrong raw installer/, "0");
+  const rel = join(tmp, "tampered");
+  put(rel, feed, readFileSync(join(hand, "latest.json")));
+  const result = await releaseDeltas(rel, { into: rel, releases: r2, bases: 1, jobs: 1, deadline: null });
+  assert.match(result.warnings.join(" "), /not the raw installer its signed words say/);
+  assert.equal(json(rel, feed).deltas, undefined);
+  writeFileSync(raw, compressed);
+  const originalFeed = readFileSync(join(hand, "latest.json"));
+  const forged = json(hand, "latest.json");
+  forged.signed.signature = Buffer.alloc(64).toString("base64");
+  put(hand, "latest.json", forged);
+  publish(/signature does not verify/);
+  put(hand, "latest.json", originalFeed);
+  const receipt = readFileSync(join(hand, "receipt"));
+  put(hand, "receipt", "wrong");
+  publish(/receipt mismatch/);
+  put(hand, "receipt", receipt);
+  const checkInstallers = () => {
+    assert.deepEqual(readFileSync(path), original);
+    assert.deepEqual(readFileSync(raw), compressed);
+  };
+  publish();
+  checkInstallers();
+  const current = json(r2, feed);
+  assert.equal(current.deltas.length, 1);
+  for (const name of [feed, exe(101), exe(101) + ".raw.zst", current.deltas[0].file]) {
+    assert.deepEqual(readFileSync(join(r2, name)), readFileSync(join(bucket("old"), name)), name);
+  }
+  assert.equal(readFileSync(join(r2, "puts"), "utf8").trim().split("\n").at(-1), feed);
+  const releases = {
+    async head() { return null; },
+    async get(key: string) {
+      const data = readFileSync(join(r2, key));
+      return { body: new Response(data).body!, size: data.length, httpEtag: "fixture" };
+    },
+  };
+  // Exercise the real download route without requiring Workers globals in the Node project.
+  const releasesUrl = new URL("../cloud/src/releases.ts", import.meta.url).href;
+  const { latestDownload } = await import(releasesUrl) as {
+    latestDownload(bucket: typeof releases, app: string): Promise<unknown>;
+  };
+  const download = await latestDownload(releases, part + "-mbui");
+  assert.deepEqual(download, { kind: "ok", file: exe(101) });
+
+  for (const mode of ["disabled", "failed"]) {
+    put(r2, feed, before);
+    if (mode === "failed") put(tmp, "scripts/release-deltas.ts", "process.exit(1);");
+    publish(undefined, mode === "disabled" ? "0" : "60");
+    assert.deepEqual(readFileSync(join(r2, feed)), originalFeed);
+    checkInstallers();
+    t.diagnostic(arch + " published verified installer without deltas (" + mode + "), no DELETE");
   }
 });

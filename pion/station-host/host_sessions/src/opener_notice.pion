@@ -214,7 +214,7 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
       Err(e) => self.opener_not_told(turn,note.child,e)
     }
   })
-  let _ = plane.ask_to(Some(note.workspace),station,request,None,reply)
+  let _ = plane.try_enqueue_ask_to(Some(note.workspace),station,request,None,reply)
 }
 
 fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, was : String, moved : String, hops : Int) -> Unit {

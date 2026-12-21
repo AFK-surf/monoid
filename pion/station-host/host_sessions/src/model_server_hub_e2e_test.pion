@@ -584,3 +584,29 @@ test "parity(model-servers): close() settles starting_waiters already past TakeU
   debug_assert(fake.detached && !fake.ended, "in-flight pending_ready process detached for handover, not killed")
   lrm_rm_dir(dir)
 }
+
+test "handover shutdown cancels the model server with a full command queue" (w : World) {
+  let made : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(64)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let snap : Mutex[ModelServersSnapBook] = Mutex::new(ModelServersSnapBook::{ by_id: Map::new(), user_counts: Map::new() })
+  let stop = host_runtime::CancelToken::new()
+  let handle = ModelServersHandle::{ box: box, snap: snap, stop: stop }
+  for _ in 0..<64 { debug_assert(box.try_send(ModelServerCmd::Settled), "fill queue") }
+  debug_assert(!box.try_send(ModelServerCmd::Settled), "full")
+  handle.close()
+  debug_assert(host_runtime::cancelled(stop), "cancelled without waiting for a reader")
+  box.release(w)
+}
+
+test "handover shutdown aborts pending ensures with a full sessions queue" (w : World) {
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::ConnectsFenced), "fill queue")
+  debug_assert(!box.try_send(Request::ConnectsFenced), "full")
+  let gate = ModelServerTakeUpGate::new()
+  gate.in_flight = true
+  gate.pending.push(ModelServerCmd::EnsureAsync("portato", None, "en", box))
+  gate.abort_all()
+  debug_assert(gate.pending.length() == 0, "cleared without waiting for sessions")
+  box.release(w)
+}

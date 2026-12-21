@@ -156,8 +156,10 @@ export function* runsOf(lines: Iterable<string | Buffer>, most = BATCH_BYTES): I
   if (run.length > 0) yield run;
 }
 
+// Keep the JSON line in a rowid table. In a WITHOUT ROWID index, a line over about 1 KB on a 4 KB
+// page spills to an overflow page, and reading in sequence order looks up the full key for each line.
 const FOLD = `
-CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k));
 CREATE INDEX IF NOT EXISTS rows_order ON rows (tbl, seq);
 CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL;
 CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL;

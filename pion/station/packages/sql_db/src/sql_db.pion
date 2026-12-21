@@ -382,6 +382,14 @@ pub struct Db {
   /// Process-level file commit stamp tracking (file_stamp.pion).
   mut file_stamp_key : String
   mut conn_has_temp : Bool
+  mut query_only : Bool
+  mut skipped_readonly_temp_probe : Bool
+  mut tx_notes_enabled : Bool
+  tx_notes_pending : Array[(Int64, Int64, String)]
+  tx_notes_committed : Array[(Int64, Int64, String)]
+  tx_notes_savepoints : Array[(String, Int)]
+  mut tx_notes_was_auto : Bool
+  mut tx_notes_sql : String
   mut in_read_snapshot : Bool
   mut read_snap_ext_token : Option[(String, Int)]
   mut tx_before_tc : Int64
@@ -905,6 +913,14 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     table_gens: Map::new(),
     file_stamp_key: "",
     conn_has_temp: false,
+    query_only: false,
+    skipped_readonly_temp_probe: false,
+    tx_notes_enabled: false,
+    tx_notes_pending: [],
+    tx_notes_committed: [],
+    tx_notes_savepoints: [],
+    tx_notes_was_auto: false,
+    tx_notes_sql: "",
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
@@ -1077,6 +1093,14 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     table_gens: Map::new(),
     file_stamp_key: "",
     conn_has_temp: false,
+    query_only: false,
+    skipped_readonly_temp_probe: false,
+    tx_notes_enabled: false,
+    tx_notes_pending: [],
+    tx_notes_committed: [],
+    tx_notes_savepoints: [],
+    tx_notes_was_auto: false,
+    tx_notes_sql: "",
     in_read_snapshot: false,
     read_snap_ext_token: None,
     tx_before_tc: 0L,
@@ -1110,6 +1134,11 @@ pub fn Db::close(self : Db) -> Unit {
     return
   }
   self.closed = true
+  self.query_only = false
+  self.tx_notes_pending.clear()
+  self.tx_notes_committed.clear()
+  self.tx_notes_savepoints.clear()
+  self.tx_notes_sql = ""
   self.any_table_gen = self.any_table_gen + 1L
   self.kept.drop_all()
   self.schema.forget()
@@ -1472,7 +1501,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     None => ()
   }
   // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
-  if was_auto && is_begin_or_savepoint_word(sql) {
+  self.start_tx_notes(sql)
+  let set_read_only = self.before_pragma(sql)
+  if self.readonly_temp_probe(sql) {
+    self.skipped_readonly_temp_probe = true
+  } else if was_auto && is_begin_or_savepoint_word(sql) {
     self.tx_before_tc = self.raw.total_changes()
     self.tx_before_cw = self.raw.cache_writes()
     self.tx_had_write = false
@@ -1576,6 +1609,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let strict = !off && (ms0 & 1L) == 1L
   let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
+  if set_read_only && done is Ok(_) { self.query_only = true }
   self.schema_after_exec(sql, was_auto, done is Ok(_))
   let mut over : Option[String] = None
   if !off {
@@ -1646,7 +1680,9 @@ fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
 /// writes refused (`PRAGMA query_only = ON`), moving no write generation (`Db::conn_pragmas`).
 pub fn Db::set_read_pragmas(self : Db, query_only~ : Bool = false) -> Result[Unit, SqlError] {
   if query_only {
-    self.conn_pragmas("PRAGMA query_only = ON; " + READ_CONN_PRAGMAS)
+    self.conn_pragmas("PRAGMA query_only = ON; " + READ_CONN_PRAGMAS)?
+    self.query_only = true
+    Ok(())
   } else {
     self.conn_pragmas(READ_CONN_PRAGMAS)
   }
@@ -1682,12 +1718,19 @@ pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
 
 /// Refuses (`on`) or lets again this connection's writes (`PRAGMA query_only`), moving no write generation.
 pub fn Db::set_query_only(self : Db, on : Bool) -> Result[Unit, SqlError] {
-  self.conn_pragmas(if on { "PRAGMA query_only = ON" } else { "PRAGMA query_only = OFF" })
+  self.conn_pragmas(if on { "PRAGMA query_only = ON" } else { "PRAGMA query_only = OFF" })?
+  self.query_only = on
+  Ok(())
 }
 
 /// Syncs at a WAL checkpoint, not every commit (`PRAGMA synchronous = NORMAL`), moving no write generation.
 pub fn Db::set_synchronous_normal(self : Db) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA synchronous = NORMAL")
+}
+
+/// Syncs every transaction commit (`PRAGMA synchronous = FULL`), moving no write generation.
+pub fn Db::set_synchronous_full(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA synchronous = FULL")
 }
 
 /// Truncates the journal left after a checkpoint to at most `bytes` (`PRAGMA journal_size_limit`, -1 none), moving no
@@ -1773,6 +1816,8 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  // Some PRAGMAs take effect during prepare, even if binding then fails.
+  if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
     Some(k) => k
     None => {
@@ -3129,4 +3174,236 @@ pub fn Db::all_outflow_threads(self : Db, sql : String, params : Array[base_code
   self.thread_project_returning_hit = false
   self.projects_live_returning_hit = false
   out
+}
+
+// SQLite ignores leading comments as well as whitespace.
+fn sql_trivia(s : String, start : Int) -> Int {
+  let mut i = start
+  let n = s.length()
+  while i < n {
+    let c = s.code_unit_at(i)
+    if tg_is_space(c) || c == 12 || c == 65279 {
+      i += 1
+    } else if c == 45 && i + 1 < n && s.code_unit_at(i + 1) == 45 {
+      i += 2
+      while i < n && s.code_unit_at(i) != 10 { i += 1 }
+    } else if c == 47 && i + 1 < n && s.code_unit_at(i + 1) == 42 {
+      i += 2
+      while i + 1 < n && !(s.code_unit_at(i) == 42 && s.code_unit_at(i + 1) == 47) { i += 1 }
+      if i + 1 >= n { return n }
+      i += 2
+    } else { break }
+  }
+  i
+}
+
+// Compare a lowercase ASCII keyword in place. SQLite treats '$' and non-ASCII
+// characters as part of an identifier, so neither can end a keyword.
+fn sql_word_at(s : String, start : Int, word : String) -> Bool {
+  let end = start + word.length()
+  if end > s.length() { return false }
+  for i in 0..<word.length() {
+    if (s.code_unit_at(start + i) | 32) != word.code_unit_at(i) { return false }
+  }
+  if end == s.length() { return true }
+  let c = s.code_unit_at(end)
+  !tg_is_ident(c) && c != 36 && c < 128
+}
+
+fn sql_first(s : String) -> Int {
+  let mut i = sql_trivia(s, 0)
+  while i < s.length() && s.code_unit_at(i) == 59 { i = sql_trivia(s, i + 1) }
+  i
+}
+
+fn sql_starts(s : String, word : String) -> Bool {
+  let i = sql_first(s)
+  i < s.length() && (s.code_unit_at(i) | 32) == word.code_unit_at(0) && sql_word_at(s, i, word)
+}
+
+// Split only outside SQL quotes and comments. Keep quoted keywords distinct from syntax.
+fn control_tokens(s : String) -> Array[Array[(String, Bool)]] {
+  let result : Array[Array[(String, Bool)]] = []
+  let mut row : Array[(String, Bool)] = []
+  let n = s.length()
+  let mut i = sql_trivia(s, 0)
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c == 59 {
+      if row.length() > 0 { result.push(row); row = [] }
+      i += 1
+    } else if c == 39 || c == 34 || c == 96 || c == 91 {
+      let end = if c == 91 { 93 } else { c }
+      let buf = StringBuilder::new()
+      i += 1
+      let mut start = i
+      while i < n {
+        if s.code_unit_at(i) == end {
+          buf.write_string(s.slice(start, i))
+          i += 1
+          if c == 91 || i >= n || s.code_unit_at(i) != end { break }
+          start = i
+        }
+        i += 1
+      }
+      row.push((note_name(buf.to_string()), true))
+    } else {
+      let start = i
+      while i < n {
+        let u = s.code_unit_at(i)
+        if !tg_is_ident(u) && u != 36 && u < 128 { break }
+        i += 1
+      }
+      if i == start { i += 1 }
+      row.push((note_name(s.slice(start, i)), false))
+    }
+    i = sql_trivia(s, i)
+  }
+  if row.length() > 0 { result.push(row) }
+  result
+}
+
+// SQLite folds ASCII in savepoint names, preserving all non-ASCII bytes.
+fn note_name(s : String) -> String {
+  let buf = StringBuilder::new()
+  let bytes = s.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int()
+    buf.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { bytes[i] })
+  }
+  buf.to_string()
+}
+
+fn Db::readonly_temp_probe(self : Db, sql : String) -> Bool {
+  if !self.query_only { return false }
+  let i = sql_trivia(sql, 0)
+  if i >= sql.length() || (sql.code_unit_at(i) | 32) != 99 || !sql_word_at(sql, i, "create") { return false }
+  let j = sql_trivia(sql, i + 6)
+  let len = if sql_word_at(sql, j, "temp") { 4 } else if sql_word_at(sql, j, "temporary") { 9 } else { return false }
+  if !sql_word_at(sql, sql_trivia(sql, j + len), "table") { return false }
+  // A separator inside a comment or a quoted name is also reason to fall back.
+  for k in 0..<sql.length() {
+    if sql.code_unit_at(k) == 59 { return sql_trivia(sql, k + 1) == sql.length() }
+  }
+  true
+}
+
+// Return true only when a successful exec proves the connection is query-only.
+fn Db::before_pragma(self : Db, sql : String) -> Bool {
+  let pos = sql_first(sql)
+  let c = if pos < sql.length() { sql.code_unit_at(pos) | 32 } else { 0 }
+  if c == 97 && sql_word_at(sql, pos, "attach") { self.conn_has_temp = true }
+  if c == 112 && sql_word_at(sql, pos, "pragma") {
+    let statements = control_tokens(sql)
+    if statements.length() == 1 {
+      let row = statements[0]
+      for token in row {
+        if !token.1 && (token.0 == "=" || token.0 == "(") {
+          self.query_only = false
+          return row.length() == 4 && row[1].0 == "query_only" && row[2].0 == "=" &&
+          !row[3].1 && (row[3].0 == "on" || row[3].0 == "true" || row[3].0 == "1")
+        }
+      }
+      return false
+    }
+  }
+  if self.query_only && !self.readonly_temp_probe(sql) && !is_tx_control_sql(sql) && !is_pure_dml_sql(sql) {
+    self.query_only = false
+  }
+  false
+}
+
+/// Opt this connection into transaction-scoped notes. No other connection sees them.
+pub fn Db::enable_tx_notes(self : Db) -> Unit {
+  self.tx_notes_enabled = true
+}
+
+pub fn Db::record_tx_note(self : Db, a : Int64, b : Int64, text : String) -> Bool {
+  if !self.tx_notes_enabled || self.closed { return false }
+  let notes = if self.raw.autocommit() { self.tx_notes_committed } else { self.tx_notes_pending }
+  notes.push((a, b, text))
+  true
+}
+
+pub fn Db::take_tx_notes(self : Db) -> Array[(Int64, Int64, String)] {
+  if !self.tx_notes_enabled || self.tx_notes_committed.length() == 0 { return [] }
+  let out : Array[(Int64, Int64, String)] = []
+  for note in self.tx_notes_committed { out.push(note) }
+  self.tx_notes_committed.clear()
+  out
+}
+
+fn Db::start_tx_notes(self : Db, sql : String) -> Unit {
+  if !self.tx_notes_enabled { return }
+  // With no notes or savepoints, only a SAVEPOINT can affect a later note.
+  // Keep batches: SQLite can open a savepoint after the first statement.
+  if self.tx_notes_pending.length() == 0 && self.tx_notes_savepoints.length() == 0 &&
+  !sql_starts(sql, "savepoint") && !sql.contains(";") {
+    return
+  }
+  self.tx_notes_was_auto = self.raw.autocommit()
+  self.tx_notes_sql = sql
+}
+
+fn Db::end_tx_notes(self : Db, commit : Bool) -> Unit {
+  if commit {
+    for note in self.tx_notes_pending { self.tx_notes_committed.push(note) }
+  }
+  self.tx_notes_pending.clear()
+  self.tx_notes_savepoints.clear()
+}
+
+fn Db::finish_tx_notes(self : Db, sql : String, was_auto : Bool, succeeded : Bool) -> Unit {
+  self.tx_notes_sql = ""
+  if self.closed { self.end_tx_notes(false); self.tx_notes_committed.clear(); return }
+  let auto = self.raw.autocommit()
+  let stack = self.tx_notes_savepoints
+  let pending = self.tx_notes_pending
+  let i0 = sql_first(sql)
+  let c = if i0 < sql.length() { sql.code_unit_at(i0) | 32 } else { 0 }
+  let control = match c {
+    98 => sql_word_at(sql, i0, "begin")
+    99 => sql_word_at(sql, i0, "commit")
+    101 => sql_word_at(sql, i0, "end")
+    114 => sql_word_at(sql, i0, "release") || sql_word_at(sql, i0, "rollback")
+    115 => sql_word_at(sql, i0, "savepoint")
+    _ => false
+  }
+  if !control && !sql.contains(";") {
+    if !was_auto && auto { self.end_tx_notes(false) }
+    return
+  }
+  let statements = control_tokens(sql)
+  if !succeeded {
+    if auto || statements.length() > 1 { self.end_tx_notes(false) }
+    return
+  }
+  for row in statements {
+    let word = row[0].0
+    let last = row[row.length() - 1].0
+    if word == "savepoint" {
+      stack.push((last, pending.length()))
+    } else if word == "release" || word == "rollback" {
+      let at = if row.length() > 1 && row[1].0 == "transaction" { 2 } else { 1 }
+      if word == "rollback" && (at >= row.length() || row[at].0 != "to") {
+        self.end_tx_notes(false)
+        continue
+      }
+      let mut i = stack.length() - 1
+      while i >= 0 && stack[i].0 != last { i -= 1 }
+      if i < 0 {
+        self.end_tx_notes(false)
+        continue
+      }
+      if word == "rollback" {
+        while pending.length() > stack[i].1 { let _ = pending.pop() }
+        i += 1
+      }
+      while stack.length() > i { let _ = stack.pop() }
+    }
+  }
+  if auto {
+    let last = if statements.length() == 0 { "" } else { statements[statements.length() - 1][0].0 }
+    self.end_tx_notes(last == "commit" || last == "end" || last == "release")
+  }
 }

@@ -584,6 +584,7 @@ test "LiveView publish and CloudSource restore run over CloudBroker ReplicaSink 
   let rc = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, None, sink=Some(sink)))
   let src = CloudSource::{
     client: poison_client,
+    sink: rc.sink,
     key: rc.key,
     manifest: manifest,
     origin: CA_ORIGIN,

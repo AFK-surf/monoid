@@ -963,8 +963,8 @@ export class Directory extends DurableObject<Env> {
     );
   }
 
-  adminSetWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {
-    return this.#hub.setWorkspaceHub(workspace, enabled);
+  adminSetWorkspaceHub(workspace: string, enabled: boolean, transportMode?: unknown) {
+    return this.#hub.setWorkspaceHub(workspace, enabled, transportMode);
   }
 
   hubTokenContextForUser(sub: string, requestedWs: string | null): HubTokenMaterial {

@@ -19,7 +19,7 @@ test "parity(computer): ComputerPipe portal JSON emits exact button, DOM key, CD
       portals.push(portal)
       Ok(())
     },
-    release_holds: fn() -> Unit { () },
+    release_holds: fn() -> Result[Unit, String] { Ok(()) },
   }
 
   // Right click includes button=2 on down/up and button=-1 on move.

@@ -732,11 +732,7 @@ fn handle_cross_station_handoff_done(
     handoff_connect_retire_in_actor(db, owner, outcome.key, outcome.ws, now_ms, w_opt=Some(w))
     if outcome.turn != "" {
       engine.app.gen().counters.now = now_ms.to_double()
-      let _ = engine.store("endTurn", [
-        base_codec::json_str(outcome.turn), base_codec::json_str("aborted"),
-        base_codec::json_str(if stopped { "other: stopped" } else { "other: handed_off" }), base_codec::json_null(), base_codec::json_null(),
-      ])
-      let _ = engine.store("setRunning", [base_codec::json_str(outcome.key), base_codec::json_bool(false)])
+      if engine.end_turn(outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { "other: handed_off" }), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
     }
     match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Some(pool), Some(plane)) => {

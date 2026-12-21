@@ -92,6 +92,7 @@ struct PcSoon {
 /// the roster a whole making is under way for, and the stations whose links moved before anything of the workspace's kept accounts
 /// was read in this run (marked as it first is). The account's, let go of with it.
 pub struct PcState {
+  mut hidden : Bool
   rosters : Map[String, PcRoster]
   scheduled : Map[String, PcSoon]
   building : Map[String, String]
@@ -165,6 +166,7 @@ struct PcParsed {
 
 pub fn PcState::new() -> PcState {
   PcState::{
+    hidden: false,
     rosters: Map::new(),
     scheduled: Map::new(),
     building: Map::new(),
@@ -1250,22 +1252,7 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
   if !self.pc_confirmed(ws, roster) {
     return "notReady"
   }
-  // (the stations whose links moved before anything of it was read in this run: behind what is kept now)
-  match self.pc.moved.get(ws) {
-    Some(xs) => {
-      self.pc.moved.remove(ws)
-      self.pc.moved_seen.remove(ws)
-      for st in xs {
-        if !self.pc_link_differs(st) {
-          continue
-        }
-        match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
-          _ => ()
-        }
-      }
-    }
-    None => ()
-  }
+  self.pc_flush_moved(ws)
   let view = match store::pc_view_of(self.db, ws) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => return "notReady"
@@ -1311,6 +1298,65 @@ fn ClientCore::pc_confirmed(self : ClientCore, ws : String, roster : PcRoster) -
   true
 }
 
+let PC_READERS : Array[String] = ["profiles", "profileDetail", "profilePlaces"]
+
+fn ClientCore::pc_has_reader(self : ClientCore, ws : String) -> Bool {
+  for name in PC_READERS {
+    for sub in self.router.active_subs_named(name) {
+      if topic_scope(self, sub.1) == ws { return true }
+    }
+  }
+  false
+}
+
+fn ClientCore::pc_puts_pending(self : ClientCore, ws : String) -> Bool {
+  for key in self.puts.shown.keys() {
+    if self.puts.shown.get(key) is Some(sh) && sh.ws == ws { return true }
+  }
+  false
+}
+
+fn ClientCore::pc_should_settle(self : ClientCore, ws : String) -> Bool {
+  self.pc_puts_pending(ws) || (self.attend_shown() && (!self.is_frame_driven() || self.pc_has_reader(ws)))
+}
+
+fn ClientCore::pc_on_view_changed(self : ClientCore, in_view : Bool) -> Unit {
+  if !in_view {
+    self.pc.hidden = true
+    return
+  }
+  if !self.pc.hidden { return }
+  self.pc.hidden = false
+  self.pc_sync_losses()
+  let seen : Map[String, Bool] = Map::new()
+  for name in PC_READERS {
+    for sub in self.router.active_subs_named(name) {
+      let ws = topic_scope(self, sub.1)
+      if seen.contains(ws) { continue }
+      seen.set(ws, true)
+      if self.pc.regroup_left.get(ws).is_some() {
+        self.pc_settle_soon(ws)
+      } else if self.pc_roster(ws) is Some(roster) {
+        let _ = self.pc_standing(ws, roster)
+      }
+    }
+  }
+}
+
+fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
+  if self.pc.moved.get(ws) is Some(xs) {
+    self.pc.moved.remove(ws)
+    self.pc.moved_seen.remove(ws)
+    for st in xs {
+      if self.pc_link_differs(st) { self.pc_mark_station(st) }
+    }
+  }
+}
+
+fn ClientCore::pc_mark_station(self : ClientCore, st : String) -> Unit {
+  let _ = self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)])
+}
+
 /// Station `st`'s `chats:` key confirmed again past a boundary: it is read again into what is kept, where that is kept
 /// or being made (whatever it was read as meanwhile).
 fn ClientCore::pc_station_confirmed(self : ClientCore, st : String) -> Unit {
@@ -1318,9 +1364,7 @@ fn ClientCore::pc_station_confirmed(self : ClientCore, st : String) -> Unit {
   if self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none() {
     return
   }
-  match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
-    _ => ()
-  }
+  self.pc_mark_station(st)
   self.pc_settle_soon(ws)
 }
 
@@ -1369,7 +1413,7 @@ fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
   self.fork_after_message("pc-settle:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if self.pc.scheduled.get(ws) == Some(soon) {
       self.pc.scheduled.remove(ws)
-      if self.account_epoch == soon.account && self.run_epoch == soon.run {
+      if self.account_epoch == soon.account && self.run_epoch == soon.run && self.pc_should_settle(ws) {
         if self.auth.workspace_auth_gen(ws) == soon.auth { self.pc_settle(ws) } else { self.pc_settle_soon(ws) }
       }
     }
@@ -1377,10 +1421,10 @@ fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
   })
 }
 
-/// Station `st` written (whichever core wrote it, its trigger marked it): its workspace's accounts made again after,
-/// where they are kept or being made.
+/// The station trigger keeps the dirty mark until a reader or a pending edit needs the accounts again.
 fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
   self.pc_sync_losses()
+  if !self.pc_should_settle(ws) { return }
   if self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() {
     match store::pc_dirty_any(self.db, ws) {
       sql::SqlResult::Ok(false) => return
@@ -1389,38 +1433,24 @@ fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
   }
 }
 
-/// Station `st` came up or went down: what its accounts' members rank by moved; it is read again after. Where nothing
-/// of the workspace's kept accounts was read yet in this run (what a run before kept), noted in memory alone and marked
-/// as it first is (`pc_standing`), so a view kept whole before never says itself fresh over it and a cold start reads
-/// and writes nothing more for it.
+/// Without a reader, keep only the last link state to compare when the workspace is read or shown again.
 fn ClientCore::pc_link_moved(self : ClientCore, st : String) -> Unit {
   let ws = self.resolve_station_workspace(st)
-  if self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none() {
-    let xs = match self.pc.moved.get(ws) {
-      Some(arr) => arr
-      None => {
-        let arr : Array[String] = []
-        self.pc.moved.set(ws, arr)
-        arr
-      }
+  if (self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none()) || !self.pc_should_settle(ws) {
+    if self.pc.moved.get(ws) is Some(xs) && self.pc.moved_seen.get(ws) is Some(seen) {
+      pc_push_new(xs, seen, st)
+    } else {
+      let seen : Map[String, Bool] = Map::new()
+      seen.set(st, true)
+      self.pc.moved.set(ws, [st])
+      self.pc.moved_seen.set(ws, seen)
     }
-    let seen = match self.pc.moved_seen.get(ws) {
-      Some(m) => m
-      None => {
-        let m : Map[String, Bool] = Map::new()
-        self.pc.moved_seen.set(ws, m)
-        m
-      }
-    }
-    pc_push_new(xs, seen, st)
     return
   }
   if !self.pc_link_differs(st) {
     return
   }
-  match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
-    _ => ()
-  }
+  self.pc_mark_station(st)
   self.pc_settle_soon(ws)
 }
 

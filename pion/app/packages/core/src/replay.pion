@@ -1386,7 +1386,11 @@ pub fn Replay::has_marks_summary(self : Replay) -> Bool {
   self.has_summary("workspaceMarks")
 }
 
-fn Replay::has_summary(self : Replay, topic : String) -> Bool {
+pub fn Replay::has_opened_summary(self : Replay) -> Bool {
+  self.has_summary("chat", field="openedSummary")
+}
+
+fn Replay::has_summary(self : Replay, topic : String, field : String = "summary") -> Bool {
   for e in self.evs {
     if !e.out {
       continue
@@ -1394,7 +1398,7 @@ fn Replay::has_summary(self : Replay, topic : String) -> Bool {
     match e.msg {
       codec::Json::Object(m) =>
       match collections::ordered_map_get_mapkey(m, "subscribe") {
-        Some(codec::Json::Object(t)) if t.get("topic") == Some(codec::Json::String(topic)) && t.get("summary") == Some(codec::Json::True) => return true
+        Some(codec::Json::Object(t)) if t.get("topic") == Some(codec::Json::String(topic)) && t.get(field) == Some(codec::Json::True) => return true
         _ => ()
       }
       _ => ()
@@ -1904,6 +1908,7 @@ fn sig(m : collections::OrderedMap[String, codec::Json], refers : Option[Int], i
         ("subscribe", .Object(t)) if ignore_compact && (t.get("topic") == Some(codec::Json::String("chat")) || t.get("topic") == Some(codec::Json::String("chatJobs"))) => {
           let chat = t.copy()
           chat.remove("compact")
+          if t.get("topic") == Some(codec::Json::String("chat")) { chat.remove("openedSummary") }
           if ignore_summary && t.get("topic") == Some(codec::Json::String("chatJobs")) {
             chat.remove("summary")
           }

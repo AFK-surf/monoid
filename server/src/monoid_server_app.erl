@@ -10,6 +10,7 @@
     actual_route_keys/0,
     actual_route_keys/1,
     openapi_route_keys/0,
+    enforce_success_status/3,
     main/1,
     handle_http/6
 ]).
@@ -17,8 +18,8 @@
 %% Monoid enterprise Org control-plane HTTP runtime.
 %% - All routes dispatch strictly through `monoid_server@ops:match_route/2`.
 %% - `/__meta/ops` and `/openapi.json` are projected mechanically from `all_ops()`.
-%% - Auth is enforced uniformly from `AuthMode` inside `dispatch/8` BEFORE any
-%%   handler executes.
+%% - Auth and expected `success_status` are enforced uniformly from `OpSpec`
+%%   inside `dispatch/9` BEFORE/AFTER any handler executes.
 %% - Every `org_scope` request mints an opaque `Actor` + `OrgScope` (and
 %%   `WorkspaceScope` for workspace-scoped routes) via `monoid_server@auth` and
 %%   calls typed `monoid_server@org_repo` functions.
@@ -210,12 +211,12 @@ with_pg(#srv{pg_cfg = PgCfg, pool_pid = PoolPid}, Fun) ->
 ops_list() ->
     monoid_server@ops:all_ops().
 
-spec_fields({op_spec, Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary}) ->
-    {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary}.
+spec_fields({op_spec, Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary, SuccessStatus}) ->
+    {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary, SuccessStatus}.
 
 ops_json() ->
     Items = [begin
-        {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary} = spec_fields(S),
+        {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary, SuccessStatus} = spec_fields(S),
         #{
             <<"id">> => Id,
             <<"method">> => Method,
@@ -223,25 +224,43 @@ ops_json() ->
             <<"auth_mode">> => AuthMode,
             <<"permission">> => Perm,
             <<"scope_kind">> => ScopeKind,
-            <<"summary">> => Summary
+            <<"summary">> => Summary,
+            <<"success_status">> => SuccessStatus,
+            <<"path_params">> => monoid_server@ops:path_params(Pattern)
         }
     end || S <- ops_list()],
     iolist_to_binary(json:encode(#{<<"ops">> => Items})).
 
 openapi_json() ->
     Paths = lists:foldl(fun(S, Acc) ->
-        {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary} = spec_fields(S),
+        {Id, Method, Pattern, AuthMode, Perm, ScopeKind, Summary, SuccessStatus} = spec_fields(S),
         OA = monoid_server@ops:openapi_path(Pattern),
         LowerM = string:lowercase(Method),
         Prev = maps:get(OA, Acc, #{}),
-        OpObj = #{
+        StatusBin = integer_to_binary(SuccessStatus),
+        Desc = case SuccessStatus of
+            201 -> <<"Created">>;
+            _ -> <<"OK">>
+        end,
+        OpObj0 = #{
             <<"operationId">> => Id,
             <<"summary">> => Summary,
             <<"x-monoid-auth-mode">> => AuthMode,
             <<"x-monoid-permission">> => Perm,
             <<"x-monoid-scope-kind">> => ScopeKind,
-            <<"responses">> => #{<<"200">> => #{<<"description">> => <<"OK">>}}
+            <<"responses">> => #{StatusBin => #{<<"description">> => Desc}}
         },
+        OpObj = case monoid_server@ops:path_params(Pattern) of
+            [] -> OpObj0;
+            ParamNames ->
+                ParamObjs = [#{
+                    <<"name">> => PName,
+                    <<"in">> => <<"path">>,
+                    <<"required">> => true,
+                    <<"schema">> => #{<<"type">> => <<"string">>}
+                } || PName <- ParamNames],
+                OpObj0#{<<"parameters">> => ParamObjs}
+        end,
         Acc#{OA => Prev#{LowerM => OpObj}}
     end, #{}, ops_list()),
     Doc = #{
@@ -251,43 +270,43 @@ openapi_json() ->
     },
     iolist_to_binary(json:encode(Doc)).
 
-%% Mounted HTTP handler table — REAL dispatch table invoked by `dispatch/8`.
-%% Auth is enforced uniformly in `dispatch/8` BEFORE invoking any handler fun:
+%% Mounted HTTP handler table — REAL dispatch table invoked by `dispatch/9`.
+%% Auth and `success_status` are enforced uniformly in `dispatch/9`:
 %%   public    -> Fun(Srv, Params, Query, Body, Now)
 %%   operator  -> Fun(Srv, OperatorSub, Params, Query, Body, Now)
 %%   account   -> Fun(Srv, Actor, Params, Query, Body, Now)
 %%   org_scope -> Fun(Srv, OrgScope, Params, Query, Body, Now)
 dispatch_handlers() ->
     [
-        {<<"healthz">>, <<"GET">>, <<"/healthz">>, <<"public">>, <<"none">>, <<"none">>,
+        {<<"healthz">>, <<"GET">>, <<"/healthz">>, <<"public">>, <<"none">>, <<"none">>, 200,
             fun(_Srv, _P, _Q, _B, _N) ->
                 json_resp(200, #{<<"ok">> => true, <<"otp_release">> => monoid_sys_ffi:otp_release()})
             end},
-        {<<"openapi">>, <<"GET">>, <<"/openapi.json">>, <<"public">>, <<"none">>, <<"none">>,
+        {<<"openapi">>, <<"GET">>, <<"/openapi.json">>, <<"public">>, <<"none">>, <<"none">>, 200,
             fun(_Srv, _P, _Q, _B, _N) ->
                 {200, [{<<"content-type">>, <<"application/json">>}], openapi_json()}
             end},
-        {<<"meta_ops">>, <<"GET">>, <<"/__meta/ops">>, <<"public">>, <<"none">>, <<"none">>,
+        {<<"meta_ops">>, <<"GET">>, <<"/__meta/ops">>, <<"public">>, <<"none">>, <<"none">>, 200,
             fun(_Srv, _P, _Q, _B, _N) ->
                 {200, [{<<"content-type">>, <<"application/json">>}], ops_json()}
             end},
 
         %% Operator routes
-        {<<"admin_orgs_list">>, <<"GET">>, <<"/v1/admin/orgs">>, <<"operator">>, <<"operator">>, <<"global">>,
+        {<<"admin_orgs_list">>, <<"GET">>, <<"/v1/admin/orgs">>, <<"operator">>, <<"operator">>, <<"global">>, 200,
             fun(Srv, _Op, _P, _Q, _B, _N) ->
                 reply_list(<<"orgs">>, with_pg(Srv, fun(C) -> monoid_orgs_ffi:admin_list_orgs(C) end))
             end},
-        {<<"admin_orgs_create">>, <<"POST">>, <<"/v1/admin/orgs">>, <<"operator">>, <<"operator">>, <<"global">>,
+        {<<"admin_orgs_create">>, <<"POST">>, <<"/v1/admin/orgs">>, <<"operator">>, <<"operator">>, <<"global">>, 201,
             fun(Srv, Op, _P, _Q, Body, Now) ->
                 with_json(Body, fun(Input) ->
                     reply_res(201, with_pg(Srv, fun(C) -> monoid_orgs_ffi:admin_create_org(C, Op, Input#{<<"_now">> => Now}) end))
                 end)
             end},
-        {<<"admin_orgs_get">>, <<"GET">>, <<"/v1/admin/orgs/:org">>, <<"operator">>, <<"operator">>, <<"org">>,
+        {<<"admin_orgs_get">>, <<"GET">>, <<"/v1/admin/orgs/:org">>, <<"operator">>, <<"operator">>, <<"org">>, 200,
             fun(Srv, _Op, Params, _Q, _B, _N) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_orgs_ffi:admin_get_org(C, maps:get(<<"org">>, Params)) end))
             end},
-        {<<"admin_orgs_update">>, <<"PATCH">>, <<"/v1/admin/orgs/:org">>, <<"operator">>, <<"operator">>, <<"org">>,
+        {<<"admin_orgs_update">>, <<"PATCH">>, <<"/v1/admin/orgs/:org">>, <<"operator">>, <<"operator">>, <<"org">>, 200,
             fun(Srv, _Op, Params, _Q, Body, Now) ->
                 with_json(Body, fun(Input) ->
                     reply_res(with_pg(Srv, fun(C) -> monoid_orgs_ffi:admin_update_org(C, maps:get(<<"org">>, Params), Input#{<<"_now">> => Now}) end))
@@ -295,162 +314,162 @@ dispatch_handlers() ->
             end},
 
         %% Account routes
-        {<<"orgs_list">>, <<"GET">>, <<"/v1/orgs">>, <<"account">>, <<"none">>, <<"global">>,
+        {<<"orgs_list">>, <<"GET">>, <<"/v1/orgs">>, <<"account">>, <<"none">>, <<"global">>, 200,
             fun(Srv, Actor, _P, _Q, _B, Now) ->
                 Sub = monoid_server@auth:actor_id(Actor),
                 reply_list(<<"orgs">>, with_pg(Srv, fun(C) -> monoid_orgs_ffi:orgs_of(C, Sub, Now) end))
             end},
 
         %% Org-scoped routes (typed `monoid_server@org_repo` taking opaque `OrgScope` / `WorkspaceScope`)
-        {<<"org_get">>, <<"GET">>, <<"/v1/orgs/:org">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"org_get">>, <<"GET">>, <<"/v1/orgs/:org">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:get_org(OrgScope, C, Now) end))
             end},
-        {<<"org_update">>, <<"PATCH">>, <<"/v1/orgs/:org">>, <<"org_scope">>, <<"org.settings.write">>, <<"org">>,
+        {<<"org_update">>, <<"PATCH">>, <<"/v1/orgs/:org">>, <<"org_scope">>, <<"org.settings.write">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_org(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"teams_list">>, <<"GET">>, <<"/v1/orgs/:org/teams">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"teams_list">>, <<"GET">>, <<"/v1/orgs/:org/teams">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"teams">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_teams(OrgScope, C, Now) end))
             end},
-        {<<"teams_create">>, <<"POST">>, <<"/v1/orgs/:org/teams">>, <<"org_scope">>, <<"people.manage">>, <<"team">>,
+        {<<"teams_create">>, <<"POST">>, <<"/v1/orgs/:org/teams">>, <<"org_scope">>, <<"people.manage">>, <<"team">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:create_team(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"teams_update">>, <<"PATCH">>, <<"/v1/orgs/:org/teams/:team">>, <<"org_scope">>, <<"people.manage">>, <<"team">>,
+        {<<"teams_update">>, <<"PATCH">>, <<"/v1/orgs/:org/teams/:team">>, <<"org_scope">>, <<"people.manage">>, <<"team">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_team(OrgScope, C, maps:get(<<"team">>, Params), In, Now) end)) end)
             end},
-        {<<"teams_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/teams/:team">>, <<"org_scope">>, <<"people.manage">>, <<"team">>,
+        {<<"teams_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/teams/:team">>, <<"org_scope">>, <<"people.manage">>, <<"team">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:delete_team(OrgScope, C, maps:get(<<"team">>, Params), Now) end))
             end},
-        {<<"team_member_add">>, <<"PUT">>, <<"/v1/orgs/:org/teams/:team/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"team">>,
+        {<<"team_member_add">>, <<"PUT">>, <<"/v1/orgs/:org/teams/:team/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"team">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:set_team_member(OrgScope, C, maps:get(<<"team">>, Params), maps:get(<<"sub">>, Params), true, Now) end))
             end},
-        {<<"team_member_remove">>, <<"DELETE">>, <<"/v1/orgs/:org/teams/:team/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"team">>,
+        {<<"team_member_remove">>, <<"DELETE">>, <<"/v1/orgs/:org/teams/:team/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"team">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:set_team_member(OrgScope, C, maps:get(<<"team">>, Params), maps:get(<<"sub">>, Params), false, Now) end))
             end},
-        {<<"roles_list">>, <<"GET">>, <<"/v1/orgs/:org/roles">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"roles_list">>, <<"GET">>, <<"/v1/orgs/:org/roles">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"roles">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_roles(OrgScope, C, Now) end))
             end},
-        {<<"roles_create">>, <<"POST">>, <<"/v1/orgs/:org/roles">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>,
+        {<<"roles_create">>, <<"POST">>, <<"/v1/orgs/:org/roles">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:create_role(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"roles_update">>, <<"PATCH">>, <<"/v1/orgs/:org/roles/:role">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>,
+        {<<"roles_update">>, <<"PATCH">>, <<"/v1/orgs/:org/roles/:role">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_role(OrgScope, C, maps:get(<<"role">>, Params), In, Now) end)) end)
             end},
-        {<<"roles_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/roles/:role">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>,
+        {<<"roles_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/roles/:role">>, <<"org_scope">>, <<"roles.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:delete_role(OrgScope, C, maps:get(<<"role">>, Params), Now) end))
             end},
-        {<<"bindings_list">>, <<"GET">>, <<"/v1/orgs/:org/bindings">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"bindings_list">>, <<"GET">>, <<"/v1/orgs/:org/bindings">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"bindings">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_bindings(OrgScope, C, Now) end))
             end},
-        {<<"bindings_create">>, <<"POST">>, <<"/v1/orgs/:org/bindings">>, <<"org_scope">>, <<"bindings.manage">>, <<"org">>,
+        {<<"bindings_create">>, <<"POST">>, <<"/v1/orgs/:org/bindings">>, <<"org_scope">>, <<"bindings.manage">>, <<"org">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:add_binding(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"bindings_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/bindings/:binding">>, <<"org_scope">>, <<"bindings.manage">>, <<"org">>,
+        {<<"bindings_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/bindings/:binding">>, <<"org_scope">>, <<"bindings.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:remove_binding(OrgScope, C, maps:get(<<"binding">>, Params), Now) end))
             end},
-        {<<"workspaces_list">>, <<"GET">>, <<"/v1/orgs/:org/workspaces">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"workspaces_list">>, <<"GET">>, <<"/v1/orgs/:org/workspaces">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"workspaces">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_workspaces(OrgScope, C, Now) end))
             end},
-        {<<"workspaces_create">>, <<"POST">>, <<"/v1/orgs/:org/workspaces">>, <<"org_scope">>, <<"workspaces.manage">>, <<"team">>,
+        {<<"workspaces_create">>, <<"POST">>, <<"/v1/orgs/:org/workspaces">>, <<"org_scope">>, <<"workspaces.manage">>, <<"team">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:create_workspace(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"workspaces_update">>, <<"PATCH">>, <<"/v1/orgs/:org/workspaces/:ws">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>,
+        {<<"workspaces_update">>, <<"PATCH">>, <<"/v1/orgs/:org/workspaces/:ws">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>, 200,
             ws_fn(fun(Srv, WsScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_workspace(WsScope, C, In, Now) end)) end)
             end)},
-        {<<"workspaces_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/workspaces/:ws">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>,
+        {<<"workspaces_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/workspaces/:ws">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>, 200,
             ws_fn(fun(Srv, WsScope, _P, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:delete_workspace(WsScope, C, Now) end))
             end)},
-        {<<"ws_access_list">>, <<"GET">>, <<"/v1/orgs/:org/workspaces/:ws/access">>, <<"org_scope">>, <<"org.read">>, <<"workspace">>,
+        {<<"ws_access_list">>, <<"GET">>, <<"/v1/orgs/:org/workspaces/:ws/access">>, <<"org_scope">>, <<"org.read">>, <<"workspace">>, 200,
             ws_fn(fun(Srv, WsScope, _P, _Q, _B, Now) ->
                 reply_list(<<"rules">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:access_rules(WsScope, C, Now) end))
             end)},
-        {<<"ws_access_add">>, <<"POST">>, <<"/v1/orgs/:org/workspaces/:ws/access">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>,
+        {<<"ws_access_add">>, <<"POST">>, <<"/v1/orgs/:org/workspaces/:ws/access">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>, 201,
             ws_fn(fun(Srv, WsScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:add_access(WsScope, C, In, Now) end)) end)
             end)},
-        {<<"ws_access_remove">>, <<"DELETE">>, <<"/v1/orgs/:org/workspaces/:ws/access/:rule">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>,
+        {<<"ws_access_remove">>, <<"DELETE">>, <<"/v1/orgs/:org/workspaces/:ws/access/:rule">>, <<"org_scope">>, <<"workspaces.manage">>, <<"workspace">>, 200,
             ws_fn(fun(Srv, WsScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:remove_access(WsScope, C, maps:get(<<"rule">>, Params), Now) end))
             end)},
-        {<<"members_list">>, <<"GET">>, <<"/v1/orgs/:org/members">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"members_list">>, <<"GET">>, <<"/v1/orgs/:org/members">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"members">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_members(OrgScope, C, Now) end))
             end},
-        {<<"members_add">>, <<"POST">>, <<"/v1/orgs/:org/members">>, <<"org_scope">>, <<"people.manage">>, <<"org">>,
+        {<<"members_add">>, <<"POST">>, <<"/v1/orgs/:org/members">>, <<"org_scope">>, <<"people.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:add_org_members(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"members_update">>, <<"PATCH">>, <<"/v1/orgs/:org/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"org">>,
+        {<<"members_update">>, <<"PATCH">>, <<"/v1/orgs/:org/members/:sub">>, <<"org_scope">>, <<"people.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_org_member(OrgScope, C, maps:get(<<"sub">>, Params), In, Now) end)) end)
             end},
-        {<<"members_offboard">>, <<"POST">>, <<"/v1/orgs/:org/members/:sub/offboard">>, <<"org_scope">>, <<"people.manage">>, <<"org">>,
+        {<<"members_offboard">>, <<"POST">>, <<"/v1/orgs/:org/members/:sub/offboard">>, <<"org_scope">>, <<"people.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:offboard_member(OrgScope, C, maps:get(<<"sub">>, Params), maps:get(<<"mode">>, In, <<"remove">>), Now) end)) end)
             end},
-        {<<"pools_list">>, <<"GET">>, <<"/v1/orgs/:org/pools">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"pools_list">>, <<"GET">>, <<"/v1/orgs/:org/pools">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"pools">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_pools(OrgScope, C, Now) end))
             end},
-        {<<"pools_create">>, <<"POST">>, <<"/v1/orgs/:org/pools">>, <<"org_scope">>, <<"infra.manage">>, <<"team">>,
+        {<<"pools_create">>, <<"POST">>, <<"/v1/orgs/:org/pools">>, <<"org_scope">>, <<"infra.manage">>, <<"team">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:create_pool(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"pools_update">>, <<"PATCH">>, <<"/v1/orgs/:org/pools/:pool">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>,
+        {<<"pools_update">>, <<"PATCH">>, <<"/v1/orgs/:org/pools/:pool">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_pool(OrgScope, C, maps:get(<<"pool">>, Params), In, Now) end)) end)
             end},
-        {<<"pools_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/pools/:pool">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>,
+        {<<"pools_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/pools/:pool">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:delete_pool(OrgScope, C, maps:get(<<"pool">>, Params), Now) end))
             end},
-        {<<"pool_ws_bind">>, <<"PUT">>, <<"/v1/orgs/:org/pools/:pool/workspaces/:ws">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>,
+        {<<"pool_ws_bind">>, <<"PUT">>, <<"/v1/orgs/:org/pools/:pool/workspaces/:ws">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>, 200,
             ws_fn(fun(Srv, WsScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:bind_pool(WsScope, C, maps:get(<<"pool">>, Params), In, Now) end)) end)
             end)},
-        {<<"pool_ws_unbind">>, <<"DELETE">>, <<"/v1/orgs/:org/pools/:pool/workspaces/:ws">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>,
+        {<<"pool_ws_unbind">>, <<"DELETE">>, <<"/v1/orgs/:org/pools/:pool/workspaces/:ws">>, <<"org_scope">>, <<"infra.manage">>, <<"pool">>, 200,
             ws_fn(fun(Srv, WsScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:bind_pool(WsScope, C, maps:get(<<"pool">>, Params), null, Now) end))
             end)},
-        {<<"stations_list">>, <<"GET">>, <<"/v1/orgs/:org/stations">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"stations_list">>, <<"GET">>, <<"/v1/orgs/:org/stations">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, _B, Now) ->
                 reply_list(<<"stations">>, with_pg(Srv, fun(C) -> monoid_server@org_repo:org_stations(OrgScope, C, Now) end))
             end},
-        {<<"stations_enroll">>, <<"POST">>, <<"/v1/orgs/:org/stations/enrollments">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>,
+        {<<"stations_enroll">>, <<"POST">>, <<"/v1/orgs/:org/stations/enrollments">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>, 201,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(201, with_pg(Srv, fun(C) -> monoid_server@org_repo:create_enrollment(OrgScope, C, In, Now) end)) end)
             end},
-        {<<"stations_update">>, <<"PATCH">>, <<"/v1/orgs/:org/stations/:station">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>,
+        {<<"stations_update">>, <<"PATCH">>, <<"/v1/orgs/:org/stations/:station">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, Body, Now) ->
                 with_json(Body, fun(In) -> reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:update_station(OrgScope, C, maps:get(<<"station">>, Params), In, Now) end)) end)
             end},
-        {<<"stations_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/stations/:station">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>,
+        {<<"stations_delete">>, <<"DELETE">>, <<"/v1/orgs/:org/stations/:station">>, <<"org_scope">>, <<"infra.manage">>, <<"org">>, 200,
             fun(Srv, OrgScope, Params, _Q, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:remove_station(OrgScope, C, maps:get(<<"station">>, Params), Now) end))
             end},
-        {<<"audit_list">>, <<"GET">>, <<"/v1/orgs/:org/audit">>, <<"org_scope">>, <<"audit.read">>, <<"org">>,
+        {<<"audit_list">>, <<"GET">>, <<"/v1/orgs/:org/audit">>, <<"org_scope">>, <<"audit.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, Query, _B, Now) ->
                 reply_res(with_pg(Srv, fun(C) -> monoid_server@org_repo:audit_list(OrgScope, C, audit_query(Query), Now) end))
             end},
-        {<<"audit_export">>, <<"GET">>, <<"/v1/orgs/:org/audit/export">>, <<"org_scope">>, <<"audit.read">>, <<"org">>,
+        {<<"audit_export">>, <<"GET">>, <<"/v1/orgs/:org/audit/export">>, <<"org_scope">>, <<"audit.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, Query, _B, Now) ->
                 Format = case maps:get(<<"format">>, Query, <<"jsonl">>) of
                     <<"csv">> -> <<"csv">>;
@@ -466,7 +485,7 @@ dispatch_handlers() ->
                         err_resp(Err)
                 end
             end},
-        {<<"pion_verify">>, <<"POST">>, <<"/v1/orgs/:org/pion/verify">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"pion_verify">>, <<"POST">>, <<"/v1/orgs/:org/pion/verify">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) ->
                     case with_pg(Srv, fun(C) -> monoid_server@org_repo:verify_org_reader(OrgScope, C, Now) end) of
@@ -477,7 +496,7 @@ dispatch_handlers() ->
                     end
                 end)
             end},
-        {<<"pion_sched">>, <<"POST">>, <<"/v1/orgs/:org/pion/sched">>, <<"org_scope">>, <<"org.read">>, <<"org">>,
+        {<<"pion_sched">>, <<"POST">>, <<"/v1/orgs/:org/pion/sched">>, <<"org_scope">>, <<"org.read">>, <<"org">>, 200,
             fun(Srv, OrgScope, _P, _Q, Body, Now) ->
                 with_json(Body, fun(In) ->
                     case with_pg(Srv, fun(C) -> monoid_server@org_repo:verify_org_reader(OrgScope, C, Now) end) of
@@ -507,8 +526,9 @@ actual_route_keys(Handlers) ->
         Method, <<" ">>, Pattern,
         <<"|">>, AuthMode,
         <<"|">>, Perm,
-        <<"|">>, ScopeKind
-    ]) || {_OpId, Method, Pattern, AuthMode, Perm, ScopeKind, _Fun} <- Handlers].
+        <<"|">>, ScopeKind,
+        <<"|">>, integer_to_binary(SuccessStatus)
+    ]) || {_OpId, Method, Pattern, AuthMode, Perm, ScopeKind, SuccessStatus, _Fun} <- Handlers].
 
 openapi_route_keys() ->
     Doc = json:decode(openapi_json()),
@@ -516,15 +536,25 @@ openapi_route_keys() ->
     maps:fold(fun(OAPath, MethodsMap, Acc) ->
         Pat = openapi_to_colon(OAPath),
         maps:fold(fun(LowerM, OpObj, Acc2) ->
+            Responses = maps:get(<<"responses">>, OpObj),
+            StatusKeys = [K || K <- maps:keys(Responses), is_2xx_key(K)],
+            StatusKey = case StatusKeys of
+                [Single] -> Single;
+                _ -> erlang:error({invalid_openapi_responses, OAPath, LowerM, StatusKeys})
+            end,
             Key = iolist_to_binary([
                 string:uppercase(LowerM), <<" ">>, Pat,
                 <<"|">>, maps:get(<<"x-monoid-auth-mode">>, OpObj),
                 <<"|">>, maps:get(<<"x-monoid-permission">>, OpObj),
-                <<"|">>, maps:get(<<"x-monoid-scope-kind">>, OpObj)
+                <<"|">>, maps:get(<<"x-monoid-scope-kind">>, OpObj),
+                <<"|">>, StatusKey
             ]),
             [Key | Acc2]
         end, Acc, MethodsMap)
     end, [], Paths).
+
+is_2xx_key(<<"2", _D1, _D2>>) -> true;
+is_2xx_key(_) -> false.
 
 openapi_to_colon(Path) ->
     Segs = binary:split(Path, <<"/">>, [global]),
@@ -547,19 +577,19 @@ handle_http(Srv, Method, Path, QueryBin, Headers, BodyBin) ->
         none ->
             json_resp(404, #{<<"error">> => <<"not_found">>});
         {some, {matched_op, Spec, ParamList}} ->
-            {OpId, _M, _Pat, AuthMode, _Perm, _ScopeKind, _Sum} = spec_fields(Spec),
+            {OpId, _M, _Pat, AuthMode, _Perm, _ScopeKind, _Sum, SuccessStatus} = spec_fields(Spec),
             Params = maps:from_list(ParamList),
             Query = parse_query(QueryBin),
             Now = resolve_now(Srv, Headers),
-            dispatch(Srv, OpId, AuthMode, Params, Query, Headers, BodyBin, Now)
+            dispatch(Srv, OpId, AuthMode, SuccessStatus, Params, Query, Headers, BodyBin, Now)
     end.
 
-dispatch(Srv, OpId, AuthMode, Params, Query, Headers, Body, Now) ->
-    case find_handler(dispatch_handlers(), OpId, AuthMode) of
+dispatch(Srv, OpId, AuthMode, SuccessStatus, Params, Query, Headers, Body, Now) ->
+    case find_handler(dispatch_handlers(), OpId, AuthMode, SuccessStatus) of
         none ->
             json_resp(404, #{<<"error">> => <<"not_found">>});
         {ok, HandlerFun} ->
-            case AuthMode of
+            Resp = case AuthMode of
                 <<"public">> ->
                     HandlerFun(Srv, Params, Query, Body, Now);
                 <<"operator">> ->
@@ -586,15 +616,29 @@ dispatch(Srv, OpId, AuthMode, Params, Query, Headers, Body, Now) ->
                     end;
                 _Unknown ->
                     err_resp({500, <<"internal_error">>})
-            end
+            end,
+            enforce_success_status(OpId, SuccessStatus, Resp)
     end.
 
-find_handler([], _OpId, _AuthMode) ->
+find_handler([], _OpId, _AuthMode, _SuccessStatus) ->
     none;
-find_handler([{OpId, _M, _Pat, AuthMode, _Perm, _Scope, Fun} | _Rest], OpId, AuthMode) ->
+find_handler([{OpId, _M, _Pat, AuthMode, _Perm, _Scope, SuccessStatus, Fun} | _Rest], OpId, AuthMode, SuccessStatus) ->
     {ok, Fun};
-find_handler([_ | Rest], OpId, AuthMode) ->
-    find_handler(Rest, OpId, AuthMode).
+find_handler([_ | Rest], OpId, AuthMode, SuccessStatus) ->
+    find_handler(Rest, OpId, AuthMode, SuccessStatus).
+
+enforce_success_status(OpId, ExpectedStatus, {ActualStatus, _Headers, _Body} = Resp)
+  when is_integer(ActualStatus), ActualStatus >= 200, ActualStatus < 300 ->
+    case ActualStatus =:= ExpectedStatus of
+        true -> Resp;
+        false ->
+            io:format(standard_error,
+                "monoid_server_app: status drift on ~s: expected ~B, got ~B~n",
+                [OpId, ExpectedStatus, ActualStatus]),
+            err_resp({500, <<"internal_error">>})
+    end;
+enforce_success_status(_OpId, _ExpectedStatus, Resp) ->
+    Resp.
 
 call_pion(#srv{port_pid = PortPid}, Op, In) ->
     Allowed = [<<"ping">>, <<"sha256">>, <<"lock_canonical">>, <<"sched_validate_policy">>],

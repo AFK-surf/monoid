@@ -16,13 +16,14 @@ fn hub_test_plane() -> Plane {
 
 fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
   let viewer = Viewer::{ managed_by_org: false, sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
-  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
+  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0, duplex: false, raw: base_codec::json_obj([]) }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
     continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
+    duplex: None,
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)
@@ -336,7 +337,7 @@ test "Hub connect ws.open shell call carries 32 MiB maxBytes" (w : World) {
   if got_len != payload_len { panic("expected >16 MiB frame len " + payload_len.to_string() + ", got " + got_len.to_string()) }
 }
 
-test "a connector mailbox delivery retries twice then advances the cursor without closing the Hub" (w : World) {
+test "a connector mailbox delivery retries twice without blindly ACKing or closing the Hub" (w : World) {
   station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub.announced = ["w1"]
@@ -358,9 +359,17 @@ test "a connector mailbox delivery retries twice then advances the cursor withou
   p.hub_peer_tick(351L, 1L)
   let third = match queue.try_take() { Some(q) => q; _ => panic("no third delivery") }
   p.hub_connector_retry(third.token, "busy", 351L, 1L)
-  debug_assert(p.hub.machine.inbox.acked == 2L && p.hub.handle == Some(1), "the cursor advances on the same socket")
+  // Retries exhausted on a transient failure must NEVER blindly ACK or mark the msgId seen;
+  // cursor stays blocked at 0 even though seq 2 finished, on the same socket.
+  debug_assert(p.hub.machine.inbox.acked == 0L && p.hub.handle == Some(1), "retry exhaustion does not blindly ACK or close the socket")
+  debug_assert(!p.hub.machine.inbox.seen().contains("event"), "retry exhaustion must not pollute dedup seen()")
   p.hub_peer_tick(601L, 1L)
-  debug_assert(queue.try_take().is_none(), "the delivery is finished")
+  debug_assert(queue.try_take().is_none(), "no extra local retry after exhaustion")
+  // When Hub replays seq 1 and it succeeds, cumulative ACK advances cleanly past seq 2.
+  p.hub_peer_in(frame, true, 700L, 2L)
+  let replayed = match queue.try_take() { Some(q) => q; _ => panic("no replayed delivery") }
+  p.answered(replayed.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  debug_assert(p.hub.machine.inbox.acked == 2L && p.hub.machine.inbox.seen().contains("event"), "replay success advances cumulative ACK to 2")
 }
 
 test "a connector upload owns its file until the Plane handles cancellation" (w : World) {
@@ -406,17 +415,17 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   p.serve(["task."], base_codec::json_null(), queue, 0L, [], "", None)
   // Fill task. queue to capacity so the next dispatch hits DispatchPeer::Busy.
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "fill queue")
   }
-  let busy_work = HubPeerWork::{ id: "ask-busy", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let busy_work = HubPeerWork::{ id: "ask-busy", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(busy_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let busy_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected busy reply") }
   debug_assert(hub_text(busy_reply, "id") == "ask-busy", "busy reply id")
   debug_assert(hub_text(busy_reply, "error") == "the station is busy; try again shortly", "busy must not be reported as unsupported: " + hub_text(busy_reply, "error"))
 
   // Unregistered method returns Unsupported.
-  let unsup_work = HubPeerWork::{ id: "ask-unsup", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let unsup_work = HubPeerWork::{ id: "ask-unsup", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(unsup_work, "no.such.method", decoded("{\"method\":\"no.such.method\"}"), 1L, 1L)
   let unsup_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected unsupported reply") }
   debug_assert(hub_text(unsup_reply, "id") == "ask-unsup" && hub_text(unsup_reply, "error") == "unsupported peer request", "unsupported reply: " + hub_text(unsup_reply, "error"))
@@ -424,7 +433,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   // Closed queue returns station stopping.
   while queue.try_take().is_some() {}
   queue.close()
-  let closed_work = HubPeerWork::{ id: "ask-closed", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let closed_work = HubPeerWork::{ id: "ask-closed", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(closed_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let closed_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected closed reply") }
   debug_assert(hub_text(closed_reply, "id") == "ask-closed" && hub_text(closed_reply, "error") == "station stopping", "closed reply: " + hub_text(closed_reply, "error"))
@@ -434,7 +443,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   let ev_queue = PeerQueue::new()
   p.serve(["connect.event"], base_codec::json_null(), ev_queue, 0L, [], "", None)
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill ev queue")
   }
   let frame = decoded("{\"workspace\":\"w1\",\"from\":\"hub\",\"seq\":1,\"msgId\":\"ev-busy\",\"request\":{\"type\":\"connect.event\"}}")
@@ -477,7 +486,7 @@ test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and fu
   // Fill all MAX_EXCHANGES (64) global inbound slots with ordinary asks.
   for i in 0..<MAX_EXCHANGES {
     let tok = (-500 - i).to_int64()
-    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100000L })
+    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100000L, coalesced: [] })
   }
   debug_assert(p.hub.inbound.length() == MAX_EXCHANGES, "global 64 slots full")
 
@@ -602,9 +611,9 @@ test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in 
   p2.hub.machine.connectors = true
   let q2 = PeerQueue::new()
   p2.serve(["connect.event"], base_codec::json_null(), q2, 0L, [], "", None)
-  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100L })
-  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100L })
-  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L })
+  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", conn_gen: p2.hub.machine.conn_gen, event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L, coalesced: [] })
   p2.hub_peer_tick(100L, 1L)
   debug_assert(p2.hub.inbound.length() == 1, "two expired asks removed and one retry re-dispatched cleanly without panic")
   debug_assert(q2.try_take().is_some(), "retry work delivered during same tick")
@@ -984,7 +993,7 @@ test "Hub refuses device-proved vault writes as direct-iroh-only and carries the
   for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"] {
     let p = hub_test_plane()
     p.hub.announced = ["w1"]
-    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false }
+    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
     p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
     debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_UNSUPPORTED; _ => false }, "PUT " + path + " asks for direct iroh")
   }
@@ -992,7 +1001,7 @@ test "Hub refuses device-proved vault writes as direct-iroh-only and carries the
     let p = hub_test_plane()
     p.hub.announced = ["w1"]
     let method = if path == "/admin/api/vault/vaults" { "PUT" } else { "GET" }
-    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false }
+    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
     p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
     // (past the route check: no credential is answered 401, never the direct-iroh refusal)
     debug_assert(match hub_test_last(p).payload { Res(m, _) => m.status == 401; _ => false }, method + " " + path + " is carried by the Hub")

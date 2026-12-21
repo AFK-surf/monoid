@@ -577,7 +577,8 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
         out.push(pair)
       }
       base_codec::json_obj_set(out, "models", ms)
-      for k in ["modelEfforts", "modelEffortDefaults", "codexUltrafastModels", "fusion"] {
+      for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels", "fusion"] {
+        if k == "modelEffortErrors" && !(prop(next_check, "modelEfforts") is Null) { continue }
         if prop(next_check, k) is Null {
           match base_codec::json_get(prev, k) {
             Some(v) if !(v is Null) => base_codec::json_obj_set(out, k, v)

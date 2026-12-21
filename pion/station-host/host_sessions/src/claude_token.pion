@@ -525,18 +525,45 @@ fn classify_probe_outcome(
 // The probe of a token login's allowance (claude-probe.ts `claudeProbe`): Claude Code's own `claude -p` run with the
 // login's config directory `home` and its `token` in its environment alone, never in its arguments, without what would
 // sign it in otherwise, in an empty directory of its own, its stdin closed; killed after `timeout_ms`.
-fn claude_probe(w : World, stop : host_runtime::CancelToken, home : String, token : String, timeout_ms~ : Int64 = CLAUDE_PROBE_TIMEOUT_MS) -> ClaudeProbe {
-  let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
-  match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
+fn claude_probe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  home : String,
+  token : String,
+  timeout_ms~ : Int64 = CLAUDE_PROBE_TIMEOUT_MS,
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> ClaudeProbe {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
   env.set("CLAUDE_CODE_OAUTH_TOKEN",token)
   env.set("MAX_THINKING_TOKENS","0")
   env.set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1")
-  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","CLAUDECODE","CLAUDE_CODE_ENTRYPOINT"]}
+  let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","CLAUDECODE","CLAUDE_CODE_ENTRYPOINT"]
+  if data != "" && (profile_id != "" || share_id != "") {
+    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
+    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
+    let eff_borrowed = match pool_borrowed {
+      Some(b) => Some(b)
+      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
+    }
+    match apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset)) {
+      Ok(_) => ()
+      Err(_) => return ProbeFailed
+    }
+  }
+  let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
   let argv = ["claude"]
   for a in claude_probe_args() { argv.push(a) }
-  let outcome = match proc::child_spawn(w,argv,options) {
+  let run_argv = match pool_cgroup_prepare_spawn(w, argv, env, unset) {
+    Ok(a) => a
+    Err(_) => return ProbeFailed
+  }
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:unset}
+  let outcome = match proc::child_spawn(w,run_argv,options) {
     Err(_) => ProbeFailed
     Ok(child) => {
       proc::child_close_stdin(w,child)
@@ -613,15 +640,34 @@ fn drain_probe_child(
 }
 
 // `claude auth status` for config directory `home` (profiles.ts): whether it says it is signed in, its email,
-// subscriptionType, and rateLimitTier (None: it did not answer as it does, signed out or not).
-fn claude_auth_status(w : World, stop : host_runtime::CancelToken, home : String) -> Option[(Bool,String,String,String)] {
+// subscriptionType, and rateLimitTier (Ok(None): it did not answer as it does; Err: pool egress refused before spawn).
+fn claude_auth_status(
+  w : World,
+  stop : host_runtime::CancelToken,
+  home : String,
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> Result[Option[(Bool,String,String,String)], String] {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
   for kv in station_drivers::claude_privacy_env() {
     if env_get(w, kv.0).is_none() { env.set(kv.0, kv.1) }
   }
-  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]}
-  let child = match proc::child_spawn(w,["claude","auth","status"],options) { Ok(c) => c; Err(_) => return None }
+  let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]
+  if data != "" && (profile_id != "" || share_id != "") {
+    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
+    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
+    let eff_borrowed = match pool_borrowed {
+      Some(b) => Some(b)
+      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
+    }
+    apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset))?
+  }
+  let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}
+  let child = match proc::child_spawn(w,run_argv,options) { Ok(c) => c; Err(_) => return Ok(None) }
   proc::child_close_stdin(w,child)
   let text = StringBuilder::new()
   let deadline = clock_monotonic_us() / 1000L + 30000L
@@ -637,8 +683,8 @@ fn claude_auth_status(w : World, stop : host_runtime::CancelToken, home : String
   let _ = proc::child_wait(w,child)
   proc::child_close(w,child)
   match base_codec::json_parse(text.to_string().trim()) {
-    Ok(j) => Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier")))
-    Err(_) => None
+    Ok(j) => Ok(Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier"))))
+    Err(_) => Ok(None)
   }
 }
 
@@ -802,8 +848,24 @@ fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : 
 // A Claude subscription's check (profiles.ts `checkInner`, its Claude subscription's part): signed in as
 // `claude auth status` says, its OAuth token renewed when due, on 401/403 refusal, or on `recheck` (FB-44),
 // and the models Anthropic lists for its token. `{state, detail, models, checkedAt, plan?}`.
-fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data : String, home : String, machine : Bool = false, recheck : Bool = false, claude_version : String = "", profile_id~ : String = "") -> base_codec::Json {
+fn claude_subscription_check(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  home : String,
+  machine : Bool = false,
+  recheck : Bool = false,
+  claude_version : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> base_codec::Json {
   let words = host_upkeep::config_lang(w,data)
+  let auth_res = claude_auth_status(w, stop, home, data=data, profile_id=profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let auth_out = match auth_res {
+    Ok(v) => v
+    Err(why) => return make_check_json(clock_now_ms(w), "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+  }
   let url = claude_token_url(w)
   let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
   let grove_key = claude_grove_cache_key(anthropic_origin(w), if machine { "" } else { home })
@@ -812,7 +874,7 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
     clock_now_ms(w),
     machine,
     recheck,
-    fn() -> Option[(Bool, String, String, String)] { claude_auth_status(w, stop, home) },
+    fn() -> Option[(Bool, String, String, String)] { auth_out },
     fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data, profile_id=profile_id) },
     fn() -> String { match disk_json(w, home + "/.credentials.json") { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" } },
     fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver, profile_id=profile_id) },

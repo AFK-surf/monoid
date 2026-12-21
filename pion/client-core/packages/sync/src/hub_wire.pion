@@ -458,7 +458,7 @@ fn hub_hello(
     ("signature", base_codec::json_str(signature)),
     ("token", base_codec::json_str(j_str(grant, "token"))),
     ("readOnly", base_codec::json_bool(j_bool(grant, "read_only"))),
-    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1"), base_codec::json_str("connectors")])),
+    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1"), base_codec::json_str("duplex-v1"), base_codec::json_str("connectors")])),
   ]))
 }
 

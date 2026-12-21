@@ -242,3 +242,46 @@ test "pool_meet intersects account_egress, ORs egress_strict, and clears on non-
   debug_assert(!jtrue(left, "egress_strict"), "egress_strict cleared on non-pool role")
   debug_assert(jget(left, "account_egress") is Null, "account_egress cleared on non-pool role")
 }
+
+test "corrupted pool.json stays fail-closed across ShareHandle::start, pool_reach, and save_pool" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-pool-egress-corrupt-start-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = sh_mkdir_p(Some(w), dir + "/share")
+  let corrupt_raw = "{corrupt-pool-json"
+  let _ = write_private(dir + "/share/pool.json", corrupt_raw)
+  let _ = write_private(dir + "/config.json", "{\"profiles\":[]}\n")
+  let plane = host_mesh::PlaneInbox::new()
+  // Real ShareHandle::start runs load_pool_checked -> publish_pool_egress -> pool_reach.
+  scope(w, fn(s : Scope) -> Unit {
+    let h = ShareHandle::start(w, s, dir, plane)
+    match pool_egress_for(Some(w), dir, "any-profile") {
+      PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted"), "expected corrupted refusal after ShareHandle::start, got: " + why)
+      _ => panic("expected EgressRefused after ShareHandle::start + pool_reach on corrupted pool.json")
+    }
+    h.stop()
+  })
+  // Direct Sharing calls (pool_reach, save_pool, put_pool_host, delete_pool_host) must neither clear corrupt egress nor overwrite disk.
+  let (loaded_pool, pool_err) = load_pool_checked(Some(w), dir)
+  debug_assert(pool_err.is_some(), "expected load_pool_checked to report error")
+  let sharing = Sharing::{ ..sp_sharing(dir), pool: loaded_pool, pool_read_error: pool_err }
+  sharing.pool_reach()
+  sharing.save_pool(Some(w))
+  let put_rep = sharing.put_pool_host(Some(w), "pool-ws", base_codec::json_stringify(base_codec::json_obj([
+    ("station", base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")),
+    ("workspace", base_codec::json_str("other-ws")),
+  ])))
+  debug_assert(put_rep.status == 500, "put_pool_host must fail with 500 on corrupted pool.json")
+  let del_rep = sharing.delete_pool_host(Some(w), "pool-ws", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  debug_assert(del_rep.status == 500, "delete_pool_host must fail with 500 on corrupted pool.json")
+  match pool_egress_for(Some(w), dir, "any-profile") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted"), "expected corrupted refusal after save_pool/pool_reach, got: " + why)
+    _ => panic("expected EgressRefused to persist after save_pool/pool_reach")
+  }
+  let on_disk = match fs_read(w, dir + "/share/pool.json") { Ok(t) => t; Err(e) => panic("expected corrupt file preserved on disk: " + e) }
+  debug_assert(on_disk == corrupt_raw, "corrupted pool.json must not be overwritten, got: " + on_disk)
+  pool_egress_unpublish(dir)
+  let _ = fs_remove(w, dir + "/config.json")
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}

@@ -10,9 +10,25 @@ import "host_runtime"
 let CMFT_IDLE_SERVER_GRACE_MS : Int64 = 60000L
 // The sweep looks at most this often: each look asks the owner of each session's turns and processes.
 let CMFT_IDLE_SWEEP_MS : Int64 = 1000L
-// At most this many sessions let go a sweep, each one's closings handed to the 64-place `mcp_pool`: a crowd falling due
-// together goes over the next sweeps, leaving room for new handshakes.
 let CMFT_IDLE_SWEEP_BATCH : Int = 8
+// Count servers too. Let the first session exceed this budget so a large session can still make progress.
+let CMFT_IDLE_CLOSE_BATCH : Int = 16
+
+// Reserve half the pool for handshakes and relists. A larger session can only start in an empty pool.
+fn CmftState::idle_close_pool_busy(self : CmftState, server_count : Int, closed_servers : Int) -> Bool {
+  match self.mcp_pool {
+    Some(pool) => {
+      if pool.most <= 0 { return true }
+      let half = pool.most / 2
+      let limit = if half > 0 { half } else { 1 }
+      let held = pool.held.load()
+      if held >= limit { return true }
+      if held + server_count > limit { return !(held == 0 && closed_servers == 0) }
+      false
+    }
+    None => false
+  }
+}
 
 /// Session `key`'s servers are of use now (an `/mcp` ask): its idle time starts over.
 fn CmftState::touch(self : CmftState, key : String, now_mono : Int64) -> Unit {
@@ -72,6 +88,7 @@ fn CmftState::sweep_idle_servers(self : CmftState, now_mono : Int64, is_busy : (
   }
   let mut next_due = -1L
   let mut released = 0
+  let mut closed_servers = 0
   for key in keys {
     if self.turns.contains(key) || self.has_settling(key) || self.waking.contains(key) || self.is_settling_mcp(key) ||
     self.reopen_pending.contains(key) || self.has_mcp_waiter(key) || self.has_inflight_call(key) || is_busy(key) {
@@ -85,8 +102,14 @@ fn CmftState::sweep_idle_servers(self : CmftState, now_mono : Int64, is_busy : (
         next_due = CMFT_IDLE_SWEEP_MS
         continue
       }
+      let server_count = match self.servers.get(key) { Some(m) => m.length(); None => 0 }
+      if server_count > 0 && (self.idle_close_pool_busy(server_count, closed_servers) || (closed_servers > 0 && closed_servers + server_count > CMFT_IDLE_CLOSE_BATCH)) {
+        next_due = CMFT_IDLE_SWEEP_MS
+        continue
+      }
       let _ = self.release_idle_servers(key)
       released = released + 1
+      closed_servers = closed_servers + server_count
     } else {
       let left = grace_ms - idle
       if next_due < 0L || left < next_due { next_due = left }

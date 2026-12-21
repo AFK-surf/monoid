@@ -129,24 +129,51 @@ fn agy_merged(had : base_codec::Json, fresh : base_codec::Json) -> base_codec::J
 // `agy models` in a directory of its own, which renews it there, and the renewed one written over the profile's. The
 // profile's own file is never marked run out, so nothing running on it is made to renew it too; a failure leaves it as
 // it was.
-pub fn agy_renew(w : World, t : host_runtime::CancelToken, home : String) -> Result[Unit,String] {
+pub fn agy_renew(
+  w : World,
+  t : host_runtime::CancelToken,
+  home : String,
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+) -> Result[Unit,String] {
   let file = agy_token_file(home)
   let had = read_json(w,file)?
   if jstr(jget(had,"token"),"refresh_token") == "" { return Err("no refresh token") }
+  let egress_proxy : Option[String] = if data != "" && (profile_id != "" || share_id != "") {
+    match pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
+      PoolEgressRoute::EgressDefault => None
+      PoolEgressRoute::EgressRefused(why) => return Err(why)
+      PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
+      PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
+      PoolEgressRoute::EgressCgroup(_) => None
+    }
+  } else { None }
   let dir = home + "/agy/renewing"
   let gemini = dir + "/.gemini"
   let marked = gemini + "/antigravity-cli/antigravity-oauth-token"
   let _ = remove_tree_under_root(home,dir)
-  let done = agy_renew_in(w,t,had,file,dir,gemini,marked)
+  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy)
   let _ = remove_tree_under_root(home,dir)
   done
 }
 
-fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String) -> Result[Unit,String] {
+fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String]) -> Result[Unit,String] {
   if !fs_mkdir_p(w,gemini + "/antigravity-cli") { return Err("cannot make " + gemini) }
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
+  match egress_proxy {
+    Some(proxy_url) => {
+      args.push("-u"); args.push("ALL_PROXY")
+      args.push("-u"); args.push("all_proxy")
+      args.push("HTTPS_PROXY=" + proxy_url)
+      args.push("https_proxy=" + proxy_url)
+      args.push("NO_PROXY=127.0.0.1,localhost,::1")
+      args.push("no_proxy=127.0.0.1,localhost,::1")
+    }
+    None => ()
+  }
   for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
   let ran = command(w,t,args,AGY_RENEW_MS)
   let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
@@ -208,7 +235,7 @@ pub struct AgyRenewer {
   stopping : host_runtime::CancelToken
 }
 
-fn AgyRenewer::start(w : World, s : Scope, input : Channel[ShareMsg]) -> AgyRenewer {
+fn AgyRenewer::start(w : World, s : Scope, input : Channel[ShareMsg], data : String) -> AgyRenewer {
   let r = AgyRenewer::{asks:Channel::new(64),stopping:host_runtime::CancelToken::new()}
   spawn(s,fn() -> Unit {
     while true {
@@ -216,7 +243,7 @@ fn AgyRenewer::start(w : World, s : Scope, input : Channel[ShareMsg]) -> AgyRene
         Some(ask) => {
           let (id,home) = ask
           spawn(s,fn() -> Unit {
-            let why = match agy_renew(w,r.stopping,home) { Ok(_) => ""; Err(e) => if e == "" { "agy failed" } else { e } }
+            let why = match agy_renew(w,r.stopping,home,data=data,profile_id=id) { Ok(_) => ""; Err(e) => if e == "" { "agy failed" } else { e } }
             let _ = input.send(Renewed(id,why))
           })
         }

@@ -10,7 +10,7 @@ fn former_test_publish(rig : CaRig, client : station_replica::S3Client, head : s
   let backup = rig.cloud(include_transcripts=client.target.include_transcripts).cfg.backup
   let key = live_ok(ca_key_bytes(client.target))
   let level = S3Level::{client:client,key:key,
-    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new()}
+    base:station_replica::s3_known_base(client.target.prefix,key,head.workspace,head.origin),stop:host_runtime::CancelToken::new(),sink:None}
   let own = live_ok(catalog_access(rig.db,client.target,head.workspace,head.origin,head.origin,[],backup))
   let _ = live_ok(Catalog::open(client,head.workspace,head.origin,Some(own)))
   let stamp = live_ok(live_stamp(rig.db,head.workspace,client.target,head.origin,backup))
@@ -145,7 +145,7 @@ fn former_test_case(mode : String) -> Unit {
       debug_assert(live_ok(cat.get(manifest_id)) == Some(manifest_text),"keep the archive manifest")
       debug_assert(live_ok(cat.get("f:"+held.meta[hash].stored_sha256)).is_none(),"clear the Live claim")
       let m = live_ok(cat.manifest(manifest_id,manifest_text))
-      let cold = CloudSource::{client:client,key:source.key,manifest:m,origin:ORIGIN,catalog:Some(cat),reopened:false,replay_owners:[]}
+      let cold = CloudSource::{client:client,sink:cat.sink,key:source.key,manifest:m,origin:ORIGIN,catalog:Some(cat),reopened:false,replay_owners:[]}
       let read = crypto::Sha256::new()
       live_ok(cold.blob(m.attachments[0],65536,false,fn(piece) { read.update(piece); Ok(()) }))
       debug_assert(read.finalize_hex() == hash,"archive attachment restores with its original bytes")

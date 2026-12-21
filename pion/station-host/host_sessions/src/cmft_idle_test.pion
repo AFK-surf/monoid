@@ -235,3 +235,71 @@ test "cmft idle: a mount with no server keeps no idle time" {
   debug_assert(!st.mounted(key) && !st.last_used.contains(key), "none kept once it has no server")
   st.stop_all()
 }
+
+fn ci_mount_many(st : CmftState, key : String, count : Int) -> Unit {
+  let specs : Array[CmftMcpSpec] = []
+  for i in 0..<count {
+    specs.push(CmftMcpSpec::{ name: "srv" + i.to_string(), kind: "http", url: "https://comma.example/mcp", headers: [] })
+  }
+  st.mount(key, specs, 0L)
+}
+
+test "cmft idle: three sessions with ten servers each take three sweeps" {
+  let st = CmftState::new()
+  for key in ["a", "b", "c"] { ci_mount_many(st, key, 10) }
+  // Attach the pool after mounting and leave its workers stopped so only closes accumulate.
+  let pool = WaitPool::new(2, 64)
+  st.mcp_pool = Some(pool)
+  let mut now = CMFT_IDLE_SERVER_GRACE_MS
+  for round in 1..<4 {
+    let due = st.sweep_idle_servers(now, ci_never_busy)
+    let expected = if round == 3 { -1L } else { CMFT_IDLE_SWEEP_MS }
+    debug_assert(due == expected && st.servers.length() == 3 - round, "one session per sweep")
+    debug_assert(pool.held.load() == round * 10, "ten more closes")
+    now = now + CMFT_IDLE_SWEEP_MS
+  }
+  for _ in 0..<30 { debug_assert(ci_take_call(pool).work is CmftMcpWork::Close, "only closes queued") }
+  pool.stop()
+}
+
+test "cmft idle: a half-full pool delays closes but permits metadata cleanup and handshakes" {
+  let st = CmftState::new()
+  for key in ["a", "b"] { ci_mount_many(st, key, 4) }
+  // Give the first key eight servers regardless of map order.
+  let first = st.servers.keys()[0]
+  ci_mount_many(st, first, 8)
+  st.reopen_pending.clear()
+  st.declared.set("metadata", ["srv0"])
+  st.last_used.set("metadata", 0L)
+  let pool = WaitPool::new(1, 16)
+  st.mcp_pool = Some(pool)
+  let now = CMFT_IDLE_SERVER_GRACE_MS
+  debug_assert(st.sweep_idle_servers(now, ci_never_busy) == CMFT_IDLE_SWEEP_MS, "retry the smaller session")
+  debug_assert(!st.mounted(first) && st.servers.length() == 1 && pool.held.load() == 8, "eight closes queued")
+  debug_assert(!st.declared.contains("metadata") && !st.last_used.contains("metadata"), "metadata needs no pool slot")
+  debug_assert(st.sweep_idle_servers(now + CMFT_IDLE_SWEEP_MS, ci_never_busy) == CMFT_IDLE_SWEEP_MS, "still busy")
+  debug_assert(pool.held.load() == 8 && st.servers.length() == 1, "no further closes")
+  let conn = st.servers[st.servers.keys()[0]]["srv0"].conn
+  debug_assert(st.submit(conn, CmftMcpWork::Handshake, None), "room for a handshake")
+  for _ in 0..<8 { debug_assert(ci_take_call(pool).work is CmftMcpWork::Close, "drain the slow closes") }
+  debug_assert(pool.held.load() == 1, "only the handshake remains")
+  debug_assert(st.sweep_idle_servers(now + 2L * CMFT_IDLE_SWEEP_MS, ci_never_busy) == -1L, "nothing left due")
+  debug_assert(st.servers.length() == 0 && pool.held.load() == 5, "four more closes")
+  pool.stop()
+}
+
+test "cmft idle: the entire session must fit in the free part of the half pool" {
+  let st = CmftState::new()
+  ci_mount_many(st, "idle", 4)
+  let pool = WaitPool::new(1, 16)
+  st.mcp_pool = Some(pool)
+  let conn = st.servers["idle"]["srv0"].conn
+  for _ in 0..<5 { debug_assert(st.submit(conn, CmftMcpWork::Handshake, None), "queue handshake") }
+  let now = CMFT_IDLE_SERVER_GRACE_MS
+  debug_assert(st.sweep_idle_servers(now, ci_never_busy) == CMFT_IDLE_SWEEP_MS, "five plus four exceeds eight")
+  debug_assert(st.mounted("idle") && pool.held.load() == 5, "no partial close")
+  debug_assert(ci_take_call(pool).work is CmftMcpWork::Handshake, "one slot freed")
+  debug_assert(st.sweep_idle_servers(now + CMFT_IDLE_SWEEP_MS, ci_never_busy) == -1L, "four closes fit now")
+  debug_assert(!st.mounted("idle") && pool.held.load() == 8, "half the pool remains free")
+  pool.stop()
+}

@@ -826,6 +826,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
 /// the front; right clicked or held, 收入远程标签栏 or 关闭窗口.
 fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, wid : Int) -> Unit {
   ignore(src)
+  ignore(ws)
   let page = fn() { sfbase::window_here_page(wid) }
   guard signals::untracked(page) is Some(first) else { return }
   let finger = !signals::untracked(sf::pointer_rests)
@@ -842,7 +843,7 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
       sf::menu([
         Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toTab"), icon="window-dock", fn() {
           if sfbase::window_take_back(p) {
-            sfbase::remote_space_open(signals::untracked(ws), p) |> ignore
+            sfbase::window_page_on_top(p)
           }
         })),
         Option::None,

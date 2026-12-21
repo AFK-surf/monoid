@@ -25,4 +25,5 @@ if [[ $OSTYPE == linux* ]]; then
   cases=(a_handover_first one_front_serves renew_persists renew_with_strict)
   suite "$rust" "$bin" "${cases[@]}"
   suite "$bin" "$rust" "${cases[@]}"
+  bash pion/launcher/scripts/test-no-node-self-heal.sh "$bin"
 fi

@@ -54,7 +54,8 @@ PANIC_PREFIX_RE = re.compile(r"^pion panic at [^\n:]+:\d+:\s*")
 def parse_non_native_src_files(pkg_dir: str) -> set[str]:
     """Return `src/<fn>` filenames excluded from `native` by `[targets]` in `pion.toml`."""
     toml_path = os.path.join(pkg_dir, "pion.toml")
-    text = open(toml_path, encoding="utf-8").read()
+    with open(toml_path, encoding="utf-8") as f:
+        text = f.read()
     m = re.search(r"^\[targets\]\s*\n([\s\S]*?)(?=^\[|\Z)", text, re.M)
     if not m:
         return set()
@@ -85,7 +86,8 @@ def discover_tests(pkg_dir: str) -> list[tuple[int, str, str]]:
         fn = os.path.basename(path)
         if fn in excluded:
             continue
-        text = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
         for m in TEST_RE.finditer(text):
             raw = m.group(1)
             try:
@@ -135,7 +137,8 @@ def load_known_fails(path: str | None) -> dict[str, dict]:
     if not os.path.isfile(path):
         sys.stderr.write(f"FAIL: --known-fail-file not found: {path}\n")
         sys.exit(2)
-    raw = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
     if not isinstance(raw, dict) or not isinstance(raw.get("tests"), dict):
         sys.stderr.write(f"FAIL: --known-fail-file must be JSON with a top-level 'tests' object: {path}\n")
         sys.exit(2)
@@ -314,7 +317,8 @@ def load_weights(path: str | None) -> tuple[float, dict[str, float], dict[str, f
     All values must be positive numbers; missing tests fall back to file weight or 1.0."""
     if not path:
         return 0.0, {}, {}
-    data = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("weights file must be a JSON object")
     heavy_s = float(data.get("heavy_singleton_s", 0.0))
@@ -429,7 +433,8 @@ def verify_reused_testbin(
     if not os.path.isfile(mp):
         sys.stderr.write(f"FAIL: --reuse-testbin companion metadata missing: {mp}\n")
         sys.exit(2)
-    meta = json.load(open(mp, encoding="utf-8"))
+    with open(mp, encoding="utf-8") as f:
+        meta = json.load(f)
     if meta.get("pkg_dir") != os.path.abspath(pkg_dir):
         sys.stderr.write(
             f"FAIL: --reuse-testbin pkg_dir mismatch: saved={meta.get('pkg_dir')!r} vs requested={os.path.abspath(pkg_dir)!r}\n"

@@ -110,6 +110,7 @@ fn cor_chat(db : sql::Sql, station : String, id : String, session : String, arch
 
 test "chat_named_many reads each chat that is its own session once and finds the same winners" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many")
   let db = cor_ok(store::open_account_db(s.sh, "named-many")).db
   // An archived chat that is its own session, and a listed one of that session apart.
   cor_chat(db, "ws/a", "s1", "s1", 1, 1.0, "old", 11)
@@ -142,6 +143,7 @@ test "chat_named_many reads each chat that is its own session once and finds the
 
 test "chat_named_many winners hold over thousands of chats, most their own session and archived" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("named-many-scale")
   let db = cor_ok(store::open_account_db(s.sh, "named-many-scale")).db
   cor_ok(db.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6000) " +
@@ -197,6 +199,7 @@ fn cor_moved_same(db : sql::Sql, targets : Array[(String, String)], what : Strin
 
 test "moved_stations_for from each pair's first move answers as the walk from the pair itself" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-walk")
   let db = cor_ok(store::open_account_db(s.sh, "moved-walk")).db
   // None moved.
   let none = cor_moved_same(db, [("ws/a", "s0"), ("ws/b", "s0")], "empty")
@@ -230,6 +233,7 @@ test "moved_stations_for from each pair's first move answers as the walk from th
 
 test "moved_stations_for over hundreds of pairs, few moved, reads fewer SQLite steps" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-scale")
   let db = cor_ok(store::open_account_db(s.sh, "moved-scale")).db
   let targets : Array[(String, String)] = []
   for i in 0..<500 {
@@ -281,6 +285,7 @@ fn cor_text(v : Option[base_codec::Json]) -> String {
 
 test "session_details_many reads each agent's detail as session_detail does, in three statements" {
   let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("details-many")
   let db = cor_ok(store::open_account_db(s.sh, "details-many")).db
   let st = "ws/a"
   for t in 1..<9 { cor_thread(db, st, t, 100 - (t % 3) * 10, t, if t % 2 == 0 { Some(t * 5) } else { None }) }

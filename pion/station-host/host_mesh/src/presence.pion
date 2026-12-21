@@ -112,6 +112,12 @@ pub struct PlaneInbox {
   retired : AtomicInt
   dark_wake : AtomicInt
   probe_ask : Mutex[Option[PlaneMessage]]
+  drop_streams : Mutex[Map[Int64, Bool]]
+  drop_streams_pending : AtomicInt
+  network_changed_gen : AtomicInt
+  network_changed_seen : AtomicInt
+  // Chat bindings and overflow replies for admitted requests.
+  actor_answers : Channel[PlaneMessage]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
   host_software : Mutex[String]
@@ -139,7 +145,7 @@ pub struct PlaneInbox {
   reach : Reaches
   busy : StationBusy // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
   // The mesh directory's inbox, once it runs (mesh_dir.pion): the `relays` tool reaches it here.
-  mesh_dir : Mutex[Option[Channel[MeshDirMsg]]]
+  mesh_dir : Mutex[Option[MeshDirInbox]]
   peer_rtts : PeerRttBook
 }
 
@@ -155,7 +161,26 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
   self.input.send(move message)
 }
 
-pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool { let msg = PlaneMessage::NetworkChanged; self.input.send(move msg) }
+pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  let _ = self.network_changed_gen.fetch_add(1)
+  if self.stopping.load() != 0 {
+    self.network_changed_seen.store(self.network_changed_gen.load())
+    return false
+  }
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  self.stopping.load() == 0
+}
+
+// Only the plane consumes changes. A concurrent update advances the generation
+// past this snapshot and schedules another reload.
+fn PlaneInbox::take_network_changed(self : PlaneInbox) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  let gen = self.network_changed_gen.load()
+  if gen == self.network_changed_seen.load() { return false }
+  self.network_changed_seen.store(gen)
+  true
+}
 
 // The station's cloud origin switched from a legacy still.fail one to monoid's (station_cloud `switch_to_monoid_origin`).
 // Waits for the plane: called off the actors that answer members.
@@ -191,9 +216,12 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
     match self.input.recv_timeout(0L) { Ok(Some(m)) => refuse_left(m); _ => break }
   }
   self.drain_probe_ask_on_stop()
+  self.network_changed_seen.store(self.network_changed_gen.load())
+  self.actor_answers.close()
+  let _ = self.take_drop_streams()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -216,6 +244,13 @@ pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String
   false
 }
 
+pub fn PlaneInbox::try_list_to(self : PlaneInbox, ws : Option[String], name : String, to : Reply) -> Bool {
+  let message = PlaneMessage::List(ws, name, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station directory stopped" } else { "station mesh busy" }))
+  false
+}
+
 // `list_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
   let queue = ReplyQueue::new(1)
@@ -235,6 +270,15 @@ pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String,
   let message=PlaneMessage::Ask(ws,peer,base_codec::json_stringify(request),raw,allow_rig,to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
+  false
+}
+
+// Actor calls use the ordinary peer budget, but never wait for room in the plane.
+pub fn PlaneInbox::try_enqueue_ask_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, allow_rig : Bool = false) -> Bool {
+  let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
+  let message = PlaneMessage::Ask(ws, peer, base_codec::json_stringify(request), raw, allow_rig, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
   false
 }
 
@@ -329,6 +373,19 @@ pub fn PlaneInbox::roster_to(self : PlaneInbox, ws : Option[String], to : Reply)
   false
 }
 
+pub fn PlaneInbox::try_roster_to(self : PlaneInbox, ws : Option[String], to : Reply) -> Bool {
+  let message = PlaneMessage::Roster(ws, to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
+  false
+}
+
+pub fn PlaneInbox::try_rosters_to(self : PlaneInbox, to : Reply) -> Bool {
+  if self.input.try_send(PlaneMessage::Rosters(to)) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
+  false
+}
+
 // Every workspace of this station's with its other stations, as the control plane lists them (share/index.ts
 // `rosters`): `{station, home, current, removed, workspaces: [{workspace, stations: [id]}]}`.
 pub fn PlaneInbox::rosters_to(self : PlaneInbox, to : Reply) -> Bool {
@@ -363,6 +420,13 @@ pub fn PlaneInbox::forward_to(self : PlaneInbox, request : base_codec::Json, to 
   let message=PlaneMessage::Forward(base_codec::json_stringify(request),to)
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
+  false
+}
+
+pub fn PlaneInbox::try_forward_to(self : PlaneInbox, request : base_codec::Json, to : Reply) -> Bool {
+  let message = PlaneMessage::Forward(base_codec::json_stringify(request), to)
+  if self.input.try_send(move message) { return true }
+  to.tell(Err(if self.stopping.load() != 0 { "station mesh stopped" } else { "station mesh busy" }))
   false
 }
 
@@ -763,13 +827,13 @@ fn default_monotonic_ms() -> Int64 {
   clock_monotonic_us() / 1000L
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   // (the clock a moved return waiting is tried again at, as a log is saved or a body taken)
   store.wall_secs=Some(fn() -> Double { (clock_now_ms(w)/1000L).to_double() })
@@ -782,7 +846,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_workspace=env_get(w,"SBX_WORKSPACE_ID").unwrap_or(""),
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
-    clock_ms=Some(clock_ms))
+    clock_ms=Some(clock_ms),
+    inbox_required=inbox_required)
   let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
@@ -804,6 +869,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   while true {
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
+    p.dispatch_drop_streams(inbox)
     p.dispatch_probe_ask(w, inbox)
     let now=clock_ms()
     let secs=clock_now_ms(w)/1000L
@@ -840,7 +906,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     pion_rt_trim_thread()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
-    let (ended, looked)=take_burst(first, fn() { inbox.input.try_recv() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })
+    let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })
     if looked {
       last_disk_poll_ms = clock_ms()
       last_mesh_gen = mesh_gen()

@@ -88,6 +88,7 @@ fn ColdRun::sql(self : ColdRun, s : sqlite_shell::SqliteShell, names : Map[Int,S
 }
 
 fn cold_account(s : sqlite_shell::SqliteShell, sub : String = "s1") -> sql::Sql {
+  s.seed_empty_account("account-" + sub)
   match store::open_account_db(s.sh,"account-" + sub, slack_read=Some(sync::slack_read_item)) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

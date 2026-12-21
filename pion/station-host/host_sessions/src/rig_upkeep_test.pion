@@ -68,6 +68,7 @@ test "rig upkeep: actor shutdown, superseded and pending requests all refuse rel
   refuse_stopping(Request::RemoteUpkeep(rig_pressure(stopping)))
   ds_must(stopping.result() == Some(false), "station shutdown replies")
   st.remoting.upkeep_active_since = clock_monotonic_us() / 1000L
+  st.remoting.upkeep_progress_at = st.remoting.upkeep_active_since
   st.remoting.upkeep_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
   let first = host_upkeep::ReliefDone::new()
   let last = host_upkeep::ReliefDone::new()
@@ -97,6 +98,7 @@ test "rig upkeep: the watchdog retires stuck relief and a late disk reply cannot
   let gen = remote.upkeep_gen
   let fresh = host_upkeep::ReliefDone::new()
   remote.upkeep_active_since -= REMOTE_UPKEEP_TIMEOUT_MS
+  remote.upkeep_progress_at = remote.upkeep_active_since
   remote.remote_upkeep(host_upkeep::RemoteMaintenance::Relieve(1700000180000L, 500L * 1073741824L, false, fresh))
   ds_must(remote.upkeep_gen != gen && old.result() == Some(false), "old waiter released when a new request takes over")
   let threshold = remote.relieve_below

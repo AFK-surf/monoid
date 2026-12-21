@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
+import { childEgressEnv, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
@@ -807,9 +808,10 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     const marked = agyTokenIn(gemini);
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
     // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
-    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, ...AGY_NO_UPDATES, ...AGY_FILE_TOKENS };
+    const env = await childEgressEnv({ ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, ...AGY_NO_UPDATES, ...AGY_FILE_TOKENS });
+    const cgroup = wrapCgroupSpawn(command, ["models"], env);
     const ran = await new Promise<Error | null>((resolve) => {
-      execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
+      execFile(cgroup.program, cgroup.args, { env: cgroup.env, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
     });
     const renewed = ran === null ? await readFile(marked, "utf8") : "";
     if (ran !== null || agyExpiryIn(renewed) <= wall.now()) {
@@ -1448,11 +1450,12 @@ async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?:
   };
   const runEnv = await withShellCommand(command, baseEnv, lookupEnv);
   if (signal?.aborted) return null;
+  const cgroup = wrapCgroupSpawn(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], runEnv);
   return await new Promise<string | null>((resolve) => {
     // A group of its own, ended whole (agy-quota.ts `runAgyUsage`).
-    const child = startCommand(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], {
+    const child = startCommand(cgroup.program, cgroup.args, {
       cwd: options.profile.home,
-      env: runEnv as NodeJS.ProcessEnv,
+      env: cgroup.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

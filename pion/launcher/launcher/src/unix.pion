@@ -5,6 +5,18 @@ fn replace(w : World, s : State) -> Unit {
   s.relink = never
   s.switch = false
   s.renew = false
+  if upgrade && !s.stopping && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && s.checking.id == 0 {
+    s.c.cache = []
+    clear_heal(s)
+    s.restart = never
+    forget(s.c.run + "handoff-failed")
+    let e = station(w, s.c, "run")
+    if e.kind == "" || e.kind == "none" {
+      failure(w, s, "cannot run stillfail-station-pion after update")
+      enter_self_heal(w, s, now())
+    } else { launch(w, s, false) }
+    return
+  }
   if s.stopping || s.current.id == 0 || s.current.ending || s.next.id > 1 || s.retiring.id > 1 { return }
   forget(s.c.run + "handoff-failed")
   if upgrade {
@@ -372,4 +384,22 @@ fn restart_front(w : World,s : State) -> Unit {
 fn passthrough(list : Ptr) -> Int {
   let _ = become(list,-1,-1,-1,-1,-1)
   -1
+}
+
+let updater_file : String = "stillfail-updater"
+extern "C" fn installer_env(path : Ptr, dir : Ptr, environment : Ptr) -> Int = "sf_install_env"
+
+fn install_self_heal(w : World, s : State, script : String, envs : Array[String], installed : String) -> Bool {
+  let dir = s.c.run
+  let file = dir + "install.sh"
+  let text = read(w, script)
+  if text == "" || !put(file, text) { return false }
+  forget(dir + "update.exit")
+  forget(dir + "update.step")
+  if !put(dir + "update.started", "{\"at\":" + clock_now_ms(w).to_string() + ",\"from\":" + quote(installed) + "}\n") { return false }
+  let ptr = argv(envs)
+  let result = installer_env(file.as_cstr(), dir.as_cstr(), ptr)
+  ptr_free(ptr)
+  if result != 0 { forget(dir + "update.started") }
+  result == 0
 }

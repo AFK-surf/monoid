@@ -7,10 +7,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import dgram from "node:dgram";
-import { readFileSync } from "node:fs";
+import { constants as fsConstants, readFileSync } from "node:fs";
+import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { connect as netConnect, isIP, type Socket } from "node:net";
+import { platform as hostOs } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import tls from "node:tls";
@@ -104,9 +106,12 @@ export function keepLocal(env: Record<string, string>): Record<string, string> {
   return { ...env, NO_PROXY: kept, no_proxy: kept };
 }
 
+/// Internal env key carrying a resolved Linux cgroup path to the spawn wrapper; always stripped before exec.
+export const POOL_CGROUP_ENV_KEY = "STILLFAIL_POOL_CGROUP_PATH";
+
 /// The station's own variables, never given to what it starts: `STILLFAIL_MESH_FRONT` names the launcher's front, whose
 /// socket binds the station's iroh endpoint, and a test an agent runs that found it took the station off the mesh.
-export const STATION_INTERNAL = ["STILLFAIL_MESH_FRONT"];
+export const STATION_INTERNAL = ["STILLFAIL_MESH_FRONT", POOL_CGROUP_ENV_KEY];
 
 /// The environment for what the station starts for its agents: its own, these variables over it, less `scrubbed` and
 /// the station's internal ones; this machine kept out of a proxy.
@@ -149,15 +154,168 @@ const BODILESS = [101, 204, 205, 304];
 /// Pool egress configuration read on demand for outbound requests made on a profile's behalf.
 export type PoolEgressConfig = {
   role: string;
-  account_egress?: Record<string, { source_ip?: string; proxy_url?: string; dns_server?: string; hosts?: string[] }>;
+  account_egress?: Record<string, { source_ip?: string; proxy_url?: string; cgroup_path?: string; dns_server?: string; hosts?: string[] }>;
   egress_strict?: boolean;
+  corrupt_reason?: string;
 };
 
 export type PoolEgressRoute =
   | { kind: "default" }
-  | { kind: "proxy"; proxyUrl: string; hosts: string[] }
-  | { kind: "bind"; sourceIp: string; dnsServer?: string; hosts: string[] }
+  | { kind: "proxy"; proxyUrl: string; hosts: string[]; cgroupPath?: string }
+  | { kind: "bind"; sourceIp: string; dnsServer?: string; hosts: string[]; cgroupPath?: string }
+  | { kind: "cgroup"; cgroupPath: string }
   | { kind: "refused"; reason: string };
+
+const POOL_CGROUP_PATH_RE = /^\/sys\/fs\/cgroup\/[A-Za-z0-9_.@/-]{1,200}$/;
+const POOL_ALL_PROXY_ENV_KEYS = [
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+/// Validates a Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_.@/-]{1,200}$`, allowing systemd `user@<uid>.service`, no `..`).
+export function isValidPoolCgroupPath(v: unknown): v is string {
+  return typeof v === "string" && POOL_CGROUP_PATH_RE.test(v) && !v.includes("..");
+}
+
+/// Strips all HTTP/HTTPS/ALL/NO proxy environment variables (both upper and lower case).
+export function stripPoolProxyEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) continue;
+    if ((POOL_ALL_PROXY_ENV_KEYS as readonly string[]).includes(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+const CGROUP_V2_ROOT = "/sys/fs/cgroup";
+
+/// Extracts the cgroup v2 relative path (`0::<rel>`) from `/proc/self/cgroup` content.
+export function parseProcSelfCgroupV2(content: string): string | null {
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (rawLine.startsWith("0::")) {
+      const rel = rawLine.slice(3).trim();
+      return rel === "" ? "/" : rel;
+    }
+  }
+  return null;
+}
+
+/// Computes the common ancestor directory under `/sys/fs/cgroup` of `selfRel` (from `/proc/self/cgroup`)
+/// and `targetAbs` (a `/sys/fs/cgroup/...` path).
+export function cgroupV2CommonAncestor(selfRel: string, targetAbs: string): string {
+  const targetRel = targetAbs.startsWith(CGROUP_V2_ROOT) ? targetAbs.slice(CGROUP_V2_ROOT.length) : targetAbs;
+  const selfParts = selfRel.split("/").filter((p) => p !== "");
+  const targetParts = targetRel.split("/").filter((p) => p !== "");
+  const common: string[] = [];
+  const limit = Math.min(selfParts.length, targetParts.length);
+  for (let i = 0; i < limit; i++) {
+    if (selfParts[i] !== targetParts[i]) break;
+    common.push(selfParts[i]!);
+  }
+  return common.length === 0 ? CGROUP_V2_ROOT : `${CGROUP_V2_ROOT}/${common.join("/")}`;
+}
+
+async function checkProcsFileWritable(procsPath: string): Promise<void> {
+  await fsAccess(procsPath, fsConstants.W_OK);
+  const st = await fsStat(procsPath);
+  if ((st.mode & 0o222) === 0) {
+    throw new Error(`cgroup.procs has no write permission bits: ${procsPath}`);
+  }
+}
+
+/// Fail-closed async check that `<cgroupPath>/cgroup.procs` exists and is writable by the current process,
+/// and when `cgroupPath` is under `/sys/fs/cgroup/` and `/proc/self/cgroup` exposes a v2 path, that the
+/// cgroup v2 common ancestor's `cgroup.procs` is also writable (required by kernel `cgroup_procs_write_permission`).
+export async function assertCgroupProcsWritable(
+  cgroupPath: string,
+  opts?: {
+    readProcSelfCgroup?: () => Promise<string | null>;
+    checkFileWritable?: (procsPath: string) => Promise<void>;
+  },
+): Promise<void> {
+  const checkFile = opts?.checkFileWritable ?? checkProcsFileWritable;
+  const procsPath = join(cgroupPath, "cgroup.procs");
+  try {
+    await checkFile(procsPath);
+  } catch (err) {
+    throw new Error(`pool cgroup egress unavailable (${procsPath}): ${(err as Error)?.message ?? String(err)}`);
+  }
+  if (cgroupPath.startsWith(`${CGROUP_V2_ROOT}/`)) {
+    const readSelf =
+      opts?.readProcSelfCgroup ??
+      (async () => {
+        try {
+          return await fsReadFile("/proc/self/cgroup", "utf8");
+        } catch {
+          return null;
+        }
+      });
+    const procSelf = await readSelf();
+    if (procSelf !== null) {
+      const selfRel = parseProcSelfCgroupV2(procSelf);
+      if (selfRel !== null) {
+        const ancestorDir = cgroupV2CommonAncestor(selfRel, cgroupPath);
+        const ancestorProcs = join(ancestorDir, "cgroup.procs");
+        if (ancestorProcs !== procsPath) {
+          try {
+            await checkFile(ancestorProcs);
+          } catch (err) {
+            throw new Error(
+              `pool cgroup egress unavailable (${ancestorProcs}): common ancestor cgroup.procs is not writable: ${(err as Error)?.message ?? String(err)}`,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Wraps a child process launch on Linux when `STILLFAIL_POOL_CGROUP_PATH` is set in `env`:
+/// - Always removes `STILLFAIL_POOL_CGROUP_PATH` from the child environment;
+/// - On Linux with a cgroup path: validates path (and optional caller checkWritable hook),
+///   strips all 8 proxy env vars, and joins `<cgroup_path>/cgroup.procs` before `exec`ing `program`
+///   (failing closed with exit 126 if `<cgroup_path>/cgroup.procs` cannot be written).
+export function wrapCgroupSpawn(
+  program: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  opts?: { os?: string; checkWritable?: (cgroupPath: string) => void },
+): { program: string; args: string[]; env: NodeJS.ProcessEnv } {
+  const rawCgroup = env[POOL_CGROUP_ENV_KEY];
+  const nextEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (k === POOL_CGROUP_ENV_KEY || v === undefined) continue;
+    nextEnv[k] = v;
+  }
+  const os = opts?.os ?? hostOs();
+  if (typeof rawCgroup !== "string" || rawCgroup === "" || os !== "linux") {
+    return { program, args: [...args], env: nextEnv };
+  }
+  if (!isValidPoolCgroupPath(rawCgroup)) {
+    throw new Error(`pool cgroup egress refused: invalid cgroup_path ${rawCgroup}`);
+  }
+  if (opts?.checkWritable !== undefined) opts.checkWritable(rawCgroup);
+  const stripped = stripPoolProxyEnv(nextEnv);
+  return {
+    program: "/bin/sh",
+    args: [
+      "-c",
+      'printf "%d\\n" "$$" > "$1/cgroup.procs" || exit 126; shift; exec "$@"',
+      "_",
+      rawCgroup,
+      program,
+      ...args,
+    ],
+    env: stripped,
+  };
+}
 
 export type PoolEgressTcpProxyEnsurer = (sourceIp: string, hosts: readonly string[]) => Promise<string>;
 export type PoolEgressUpstreamTcpProxyEnsurer = (proxyUrl: string, hosts: readonly string[]) => Promise<string>;
@@ -249,6 +407,28 @@ export function readPoolEgressFrom(fn: () => PoolEgressConfig | null, dataDir?: 
   if (dataDir !== undefined) poolEgressDataDir = dataDir;
 }
 
+type PoolEgressDiskRead =
+  | { kind: "missing" }
+  | { kind: "ok"; config: PoolEgressConfig }
+  | { kind: "error"; reason: string };
+
+function readPoolEgressDisk(dir: string): PoolEgressDiskRead {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, "share", "pool.json"), "utf8"); // sync: fallback only when in-memory pool snapshot is unset; tiny pool.json fail-closed check
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { kind: "missing" };
+    return { kind: "error", reason: `pool.json is unreadable: ${(err as Error)?.message ?? String(err)}` };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObject(parsed)) return { kind: "error", reason: "pool.json is invalid (expected JSON object); refusing outbound request" };
+    return { kind: "ok", config: parsed as PoolEgressConfig };
+  } catch (err) {
+    return { kind: "error", reason: `pool.json is corrupted: ${(err as Error)?.message ?? String(err)}` };
+  }
+}
+
 /// Returns whether `egress_strict` is currently enabled in pool config.
 /// Checks in-memory snapshot first (corrupted/throwing -> fail-closed `true`), then `<data>/share/pool.json` when
 /// `dataDir` is known (`ENOENT` -> `false`, unreadable or invalid JSON -> fail-closed `true`).
@@ -261,22 +441,15 @@ export function isPoolEgressStrict(dataDir?: string): boolean {
   }
   if (snap !== null) {
     if (!isObject(snap)) return true;
+    if (typeof snap.corrupt_reason === "string" && snap.corrupt_reason !== "") return true;
     return snap.egress_strict === true;
   }
   const dir = dataDir ?? poolEgressDataDir;
   if (typeof dir === "string" && dir !== "") {
-    let raw: string;
-    try {
-      raw = readFileSync(join(dir, "share", "pool.json"), "utf8"); // sync: fallback only when in-memory pool snapshot is unset; tiny pool.json fail-closed check
-    } catch (err) {
-      return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? false : true;
-    }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return isObject(parsed) ? parsed.egress_strict === true : true;
-    } catch {
-      return true;
-    }
+    const disk = readPoolEgressDisk(dir);
+    if (disk.kind === "missing") return false;
+    if (disk.kind === "error") return true;
+    return disk.config.egress_strict === true;
   }
   return false;
 }
@@ -351,6 +524,11 @@ export function withProfileEgress<T>(profileId: string, fn: () => T): T {
   return profileEgressStore.run(profileId, fn);
 }
 
+/// Returns the active profile id bound via `withProfileEgress`, if any.
+export function activeProfileEgressId(): string | undefined {
+  return profileEgressStore.getStore();
+}
+
 /// Whether `p` is a pool-borrowed profile (`share.borrowed === true && share.origin === "pool"`).
 export function isPoolBorrowedProfile(p: unknown): boolean {
   if (p === null || typeof p !== "object") return false;
@@ -384,13 +562,15 @@ export function poolEgressHostMatches(rawHost: string, hosts: readonly string[])
 }
 
 /// Resolves outbound egress binding for `profileId` (with optional `shareId` fallback, also read from config.json).
-/// Checks temporary `loginEgressOverrides` first, then `account_egress` (`proxy_url` preferred over `source_ip`).
+/// Checks temporary `loginEgressOverrides` first, then in-memory `poolEgressSource()`, falling back to
+/// `<dataDir>/share/pool.json` when unregistered (`ENOENT` -> `default`, unreadable/corrupted -> `refused`).
 /// Supports all roles (`pool`, `consumer`, `none`).
 export function resolvePoolEgress(
   profileId: string,
   shareId?: string,
   poolBorrowed?: boolean,
   nowMs: number = nowWallMs(),
+  dataDir?: string,
 ): PoolEgressRoute {
   const effectiveShareId = shareId && shareId !== "" ? shareId : profileShareIdFromConfig(profileId);
   const keys = [profileId];
@@ -409,22 +589,50 @@ export function resolvePoolEgress(
       return { kind: "proxy", proxyUrl: override.proxyUrl, hosts: [] };
     }
   }
-  const pool = poolEgressSource();
-  if (pool === null) return { kind: "default" };
+  let pool: PoolEgressConfig | null;
+  try {
+    pool = poolEgressSource();
+  } catch (err) {
+    return { kind: "refused", reason: `pool egress snapshot failed: ${(err as Error)?.message ?? String(err)}` };
+  }
+  if (pool !== null && !isObject(pool)) {
+    return { kind: "refused", reason: "in-memory pool egress snapshot is invalid; refusing outbound request" };
+  }
+  if (pool !== null && typeof pool.corrupt_reason === "string" && pool.corrupt_reason !== "") {
+    return { kind: "refused", reason: pool.corrupt_reason };
+  }
+  if (pool === null) {
+    const dir = dataDir ?? poolEgressDataDir;
+    if (typeof dir !== "string" || dir === "") return { kind: "default" };
+    const disk = readPoolEgressDisk(dir);
+    if (disk.kind === "missing") return { kind: "default" };
+    if (disk.kind === "error") return { kind: "refused", reason: disk.reason };
+    pool = disk.config;
+  }
   for (const k of keys) {
     if (!k) continue;
     const entry = pool.account_egress?.[k];
     if (entry === undefined) continue;
     const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === "string" && h.length > 0) : [];
+    let cgroupPath: string | undefined;
+    if (entry.cgroup_path !== undefined) {
+      if (!isValidPoolCgroupPath(entry.cgroup_path)) {
+        return { kind: "refused", reason: `account_egress.${k}: invalid cgroup_path` };
+      }
+      cgroupPath = entry.cgroup_path;
+    }
     if (entry.proxy_url !== undefined) {
       if (!isValidPoolProxyUrl(entry.proxy_url)) {
         return { kind: "refused", reason: `account_egress.${k}: invalid proxy_url` };
       }
-      return { kind: "proxy", proxyUrl: entry.proxy_url, hosts };
+      return { kind: "proxy", proxyUrl: entry.proxy_url, hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}) };
     }
     if (typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
       const dnsServer = typeof entry.dns_server === "string" && isIP(entry.dns_server) !== 0 ? entry.dns_server : undefined;
-      return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts };
+      return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}) };
+    }
+    if (cgroupPath !== undefined) {
+      return { kind: "cgroup", cgroupPath };
     }
   }
   if (pool.egress_strict === true) {
@@ -521,17 +729,39 @@ export function applyLoginEgressProxyEnv(
 }
 
 /// Resolves pool egress for a CLI launch profile, returning the profile unchanged for `default`,
-/// throwing fail-closed for `refused`, or returning a shallow copy with loopback TCP proxy env attached for `proxy`/`bind`.
+/// throwing fail-closed for `refused`, attaching zero-proxy `cgroupPath` on Linux when configured,
+/// or returning a shallow copy with loopback TCP proxy env attached for `proxy`/`bind`.
 export async function withPoolEgressProfile<T extends { id: string; [key: string]: unknown }>(
   profile: T,
   ensureProxy: PoolEgressTcpProxyEnsurer | null = poolEgressTcpProxyEnsurer,
   ensureUpstreamProxy: PoolEgressUpstreamTcpProxyEnsurer | null = poolEgressUpstreamTcpProxyEnsurer,
+  opts?: { os?: string; checkWritable?: (cgroupPath: string) => void | Promise<void> },
 ): Promise<T> {
   const share = isObject(profile.share) ? profile.share : undefined;
   const shareId = typeof share?.id === "string" ? share.id : undefined;
   const route = resolvePoolEgress(profile.id, shareId, isPoolBorrowedProfile(profile));
   if (route.kind === "default") return profile;
   if (route.kind === "refused") throw new Error(route.reason);
+  const os = opts?.os ?? hostOs();
+  const cgroupPath = route.kind === "cgroup" ? route.cgroupPath : route.cgroupPath;
+  if (os === "linux" && cgroupPath !== undefined) {
+    await (opts?.checkWritable ?? assertCgroupProcsWritable)(cgroupPath);
+    const existingProfileEnv = isObject(profile.env)
+      ? stripPoolProxyEnv(Object.fromEntries(Object.entries(profile.env).filter((e): e is [string, string] => typeof e[1] === "string")))
+      : {};
+    const egressOverlay: Record<string, string> = { [POOL_CGROUP_ENV_KEY]: cgroupPath };
+    const nextProfileEnv: Record<string, string> = { ...existingProfileEnv, ...egressOverlay };
+    const wrapped = { ...profile, env: nextProfileEnv };
+    Object.defineProperty(wrapped, POOL_EGRESS_PROXY_ENV_SYM, {
+      value: egressOverlay,
+      enumerable: false,
+      configurable: true,
+    });
+    return wrapped;
+  }
+  if (route.kind === "cgroup") {
+    return profile;
+  }
   let proxyUrl: string;
   if (route.kind === "proxy") {
     if (ensureUpstreamProxy === null) {
@@ -566,6 +796,55 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
     configurable: true,
   });
   return wrapped;
+}
+
+/// Resolves pool egress for a profile's CLI subprocess (`checkProfile`, `claudeProbe`, `agyRenew`, etc.),
+/// automatically reading the active `withProfileEgress` profile id when `profile` is omitted.
+/// Returns `env` unchanged for `default`, throws fail-closed for `refused` or unwritable cgroup / missing proxy ensurer,
+/// strips all proxy env vars and attaches `STILLFAIL_POOL_CGROUP_PATH` on Linux when `cgroup_path` is set,
+/// or returns a copy with loopback TCP proxy env applied (`HTTPS_PROXY`/`https_proxy`, cleared `ALL_PROXY`, filtered `NO_PROXY`).
+export async function childEgressEnv(
+  env: Record<string, string | undefined>,
+  profile: { id: string; share?: unknown } | string | undefined = profileEgressStore.getStore(),
+  ensureProxy: PoolEgressTcpProxyEnsurer | null = poolEgressTcpProxyEnsurer,
+  ensureUpstreamProxy: PoolEgressUpstreamTcpProxyEnsurer | null = poolEgressUpstreamTcpProxyEnsurer,
+  opts?: { os?: string; checkWritable?: (cgroupPath: string) => void | Promise<void> },
+): Promise<Record<string, string | undefined>> {
+  if (profile === undefined) return env;
+  const profileId = typeof profile === "string" ? profile : profile.id;
+  const share = typeof profile === "object" && profile !== null && isObject(profile.share) ? profile.share : undefined;
+  const shareId = typeof share?.id === "string" && share.id !== "" ? share.id : undefined;
+  if (profileId === "" && shareId === undefined) return env;
+  const poolBorrowed = typeof profile === "object" && profile !== null ? isPoolBorrowedProfile(profile) : undefined;
+  const route = resolvePoolEgress(profileId, shareId, poolBorrowed);
+  if (route.kind === "default") return env;
+  if (route.kind === "refused") throw new Error(route.reason);
+  const os = opts?.os ?? hostOs();
+  const cgroupPath = route.kind === "cgroup" ? route.cgroupPath : route.cgroupPath;
+  if (os === "linux" && cgroupPath !== undefined) {
+    await (opts?.checkWritable ?? assertCgroupProcsWritable)(cgroupPath);
+    const stripped = stripPoolProxyEnv(env);
+    stripped[POOL_CGROUP_ENV_KEY] = cgroupPath;
+    return stripped;
+  }
+  if (route.kind === "cgroup") {
+    return env;
+  }
+  let proxyUrl: string;
+  if (route.kind === "proxy") {
+    if (ensureUpstreamProxy === null) {
+      throw new Error(`pool egress upstream TCP proxy unavailable for proxy=${redactProxyUrlForError(route.proxyUrl)}`);
+    }
+    proxyUrl = await ensureUpstreamProxy(route.proxyUrl, route.hosts);
+  } else {
+    if (ensureProxy === null) throw new Error(`pool egress TCP proxy unavailable for source_ip=${route.sourceIp}`);
+    proxyUrl = await ensureProxy(route.sourceIp, route.hosts);
+  }
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) clean[k] = v;
+  }
+  return applyPoolEgressProxyEnv(clean, proxyUrl, route.hosts);
 }
 
 /// Encodes a single-question RFC 1035 DNS query (A=1 or AAAA=28) with a random 16-bit transaction id.

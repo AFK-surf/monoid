@@ -415,9 +415,9 @@ jobs:
           STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)
           STILLFAIL_LAUNCHER=$(node scripts/native.ts file launcher linux-x64)
           export STILLFAIL_RUNNER STILLFAIL_CLI STILLFAIL_LAUNCHER
-          # Phase 3: host_main ELF smoke tests, CLI/lifecycle tests, live-handover/r2-regressions, and rig_tunnel/peers
-          # in parallel with the rest of Phase 1. (The two-station fault/move/copy and blackbox E2E suites run in
-          # parallel in station-host-e2e's shards.)
+          # Phase 3 starts host_main ELF smoke tests, CLI tests, live-handover/r2-regressions, and rig_tunnel
+          # in parallel with the rest of Phase 1. The two-station fault/move/copy and blackbox E2E suites run in
+          # parallel in station-host-e2e's shards.
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
           if [ "$bin_ok" -eq 1 ]; then
@@ -444,10 +444,8 @@ jobs:
             } > "$exporter"
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
-            # Cap host.tap at --test-concurrency=2 (matching live-peers) so Phase 3 does not launch 10 heavy
-            # station E2E workers on a 4-vCPU runner. (Both lifecycle.mjs and the 5 smoke scripts in p_sm,
-            # which includes cards.mjs with a 5s startup cap, run once Phase 1's unit tests are done so they
-            # do not contend with the 4-vCPU peak of pionc test.)
+            # Cap host.tap at --test-concurrency=2, matching live-peers, to limit E2E workers on a 4-vCPU runner.
+            # peers.mjs, lifecycle.mjs, and the five smoke scripts start after Phase 1's unit tests.
             # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
             # so `builders-carry-permit-parity.test.ts` reuses the host just built instead of cold-building standalone
             # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
@@ -477,9 +475,6 @@ jobs:
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
               node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
-              node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
           wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
           p_codec=""
@@ -489,6 +484,10 @@ jobs:
           p_test=""
           at "phase 1 done"
           if [ "$bin_ok" -eq 1 ]; then
+            # Start peers after pionc test so its MCP requests avoid the unit-test CPU peak.
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
+              node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
             env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
             # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
             # Each script creates its own station directory and binds ephemeral ports.
@@ -2759,10 +2758,10 @@ jobs:
 
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with: &c-sys-shims-macos-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}

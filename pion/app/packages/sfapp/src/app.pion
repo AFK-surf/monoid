@@ -240,7 +240,7 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     sfdesk::settings_remember()
   }
   if !wide {
-    close_covering_sheets()
+    promote_notice_sheet_if_open(p)
     sfbase::stack_open(p)
     return
   }
@@ -308,13 +308,22 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
       _ => ()
     }
   }
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  let key = sfbase::remote_space_open(w.id, p)
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
+  guard cur_ws is Some(w) else { return false }
+  let target_ws = sfbase::remote_space_open_ws(w.id, p)
+  if wide && target_ws != w.id {
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) {
+      return true
+    }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
+  }
+  let key = sfbase::remote_space_open(target_ws, p)
   guard key != "" else { return false }
   if wide {
     sfbase::go_place("remote", kept=true) |> ignore
   } else {
-    match signals::untracked(fn() { sfbase::remote_space_tab(w.id, key) }) {
+    match signals::untracked(fn() { sfbase::remote_space_tab(target_ws, key) }) {
       Some(t) => sfbase::open_page_here(t.page)
       Option::None => sfbase::open_page_here(p)
     }
@@ -327,8 +336,21 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
 /// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_back).
 fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  guard sfbase::remote_space_open(w.id, p) != "" else { return false }
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
+  guard cur_ws is Some(w) else { return false }
+  let target_ws = sfbase::remote_space_open_ws(w.id, p)
+  if target_ws != w.id {
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    if sfbase::in_workspace_window(target_ws, fn() {
+      if sfbase::remote_space_open(target_ws, p) != "" {
+        sfbase::go_place("remote", kept=true) |> ignore
+      }
+    }) {
+      return true
+    }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
+  }
+  guard sfbase::remote_space_open(target_ws, p) != "" else { return false }
   sfbase::go_place("remote", kept=true) |> ignore
   true
 }
@@ -406,7 +428,7 @@ fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : St
   if wide || sfdesk::chat_in_window_side(r) {
     sfdesk::side_toggle(src, r, tab)
   } else {
-    close_covering_sheets()
+    promote_notice_sheet_if_open(sfbase::Page::History(r, tab, Option::None))
     sfbase::app.nav.push(sfbase::Page::History(r, tab, Option::None))
   }
 }

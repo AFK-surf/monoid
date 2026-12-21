@@ -269,8 +269,9 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           active.set(slot, true)
           let stamp = jstr(stamps,slot)
           if stamp == "" || host_runtime::cancelled(stop) { continue }
+          let secret = if target.kind == "broker" { target.broker_token } else { target.secret_access_key }
           let identity = station_replica::s3_known_fingerprint(target) + ":" +
-          crypto::sha256_hex(target.secret_access_key.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + head.origin
+          crypto::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + head.origin
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
             other => {
@@ -331,16 +332,18 @@ fn S3Backup::sync(
   let log_err = fn(msg : String) -> Unit { match w { Some(ww) => io_eprintln(ww, msg); None => () } }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let base = station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin)
+  let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
+    match send {
+      Some(f) => f(method, url, headers, body)
+      None => match w { Some(ww) => s3_send(ww, stop, method, url, headers, body); None => Err("no world for s3_send") }
+    }
+  }
+  let pace_cfg = s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
   let client = station_replica::S3Client::new(
     target,
     now_ms,
-    fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
-      match send {
-        Some(f) => f(method, url, headers, body)
-        None => match w { Some(ww) => s3_send(ww, stop, method, url, headers, body); None => Err("no world for s3_send") }
-      }
-    },
-    pace=Some(s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })),
+    send_fn,
+    pace=Some(pace_cfg),
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       match send {
         Some(f) => f(method, url, headers, body)
@@ -348,17 +351,30 @@ fn S3Backup::sync(
       }
     }),
   )
-  let level = S3Level::{client:client,key:key,base:base,stop:stop}
   let prior = state.live
   state.live = None
   let publish = fn() -> Result[Int,S3Failure] {
+    let sink = match station_replica::sink_for_target(
+      target,
+      client,
+      now_ms,
+      send_fn,
+      abort_send=Some(fn() { host_runtime::cancelled(stop) }),
+      pace=Some(pace_cfg),
+    ) {
+      Ok(s) => s
+      Err(e) => return Err(s3_failed(e))
+    }
+    let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
     match w {
       Some(world) => return live_sync(world,real,level,head,stamp,exports,fn(to : Int64) -> Unit {
         state.to = to
         state.at = Some(now_ms())
         self.record(slot,state,None)
       },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) })
-      None => ()
+      None => if target.kind == "broker" {
+        return Err(s3_failed("Cloud Broker targets require live catalog sync"))
+      }
     }
     let held = match state.known {
       Some(h) => h
@@ -464,7 +480,7 @@ fn S3Backup::sync(
   match result {
     Ok(missing) => {
       if missing > 0 { log_err("copies: S3 " + target.id + " skipped " + missing.to_string() + " unavailable attachments") }
-      if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { target.bucket },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) { log_err("copies: backup history not saved") }
+      if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) { log_err("copies: backup history not saved") }
       state.done = head_said(head)
       state.tries = 0
       state.again = -1L
@@ -488,7 +504,7 @@ fn S3Backup::sync(
       if state.tries == 0 || state.reason == "" { log_err("copies: S3 " + target.id + " failed: " + e.why) }
       // (noted as it begins to fail, or fails for another reason: copies.ts `wasError === null || reason !== prevReason`)
       if state.tries == 0 || state.reason != e.reason {
-        if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { target.bucket },false,(0,0,0,0L),e.reason,Some(e.why)) { log_err("copies: backup history not saved") }
+        if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },false,(0,0,0,0L),e.reason,Some(e.why)) { log_err("copies: backup history not saved") }
       }
       state.reason = e.reason
       self.record(slot,state,Some(e))

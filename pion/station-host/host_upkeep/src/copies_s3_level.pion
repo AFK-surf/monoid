@@ -73,6 +73,7 @@ struct S3Level {
   key : Bytes
   base : String
   stop : host_runtime::CancelToken
+  sink : Option[station_replica::ReplicaSink]
 }
 
 fn S3Level::put(self : S3Level, ws : String, origin : String, logical : String, remote : String, bytes : Bytes) -> Result[Unit, S3Failure] {

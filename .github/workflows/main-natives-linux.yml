@@ -77,6 +77,7 @@ on:
       - "!pion/launcher/launcher/**/CLAUDE.md"
       - "!pion/launcher/launcher/**/README.md"
       - "pion/cli/**"
+      - "pion/updater/**"
       - "pion/rules/packages/**"
       - "pion/sched/pion.toml"
       - "pion/sched/packages/sched_core/**"
@@ -109,6 +110,13 @@ on:
       - "!pion/station-host/**/integration/**"
       - "!pion/cli/**/*_test.pion"
       - "!pion/cli/scripts/test.sh"
+      - "!pion/updater/**/*_test.pion"
+      - "!pion/updater/**/*_test.c"
+      - "!pion/updater/**/AGENTS.md"
+      - "!pion/updater/**/CLAUDE.md"
+      - "!pion/updater/**/README.md"
+      - "!pion/base/packages/base_codec/**/*_test.c"
+      - "!pion/updater/scripts/test.sh"
       - "!pion/cli/scripts/fake_station.py"
       - "!pion/cli/scripts/parity-stillfail.sh"
       - "!pion/cli/scripts/reference-stillfail.sh"
@@ -339,6 +347,8 @@ jobs:
             station/tools/load
             vendor
             pion/cli
+            pion/updater
+            pion/base/packages/base_codec
             pion/runner
             pion/launcher
             pion/station/scripts
@@ -347,7 +357,7 @@ jobs:
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
-      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
+      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'updater:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -546,10 +556,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -599,7 +609,7 @@ jobs:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
           key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ hashFiles(matrix.lockfile) }}
           restore-keys: native-mac-cargo-v1-${{ matrix.cache_part }}-
-      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:'))
+      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'updater:'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -681,10 +691,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -732,10 +742,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:
@@ -800,31 +810,9 @@ jobs:
       - name: Reuse and publish merge_group macOS station-pion artifact
         id: reuse
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          published=false
-          if key="$(node scripts/native.ts key station-pion darwin-arm64)"; then
-            fetch_out="$(python3 scripts/ci_mq_native_artifact.py fetch \
-              --part station-pion \
-              --target darwin-arm64 \
-              --native-key "$key" \
-              --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
-              --timeout 30 || true)"
-            printf '%s\n' "$fetch_out"
-            if printf '%s\n' "$fetch_out" | grep -qx 'hit=true'; then
-              if STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/mq-native-inbox" \
-                node scripts/native.ts ensure --publish station-pion:darwin-arm64; then
-                published=true
-              else
-                echo "mq-native-reuse: publish failed for station-pion:darwin-arm64; falling back to macOS build" >&2
-              fi
-            fi
-          fi
-          echo "published=$published" >> "$GITHUB_OUTPUT"
+        continue-on-error: true
+        run: timeout 75s bash scripts/mq-mac-station-pion.sh publish
 
   publish-mac-station-pion:
     name: publish (mac · station-pion)
@@ -841,10 +829,10 @@ jobs:
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with:

@@ -6,7 +6,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { devNull } from "node:os";
 import { AGY_FILE_TOKENS, AGY_NO_UPDATES, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, geminiDir } from "../agents/agy.ts";
 import type { Env } from "../platform/index.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { code as noticeCode } from "../ops/notice-code.ts";
@@ -353,9 +353,10 @@ async function runAgyUsage(command: string, env: Env, cwd: string): Promise<{ co
   return new Promise((resolve, reject) => {
     // A group of its own (on Windows under `stillfail-runner --job`, which finds a .cmd and runs it through cmd itself),
     // ended whole: what `agy` starts (its updater) never outlives it nor shows a window.
-    const child = startCommand(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], {
+    const cgroup = wrapCgroupSpawn(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], env);
+    const child = startCommand(cgroup.program, cgroup.args, {
       cwd,
-      env: env as NodeJS.ProcessEnv,
+      env: cgroup.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -446,7 +447,8 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   Object.assign(baseEnv, AGY_FILE_TOKENS, AGY_NO_UPDATES);
   baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(home);
   if (urls.agyQuota) baseEnv.CLOUD_CODE_URL = urls.agyQuota;
-  const runEnv = await withShellCommand(command, baseEnv, sourceEnv);
+  const egressEnv = await childEgressEnv(baseEnv);
+  const runEnv = await withShellCommand(command, egressEnv, sourceEnv);
   await mkdir(home, { recursive: true });
   const { code, stdout, stderr, authPrompted } = await runAgyUsage(command, runEnv, home);
   if (authPrompted) {

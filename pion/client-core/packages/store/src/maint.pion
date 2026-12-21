@@ -918,6 +918,12 @@ fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
+      None if has_session_detail_jobs(db) => {
+        match sdm_restore_jobs(sql::Burst::in_step(db), SDM_INLINE_JOBS, jobs_params(st, key, detail)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
       None => ()
     }
   }

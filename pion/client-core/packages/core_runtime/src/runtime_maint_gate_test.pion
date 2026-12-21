@@ -82,8 +82,8 @@ test "runtime: an account whose only task waits for a quiet holds no other accou
   // The primary's one task an index that waits for a quiet (someone asking all along); the other's a task of steps.
   sess.core.maint_add_log_index(store::THREAD_UNREAD_NAME)
   sess.core.maint_only("index:thread_unread")
-  cs.core.maint_add_trim(1L)
-  cs.core.maint_only("room.trim")
+  cs.core.maint_add_usage_rollup()
+  cs.core.maint_only("usage.rollup")
   // (what the slots' opens made of their own empty tables before)
   let made = mg_built(h)
   pion_rt_test_set_queued(0L, 0L)
@@ -93,7 +93,7 @@ test "runtime: an account whose only task waits for a quiet holds no other accou
     let _ = pion_core_runtime_on_wake()
     let _ = h.rt.run_ready()
   }
-  mg_must(!cs.core.maint_has("room.trim"), "the other account's task stepped to its end")
+  mg_must(!cs.core.maint_has("usage.rollup"), "the other account's task stepped to its end")
   mg_must(mg_built(h) == made, "the index not made, no quiet")
   mg_must(sess.core.maint_has("index:thread_unread"), "and still waiting for one: " + sess.core.maint_names().join(","))
 }
@@ -120,4 +120,23 @@ test "runtime: what no frame takes holds the upkeep 30 s at most, and never spin
     turns += 1
   }
   mg_must(mg_built(h) == 1, "past them: the upkeep goes on, forced at its third open")
+}
+
+test "runtime: room.trim waits after a foreground request and releases the quiet checkpoint" {
+  let (f, dir) = wc_open_file()
+  wc_settled(f)
+  let core = f.sess.core
+  core.maint_add_trim(1L)
+  wc_show(9251)
+  mg_must(core.maint_has("room.trim"), "still queued after send")
+  mg_must(maint_wake(f.sess).0 == Some(store::MAINT_IDLE_MS), "wait a full quiet window")
+  wc_write(f, sync::WAL_CKPT_SHOWN_MIN_WRITES.to_int())
+  let _ = f.h.rt.advance(store::MAINT_IDLE_MS.to_int() - 1)
+  mg_must(maint_wake(f.sess).0 == Some(1L), "one millisecond left")
+  let _ = f.h.rt.advance(1)
+  mg_must(!wal_checkpoint_wake(f.sess).1, "the register goes first")
+  mg_must(maint_wake(f.sess).1 == "room.trim" && core.maint_pending() == 0, "trim finished at the deadline")
+  mg_must(wal_checkpoint_wake(f.sess).1, "the checkpoint can run now")
+  pf_close(f, "room.trim")
+  wc_remove_file(dir)
 }

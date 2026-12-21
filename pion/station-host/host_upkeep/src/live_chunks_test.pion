@@ -10,7 +10,7 @@ test "Live packs only new small transcript chunks and repairs both members of a 
   let cloud = rig.cloud()
   let t = cloud.targets(true)[0]
   let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
-  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new()}
+  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
   let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
   let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
   debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")

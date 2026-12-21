@@ -191,12 +191,22 @@ pub enum HubFailure {
   Other
 }
 
-/// Whether an `ask.err` error string reports a peer reply that exceeded the hub's frame cap.
-pub fn hub_is_reply_too_large(why : String) -> Bool {
-  station_common::str_has_prefix(why, "a reply of ") && station_common::str_contains(why, " bytes is past the hub's ")
+/// Read-only / idempotent methods allowed to retry over direct Iroh when the Hub reports `too_large`.
+/// Mutating RPCs (e.g. `session.message`, `connect.event`, `task.run`, `file.put`, `comma.say`,
+/// `comma.task`, `session.start`, etc.) MUST NEVER be replayed on `too_large` because the peer may
+/// already have applied the request before its reply exceeded the Hub frame cap.
+pub let HUB_TOO_LARGE_FALLBACK_METHODS : ImmArray[String] = [
+  "describe", "sync.manifest", "sync.get", "session.list", "session.read", "session.size",
+  "session.file", "session.handoff.file", "search.query", "skill.read", "projects.names",
+  "devices.list", "connect.list", "mcp.list", "ways.get", "marks.get", "records.digest",
+  "records.get", "memory.get", "memory.blobs",
+]
+
+pub fn hub_too_large_can_fallback(method : String) -> Bool {
+  base_codec::string_in(HUB_TOO_LARGE_FALLBACK_METHODS, method)
 }
 
-pub fn hub_failure_route(code : String, method : String, fallback : Bool, why~ : String = "") -> HubFailure {
+pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> HubFailure {
   if code == "refused" {
     return HubFailure::Refused
   }
@@ -209,7 +219,13 @@ pub fn hub_failure_route(code : String, method : String, fallback : Bool, why~ :
   if code == "no_link" || code == "sleeping" {
     return if hub_is_tell(method) { HubFailure::Tell } else { HubFailure::NoLink }
   }
-  if code == "too_large" || code == "hub_down" || (code == "error" && hub_is_reply_too_large(why)) {
+  if code == "too_large" {
+    if !hub_too_large_can_fallback(method) {
+      return HubFailure::Other
+    }
+    return if fallback { HubFailure::Iroh } else { HubFailure::NoLink }
+  }
+  if code == "hub_down" {
     return if fallback { HubFailure::Iroh } else { HubFailure::NoLink }
   }
   HubFailure::Other
@@ -691,7 +707,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors", "records"])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, HUB_DUPLEX_V1, "connectors", "records"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),
@@ -770,15 +786,19 @@ pub fn hub_fanout_ask(id : String, ws : String, request : base_codec::Json, time
   ])
 }
 
-/// The answer to an `ask.in`: its result, or its error (`refused`: the station's refusal, as a stream's).
-pub fn hub_reply(id : String, result : Result[base_codec::Json, (String, Bool)]) -> base_codec::Json {
+/// The answer to an `ask.in`: its result, or its error (`refused`: the station's refusal, as a stream's; `code`: optional typed wire code, e.g. `"too_large"`).
+pub fn hub_reply(id : String, result : Result[base_codec::Json, (String, Bool)], code~ : String = "") -> base_codec::Json {
   match result {
     Ok(r) => obj([("type", s("reply")), ("id", s(id)), ("result", r)])
-    Err((e, refused)) =>
-    if refused {
-      obj([("type", s("reply")), ("id", s(id)), ("error", s(e)), ("refused", base_codec::json_bool(true))])
-    } else {
-      obj([("type", s("reply")), ("id", s(id)), ("error", s(e))])
+    Err((e, refused)) => {
+      let f = [("type", s("reply")), ("id", s(id)), ("error", s(e))]
+      if refused {
+        f.push(("refused", base_codec::json_bool(true)))
+      }
+      if code != "" {
+        f.push(("code", s(code)))
+      }
+      obj(f)
     }
   }
 }
@@ -876,6 +896,8 @@ pub enum InboxStep {
 pub struct HubInbox {
   pub mut acked : Int64
   mut going : Array[Int64]
+  mut blocked : Array[Int64]
+  blocked_msgs : Map[Int64, (String, String)]
   mut done : Array[Int64]
   mut seen_order : Array[String]
   mut seen_head : Int
@@ -887,10 +909,13 @@ pub fn HubInbox::new(cursor : HubCursor) -> HubInbox {
   let pos : Map[String, Int] = Map::new()
   for i in 0..<cursor.seen.length() {
     let id = cursor.seen[i]
+    if id == "" {
+      continue
+    }
     pos.set(id, order.length())
     order.push(id)
   }
-  HubInbox::{ acked: cursor.last_inbox_seq, going: [], done: [], seen_order: order, seen_head: 0, seen_pos: pos }
+  HubInbox::{ acked: cursor.last_inbox_seq, going: [], blocked: [], blocked_msgs: Map::new(), done: [], seen_order: order, seen_head: 0, seen_pos: pos }
 }
 
 pub fn HubInbox::seen(self : HubInbox) -> Array[String] {
@@ -906,6 +931,73 @@ pub fn HubInbox::seen(self : HubInbox) -> Array[String] {
 
 pub fn HubInbox::busy(self : HubInbox) -> Bool {
   self.going.length() > 0
+}
+
+pub fn HubInbox::set_acked(self : HubInbox, seq : Int64) -> Unit {
+  if seq > self.acked {
+    self.acked = seq
+    let left : Array[Int64] = []
+    for i in 0..<self.blocked.length() {
+      let s = self.blocked[i]
+      if s > self.acked {
+        left.push(s)
+      } else {
+        let _ = self.blocked_msgs.remove(s)
+      }
+    }
+    self.blocked = left
+  }
+}
+
+pub fn HubInbox::set_blocked(self : HubInbox, seqs : Array[Int64]) -> Unit {
+  for i in 0..<seqs.length() {
+    let seq = seqs[i]
+    if seq > self.acked && !has_seq(self.going, seq) && !has_seq(self.done, seq) && !has_seq(self.blocked, seq) {
+      self.blocked.push(seq)
+    }
+  }
+}
+
+pub fn HubInbox::note_msg_id(self : HubInbox, seq : Int64, ws : String, msg_id : String) -> Unit {
+  if seq > self.acked && msg_id != "" {
+    self.blocked_msgs.set(seq, (ws, msg_id))
+  }
+}
+
+/// Proof-carrying resolution of `going` and `blocked` entries:
+/// removes `s` ONLY if `s == seq`, `s` appears in `cleared_seqs` (deleted from `hub_inbox_pending`
+/// because it matched a committed receipt), or `msg_id` is non-empty and matches BOTH `ws` and `msg_id`
+/// in `blocked_msgs[s]`. Cross-workspace messages with the same `msg_id` NEVER unblock each other.
+pub fn HubInbox::resolve_matched(self : HubInbox, seq : Int64, ws : String, msg_id : String, cleared_seqs : Array[Int64]) -> Unit {
+  let matches = fn(s : Int64) -> Bool {
+    if s == seq || has_seq(cleared_seqs, s) {
+      return true
+    }
+    if msg_id != "" && self.blocked_msgs.get(s) == Some((ws, msg_id)) {
+      return true
+    }
+    false
+  }
+  let next_going : Array[Int64] = []
+  for i in 0..<self.going.length() {
+    let s = self.going[i]
+    if matches(s) {
+      let _ = self.blocked_msgs.remove(s)
+    } else {
+      next_going.push(s)
+    }
+  }
+  self.going = next_going
+  let next_blocked : Array[Int64] = []
+  for i in 0..<self.blocked.length() {
+    let s = self.blocked[i]
+    if matches(s) {
+      let _ = self.blocked_msgs.remove(s)
+    } else {
+      next_blocked.push(s)
+    }
+  }
+  self.blocked = next_blocked
 }
 
 fn has_seq(xs : Array[Int64], seq : Int64) -> Bool {
@@ -931,33 +1023,89 @@ pub fn HubInbox::take(self : HubInbox, seq : Int64, msg_id : String) -> InboxSte
   if seq <= self.acked || has_seq(self.going, seq) || has_seq(self.done, seq) {
     return InboxStep::Skip
   }
-  if self.seen_pos.contains(msg_id) {
+  if msg_id != "" && self.seen_pos.contains(msg_id) {
+    self.blocked = without_seq(self.blocked, seq)
     self.done.push(seq)
-    return InboxStep::Ack(self.ack_top())
+    return InboxStep::Ack(self.peek_ack_top())
   }
+  self.blocked = without_seq(self.blocked, seq)
   self.going.push(seq)
   InboxStep::Handle
 }
 
-/// The message of `seq` handled (or failed: what fails here would fail again): the seq to acknowledge now, if any.
-/// Always records `msg_id` as seen even if the connection dropped while handling, so reconnect replay never re-runs it.
+/// Takes a mailbox message using the durable SQLite dedup answer (`already_done`) instead of the bounded 1024-entry ring.
+/// Returns a non-mutating candidate cumulative ACK via `peek_ack_top()`; call `commit_acked(n)` only after persistence succeeds.
+pub fn HubInbox::take_durable(self : HubInbox, seq : Int64, already_done : Bool) -> InboxStep {
+  if seq <= self.acked || has_seq(self.going, seq) || has_seq(self.done, seq) {
+    return InboxStep::Skip
+  }
+  if already_done {
+    self.blocked = without_seq(self.blocked, seq)
+    self.done.push(seq)
+    return InboxStep::Ack(self.peek_ack_top())
+  }
+  self.blocked = without_seq(self.blocked, seq)
+  self.going.push(seq)
+  InboxStep::Handle
+}
+
+/// Marks `seq` as completed (durably applied or deterministically rejected) and returns the non-mutating
+/// candidate cumulative ACK, if any. Call `commit_acked(n)` only after the durable cursor write succeeds.
+pub fn HubInbox::record_done(self : HubInbox, seq : Int64, msg_id : String) -> Option[Int64] {
+  self.remember(msg_id)
+  self.going = without_seq(self.going, seq)
+  self.blocked = without_seq(self.blocked, seq)
+  let _ = self.blocked_msgs.remove(seq)
+  if seq > self.acked && !has_seq(self.done, seq) {
+    self.done.push(seq)
+  }
+  self.peek_ack_top()
+}
+
+/// Marks `seq` as transiently failed: never records `msg_id` as seen and never advances ACK past `seq`.
+pub fn HubInbox::failed_transient(self : HubInbox, seq : Int64, ws : String = "", msg_id : String = "") -> Unit {
+  self.going = without_seq(self.going, seq)
+  if seq > self.acked && !has_seq(self.done, seq) && !has_seq(self.blocked, seq) {
+    self.blocked.push(seq)
+  }
+  if seq > self.acked && msg_id != "" {
+    self.blocked_msgs.set(seq, (ws, msg_id))
+  }
+}
+
+/// The message of `seq` handled: the non-mutating candidate seq to acknowledge now, if any.
+/// Never remembers empty `msg_id`, and never advances past unresolved `going` or `blocked` sequences.
 pub fn HubInbox::handled(self : HubInbox, seq : Int64, msg_id : String) -> Option[Int64] {
   self.remember(msg_id)
+  self.blocked = without_seq(self.blocked, seq)
+  let _ = self.blocked_msgs.remove(seq)
   if !has_seq(self.going, seq) {
     return None
   }
   self.going = without_seq(self.going, seq)
-  self.done.push(seq)
-  self.ack_top()
+  if seq > self.acked && !has_seq(self.done, seq) {
+    self.done.push(seq)
+  }
+  self.peek_ack_top()
 }
 
-/// The connection lost: what was being handled comes again on the next one.
+/// The connection lost: in-flight messages become unresolved (`blocked`) so reconnect replays them
+/// without allowing later completed messages to skip past them.
 pub fn HubInbox::lost(self : HubInbox) -> Unit {
+  for i in 0..<self.going.length() {
+    let seq = self.going[i]
+    if seq > self.acked && !has_seq(self.blocked, seq) {
+      self.blocked.push(seq)
+    }
+  }
   self.going = []
   self.done = []
 }
 
 fn HubInbox::remember(self : HubInbox, msg_id : String) -> Unit {
+  if msg_id == "" {
+    return
+  }
   let idx = self.seen_order.length()
   self.seen_order.push(msg_id)
   self.seen_pos.set(msg_id, idx)
@@ -984,37 +1132,62 @@ fn HubInbox::remember(self : HubInbox, msg_id : String) -> Unit {
   }
 }
 
-/// The highest seq with every one before it handled, as far as this connection heard them (seqs may skip).
-/// Single-pass O(|going| + |done|) without sorting.
-fn HubInbox::ack_top(self : HubInbox) -> Option[Int64] {
-  let has_going = self.going.length() > 0
-  let mut min_going = 0L
-  if has_going {
-    min_going = self.going[0]
-    for i in 1..<self.going.length() {
-      if self.going[i] < min_going {
-        min_going = self.going[i]
-      }
+/// Non-mutating computation of the highest seq with every earlier delivered/unresolved seq
+/// (`going` or `blocked`) resolved (seqs may skip). Single-pass O(|going| + |blocked| + |done|).
+pub fn HubInbox::peek_ack_top(self : HubInbox) -> Option[Int64] {
+  let mut has_unresolved = false
+  let mut min_unresolved = 0L
+  for i in 0..<self.going.length() {
+    let g = self.going[i]
+    if !has_unresolved || g < min_unresolved {
+      min_unresolved = g
+      has_unresolved = true
+    }
+  }
+  for i in 0..<self.blocked.length() {
+    let b = self.blocked[i]
+    if !has_unresolved || b < min_unresolved {
+      min_unresolved = b
+      has_unresolved = true
     }
   }
   let mut top = self.acked
-  let left : Array[Int64] = []
   for i in 0..<self.done.length() {
     let d = self.done[i]
-    if !has_going || d < min_going {
-      if d > top {
-        top = d
-      }
-    } else {
-      left.push(d)
+    if (!has_unresolved || d < min_unresolved) && d > top {
+      top = d
     }
   }
   if top <= self.acked {
     return None
   }
-  self.done = left
-  self.acked = top
   Some(top)
+}
+
+/// Commits a previously persisted cumulative ACK watermark, advancing `self.acked` and pruning
+/// `done`/`blocked` entries `<= self.acked`. Must only be called after durable persistence succeeds.
+pub fn HubInbox::commit_acked(self : HubInbox, seq : Int64) -> Unit {
+  if seq <= self.acked {
+    return
+  }
+  self.acked = seq
+  let done_left : Array[Int64] = []
+  for i in 0..<self.done.length() {
+    if self.done[i] > self.acked {
+      done_left.push(self.done[i])
+    }
+  }
+  self.done = done_left
+  let blocked_left : Array[Int64] = []
+  for i in 0..<self.blocked.length() {
+    let s = self.blocked[i]
+    if s > self.acked {
+      blocked_left.push(s)
+    } else {
+      let _ = self.blocked_msgs.remove(s)
+    }
+  }
+  self.blocked = blocked_left
 }
 
 // ── a serverless station's sleep ──

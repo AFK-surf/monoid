@@ -552,10 +552,10 @@ jobs:
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
             sudo mdutil -a -i off >/dev/null 2>&1 || true
-          fi
-          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
           sparse-checkout: &preview-ios-paths |
@@ -689,8 +689,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
     steps:
-      # (when the job is cut, as the Linux and iOS jobs say it: the installer's put gives its deltas only what leaves it
-      # time to go out, pion/app/scripts/beta.sh deltas_deadline; less 8 s for "Set up job" and Git Bash's start)
+      # Allow 8 s for job setup and Git Bash startup.
       - name: The job's end
         run: echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
       # Defender's real-time scan kept off what the job writes and runs (each new file and each program's first start was
@@ -930,19 +929,17 @@ jobs:
             [ "$s" = 0 ] || { echo "::error::$c failed (exit $s)"; bad=1; }
           done
           exit $bad
-      # put, checked, then its feed, once its signing (begun after the build) is over, beside the caches' saves
-      - name: The Windows app's installer put, checked, then its feed, started
+      # Upload the signed files alongside the cache saves.
+      - name: The Windows app's installer uploaded and checked, started
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STILLFAIL_CACHE: ${{ runner.temp }}/app-release
-          # (its deltas within the 150 s the step after waits for the whole of it: what is not made by then is left out)
-          STILLFAIL_DELTAS_SECONDS: 25
         run: |
           export PATH="$RUNNER_TEMP/bin:$PATH" PYTHONUTF8=1
           Z=$RUNNER_TEMP/zip
           export GITHUB_STEP_SUMMARY="$Z/summary"
-          nohup bash -c 'while [ ! -s "$0/signed" ]; do sleep 1; done; [ "$(cat "$0/signed")" = 0 ] && bash pion/app/scripts/beta.sh publish win >> "$0/log" 2>&1; echo $? > "$0/status"' "$Z" > /dev/null 2>&1 &
+          nohup bash -c 'while [ ! -s "$0/signed" ]; do sleep 1; done; [ "$(cat "$0/signed")" = 0 ] && bash pion/app/scripts/beta.sh put-files win >> "$0/log" 2>&1; echo $? > "$0/status"' "$Z" > /dev/null 2>&1 &
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: What a cut build left running, stopped
         if: always() && steps.started.outcome == 'success'
@@ -958,7 +955,7 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: preview-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome == 'failure' }}" }
-      - name: The Windows app's installer signed, put, checked, then its feed
+      - name: The Windows app's installer signed, uploaded and checked
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
           Z=$RUNNER_TEMP/zip
@@ -966,6 +963,14 @@ jobs:
           cat "$Z/log"
           cat "$Z/summary" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           [ "$(cat "$Z/status")" = 0 ]
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          name: preview-win-${{ github.sha }}
+          path: ${{ runner.temp }}/app-release/hand
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v7
         continue-on-error: true
@@ -1218,13 +1223,12 @@ jobs:
           # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
           sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
           ls -la pion/app/out/setup-arm64
-      - name: The ARM64 installer signed, put, checked, then its feed (win-arm64/mbui)
+      - name: The ARM64 installer signed, uploaded and checked (win-arm64/mbui)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STILLFAIL_CACHE: ${{ runner.temp }}/app-release
-          STILLFAIL_DELTAS_SECONDS: 25
         run: |
           # (beta.sh's python3 and shasum, as the windows job gives them: Windows' python, Git Bash's sha256sum)
           mkdir -p "$RUNNER_TEMP/bin" && printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/bin/python3" && chmod +x "$RUNNER_TEMP/bin/python3"
@@ -1236,7 +1240,15 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/shasum"
           export PATH="$RUNNER_TEMP/bin:$PATH" PYTHONUTF8=1
           bash pion/app/scripts/beta.sh win
-          bash pion/app/scripts/beta.sh publish win-arm64
+          bash pion/app/scripts/beta.sh put-files win-arm64
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          name: preview-win-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/app-release/hand
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       # (windows-arm64-setup runs it on ARM64 Windows: its upload's failure is this job's)
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -1261,6 +1273,77 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: preview-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome == 'failure' }}" }
+
+  # Each Windows job has checked its immutable objects. Restore them from R2
+  # on Linux, where delta-fast can compress with libz. A failed download or
+  # publish must leave the other architecture free to advance its own feed.
+  publish-windows:
+    needs: [windows, windows-arm64]
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && github.event_name == 'push' && (needs.windows.result == 'success' || needs.windows-arm64.result == 'success') }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with: &preview-publish
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .node-version
+            .github/actions/node/action.yml
+            pion/app/scripts/beta.sh
+            pion/app/scripts/preview-win.mjs
+            scripts/release-put.sh
+            scripts/release-deltas.ts
+            scripts/delta.ts
+            scripts/delta-fast.c
+            shared/delta.ts
+            shared/release-keys.ts
+            shared/release-signed.ts
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with: *preview-publish
+      - uses: ./.github/actions/node
+      - id: native
+        run: cc -O3 -std=c11 -o "$RUNNER_TEMP/delta-fast" scripts/delta-fast.c -lz
+      - uses: actions/download-artifact@v8
+        id: x64
+        if: needs.windows.result == 'success'
+        timeout-minutes: 1
+        with:
+          name: preview-win-${{ github.sha }}
+          path: ${{ runner.temp }}/win/hand
+      - uses: actions/download-artifact@v8
+        id: arm64
+        if: ${{ !cancelled() && steps.native.outcome == 'success' && needs.windows-arm64.result == 'success' }}
+        timeout-minutes: 1
+        with:
+          name: preview-win-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/win-arm64/hand
+      - name: Publish each downloaded preview
+        if: ${{ !cancelled() && (steps.x64.outcome == 'success' || steps.arm64.outcome == 'success') }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STILLFAIL_DELTA_FAST_BIN: ${{ runner.temp }}/delta-fast
+          STILLFAIL_DELTAS_SECONDS: 60
+        run: |
+          parts=()
+          if [ "${{ steps.x64.outcome }}" = success ]; then parts+=(win); fi
+          if [ "${{ steps.arm64.outcome }}" = success ]; then parts+=(win-arm64); fi
+          pids=()
+          for part in "${parts[@]}"; do
+            STILLFAIL_CACHE="$RUNNER_TEMP/$part" bash pion/app/scripts/beta.sh publish-windows "$part" "$((4 / ${#parts[@]}))" &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
 
   # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
   # run's, put again over it as an update and taken away (pion/app/e2e/win/setup.sh, as the windows job runs x64's);

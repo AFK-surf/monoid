@@ -183,7 +183,10 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
         SelfStarted(k,stamp,reply) => {
           debug_assert(k == key && stamp == runner_stamp && self_id == "")
           debug_assert(self_started(w,engine,db,owner,k,"stale").is_none())
+          let frames = capture_session_changes(engine)
           let t = match self_started(w,engine,db,owner,k,stamp) { Some(t) => t; None => panic("self turn refused") }
+          engine.tr.drain()
+          debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"chat:k\"}]"],frames.join(","))
           self_id = t.input.turn
           debug_assert(!owner.waiting.contains(key) && is_waiting_in_db(db,key).unwrap_or(true) == false)
           debug_assert(slot.idle_at == -1L && hr_running_flag(db,key) == 1)

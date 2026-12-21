@@ -865,13 +865,16 @@ pub fn chat_index_covers(stmt : Option[String], columns : Array[String]) -> Bool
   true
 }
 
+fn chat_schema_indexes() -> Array[String] {
+  let names = chat_indexes_checked().copy()
+  for n in chat_indexes_legacy() { names.push(n) }
+  names
+}
+
 fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   let trigger_names : Array[String] = []
   for trigger in triggers { trigger_names.push(trigger.0) }
-  let names = chat_indexes_checked().copy()
-  for n in chat_indexes_legacy() {
-    names.push(n)
-  }
+  let names = chat_schema_indexes()
   // Read definitions only for indexes checked below. For the others only presence matters. One kept as this core makes
   // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
   "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
@@ -984,6 +987,10 @@ pub struct ChatTagMade {
 /// `chat_agent` and `chat_tag` made again (`CHAT_REMAKE` marked in `meta` in this transaction): both made after the
 /// first views (`ensure_chat_later_step`).
 pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : Option[String] = None) -> sql::SqlResult[ChatTagMade] {
+  ensure_chat_tag_from(db, later, chat_made_meta, None)
+}
+
+fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[String], inventory : Option[Map[String, String]]) -> sql::SqlResult[ChatTagMade] {
   db.verified_tables.remove("chat_creator")
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -993,22 +1000,28 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => column_names(rows)
   }
-  let had : Map[String, String] = Map::new()
   let triggers = chat_tag_triggers()
-  let match_defs = chat_schema_match_defs(triggers)
-  let params : Array[base_codec::Json] = []
-  for pair in match_defs { params.push(base_codec::json_str(pair.1)) }
-  match db.all(sql_chat_schema_had(triggers), params~) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        had.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
+  let had = match inventory {
+    Some(objects) => objects
+    None => {
+      let had : Map[String, String] = Map::new()
+      let match_defs = chat_schema_match_defs(triggers)
+      let params : Array[base_codec::Json] = []
+      for pair in match_defs { params.push(base_codec::json_str(pair.1)) }
+      match db.all(sql_chat_schema_had(triggers), params~) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => {
+          for i in 0..<rows.length() {
+            had.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
+          }
+        }
       }
+      // ('match': the statement this core makes, read as it is kept)
+      for pair in match_defs {
+        if had.get(pair.0) == Some("match") { had.set(pair.0, pair.1) }
+      }
+      had
     }
-  }
-  // ('match': the statement this core makes, read as it is kept)
-  for pair in match_defs {
-    if had.get(pair.0) == Some("match") { had.set(pair.0, pair.1) }
   }
   let wanted = chat_added_columns()
   let missing : Array[String] = []

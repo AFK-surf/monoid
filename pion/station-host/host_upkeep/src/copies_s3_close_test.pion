@@ -106,6 +106,7 @@ fn s3_close_publish_ledger_head(
     client: archive.client_of(target), key: key,
     base: station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin),
     stop: host_runtime::CancelToken::new(),
+    sink: None,
   }
   live_sync_with(rig.db, rig.root, level, head, stamp, archive.cfg.backup, fn(_) { Ok(Map::new()) },
     fn(_) { () }, fn(_) { () }, None, fn(_) { () })

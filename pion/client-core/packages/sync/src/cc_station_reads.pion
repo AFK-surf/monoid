@@ -413,6 +413,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
+  if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
   if topic.name == "profilePace" {
     self.profile_pace_shown(topic)
   } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
@@ -980,7 +981,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
-  if topic.name == "profiles" && !self.topic_held_now(key) { self.profile_rows_memo.remove(self.profiles_scope(topic)) }
+  if topic.name == "profiles" { self.profile_rows_hidden(topic) }
   if topic.name == "usage" || topic.name == "fleet" { self.usage_topic_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)

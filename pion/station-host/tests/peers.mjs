@@ -131,16 +131,18 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
-    const boot = async (p) => {
+    const boot = async (p, env = {}) => {
       p.ips = [];
       presence.delete(p.id);
-      let stderrText = "";
+      let startup = "";
+      p.stderr = "";
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+        env: { ...process.env, ...env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
         stdio: ["ignore", "ignore", "pipe"],
       });
       p.child.stderr.on("data", (chunk) => {
-        stderrText += String(chunk);
+        if (startup !== null) startup += chunk;
+        p.stderr = (p.stderr + chunk).slice(-4096).split("\n").slice(-31).join("\n");
         process.stderr.write(chunk);
       });
       live.add(p);
@@ -148,8 +150,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       p.ended.then(() => live.delete(p));
       p.port = await until(async () => JSON.parse(await readFile(join(p.dir, "run/mcp.json"))).port);
       await until(async () => {
-        const m = [...stderrText.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].at(-1);
+        const m = [...startup.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].at(-1);
         assert.ok(m, `mesh listening not seen for ${p.name}`);
+        startup = null;
         p.ips = [`127.0.0.1:${m[1]}`];
       });
       await until(async () => {
@@ -171,14 +174,30 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       await boot(p);
     }));
     const [alpha, beta] = peers;
+    async function http(host, method, path, body, token, accept) {
+      const start = performance.now();
+      try {
+        const reply = await fetch(`http://127.0.0.1:${host.port}${path}`, {
+          method, signal: AbortSignal.timeout(8000),
+          headers: {
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+            ...(accept ? { accept } : {}),
+            ...(token ? { authorization: "Bearer " + token } : {}),
+          },
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        });
+        // A timeout can also interrupt the response body after the headers arrive.
+        return { status: reply.status, headers: reply.headers, text: await reply.text() };
+      } catch (cause) {
+        const elapsed = Math.round(performance.now() - start);
+        const tails = peers.map((p) => `${p.name} stderr:\n${p.stderr}`).join("\n");
+        throw new Error(`${host.name} ${method} ${path} rpc=${body?.method ?? "-"} tool=${body?.params?.name ?? "-"} failed after ${elapsed}ms: ${cause}\n${tails}`, { cause });
+      }
+    }
     async function request(path, body, token, host = alpha) {
-      const reply = await fetch("http://127.0.0.1:" + host.port + path, {
-        method: "POST", signal: AbortSignal.timeout(8000),
-        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
-        body: JSON.stringify(body),
-      });
+      const reply = await http(host, "POST", path, body, token);
       assert.equal(reply.status, 200);
-      return reply.json();
+      return JSON.parse(reply.text);
     }
     await request("/admin-api/sessions", { title: "Peer test", runtime: "claude", profile: "local" });
     await request("/admin-api/sessions", { title: "Remote contract chat", runtime: "claude", profile: "local" }, null, beta);
@@ -209,17 +228,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let token;
     try { ({ token } = db.prepare("SELECT token FROM sessions LIMIT 1").get()); } finally { db.close(); }
-    const mcpUrl = `http://127.0.0.1:${alpha.port}/mcp`;
-    const mcpHttp = (body, auth = token) => fetch(mcpUrl, {
-      method: "POST", signal: AbortSignal.timeout(8000),
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(auth ? { authorization: "Bearer " + auth } : {}) },
-      body,
-    });
+    const mcpHttp = (body, auth = token) => http(alpha, "POST", "/mcp", body, auth, "application/json, text/event-stream");
     for (const method of ["initialize", "tools/list"]) {
-      const response = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", id: 1, method }));
+      const response = await mcpHttp({ jsonrpc: "2.0", id: 1, method });
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("content-type"), "application/json");
-      const { result } = await response.json();
+      const { result } = JSON.parse(response.text);
       if (method === "initialize") assert.equal(result.serverInfo.name, "still.fail");
       else assert.ok(result.tools.some((tool) => tool.name === "chat_list"));
     }
@@ -227,14 +241,14 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       const response = await mcpHttp("{", auth);
       assert.equal(response.status, status);
       assert.equal(response.headers.get("content-type"), "application/json");
-      assert.ok((await response.json()).error);
+      assert.ok(JSON.parse(response.text).error);
     }
-    const notification = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+    const notification = await mcpHttp({ jsonrpc: "2.0", method: "notifications/initialized" });
     assert.equal(notification.status, 202);
     assert.equal(notification.headers.get("content-type"), null);
-    assert.equal(await notification.text(), "");
+    assert.equal(notification.text, "");
     for (const method of ["GET", "DELETE"]) {
-      const response = await fetch(mcpUrl, { method, signal: AbortSignal.timeout(8000) });
+      const response = await http(alpha, method, "/mcp");
       assert.equal(response.status, 405);
     }
     const mcp = async (name, args, caller = token, host = alpha) => {
@@ -474,7 +488,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const task = (args) => call("station_task", { station: "beta", ...args }).then(JSON.parse);
     const normal = await task({ action: "run", key: "blocked-normal", name: "Normal task", command: `cat "${fifo}"` });
     assert.equal(normal.job.state, "running");
-    assert.ok(normal.job.pgid > 0);
+    assert.ok(normal.job.pgid > 0, JSON.stringify(normal));
     const smallFifo = join(beta.dir, "small-task");
     execFileSync("mkfifo", [smallFifo]);
     const small = await task({ action: "run", key: "canary-small", name: "Small task", command: `cat "${smallFifo}"`, small: true });
@@ -499,7 +513,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     } finally { persisted.close(); }
     beta.child.kill("SIGTERM");
     assert.deepEqual(await beta.ended, [0, null]);
-    await boot(beta);
+    // The host sampler publishes the config change to the Hub below. Sample sooner on this boot.
+    await boot(beta, { STILLFAIL_TEST_LOAD_SAMPLE_MS: "500" });
     await until(async () => {
       assert.equal((await task({ action: "get", key: "second-small" })).job.queued, true);
       assert.ok((await task({ action: "get", key: "canary-small" })).job.pgid > 0);

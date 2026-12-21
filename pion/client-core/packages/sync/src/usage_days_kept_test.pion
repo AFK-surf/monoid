@@ -11,6 +11,7 @@ import "store"
 let UDK_SCOPE : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 fn udk_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, now : Int64, stations : Array[(String, String)]) -> ClientCore {
+  sh.seed_empty_account(name)
   let h = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => panic(e.message)

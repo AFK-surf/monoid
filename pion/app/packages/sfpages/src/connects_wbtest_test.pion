@@ -1084,9 +1084,12 @@ test "hub model: one control of its route's models, saved as the Hub connect's o
     guard t.find_last("Sonnet 5") is Some((sx, sy)) else { panic("Sonnet offered") }
     t.tap(sx, sy)
     t.run_for(ui::move_most_ms)
+    if !writes.is_empty() { panic("model selection sent a station write") }
+    t.click(.Button, label="确认")
+    t.run_for(ui::move_most_ms)
     if writes.length() != 1 { panic("saved once: " + writes.length().to_string()) }
     let p = Some(writes[0])
-    if settings::text(p, "station") != "ws1/hub" || settings::text(p, "of") != "connect:k1" || settings::text(p, "model") != "claude-sonnet-5" {
+    if settings::text(p, "station") != "ws1/hub" || settings::text(p, "of") != "connect:k1" || settings::field(p, "model").is_some() {
       panic("saved as the Hub connect's: " + writes[0].stringify())
     }
   }

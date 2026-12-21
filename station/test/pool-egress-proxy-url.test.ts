@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import net from "node:net";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   applyLoginEgressProxyEnv,
+  childEgressEnv,
   clearAllLoginEgressOverrides,
   clearLoginEgressOverride,
   isPoolEgressStrict,
@@ -16,8 +17,12 @@ import {
   readPoolEgressFrom,
   resolvePoolEgress,
   setLoginEgressOverride,
+  setPoolEgressUpstreamTcpProxyEnsurer,
   withProfileEgress,
 } from "../src/ops/agent-env.ts";
+import { claudeProbe } from "../src/accounts/claude-probe.ts";
+import { checkProfile } from "../src/accounts/profiles.ts";
+import { platform } from "../src/platform/index.ts";
 import { PoolEgressTcpProxy } from "../src/ops/pool-egress-tcp-proxy.ts";
 import { PoolEgressProxy } from "../src/browser/pool-egress-proxy.ts";
 import { x11PoolLaunchArgs } from "../src/browser/pool-x11-browser.ts";
@@ -519,4 +524,167 @@ test("X11PoolBrowser launch args with egressProxyUrl use pool-netns --proxy-sock
   assert.ok(args.includes("--proxy-bypass-list=<-loopback>"));
   assert.ok(!args.includes("--egress-source-ip"));
   assert.ok(!args.some((a) => a.startsWith("--remote-debugging-port")));
+});
+
+test("resolvePoolEgress falls back to <dataDir>/share/pool.json when poolEgressSource returns null", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sf-pool-egress-disk-fallback-"));
+  try {
+    // Missing pool.json -> default (non-pool station)
+    readPoolEgressFrom(() => null, dir);
+    assert.deepEqual(resolvePoolEgress("prof-1"), { kind: "default" });
+
+    // Valid pool.json -> resolves proxy_url and egress_strict before Sharing starts
+    await mkdir(join(dir, "share"), { recursive: true });
+    await writeFile(
+      join(dir, "share", "pool.json"),
+      JSON.stringify({
+        role: "pool",
+        egress_strict: true,
+        account_egress: {
+          "prof-1": { proxy_url: "http://slot1:secret@127.0.0.1:18080", hosts: ["api.anthropic.com"] },
+        },
+      }),
+    );
+    const route = resolvePoolEgress("prof-1");
+    assert.deepEqual(route, {
+      kind: "proxy",
+      proxyUrl: "http://slot1:secret@127.0.0.1:18080",
+      hosts: ["api.anthropic.com"],
+    });
+    const unmapped = resolvePoolEgress("prof-unmapped");
+    assert.equal(unmapped.kind, "refused");
+
+    // Corrupted pool.json -> fail-closed refused
+    await writeFile(join(dir, "share", "pool.json"), "{corrupt-json");
+    const broken = resolvePoolEgress("prof-1");
+    assert.equal(broken.kind, "refused");
+  } finally {
+    readPoolEgressFrom(() => null, null);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkProfile injects loopback egress proxy env for claude auth status and fails closed under egress_strict", async (t) => {
+  if (platform.os === "windows") {
+    t.skip("POSIX shell stub");
+    return;
+  }
+  const dir = await mkdtemp(join(tmpdir(), "sf-pool-egress-check-profile-"));
+  const binDir = join(dir, "bin");
+  const homeDir = join(dir, "home");
+  const envLog = join(dir, "env.json");
+  const invokedMarker = join(dir, "invoked");
+  await mkdir(binDir, { recursive: true });
+  await mkdir(homeDir, { recursive: true });
+  const stub = join(binDir, "claude");
+  await writeFile(
+    stub,
+    `#!/bin/sh
+touch "${invokedMarker}"
+printf '{"HTTPS_PROXY":"%s","https_proxy":"%s","ALL_PROXY":"%s","NO_PROXY":"%s","no_proxy":"%s"}\n' "$HTTPS_PROXY" "$https_proxy" "$ALL_PROXY" "$NO_PROXY" "$no_proxy" > "${envLog}"
+printf '{"loggedIn":false}\n'
+exit 1
+`,
+  );
+  await chmod(stub, 0o755);
+
+  const ensured: Array<{ proxyUrl: string; hosts: readonly string[] }> = [];
+  readPoolEgressFrom(() => ({
+    role: "pool",
+    egress_strict: true,
+    account_egress: {
+      "prof-claude-bound": { proxy_url: "http://slot9:pass9@127.0.0.1:18089" },
+    },
+  }));
+  setPoolEgressUpstreamTcpProxyEnsurer(async (proxyUrl, hosts) => {
+    ensured.push({ proxyUrl, hosts });
+    return "http://127.0.0.1:41999";
+  });
+
+  try {
+    const baseEnv = {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      ALL_PROXY: "http://10.0.0.1:9999",
+      NO_PROXY: "*,api.anthropic.com,example.com",
+      no_proxy: "*,api.anthropic.com",
+    };
+
+    // 1. Bound profile: claude auth status receives loopback proxy env and scrubbed NO_PROXY/ALL_PROXY
+    const res = await checkProfile({
+      runtime: "claude",
+      kind: "subscription",
+      key: "",
+      via: {},
+      profile: {
+        id: "prof-claude-bound",
+        name: "claude-bound",
+        home: homeDir,
+        access: { kind: "subscription" },
+        runtimes: ["claude"],
+        models: [],
+        named: [],
+        backgroundOnMessage: true,
+      },
+      home: homeDir,
+      env: baseEnv,
+      machine: false,
+    });
+    assert.equal(res.state, "login");
+    assert.equal(ensured.length, 1);
+    assert.equal(ensured[0]?.proxyUrl, "http://slot9:pass9@127.0.0.1:18089");
+    const seen = JSON.parse(await readFile(envLog, "utf8")) as Record<string, string>;
+    assert.equal(seen.HTTPS_PROXY, "http://127.0.0.1:41999");
+    assert.equal(seen.https_proxy, "http://127.0.0.1:41999");
+    assert.equal(seen.ALL_PROXY, "");
+    assert.equal(seen.NO_PROXY, "127.0.0.1,localhost,::1");
+    assert.equal(seen.no_proxy, "127.0.0.1,localhost,::1");
+
+    // 2. Unbound profile under egress_strict: fail-closed, never spawns claude subprocess
+    await rm(invokedMarker, { force: true });
+    const refused = await checkProfile({
+      runtime: "claude",
+      kind: "subscription",
+      key: "",
+      via: {},
+      profile: {
+        id: "prof-claude-unbound",
+        name: "claude-unbound",
+        home: homeDir,
+        access: { kind: "subscription" },
+        runtimes: ["claude"],
+        models: [],
+        named: [],
+        backgroundOnMessage: true,
+      },
+      home: homeDir,
+      env: baseEnv,
+      machine: false,
+    });
+    assert.equal(refused.state, "failed");
+    assert.match(refused.detail, /egress_strict/);
+    await assert.rejects(() => readFile(invokedMarker, "utf8"), { code: "ENOENT" });
+
+    // 3. claudeProbe under egress_strict unbound profile: fail-closed, never spawns claude subprocess
+    const probeRes = await withProfileEgress("prof-claude-unbound", () =>
+      claudeProbe(baseEnv, homeDir, "tok-test", 5_000),
+    );
+    assert.deepEqual(probeRes, { failed: true });
+    await assert.rejects(() => readFile(invokedMarker, "utf8"), { code: "ENOENT" });
+
+    // 4. childEgressEnv auto-reads ALS profile id from withProfileEgress
+    const envFromAls = await withProfileEgress("prof-claude-bound", () => childEgressEnv(baseEnv));
+    assert.equal(envFromAls.HTTPS_PROXY, "http://127.0.0.1:41999");
+    assert.equal(envFromAls.ALL_PROXY, undefined);
+    assert.equal(envFromAls.NO_PROXY, "127.0.0.1,localhost,::1");
+
+    // 5. corrupt_reason in in-memory poolEgressConfig fails closed without degrading to default
+    readPoolEgressFrom(() => ({ role: "pool", egress_strict: true, corrupt_reason: "pool.json is corrupted" }));
+    assert.equal(isPoolEgressStrict(), true);
+    assert.deepEqual(resolvePoolEgress("prof-claude-bound"), { kind: "refused", reason: "pool.json is corrupted" });
+  } finally {
+    setPoolEgressUpstreamTcpProxyEnsurer(null);
+    readPoolEgressFrom(() => null, null);
+    await rm(dir, { recursive: true, force: true });
+  }
 });

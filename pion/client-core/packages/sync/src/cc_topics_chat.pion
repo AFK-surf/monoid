@@ -558,7 +558,7 @@ fn ClientCore::answer_chat_view(
       }
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat())
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
       self.spent_end("chat.with_opened", opened_from)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
@@ -867,6 +867,7 @@ fn ClientCore::answer_pending_chat_topic(
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(st, Some(th), Some(made_key))
         let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+        if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
         }
@@ -882,6 +883,7 @@ fn ClientCore::answer_pending_chat_topic(
     Some((made_key, th)) => {
       self.page_read_target(st, Some(th), Some(made_key))
       let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+      if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }

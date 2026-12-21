@@ -669,17 +669,26 @@ fn s3_status_error(status : Int, body : Bytes) -> S3ErrorKind {
   }
 }
 
-fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) -> Result[Unit, S3ErrorKind] {
+fn pace_request_body(
+  pace : Option[S3Pace],
+  method_name : String,
+  body_len : Int,
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[Unit, S3ErrorKind] {
   let sends = method_name != "GET" && method_name != "HEAD" && method_name != "DELETE"
   if !sends || body_len <= 0 {
     return Ok(())
   }
-  let p = match self.pace {
+  let p = match pace {
     Some(v) => v
     None => return Ok(())
   }
   let mut rem = body_len
   while rem > 0 {
+    match abort_send {
+      Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+      _ => ()
+    }
     let ceiling = (p.rate)()
     if !(ceiling > 0.0) {
       return Ok(())
@@ -690,10 +699,18 @@ fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) ->
       if !(p.sleep)(wait_ms) {
         return Err(S3ErrorKind::Cancelled)
       }
+      match abort_send {
+        Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+        _ => ()
+      }
     }
     rem = rem - chunk
   }
   Ok(())
+}
+
+fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) -> Result[Unit, S3ErrorKind] {
+  pace_request_body(self.pace, method_name, body_len)
 }
 
 fn S3Client::request(

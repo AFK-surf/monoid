@@ -139,19 +139,36 @@ let CAP_LATEST_NOTICE_SQL : String = "SELECT t.id,t.profile,t.outcome,t.detail,t
 let CAP_ADMITTED_SQL : String = "SELECT profile FROM cap_admitted WHERE session = ?1"
 let CAP_ADMIT_SQL : String = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)"
 
+fn cap_admitted_checked(db : sql_db::Db, key : String) -> Result[String, String] {
+  match db.first(CAP_ADMITTED_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) => Ok(text_column(r, "profile"))
+    Ok(None) => Ok("")
+    Err(e) => Err(e.message)
+  }
+}
+
 /// The profile `key` was started on past its account's concurrency cap by a person, on which the cap never queues it
 /// again; "" for none (or a store from before without the table).
 fn cap_admitted(db : sql_db::Db, key : String) -> String {
-  match db.first(CAP_ADMITTED_SQL, [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "profile")
-    _ => ""
+  match cap_admitted_checked(db, key) {
+    Ok(p) => p
+    Err(_) => ""
+  }
+}
+
+/// `key` was started on `profile` past its account's concurrency cap, as a person asked (`cap_admitted`).
+fn cap_admit_checked(db : sql_db::Db, key : String, profile : String, now_ms : Int64) -> Result[Unit, String] {
+  if profile == "" { return Ok(()) }
+  if cap_admitted_checked(db, key)? == profile { return Ok(()) }
+  match db.run(CAP_ADMIT_SQL, [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_int64(now_ms)]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
   }
 }
 
 /// `key` was started on `profile` past its account's concurrency cap, as a person asked (`cap_admitted`).
 fn cap_admit(db : sql_db::Db, key : String, profile : String, now_ms : Int64) -> Unit {
-  if profile == "" || cap_admitted(db, key) == profile { return }
-  let _ = db.run(CAP_ADMIT_SQL, [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_int64(now_ms)])
+  let _ = cap_admit_checked(db, key, profile, now_ms)
 }
 
 /// Formats the localized `accountCapPaused` / `accountCapProtectionPaused` notice text and code.
@@ -459,7 +476,7 @@ fn cap_check_and_enqueue(
   if let Some(info) = queued {
     if !pinned && info.choice.is_none() {
       if let Some((th, sq)) = info.switch_wanted {
-        let retry_choice = CapChoice::{ thread: th, seq: sq, target: "", account: "", failed: Map::new(), silent_unavailable: true }
+        let retry_choice = CapChoice::{ thread: th, seq: sq, target: "", account: "", failed: Map::new(), silent_unavailable: true, hub_actions: [] }
         let result = apply_cap_choice(w_opt, db, owner, cfg, home, row, key, rt, info, retry_choice, now_ms)
         if result.is_some() || info.choice.is_some() { return result }
       }

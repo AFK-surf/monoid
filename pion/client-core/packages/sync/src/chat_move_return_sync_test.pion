@@ -12,6 +12,7 @@ import "store"
 test "chat move return sets shared_refetch and breaks stale came cycle when dest moved away" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-return-sync")
   let db = match store::open_account_db(s.sh, "move-return-sync") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)
@@ -53,6 +54,7 @@ test "chat move return sets shared_refetch and breaks stale came cycle when dest
 test "resumed station stream reconciles /moved only when station has local moved rows" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-resume-read")
   let db = match store::open_account_db(s.sh, "move-resume-read") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic(e.message)

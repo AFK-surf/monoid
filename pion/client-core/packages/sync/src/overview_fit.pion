@@ -699,8 +699,7 @@ fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) 
   let row_gen = self.overview_row_gen(station)
   match row_gen {
     Some(gen) => {
-      // (else what the station's stream holds of its row, where it is the row at that generation: no statement, nothing
-      // parsed; the readings held over it are put on as over a row read)
+      // Reuse the stream row, loading only missing slots after a readings-only patch.
       let doc = match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
         Some(doc) => Some(doc)
         None => match self.warm_overview_fields(station) {
@@ -743,15 +742,22 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
 /// The last parsed station row, as written or read without the readings held over it, only while this connection
 /// (open and writable) can prove it is current. Readers that take it in place of the row read whole hold it to the
 /// generation they can vouch for (`overview_row_gen`, verified too).
-fn ClientCore::warm_overview_fields(self : ClientCore, station : String) -> Option[(Int64, Array[(String, base_codec::Json)])] {
+fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote_base : Bool = true) -> Option[(Int64, Array[(String, base_codec::Json)])] {
   if self.db.is_closed() || self.db.is_read_only() { return None }
   let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
-  match events {
-    Some(ev) => match ev.rd.kept {
-      Some((id, at, fs)) if id == self.db.id && at == store::station_overview_row_gen_sync(self.db, station) => Some((at, fs))
+  let ev = match events { Some(e) => e; None => return None }
+  let gen = store::station_overview_row_gen_sync(self.db, station)
+  match ev.rd.kept {
+    Some((id, at, fs)) if id == self.db.id && at == gen => return Some((at, fs))
+    _ => ()
+  }
+  match ev.rd.kept_base {
+    Some((id, at, base)) if promote_base && id == self.db.id && at == gen =>
+    match ev.promote_overview_base(self.db, at, base, true) {
+      sql::SqlResult::Ok(Some(fs)) => Some((at, fs))
       _ => None
     }
-    None => None
+    _ => None
   }
 }
 
@@ -760,7 +766,7 @@ fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
-  match self.warm_overview_fields(station) {
+  match self.warm_overview_fields(station, promote_base=!self.db.verified_tables.contains("station_part")) {
     Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true))
     None => ()
   }

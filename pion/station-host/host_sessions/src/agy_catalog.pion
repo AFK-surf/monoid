@@ -90,7 +90,7 @@ fn agy_catalog_apply(check : base_codec::Json, c : AgyCatalog) -> base_codec::Js
   out.push(("modelEfforts", base_codec::json_obj([("agy", base_codec::json_obj(per))])))
   if defs.length() > 0 { out.push(("modelEffortDefaults", base_codec::json_obj([("agy", base_codec::json_obj(defs))]))) }
   match c.plan { Some(p) => out.push(("plan", base_codec::json_str(p))); None => () }
-  base_codec::json_obj(out)
+  clear_model_effort_error(base_codec::json_obj(out), "agy")
 }
 
 // Runs `agy acp` for `profile` (config.json's) in its home and reads what its session offers; Err with why where it
@@ -108,8 +108,10 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
   apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
   let argv = [if program != "" { program } else { spec.program }]
   for a in spec.args { argv.push(a) }
+  let unset : Array[String] = []
+  let run_argv = pool_cgroup_prepare_spawn(w, argv, env, unset)?
   let mut read : Result[AgyCatalog, String] = Err("agy acp said nothing")
-  let ran = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+  let ran = host_runtime::with_child(w, run_argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
     write_line(w, child, fx_walk_ask("init", "initialize", base_codec::json_obj([("protocolVersion", base_codec::json_int(1)), ("clientCapabilities", base_codec::json_obj([]))])))?
     let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
     let deadline = clock_now_ms(w) + 60000L

@@ -326,12 +326,12 @@ fn stamp_finished(st : FileStampState, cur : Option[FileStamp], keep : Bool) -> 
 /// this connection may subsequently write to non-main tables whose `total_changes()` cannot
 /// prove a main-file commit.
 fn sql_creates_temp_or_attach(sql : String) -> Bool {
-  let (w0, p0) = tg_next_word(sql, 0)
+  let (w0, p0) = tg_next_word(sql, sql_trivia(sql, 0))
   if w0 == "attach" {
     return true
   }
   if w0 == "create" {
-    let (w1, _) = tg_next_word(sql, p0)
+    let (w1, _) = tg_next_word(sql, sql_trivia(sql, p0))
     if w1 == "temp" || w1 == "temporary" {
       return true
     }

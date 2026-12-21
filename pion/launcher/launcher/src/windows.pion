@@ -240,3 +240,6 @@ fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Boo
   ptr_free(buf)
   result
 }
+
+let updater_file : String = "stillfail-updater.exe"
+fn install_self_heal(_w : World, _s : State, _script : String, _envs : Array[String], _installed : String) -> Bool { false }

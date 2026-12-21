@@ -398,7 +398,7 @@ fn FontPageCtx::try_primary_face(self : FontPageCtx) -> Option[Int] {
       Some(self.default_preview_face(self.place()))
     }
     id if id.starts_with(local_prefix) =>
-    match local_tried(utf16::substr(id, start=utf16::len(local_prefix), end=utf16::len(id))) {
+    match local_tried(utf16::substr(id, start=utf16::len(local_prefix), end=utf16::len(id)), mono=self.place() == "code") {
       0 => Option::None
       f => Some(f)
     }
@@ -1074,7 +1074,9 @@ fn local_font_entries() -> (Array[LocalFontEntry], Bool, Bool) {
 // moved to 00_init_order.pion: fx_code_up
 
 ///|
-fn local_tried(family : String) -> Int {
+/// The device's family `family` given to the face local fonts are tried out in; tried out for code (`mono`), it falls
+/// back to the app's own code face for what it lacks, as the code place's does, and for any other place to nothing.
+fn local_tried(family : String, mono? : Bool) -> Int {
   let slot = sfbase::local_try_face
   if local_try_given.v != family {
     ui::face_clear(slot)
@@ -1085,7 +1087,13 @@ fn local_tried(family : String) -> Int {
       local_try_given.v = ""
     }
   }
-  if local_try_given.v == family { slot } else { 0 }
+  if local_try_given.v == family {
+    // (said each time: the same family tried out for code and then the interface, or the app's own come later)
+    sfbase::sync_code_fallback_slot(slot, mono.unwrap_or(false))
+    slot
+  } else {
+    0
+  }
 }
 
 ///|

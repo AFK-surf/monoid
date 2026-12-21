@@ -66,6 +66,14 @@ fn RevIndex::set_meta(self : RevIndex, key : String, value : String) -> Result[U
 }
 
 // Its epoch as Comma is told it: the Stats index's names the keys taken whole (`keys1`), both the prune floor (`gc1`).
+fn RevIndex::epoch_tag(self : RevIndex, epoch : String) -> String {
+  if self.name == "stats_index" { epoch + ".keys1.gc1" } else { epoch + ".gc1" }
+}
+
+fn RevIndex::existing_epoch(self : RevIndex) -> Option[String] {
+  match self.meta("epoch") { Some(e) => Some(self.epoch_tag(e)); None => None }
+}
+
 fn RevIndex::epoch(self : RevIndex) -> String {
   let epoch = match self.meta("epoch") {
     Some(e) => e
@@ -75,7 +83,7 @@ fn RevIndex::epoch(self : RevIndex) -> String {
       e
     }
   }
-  if self.name == "stats_index" { epoch + ".keys1.gc1" } else { epoch + ".gc1" }
+  self.epoch_tag(epoch)
 }
 
 fn meta_count(v : Option[String]) -> Int64 {
@@ -155,13 +163,46 @@ fn RevIndex::observed(self : RevIndex, token : Int64, through : Int64) -> Unit {
   if self.held.contains(token) { self.held.set(token, through) }
 }
 
-// What reader `token`'s Comma holds now; tombstones every reader holds go.
-fn RevIndex::hold(self : RevIndex, token : Int64, through : Int64) -> Unit {
+// Readers joining after this point may reset on the next snapshot, just as after a synchronous prune.
+fn RevIndex::hold_floor(self : RevIndex, token : Int64, through : Int64) -> Option[Int64] {
   self.held.set(token, through)
-  if !self.guard_prunes() { return }
+  if !self.guard_prunes() { return None }
   let mut all = through
   for t in self.held.keys() { let v = self.held[t]; if v < all { all = v } }
-  let _ = self.db.run("DELETE FROM " + self.name + " WHERE removed = 1 AND rev <= ?1", [sql_db::int64_to_json(all)])
+  Some(all)
+}
+
+fn RevIndex::has_tombstones_through(self : RevIndex, floor : Int64) -> Bool {
+  if floor <= 0L { return false }
+  match self.db.first("SELECT 1 AS x FROM " + self.name + " WHERE removed = 1 AND rev <= ?1 LIMIT 1", [sql_db::int64_to_json(floor)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn RevIndex::hold(self : RevIndex, token : Int64, through : Int64) -> Unit {
+  match self.hold_floor(token, through) {
+    Some(all) if self.has_tombstones_through(all) => {
+      let _ = self.db.run("DELETE FROM " + self.name + " WHERE removed = 1 AND rev <= ?1", [sql_db::int64_to_json(all)])
+    }
+    _ => ()
+  }
+}
+
+// Only tombstones and their trigger effects count here. The next build still checks external commits and schema changes.
+fn RevIndex::prune_through(self : RevIndex, floor : Int64, expected_epoch~ : Option[String] = None, write_cache~ : Option[IndexDbWriteCache] = None) -> Result[Int64, String] {
+  if expected_epoch.is_some() && self.existing_epoch() != expected_epoch { return Ok(0L) }
+  if floor <= 0L || !self.has_tombstones_through(floor) { return Ok(0L) }
+  let sv0 = stats_age_schema_version(self.db)?
+  if !self.guard_prunes() { return Ok(0L) }
+  let tc0 = self.db.total_changes()
+  let _ = ix(self.db.run("DELETE FROM " + self.name + " WHERE removed = 1 AND rev <= ?1", [sql_db::int64_to_json(floor)]))?
+  let sv1 = stats_age_schema_version(self.db)?
+  let delta = self.db.total_changes() - tc0
+  if delta > 0L && sv1 == sv0 {
+    match write_cache { Some(c) => c.note_sanctioned(delta); None => () }
+  }
+  Ok(delta)
 }
 
 fn RevIndex::gone(self : RevIndex, token : Int64) -> Unit { let _ = self.held.remove(token) }
@@ -652,6 +693,11 @@ fn IndexSync::try_new(index : RevIndex) -> Option[IndexSync] {
 
 // The next page after Comma answered `held`; None once it holds all of the index.
 fn IndexSync::next(self : IndexSync, index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json], omit_tombstone_body : Bool = false) -> Result[Option[String], String] {
+  let (page, _) = self.next_with_prune(index, held, wire, omit_tombstone_body=omit_tombstone_body)?
+  Ok(page)
+}
+
+fn IndexSync::next_with_prune(self : IndexSync, index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json], omit_tombstone_body : Bool = false, defer_prune : Bool = false) -> Result[(Option[String], Option[(String, Int64)]), String] {
   let epoch_now = index.epoch()
   index.observed(self.token, if held.epoch == Some(epoch_now) { held.through } else { 0L })
   let mut floor = 0L
@@ -676,10 +722,17 @@ fn IndexSync::next(self : IndexSync, index : RevIndex, held : IndexHeld, wire : 
     }
     None => {
       self.resetting = false
+      if defer_prune {
+        let floor = index.hold_floor(self.token, held.through)
+        return Ok((None, match (held.epoch, floor) {
+          (Some(e), Some(f)) if f > 0L => Some((e, f))
+          _ => None
+        }))
+      }
       index.hold(self.token, held.through)
     }
   }
-  Ok(result.page)
+  Ok((result.page, None))
 }
 
 // Comma's answer to a page, or None when it is not one (stats.ts `heldFrom`).

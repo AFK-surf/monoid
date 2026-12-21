@@ -364,6 +364,11 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["by", "MessageBy"],
     ["time", opt(map("SaidAt")), { doc: "Its times in words, by field (`createdAt`)." }],
   ], { doc: "A message in Slack an agent of a chat sent (chat_post to a Slack thread, slack_api chat.postMessage) or was given,\nread from its transcript: the chat shows it after the message it followed, without it being one of the chat's." }),
+  OpenedSummary: struct([
+    ["count", "u32"],
+    ["ledCount", "u32"],
+    ["tone", opt("String")],
+  ]),
   ChatView: struct([
     ["archived", "bool", { default: true, doc: "The chat is archived; sending a message restores it." }],
     ["pinned", opt("bool"), { doc: "Pinned to the top of the viewer's list. Absent when its station does not know pins (it cannot be pinned)." }],
@@ -424,7 +429,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["publish", opt("ChatPublish"), { doc: "Whether the viewer may draw it as a picture (分享图片); absent while it has no chat." }],
     ["opener", opt("Opener"), { doc: "The chat an agent opened it from, as its row's (`ChatItem.opener`): the way back there over its messages.\nAbsent otherwise." }],
     ["openers", vec("Opener"), { default: true, doc: "The chain of led parent chats (`opener.led === true`) that led to this one, root first, ending with `opener`. Empty when not led." }],
-    ["opened", vec("OpenedChat"), { default: true, doc: "The chats its agent opened, the first first, for its bar's list of them. Empty when none." }],
+    ["opened", vec("OpenedChat"), { default: true, doc: "The chats its agent opened, the first first, for its bar's list of them. Empty when none or a summary was requested." }],
     ["openedText", opt("String"), { said: true, doc: "With `opened`: how many, in words (创建了 3 个对话). Absent otherwise." }],
     ["tabs", opt("ChatTabs"), { doc: "Its side panel's tabs as this device keeps them for it (prefs `chatTabs`, chat-tabs.ts); absent from a core\nbefore it." }],
     ["project", opt("String"), { doc: "Project classification (\"\" cross-project, non-empty project name; absent when unclassified)." }],
@@ -436,6 +441,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["pinFolder", opt("String")],
     ["pinFolderAt", opt("i64"), { client: opt("I54") }],
     ["folders", opt("bool"), { doc: "This chat’s station supports personal pin folders." }],
+    ["openedSummary", opt("OpenedSummary"), { doc: "When requested, counts and the leading active sub-chat mark. Read the list through chatSubchats." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
@@ -593,7 +599,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["station", "String", { doc: "Its station's address." }],
     ["session", "String"],
     ["title", "String", { said: true, doc: "As its list names it, else as it was given when opened." }],
-    ["stationName", opt("String"), { said: true, doc: "Its station's name, as a chat list's row says it (ChatItem `stationName`), for its mark's tip. Absent where its workspace's stations are not known yet, and from `chatSubchats`'s (the app takes it and the mark of the chat's own `opened`)." }],
+    ["stationName", opt("String"), { said: true, doc: "Its station's name, as a chat list's row says it (ChatItem `stationName`), for its mark's tip. Absent where its workspace's stations are not known yet or places were not requested." }],
     ["stationEmoji", opt("String"), { doc: "As ChatItem `stationEmoji`: its station's emoji, when its workspace gave it one and has more stations than it." }],
     ["stationIcon", opt("String"), { doc: "As ChatItem `stationIcon`: its station's icon, when its workspace gave it one and has more stations than it." }],
     ["agents", opt(vec("RowAgent")), { doc: "Its agents by their marks, as a chat list's row has them (ChatItem `agents`). Absent when archived without its record, and with none." }],

@@ -79,13 +79,25 @@ test("a station's retirement previewed as what it holds, its start refused while
   assert.equal(handedTo(a.data, l1.key), null);
 
   // ── moved whole to the station picked while it is down: refused in words naming it, nothing held or changed here ──
-  await given("the chats movable to the taker", async () => itemOf(await movePage(leaving.door, b.id), "chats", l1.key)?.state === "here", async () => `${JSON.stringify(await movePage(leaving.door, b.id))}; ${both()}`, 30_000);
+  const moveDetails = async () => `${JSON.stringify(await movePage(leaving.door, b.id))}; ${both()}`;
+  const moveSettled = (page: Awaited<ReturnType<typeof movePage>>, previous?: number) =>
+    page?.moving === null && page.last?.station === b.id && page.last.at !== previous;
+  const moveFailed = (last: { failed: unknown; failures?: unknown[]; refused?: unknown[] }) =>
+    Boolean(last.failed || last.failures?.length || last.refused?.length);
+  const beforeDown = await given("the chats movable to the taker", async () => {
+    const page = await movePage(leaving.door, b.id);
+    return itemOf(page, "chats", l1.key)?.state === "here" ? page : null;
+  }, moveDetails, 30_000);
   const wsBefore = rows<{ key: string; ws: string | null }>(a.data, "SELECT key, ws FROM sessions ORDER BY key");
   await taker.stop();
   const down = await http(leaving.door, "/admin-api/move", { body: { to: b.id, all: true } });
   if (down.status === 202) {
     // (taken, then failed in the turn: said on the page, nothing gone)
-    await given("the whole move toward the station down ended", async () => (await movePage(leaving.door, b.id))?.moving === null, async () => `${JSON.stringify(await movePage(leaving.door, b.id))}; ${both()}`, 90_000);
+    const offline = await given("the whole move toward the station down ended", async () => {
+      const page = await movePage(leaving.door, b.id);
+      return moveSettled(page, beforeDown.last?.at) ? page : null;
+    }, moveDetails, 90_000);
+    assert.ok(moveFailed(offline.last), `move toward the offline station: ${JSON.stringify(offline.last)}\n${both()}`);
   } else {
     assert.equal(down.status, 409, down.text);
     assert.match(String(down.json?.error), /taker/, down.text);
@@ -99,16 +111,22 @@ test("a station's retirement previewed as what it holds, its start refused while
 
   // ── the station picked back: moved whole, every chat there ──
   taker = await start(1);
-  await given("the chats movable to the taker again", async () => {
+  const beforeMove = await given("the chats and account movable to the taker again", async () => {
     const page = await movePage(leaving.door, b.id);
-    return page?.moving === null && [l1.key, l2.key].every((k) => itemOf(page, "chats", k)?.state === "here" && itemOf(page, "chats", k)?.cannot === undefined);
-  }, async () => `${JSON.stringify(await movePage(leaving.door, b.id))}; ${both()}`, 45_000);
+    const account = page?.modules?.find((m: any) => m.id === "accounts")?.items?.find((item: any) => item.label === "Leaving key");
+    const chatsMovable = [l1.key, l2.key].every((k) => itemOf(page, "chats", k)?.state === "here" && itemOf(page, "chats", k)?.cannot === undefined);
+    return page?.moving === null && chatsMovable && account?.state === "here" && account.cannot === undefined ? page : null;
+  }, moveDetails, 45_000);
   const moved = await http(leaving.door, "/admin-api/move", { body: { to: b.id, all: true } });
   assert.equal(moved.status, 202, moved.text);
   const done = await given("everything there", async () => {
     const page = await movePage(leaving.door, b.id);
-    return page?.moving === null && [l1.key, l2.key].every((k) => itemOf(page, "chats", k)?.state === "there") ? page : null;
-  }, async () => `${JSON.stringify(await movePage(leaving.door, b.id))}; ${both()}`, 120_000);
+    if (!moveSettled(page, beforeMove.last?.at)) return null;
+    return moveFailed(page.last) || [l1.key, l2.key].every((k) => itemOf(page, "chats", k)?.state === "there") ? page : null;
+  }, moveDetails, 120_000);
+  const moveResult = `whole move result: ${JSON.stringify(done.last)}\n${both()}`;
+  for (const k of [l1.key, l2.key]) assert.equal(itemOf(done, "chats", k)?.state, "there", `${k}\n${moveResult}`);
+  assert.equal(moveFailed(done.last), false, moveResult);
   assert.equal(itemOf(done, "connects", `f1@${a.id}`)?.state, "there", JSON.stringify(done));
   const account = done.modules.find((m: any) => m.id === "accounts")?.items ?? [];
   assert.deepEqual(account.map((x: any) => [x.label, x.state]), [["Leaving key", "there"]], JSON.stringify(account));

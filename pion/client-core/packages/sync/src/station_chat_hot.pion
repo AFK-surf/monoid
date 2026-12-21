@@ -212,7 +212,7 @@ fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archi
     Some(_) if self.burst_kept != b.db.table_generation("chat_row") => self.burst = None
     Some(k) if k.holds(archived, id) => {
       let row = match k.take(archived, id) {
-        Some(r) if archived != 0 => Some(ChatExistingRow::{ ..r, kept_key: Some(""), count_shape: -1, count_old: None })
+        Some(r) if archived != 0 => Some(ChatExistingRow::{ ..r, kept_key: Some(""), kept_has_state: false, count_shape: -1, count_old: None })
         other => other
       }
       return sql::SqlResult::Ok(Some(row))
@@ -245,9 +245,12 @@ fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archi
   let mut row = held
   if kept_again {
     // (as the row alone reads it: its kept key where one is kept, "" where none is)
-    match store::row_typed(b.db, "SELECT key FROM chat_row WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    match store::row_typed(b.db, "SELECT key, state IS NOT NULL FROM chat_row WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> (String, Bool) { (r.col_text(0), r.col_int(1) != 0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(found) => row = ChatExistingRow::{ ..row, kept_key: Some(found.unwrap_or("")) }
+      sql::SqlResult::Ok(found) => {
+        let (key, has) = found.unwrap_or(("", false))
+        row = ChatExistingRow::{ ..row, kept_key: Some(key), kept_has_state: has }
+      }
     }
   }
   if named_again {
@@ -384,6 +387,7 @@ fn chat_row_written(
   watched : Bool,
   waiting : Bool,
   kept_key : Option[String],
+  kept_has_state : Bool,
   clean : base_codec::Json,
   opened : Option[OpenedWrites],
 ) -> Option[ChatExistingRow] {
@@ -425,7 +429,7 @@ fn chat_row_written(
   }
   Some(ChatExistingRow::{
     opened_id_kept, opened_sess_kept,
-    ord, unread, mine, pinned_at, running, tone, asks, desk, json: raw, kept_key,
+    ord, unread, mine, pinned_at, running, tone, asks, desk, json: raw, kept_key, kept_has_state,
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
     count_old,
     target: Some(ChatTargetCols::{
@@ -681,7 +685,7 @@ fn StationEvents::chat_rows_known_in_burst(self : StationEvents, b : sql::Burst,
   let kept = b.db.verified_tables.contains("chat_row")
   let opened = self.rd.hot_chats.has_opened_named(b.db, station)
   let read = if kept || opened {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + ",c.archived,c.id" + extra + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "CASE WHEN r.state IS NOT NULL THEN char(1) || r.key ELSE r.key END" } else { "NULL" }) + ",c.archived,c.id" + extra + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
   } else {
     "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, archived, id" + extra + chat_target_columns + (if extra == "" { " FROM chat" } else { " FROM chat c" }) + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))"
   }

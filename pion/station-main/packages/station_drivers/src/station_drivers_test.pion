@@ -3430,6 +3430,8 @@ test "codex.ts open: a context cap sets Codex's window and compacts at 90% of it
   debug_assert(small.contains("\"model_context_window\":200000") && small.contains("\"model_auto_compact_token_limit\":180000"), "200K: " + small)
   let wide = cfg(Some(500000))
   debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "500K: " + wide)
+  let largest = cfg(Some(2147483647))
+  debug_assert(largest.contains("\"model_auto_compact_token_limit\":1932735282"), "90% fits after wide multiplication: " + largest)
   let none = cfg(None)
   debug_assert(!none.contains("model_context_window") && !none.contains("model_auto_compact_token_limit"), "none: " + none)
 }

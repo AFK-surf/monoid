@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_upkeep"
 import "sched_core"
 import "sql_db"
 import "station_rules_bridge"
@@ -42,11 +43,13 @@ fn model_change_success(to : String, name : String, key : String, link : String,
 }
 
 fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, infer : Bool, preferred_account~ : String = "") -> host_http::Reply {
-  match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~,infer~,preferred_account~) {
+  let refusals : Array[OpenLocalErr] = []
+  match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~,infer~,preferred_account~,refusals~) {
     Ok((v,eff)) => {
       after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
       reply(200,base_codec::json_stringify(v))
     }
+    Err(_) if refusals.length() > 0 => open_err_reply(host_upkeep::config_lang(w,owner.data),refusals[0])
     Err(e) => settings_refused(e.message,args)
   }
 }
@@ -170,8 +173,9 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
     else { infer_runtime = true }
   }
   let c = change
+  let refusals : Array[OpenLocalErr] = []
   let apply = fn() -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
-    configure_settings_db(Some(w),db,owner,key,args,now,by~,infer~,prepared=Some((home,ws,c)))
+    configure_settings_db(Some(w),db,owner,key,args,now,by~,infer~,refusals~,prepared=Some((home,ws,c)))
   }
   let finish = fn(result : Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError]) -> Option[host_http::Reply] {
     match result {
@@ -179,6 +183,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
         after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
         Some(reply(200,base_codec::json_stringify(v)))
       }
+      Err(_) if refusals.length() > 0 => Some(open_err_reply(host_upkeep::config_lang(w,owner.data),refusals[0]))
       Err(e) => Some(settings_refused(e.message,args))
     }
   }

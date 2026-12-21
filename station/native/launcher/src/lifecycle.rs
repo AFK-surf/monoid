@@ -633,6 +633,10 @@ struct MeshWatch {
 }
 
 impl<P> Node<P> {
+    fn label(&self) -> &'static str {
+        if self.is_pion { "Pion" } else { "Node" }
+    }
+
     fn serves_all(&self) -> bool {
         TAKEN_OVER.iter().all(|name| self.served.iter().any(|(n, _)| n == name))
     }
@@ -975,7 +979,7 @@ impl<O: Os> Lifecycle<O> {
             node.heartbeat_at = Some(self.os.now());
             node.wake_extended = false;
         }
-        log::info(&format!("Node {} has taken over", node.process.pid()));
+        log::info(&format!("{} {} has taken over", node.label(), node.process.pid()));
         self.failures = 0;
         self.say_started();
     }
@@ -992,7 +996,7 @@ impl<O: Os> Lifecycle<O> {
             node.take_failure.get_or_insert(reason);
         }
         let pid = node.process.pid();
-        log::warn(&format!("Node {pid} did not take over: {why}; ending it"));
+        log::warn(&format!("{} {pid} did not take over: {why}; ending it", node.label()));
         if node.handed {
             self.handoff_failed(&format!("the new station did not take over: {why}"));
             self.restart_floor = Some(self.os.now() + self.times.rollback);
@@ -1022,7 +1026,7 @@ impl<O: Os> Lifecycle<O> {
     /// on `served`, as it was there; station.json stays as it said. `heartbeats`: the launcher before heard it say it
     /// is alive (one from before that did not say: false, and it is held to it once it says it here).
     pub fn adopt(&mut self, process: O::Node, version: String, served: Vec<(String, u16)>, heartbeats: bool) {
-        log::info(&format!("Node {} serving (version {version}) taken up from the launcher before", process.pid()));
+        log::info(&format!("{} {} serving (version {version}) taken up from the launcher before", self.os.engine_label(), process.pid()));
         for (name, port) in &served {
             self.os.route(name, Some(*port));
         }
@@ -1140,7 +1144,7 @@ impl<O: Os> Lifecycle<O> {
     fn failed_start(&mut self) {
         self.failures += 1;
         if self.failures >= START_FAILURES {
-            log::error(&format!("Node did not start {START_FAILURES} times in a row; giving up"));
+            log::error(&format!("{} did not start {START_FAILURES} times in a row; giving up", self.os.engine_label()));
             self.exit = 1;
             self.stop();
             return;
@@ -1153,7 +1157,7 @@ impl<O: Os> Lifecycle<O> {
         self.backoff_step += 1;
         let now = self.os.now();
         let at = (now + delay).max(self.restart_floor.take().unwrap_or(now));
-        log::info(&format!("starting Node again in {} ms", at.saturating_duration_since(now).as_millis()));
+        log::info(&format!("starting {} again in {} ms", self.os.engine_label(), at.saturating_duration_since(now).as_millis()));
         self.restart_at = Some(at);
     }
 
@@ -1229,6 +1233,10 @@ impl<O: Os> Lifecycle<O> {
         out
     }
 
+    fn slot_label(&mut self, slot: Slot) -> &'static str {
+        self.node_mut(slot).map(|n| n.label()).unwrap_or_else(|| self.os.engine_label())
+    }
+
     fn node_mut(&mut self, slot: Slot) -> Option<&mut Node<O::Node>> {
         match slot {
             Slot::Current => self.current.as_mut(),
@@ -1293,7 +1301,7 @@ impl<O: Os> Lifecycle<O> {
             node.ready = Some(now);
             node.ready_by = None;
             node.version = message["version"].as_str().unwrap_or_default().to_string();
-            log::info(&format!("Node {} ready (version {})", node.process.pid(), node.version));
+            log::info(&format!("{} {} ready (version {})", node.label(), node.process.pid(), node.version));
             match slot {
                 Slot::Current => {
                     // Up; started fine once it has taken over (the backoff goes back only once it has served
@@ -1309,7 +1317,7 @@ impl<O: Os> Lifecycle<O> {
             let Some(node) = self.node_mut(slot) else { return };
             node.served.retain(|(n, _)| n != name);
             node.served.push((name.to_string(), port));
-            log::info(&format!("Node {} serves {name} on port {port}", node.process.pid()));
+            log::info(&format!("{} {} serves {name} on port {port}", node.label(), node.process.pid()));
             if slot == Slot::Current {
                 self.os.route(name, Some(port));
                 self.check_taken();
@@ -1338,23 +1346,26 @@ impl<O: Os> Lifecycle<O> {
             if slot == Slot::Current && self.current.as_ref().is_some_and(|n| !n.taken && !n.given_up) {
                 self.take_failed(why, TakeFailed::Reported);
             } else {
-                log::warn(&format!("Node failed: {why}"));
+                let label = self.slot_label(slot);
+                log::warn(&format!("{label} failed: {why}"));
             }
         } else if message.get("carry").is_some() {
             // What the Node handing over holds only in memory (the vault's grants), to the one taking over: from memory
             // to memory, never logged or written down.
+            let label = self.slot_label(slot);
             let from = self.node_mut(slot).map_or(0, |n| n.process.pid());
             match (slot, &self.current) {
                 (Slot::Retiring, Some(to)) => {
                     to.process.send(&serde_json::json!({ "op": "carried", "carried": message["carry"] }));
-                    log::info(&format!("what Node {from} held in memory is carried over to Node {}", to.process.pid()));
+                    log::info(&format!("what {label} {from} held in memory is carried over to {} {}", to.label(), to.process.pid()));
                 }
-                _ => log::warn(&format!("Node {from} gave what it held with no Node to carry it to")),
+                _ => log::warn(&format!("{label} {from} gave what it held with no {} to carry it to", self.os.engine_label())),
             }
         } else if let Some(script) = message["installer"]["script"].as_str() {
             // The Node serving could not start the release's installer (updates.ts `startPlanned`): started here.
             if slot != Slot::Current {
-                log::warn("a Node not serving asked for the installer to be started; not now");
+                let label = self.slot_label(slot);
+                log::warn(&format!("a {label} not serving asked for the installer to be started; not now"));
                 return;
             }
             let env: Vec<(String, String)> = message["installer"]["env"]
@@ -1376,14 +1387,16 @@ impl<O: Os> Lifecycle<O> {
             if slot == Slot::Current {
                 self.restart_front();
             } else {
-                log::warn(&format!("a Node not serving (pid {}) asked for the front to start again; not now", self.node_mut(slot).map_or(0, |n| n.process.pid())));
+                let label = self.slot_label(slot);
+                log::warn(&format!("a {label} not serving (pid {}) asked for the front to start again; not now", self.node_mut(slot).map_or(0, |n| n.process.pid())));
             }
         } else if let Some(said) = message["drained"].as_str().filter(|_| slot == Slot::Current) {
             log::info(&format!("drained ({said})"));
             let _ = write_whole(&self.run.join("drained"), &format!("{said}\n"));
             self.drained_at = Some(self.os.now());
         } else {
-            log::warn(&format!("Node said what the launcher does not know: {message}"));
+            let label = self.slot_label(slot);
+            log::warn(&format!("{label} said what the launcher does not know: {message}"));
         }
     }
 
@@ -1401,13 +1414,14 @@ impl<O: Os> Lifecycle<O> {
         }
         next.handed = true;
         next.take_by = Some(self.os.now() + self.times.take);
+        let (label, pid) = (next.label(), next.process.pid());
         let old = self.current.replace(next);
         // The entrances leave the old one: they go to the new one where it serves already, else wait until it does
         // (it takes over once the old one has handed its sessions over).
         self.reroute(&old.as_ref().map(|n| n.served.clone()).unwrap_or_default());
         match old {
             Some(old) => {
-                log::info(&format!("handing over from Node {} to Node {}", old.process.pid(), self.current.as_ref().map_or(0, |n| n.process.pid())));
+                log::info(&format!("handing over from {} {} to {label} {pid}", old.label(), old.process.pid()));
                 old.process.tell("handover");
                 self.retiring = Some((old, self.os.now() + self.times.exit, false));
             }
@@ -1420,7 +1434,7 @@ impl<O: Os> Lifecycle<O> {
     pub fn ask(&mut self, op: &str) {
         match &self.current {
             Some(node) if self.stopping.is_none() => node.process.tell(op),
-            _ => log::warn(&format!("asked to {op} with no Node serving; not now")),
+            _ => log::warn(&format!("asked to {op} with no {} serving; not now", self.os.engine_label())),
         }
     }
 
@@ -1560,7 +1574,7 @@ impl<O: Os> Lifecycle<O> {
         self.probing = None;
         self.front_misses = 0;
         if started {
-            log::info("the front started again: the Node serving hands over to one linked to it");
+            log::info(&format!("the front started again: the {} serving hands over to one linked to it", self.os.engine_label()));
             self.front_gone = false;
             self.front_retry_at = None;
             self.front_retries = 0;
@@ -1652,7 +1666,7 @@ impl<O: Os> Lifecycle<O> {
                 self.mesh.unready_since = None;
                 let since = *self.mesh.ready_since.get_or_insert(now);
                 if self.mesh.heals > 0 && now.saturating_duration_since(since) >= self.times.stable {
-                    log::info(&format!("Node {pid} is on its mesh again ({} mends before)", self.mesh.heals));
+                    log::info(&format!("{} {pid} is on its mesh again ({} mends before)", node.label(), self.mesh.heals));
                     self.mesh.heals = 0;
                     self.mesh.heal_floor = None;
                 }
@@ -1662,14 +1676,14 @@ impl<O: Os> Lifecycle<O> {
                 let since = *self.mesh.unready_since.get_or_insert(now);
                 let off = now.saturating_duration_since(since);
                 if off >= self.times.mesh_unready && self.mesh.heal_floor.is_none_or(|at| now >= at) {
-                    self.heal_mesh(pid, linked_front, off);
+                    self.heal_mesh(node.label(), pid, linked_front, off);
                 }
             }
         }
     }
 
     /// The Node serving (`pid`) has been off its mesh for `off`: mended (`watch_mesh`).
-    fn heal_mesh(&mut self, pid: u32, linked_front: bool, off: Duration) {
+    fn heal_mesh(&mut self, label: &str, pid: u32, linked_front: bool, off: Duration) {
         let now = self.os.now();
         self.mesh.heals = self.mesh.heals.saturating_add(1);
         let heals = self.mesh.heals;
@@ -1679,7 +1693,7 @@ impl<O: Os> Lifecycle<O> {
         // (the front first, then a new Node by itself: each mend the other)
         let via_front = linked_front && self.os.has_front() && heals % 2 == 1;
         let action = if via_front { "the front started again" } else { "a handover" };
-        log::error(&format!("Node {pid} has been off its mesh for {} s: {action} (mend {heals}; the next no sooner than {} s)", off.as_secs(), wait.as_secs()));
+        log::error(&format!("{label} {pid} has been off its mesh for {} s: {action} (mend {heals}; the next no sooner than {} s)", off.as_secs(), wait.as_secs()));
         let reason = format!("off its mesh for {} s: {action}; next mend no sooner than {} s", off.as_secs(), wait.as_secs());
         self.record("mesh_unready_recover", serde_json::json!({ "pid": pid, "retries": heals, "reason": reason }), true);
         if via_front {
@@ -1754,14 +1768,14 @@ impl<O: Os> Lifecycle<O> {
                 let node = self.current.take().unwrap();
                 // None serves now: connections wait for the next one (a restart, the one starting beside).
                 self.reroute(&node.served);
-                log::info(&format!("Node {pid} {how}"));
+                log::info(&format!("{} {pid} {how}", node.label()));
                 if self.stopping.is_none() {
                     self.crashed(node, how);
                 }
             }
             Some(Slot::Next) => {
                 let (node, _, given_up) = self.next.take().unwrap();
-                log::info(&format!("Node {pid} (starting beside) {how}"));
+                log::info(&format!("{} {pid} (starting beside) {how}", node.label()));
                 if !given_up && self.stopping.is_none() {
                     self.handoff_failed(&format!("the new station {how} before it was ready"));
                 }
@@ -1781,8 +1795,8 @@ impl<O: Os> Lifecycle<O> {
                 }
             }
             Some(Slot::Retiring) => {
-                self.retiring = None;
-                log::info(&format!("Node {pid} handed over and {how}"));
+                let label = self.retiring.take().unwrap().0.label();
+                log::info(&format!("{label} {pid} handed over and {how}"));
                 if self.maybe_run_pending_cold_fallback() {
                     return;
                 }
@@ -1806,15 +1820,15 @@ impl<O: Os> Lifecycle<O> {
             Some(Slot::Current) => {
                 let node = self.current.take().unwrap();
                 self.reroute(&node.served);
-                log::info(&format!("Node {pid} {how} (OS shutting down)"));
+                log::info(&format!("{} {pid} {how} (OS shutting down)", node.label()));
             }
             Some(Slot::Next) => {
-                self.next = None;
-                log::info(&format!("Node {pid} (starting beside) {how} (OS shutting down)"));
+                let label = self.next.take().unwrap().0.label();
+                log::info(&format!("{label} {pid} (starting beside) {how} (OS shutting down)"));
             }
             Some(Slot::Retiring) => {
-                self.retiring = None;
-                log::info(&format!("Node {pid} handed over and {how} (OS shutting down)"));
+                let label = self.retiring.take().unwrap().0.label();
+                log::info(&format!("{label} {pid} handed over and {how} (OS shutting down)"));
                 self.check_taken();
             }
             None => {}
@@ -1825,7 +1839,7 @@ impl<O: Os> Lifecycle<O> {
 
     /// The serving Node ended without being asked: started again after the backoff.
     fn crashed(&mut self, node: Node<O::Node>, how: &str) {
-        log::warn(&format!("Node {} ended unexpectedly", node.process.pid()));
+        log::warn(&format!("{} {} ended unexpectedly", node.label(), node.process.pid()));
         // One killed as hung was recorded so already.
         if !node.hung {
             let mut fields = serde_json::json!({ "pid": node.process.pid(), "version": node.version, "how": how, "taken": node.taken, "failures": self.failures });
@@ -1904,7 +1918,7 @@ impl<O: Os> Lifecycle<O> {
                 // Killed, and its end not seen: stuck in the kernel (`D`). Let go, as one that ended.
                 let (node, _, _) = self.next.take().unwrap();
                 let pid = node.process.pid();
-                log::error(&format!("Node {pid} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", grace.as_secs_f32()));
+                log::error(&format!("{} {pid} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", node.label(), grace.as_secs_f32()));
                 if node.is_pion && self.stopping.is_none() {
                     self.track_abandoned_pion(pid);
                     let from_next_with_live_current = self.current.is_some();
@@ -1951,14 +1965,14 @@ impl<O: Os> Lifecycle<O> {
                 self.track_abandoned_pion(pid);
             }
             self.reroute(&node.served);
-            log::error(&format!("Node {pid} is still alive {} s after SIGKILL; abandoning it and starting another", grace.as_secs_f32()));
+            log::error(&format!("{} {pid} is still alive {} s after SIGKILL; abandoning it and starting another", node.label(), grace.as_secs_f32()));
             self.crashed(node, "did not exit after SIGKILL");
         }
         if let Some((node, by, killed)) = &mut self.retiring
             && now >= *by
         {
             if !*killed {
-                log::warn(&format!("Node {} did not exit within {} s of handing over; killed", node.process.pid(), self.times.exit.as_secs_f32()));
+                log::warn(&format!("{} {} did not exit within {} s of handing over; killed", node.label(), node.process.pid(), self.times.exit.as_secs_f32()));
                 *killed = true;
                 *by = now + grace;
                 self.os.kill(&mut node.process);
@@ -1978,7 +1992,7 @@ impl<O: Os> Lifecycle<O> {
                     }
                     summary.push(')');
                 }
-                log::error(&format!("Node {pid} is still alive {} s after SIGKILL{summary}; abandoning retiring slot so the station can go on", grace.as_secs_f32()));
+                log::error(&format!("{} {pid} is still alive {} s after SIGKILL{summary}; abandoning retiring slot so the station can go on", node.label(), grace.as_secs_f32()));
                 let mut fields = serde_json::json!({ "pid": pid, "version": node.version, "exitTimeoutMs": self.times.exit.as_millis() as u64 });
                 if let Some(obj) = fields.as_object_mut() {
                     obj.extend(diag);
@@ -2001,26 +2015,27 @@ impl<O: Os> Lifecycle<O> {
                 let stop = self.times.stop.as_secs_f32();
                 let Lifecycle { os, current, next, retiring, .. } = self;
                 if let Some(node) = current.as_mut().filter(|n| n.kill_by.is_none()) {
-                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    log::warn(&format!("{} {} did not stop within {stop} s; killed", node.label(), node.process.pid()));
                     os.kill(&mut node.process);
                     node.kill_by = Some(now + grace);
                 }
                 if let Some((node, by, given_up)) = next.as_mut().filter(|n| !n.2) {
-                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    log::warn(&format!("{} {} did not stop within {stop} s; killed", node.label(), node.process.pid()));
                     os.kill(&mut node.process);
                     *given_up = true;
                     *by = now + grace;
                 }
                 if let Some((node, by, killed)) = retiring.as_mut().filter(|n| !n.2) {
-                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    log::warn(&format!("{} {} did not stop within {stop} s; killed", node.label(), node.process.pid()));
                     os.kill(&mut node.process);
                     *killed = true;
                     *by = now + grace;
                 }
                 self.stopping = Some((now + grace, true));
             } else if self.running() {
-                let pids: Vec<String> = self.processes_mut().into_iter().map(|(_, n)| n.pid().to_string()).collect();
-                log::error(&format!("Node {} still alive {} s after SIGKILL; abandoning them so the launcher can exit", pids.join(", "), grace.as_secs_f32()));
+                let pids: Vec<String> = [self.current.as_ref(), self.next.as_ref().map(|n| &n.0), self.retiring.as_ref().map(|n| &n.0)]
+                    .into_iter().flatten().map(|n| format!("{} {}", n.label(), n.process.pid())).collect();
+                log::error(&format!("{} still alive {} s after SIGKILL; abandoning them so the launcher can exit", pids.join(", "), grace.as_secs_f32()));
                 if let Some(node) = self.current.take() {
                     self.reroute(&node.served);
                 }
@@ -2053,7 +2068,7 @@ impl<O: Os> Lifecycle<O> {
             self.front_gone_at = None;
             // None serving: the one started next binds the endpoint itself.
             if self.current.is_some() {
-                log::warn("the front is gone: the Node serving hands over to one that binds the station's endpoint itself");
+                log::warn(&format!("the front is gone: the {} serving hands over to one that binds the station's endpoint itself", self.os.engine_label()));
                 self.start_next_inner(false);
             } else {
                 self.front_gone = false;
@@ -2063,10 +2078,10 @@ impl<O: Os> Lifecycle<O> {
             && now >= by
             && self.current.is_some()
         {
-            let (pid, version, ready) = {
+            let (label, pid, version, ready) = {
                 let node = self.current.as_mut().unwrap();
                 node.hung = true;
-                (node.process.pid(), node.version.clone(), node.ready)
+                (node.label(), node.process.pid(), node.version.clone(), node.ready)
             };
             // Collect bounded diagnostics before SIGKILL (on macOS this runs up to ~3 s); `node.hung = true` is
             // already set above, so `heartbeat_by()` will not fire a second time.
@@ -2081,7 +2096,7 @@ impl<O: Os> Lifecycle<O> {
             if let Some(wchan) = diag.get("wchan").and_then(Value::as_str) {
                 summary.push_str(&format!(" wchan={wchan}"));
             }
-            log::error(&format!("Node {pid} said nothing for {} s (its main thread held or hung){summary}; killed, and one started again", self.times.heartbeat.as_secs_f32()));
+            log::error(&format!("{label} {pid} said nothing for {} s (its main thread held or hung){summary}; killed, and one started again", self.times.heartbeat.as_secs_f32()));
             let mut fields = serde_json::json!({ "pid": pid, "version": version, "heartbeatTimeoutMs": self.times.heartbeat.as_millis() as u64 });
             if let Some(ready) = ready {
                 fields["uptimeMs"] = (now.saturating_duration_since(ready).as_millis() as u64).into();
@@ -2110,7 +2125,7 @@ impl<O: Os> Lifecycle<O> {
                 self.front_gone_step = 0;
                 // The Node serving binds the endpoint itself: it hands over to one linked to the front (spawn).
                 if self.current.is_some() {
-                    log::info("the Node serving hands over to one linked to the front");
+                    log::info(&format!("the {} serving hands over to one linked to the front", self.os.engine_label()));
                     self.start_next_inner(false);
                 }
             } else {
@@ -2423,6 +2438,15 @@ mod tests {
 
     fn s(secs: u64) -> Duration {
         Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn process_label_follows_the_spawned_engine() {
+        for (is_pion, expected) in [(true, "Pion"), (false, "Node")] {
+            let process = FakeNode { pid: 42, told: Rc::new(RefCell::new(vec![])) };
+            let node = Lifecycle::<Fake>::node(process, false, is_pion, None);
+            assert_eq!(node.label(), expected);
+        }
     }
 
     /// A launcher with its first Node started.

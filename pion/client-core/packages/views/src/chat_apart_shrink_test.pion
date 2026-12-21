@@ -127,7 +127,7 @@ test "a thin workspace avoids a second long global prefix when an unseen chat is
       let end = sh.ran.length()
       let mut steps = 0L
       for i in before..<end { steps += sh.ran_steps[i] }
-      wd_check(rows.length() == 100 && (if optimized { end == at } else { pic_ran(sh,at,"ORDER BY pinned_at DESC, last_active DESC LIMIT ?2)") >= 2 }), "long global prefix")
+      wd_check(rows.length() == 100 && (if optimized { end == at } else { pic_ran(sh,at,"ORDER BY pinned_at DESC, last_active DESC LIMIT ?2)") == 1 }), "long global prefix")
       let cold = cab_ok(store::query_chat_window_filtered(db,next,f))
       for i in 0..<100 { wd_check(rows[i].id == cold[i].id && rows[i].station == cold[i].station, "thin window") }
       let line = "thin outside mine=" + mine.to_string() + " optimized=" + optimized.to_string() + " sql=" + (end-before).to_string() + " steps=" + steps.to_string() + " us=" + us.to_string() + "\u{0}"

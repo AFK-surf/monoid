@@ -92,6 +92,8 @@ pub struct BrokerClient {
   conditions_checked : Map[String, Bool]
   now_ms : () -> Int64
   send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]
+  abort_send : Option[() -> Bool]
+  pace : Option[S3Pace]
 }
 
 fn trim_trailing_slash(s : String) -> String {
@@ -209,13 +211,43 @@ pub fn BrokerClient::new(
   config : BrokerConfig,
   now_ms : () -> Int64,
   send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
+  pace~ : Option[S3Pace] = None,
 ) -> BrokerClient {
   BrokerClient::{
     config: config,
     conditions_checked: Map::new(),
     now_ms: now_ms,
     send: send,
+    abort_send: abort_send,
+    pace: pace,
   }
+}
+
+/// The single production selector choosing `CloudBroker` or `ByoS3` for a normalized target.
+/// Fails closed on invalid Broker config or unknown non-empty `target.kind`.
+pub fn sink_for_target(
+  t : NormalizedS3Target,
+  client : S3Client,
+  now_ms : () -> Int64,
+  send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
+  pace~ : Option[S3Pace] = None,
+) -> Result[ReplicaSink, String] {
+  if t.kind == "broker" {
+    let cfg = BrokerConfig::new(
+      t.endpoint,
+      t.broker_domain,
+      t.prefix,
+      t.broker_token,
+      t.encryption_key,
+    )?
+    return Ok(BrokerClient::new(cfg, now_ms, send, abort_send=abort_send, pace=pace).to_sink())
+  }
+  if t.kind != "" && t.kind != "s3" {
+    return Err("unsupported replica target kind: " + t.kind)
+  }
+  Ok(client.to_sink())
 }
 
 pub fn format_fence_pin_header(pin : FencePin) -> String {
@@ -660,7 +692,12 @@ fn BrokerClient::broker_request(
   body : Bytes,
   limit~ : Int = 0,
   authenticated~ : Bool = true,
+  pace~ : Bool = true,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   if contains_secret_value(url, self.config.encryption_key) {
     return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
   }
@@ -681,6 +718,13 @@ fn BrokerClient::broker_request(
   if limit > 0 {
     hdrs.set(":response-limit", limit.to_string())
   }
+  if pace {
+    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send)?
+  }
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   match (self.send)(method_name, url, hdrs, body) {
     Ok(res) => {
       if res.status >= 200 && res.status < 300 {
@@ -688,7 +732,16 @@ fn BrokerClient::broker_request(
       }
       Ok(res)
     }
-    Err(msg) => if msg == "S3 request cancelled" { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
+    Err(msg) => {
+      if msg == "S3 request cancelled" {
+        Err(S3ErrorKind::Cancelled)
+      } else {
+        match self.abort_send {
+          Some(aborted) if aborted() => Err(S3ErrorKind::Cancelled)
+          _ => Err(S3ErrorKind::Offline)
+        }
+      }
+    }
   }
 }
 
@@ -872,6 +925,36 @@ pub fn BrokerClient::list_prefix(self : BrokerClient, prefix : String, start_aft
   Err(s3_status_error(res.status, res.body))
 }
 
+/// Read-only connectivity probe for a Cloud Broker target (zero writes, zero SigV4).
+/// Lists at most one key under the target's prefix and verifies the XML contains `IsTruncated`.
+pub fn BrokerClient::test_connection(self : BrokerClient) -> Result[Unit, String] {
+  let prefix = if self.config.prefix == "" { "" } else { self.config.prefix + "/" }
+  match self.check_list_prefix(prefix) {
+    Ok(_) => ()
+    Err(_) => return Err("Invalid broker prefix")
+  }
+  let url = self.config.endpoint +
+  "/v1/replica/list?domain=" +
+  rfc3986_encode(self.config.domain) +
+  "&list-type=2&max-keys=1&prefix=" +
+  rfc3986_encode(prefix)
+  let res = match self.broker_request("GET", url, Map::new(), Bytes::new(0), limit=S3_KNOWN_MAX_PAGE_BYTES) {
+    Ok(r) => r
+    Err(S3ErrorKind::Cancelled) => return Err("Broker request cancelled")
+    Err(S3ErrorKind::Offline) => return Err("Broker request failed or timed out")
+    Err(S3ErrorKind::Auth) => return Err("Broker authentication failed")
+    Err(S3ErrorKind::ProtocolError(msg)) => return Err(msg)
+    Err(_) => return Err("Broker request failed")
+  }
+  if res.status < 200 || res.status >= 300 {
+    return Err("Broker " + res.status.to_string())
+  }
+  if extract_xml_tag(res.body.to_string(), "IsTruncated") is None {
+    return Err("Invalid Broker ListObjectsV2 response")
+  }
+  Ok(())
+}
+
 pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] {
   self.check_prefix(key)?
   let base = staging_base_of_key(key, prefix=self.config.prefix)
@@ -883,7 +966,22 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
   if size > self.config.max_object_bytes {
     return Err(S3ErrorKind::ProtocolError("Object exceeds broker upload quota"))
   }
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  // Complete upload pacing BEFORE hashing or minting the short-lived presigned PUT
+  // so low bandwidth caps (e.g. 0.1 Mbps) cannot expire the 180s grant prior to sending.
+  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send)?
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   let sha = crypto::sha256_hex(body)
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
   let req_json = base_codec::json_stringify(base_codec::json_obj([
     ("domain", base_codec::json_str(self.config.domain)),
     ("key", base_codec::json_str(key)),
@@ -900,6 +998,7 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     p_headers,
     req_json.to_bytes(),
     limit=65536,
+    pace=false,
   )?
   if p_res.status != 200 {
     return Err(s3_status_error(p_res.status, p_res.body))
@@ -926,7 +1025,14 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     put_headers.set("content-type", "application/octet-stream")
   }
   put_headers.set("accept-encoding", "identity")
-  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false)?
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  if (self.now_ms)() >= grant.expires_at_ms {
+    return Err(S3ErrorKind::Auth)
+  }
+  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false, pace=false)?
   let tag = put_result(res)?
   Ok(S3Write::{ size: size, sha256: sha, etag: write_tag(tag) })
 }

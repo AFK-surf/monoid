@@ -331,22 +331,27 @@ pub fn sql_ensure_chat_opened_named() -> String {
   "CREATE INDEX IF NOT EXISTS chat_opened_named_id ON chat_opened_named (station, id);\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_ins AFTER INSERT ON chat\n" +
   "BEGIN\n" +
-  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id IN (NEW.id, NEW.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id = NEW.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
   "END;\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
   "BEGIN\n" +
-  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session;\n" +
   "END;\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
   "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +
   "BEGIN\n" +
-  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
-  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id IN (NEW.id, NEW.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session;\n" +
+  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id = NEW.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "END;\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_del AFTER DELETE ON chat\n" +
   "BEGIN\n" +
-  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session;\n" +
   "END;"
 }
 
@@ -870,6 +875,8 @@ fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlRes
       }
     }
   }
+  // A whole account open reads these indexes together with the rest of the schema.
+  if whole { return sql::SqlResult::Ok(true) }
   for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted()), (sql_has_changing_thread(), sql_ensure_changing_thread())] {
     match db.all(index.0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

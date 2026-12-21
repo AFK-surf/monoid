@@ -6,6 +6,7 @@ import "sync"
 fn check_focus_group(mode : String) -> Unit {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
+  s.seed_empty_account("account-u-a")
   let h = Harness::{ ..base, sh: s.sh, ran: s.ran }
   let db = match open_checked_account_db(h.sh, "account-u-a") {
     Ok((db, false)) => db

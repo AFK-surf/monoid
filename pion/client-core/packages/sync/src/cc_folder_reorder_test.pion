@@ -176,6 +176,7 @@ test "a workspace's folder order is its account's database's alone: another acco
   gp_must(!fr_prefs(a, 11).contains("secret"), "the prefs say none of it")
   // (another account: a database of its own, its workspace another)
   let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account("acct-other")
   let db = match store::open_account_db(shell.sh, "acct-other") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
@@ -928,6 +929,7 @@ test "chat.classify taken reads of changing only its own chat's rows by their in
       let tag = ordered.to_string() + " " + n.to_string()
       let rt = effect::Runtime::new()
       let shell = sqlite_shell::SqliteShell::new(rt)
+      shell.seed_empty_account("acct-folder-budget")
       let db = match store::open_account_db(shell.sh, "acct-folder-budget") {
         sql::SqlResult::Ok(h) => h.db
         sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)

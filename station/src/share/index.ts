@@ -684,6 +684,8 @@ export class Sharing {
   private slotUnsupportedHosts = new Set<string>();
   /// The account pool across workspaces (share/pool.ts): pool.json as kept, read as the station starts.
   private pool: PoolKept = emptyPool();
+  /// Non-null when `<data>/share/pool.json` existed on startup but was unreadable/corrupted (never silently degrades to open egress).
+  private poolReadError: string | null = null;
   private poolFile: PrivateFile | null = null;
   /// Telling the pool's targets (one pass at a time, `again` when asked meanwhile).
   private poolTelling: { run: Promise<void>; again: boolean } | null = null;
@@ -2532,7 +2534,8 @@ export class Sharing {
     if (expiresAt - startedAt < AGY_LEND_MS) {
       const renewed = this.renewOnce(p, "Antigravity CLI", expiresAt, () => {
         if (!this.deps.agyRenew) throw new Error("this station renews no Antigravity CLI sign-in");
-        return this.deps.agyRenew(this.home(p));
+        const pid = typeof p?.id === "string" ? p.id : "";
+        return pid !== "" ? withProfileEgress(pid, () => this.deps.agyRenew!(this.home(p))) : this.deps.agyRenew(this.home(p));
       });
       bounded = expiresAt - startedAt >= AGY_MIN_MS;
       over = bounded ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
@@ -4119,10 +4122,31 @@ export class Sharing {
   // ── the account pool across workspaces (share/pool.ts) ──
 
   private readPool() {
+    let raw: string;
     try {
-      this.pool = readPoolKept(JSON.parse(readFileSync(join(this.root, "pool.json"), "utf8"))); // sync: read once, before the station serves
-    } catch {
+      raw = readFileSync(join(this.root, "pool.json"), "utf8"); // sync: read once, before the station serves
+    } catch (err) {
       this.pool = emptyPool();
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        this.poolReadError = null;
+      } else {
+        this.poolReadError = `pool.json is unreadable: ${(err as Error)?.message ?? String(err)}`;
+        log.warn("share", "pool.json could not be read; failing closed on pool egress until valid pool config is pushed", { error: this.poolReadError });
+      }
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("expected JSON object");
+      }
+      this.pool = readPoolKept(parsed);
+      this.poolReadError = null;
+    } catch (err) {
+      this.pool = emptyPool();
+      this.poolReadError = `pool.json is corrupted: ${(err as Error)?.message ?? String(err)}`;
+      log.warn("share", "pool.json is corrupted; failing closed on pool egress until valid pool config is pushed", { error: this.poolReadError });
+      return;
     }
     // (a pool.json from before `local`: the hosts its machine's agent put are this machine's own)
     if (this.pool.local.length === 0 && Object.keys(this.pool.records).length === 0) this.pool.local = this.pool.hosts.filter((h) => h.source === "local");
@@ -4155,6 +4179,8 @@ export class Sharing {
 
   /// pool.json written through (0600), the latest only.
   private writePool(): Promise<void> {
+    // Never overwrite a corrupted pool.json on disk with an empty in-memory pool until a valid config is explicitly applied.
+    if (this.poolReadError !== null) return Promise.resolve();
     // (what the pool is as its turn comes, after any config or host put before it: never an older one over theirs)
     return this.poolSerial(() => this.keepPool(this.pool)).catch((error) => {
       log.warn("share", "the account pool's state not written", { error: (error as Error).message });
@@ -4162,9 +4188,9 @@ export class Sharing {
   }
 
   /// pool.json made `pool` (throws if it is not written). Only in a turn of `poolSerial`.
-  private keepPool(pool: PoolKept): Promise<void> {
+  private async keepPool(pool: PoolKept): Promise<void> {
     this.poolFile ??= new PrivateFile(join(this.root, "pool.json"));
-    return this.poolFile.write(JSON.stringify(pool, null, 2));
+    await this.poolFile.write(JSON.stringify(pool, null, 2));
   }
 
   /// The account pool's config puts, its hosts' changes and its writes, one at a time in the order asked: each looks at
@@ -4908,6 +4934,7 @@ export class Sharing {
     let kept = true;
     try {
       await this.keepPool(next);
+      this.poolReadError = null;
     } catch (error) {
       kept = false;
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
@@ -5150,6 +5177,8 @@ export class Sharing {
       egress_bind_supported: true,
       consumer_egress_bind_supported: true,
       egress_proxy_supported: true,
+      login_env_supported: true,
+      cgroup_egress_supported: platform.os === "linux" && await stat("/sys/fs/cgroup/cgroup.controllers").then(() => true, () => false),
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,
@@ -5183,7 +5212,10 @@ export class Sharing {
   }
 
   /// Current pool egress configuration (role, account_egress, egress_strict) for outbound profile requests.
-  poolEgressConfig(): { role: PoolKept["role"]; account_egress?: PoolKept["account_egress"]; egress_strict?: boolean } {
+  poolEgressConfig(): { role: PoolKept["role"]; account_egress?: PoolKept["account_egress"]; egress_strict?: boolean; corrupt_reason?: string } {
+    if (this.poolReadError !== null) {
+      return { role: "pool", egress_strict: true, corrupt_reason: this.poolReadError };
+    }
     return {
       role: this.pool.role,
       ...(this.pool.account_egress !== undefined ? { account_egress: this.pool.account_egress } : {}),
@@ -5210,6 +5242,7 @@ export class Sharing {
     const home = this.deps.cloud.home();
     // (kept before it is taken: one not written is not trusted, and the error says so)
     await this.poolSerial(async () => {
+      if (this.poolReadError !== null) throw new PoolNotKept();
       const local = this.pool.hosts.find((h) => h.source === "local" && h.station === station && (h.consumerWorkspace ?? home) === as);
       if (local !== undefined) throw new PoolHostManaged();
       const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
@@ -5235,6 +5268,7 @@ export class Sharing {
     // back and asks again)
     let error: unknown = null;
     await this.poolSerial(async () => {
+      if (this.poolReadError !== null) throw new PoolNotKept();
       if (this.pool.hosts.some((h) => mine(h) && h.source === "local")) throw new PoolHostManaged();
       const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
       this.pool = this.withMemberHosts(as, was.filter((h) => h.station !== station));
@@ -5327,6 +5361,7 @@ export class Sharing {
     // ahead of this station's clock; a console's this machine's own keeps, never)
     const writer = (r: PoolHostRecord) => (r.station === this.me() || this.rosters()?.get(r.station)?.includes(ws) === true) && r.at <= wall.now() + POOL_RECORD_AHEAD_MS;
     const changed = await this.poolSerial(async () => {
+      if (this.poolReadError !== null) return false;
       const records = structuredClone(this.poolRecords(this.pool));
       const owned = this.pool.owned[ws] ?? [];
       let took = false;

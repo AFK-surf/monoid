@@ -255,6 +255,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("q", ParamKind::PStr, ParamHow::HReq),
+      ("places", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "wsRecords" {
@@ -358,6 +359,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("openedSummary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "status" || name == "notices" || name == "notify" {

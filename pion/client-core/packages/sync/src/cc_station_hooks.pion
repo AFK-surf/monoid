@@ -422,21 +422,7 @@ fn ClientCore::wire_station_hooks(
       Some(db_span) => {
         // (the chats kept read in each inbox: of this station's, those the told rows and read threads name, or all of
         // them where its writes name none; the other stations' and workspaces' stand)
-        let all = ArchivedTold::{ touched: true, keys: [], all: true }
-        let named = match unread {
-          Some(u) => {
-            if u.archived.all {
-              self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], all, db_span.0, db_span.1)
-            } else {
-              self.inbox_memo.advance_kept_over_chat_writes(self.db, st, u.rows, u.archived, db_span.0, db_span.1, unread=u.threads)
-            }
-            if u.archived.touched { None } else { Some(u.rows) }
-          }
-          None => {
-            self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], all, db_span.0, db_span.1)
-            None
-          }
-        }
+        let named = self.advance_kept_over_untracked(st, db_span, unread, events.untracked_kept_told)
         self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed)
       }
       None => ()
@@ -1177,7 +1163,7 @@ fn ClientCore::clear_dirty_rows(self : ClientCore) -> Unit {
 
 fn ClientCore::mark_row_dirty(self : ClientCore, station : String, chat_id : String) -> Unit {
   if chat_id.length() == 0 { return }
-  self.rows_memo.invalidate_station(station)
+  self.rows_memo.invalidate_marks(station)
   let rows = self.pending_dirty_rows
   if rows.length() < DIRTY_LINEAR {
     for row in rows {

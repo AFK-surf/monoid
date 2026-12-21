@@ -488,3 +488,61 @@ test(
     }
   },
 );
+
+test("deferred host beats buffer CPU and memory until the first beat after startup", async (t) => {
+  const { Host } = await import("../src/api/host.ts");
+  const prev = process.env.STILLFAIL_TEST_HOST;
+  process.env.STILLFAIL_TEST_HOST = "1";
+  const store = Store.open(":memory:");
+  try {
+    let now = Q0;
+    t.mock.method(wall, "now", () => now);
+    const host = new Host(":memory:", { read: async () => [], cached: () => [] });
+    const beat = (i: number) => {
+      now = Q0 + i * 15_000;
+      (host as any).recordWorkloadBeat(now, [100 + i * 50, 1000 + i * 100]);
+    };
+    beat(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    let flushes = 0;
+    host.attachWorkloadStore(store.db, () => flushes++, { deferFlush: true });
+    const rows = store.db.prepare("SELECT cpu_up_ms, mem_up_ms FROM host_15m");
+    const prepare = t.mock.method(store.db, "prepare");
+    beat(1);
+    beat(2);
+    assert.equal(rows.get(), undefined);
+    host.markWorkloadFlushReady();
+    assert.equal(prepare.mock.callCount(), 0);
+    assert.equal(rows.get(), undefined);
+    assert.equal(flushes, 0);
+    beat(3);
+    assert.equal(flushes, 1);
+    assert.equal(rows.get()?.cpu_up_ms, 45_000);
+    assert.equal(rows.get()?.mem_up_ms, 45_000);
+  } finally {
+    if (prev === undefined) delete process.env.STILLFAIL_TEST_HOST;
+    else process.env.STILLFAIL_TEST_HOST = prev;
+    store.close();
+  }
+});
+
+test("host drains prune expired rows once on a quarter change", (t) => {
+  const store = Store.open(":memory:");
+  try {
+    store.db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)");
+    const old = store.db.prepare("SELECT 1 FROM host_15m WHERE quarter = 0");
+    const prepare = t.mock.method(store.db, "prepare");
+    const sampler = new HostWorkloadAccumulator();
+    const start = Q0 - 45_000;
+    for (let i = 0; i <= 4; i++) {
+      const at = start + i * 15_000;
+      sampler.noteCpu(at, [100 + 50 * i, 1000 + 100 * i], null, 4);
+      if (!i) continue;
+      assert.ok(sampler.drainTo(store.db, at).wrote);
+      assert.equal(old.get() === undefined, at >= Q0);
+      assert.equal(prepare.mock.calls.filter(({ arguments: [sql] }) => sql.startsWith("DELETE FROM host_15m")).length, at >= Q0 ? 1 : 0);
+    }
+  } finally {
+    store.close();
+  }
+});

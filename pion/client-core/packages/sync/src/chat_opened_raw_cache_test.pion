@@ -195,7 +195,7 @@ test "chat_opened_raw clears draw facts on a hit restored from a pack" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let name = "raw-pack"
-  let c = co_open(rt, sh, name, 0, fresh_schema=true)
+  let c = co_open(rt, sh, name, 0)
   let raw = pack_children(32)
   let row = nr_json("{\"id\":\"big\",\"~opened\":[32,0,0]}")
   let _ = dns_ok(c.db.run("INSERT INTO chat_opened VALUES ('ws/a','big',0,?)", params=[base_codec::json_str(pack_array(raw))]))
@@ -363,7 +363,7 @@ test "w140: an entry of no split list (a pack's not yet matched, an inline list)
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "acct-w140-pack"
-  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let c = co_open(rt, s, name, 0)
   let raw = pack_children(32)
   let row = nr_json("{\"id\":\"big\",\"~opened\":[32,0,0]}")
   let _ = dns_ok(c.db.run("INSERT INTO chat_opened VALUES ('ws/a','big',0,?)", params=[base_codec::json_str(pack_array(raw))]))
@@ -401,7 +401,7 @@ test "chat_opened patches one child without reading the split list, including af
     for matched in [false, true] {
       let sh = sqlite_shell::SqliteShell::new(rt)
       let name = "split-patch"
-      let seed = co_open(rt, sh, name, 0, fresh_schema=true)
+      let seed = co_open(rt, sh, name, 0)
       let row = nr_json("{\"id\":\"p\",\"~opened\":[64,0,0]}")
       let key = opened_raw_cache_key(CO_ST, row)
       om_run(seed.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',0,99,'{}')")

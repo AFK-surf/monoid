@@ -112,7 +112,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => `${f.kind}:${f.id}`)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
-  assert.deepEqual(hello.caps, ["streams-v1", "connectors", "records"]);
+  assert.deepEqual(hello.caps, ["streams-v1", "duplex-v1", "connectors", "records"]);
   assert.deepEqual(hello.workspaces, ["w1"]);
   assert.equal(hello.token, "test-hub-token");
   assert.ok(verifyHubPqSignature(hello.publicKey, hubHelloSignMessage(nonces.get(ws)!, station.id, hello.epoch, ["w1"]), hello.signature));

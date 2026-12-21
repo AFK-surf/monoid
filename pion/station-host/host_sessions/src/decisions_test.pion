@@ -127,3 +127,31 @@ test "WaitPool::submit returns false when pool is full or stopped" {
   pool.stop()
   debug_assert(!pool.submit(mk()), "submit rejected when pool is stopped")
 }
+
+test "WorkloadSampler defers the first write and keeps all buffered CPU time" (w : World) {
+  station_sys::set_world(w)
+  let db = wl_db()
+  let sampler = WorkloadSampler::new()
+  let load = station_jobs::Load::{
+    os: "linux", arch: "x64", cpus: Some(4), cpu_model: "", cpu_busy: None, load_avg: None,
+    memory: station_jobs::MemoryLoad::{ total_bytes: Some(8000000000L), available_bytes: Some(4000000000L) },
+    disk: station_jobs::DiskLoad::{ path: "/", total_bytes: None, free_bytes: None },
+    running: station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 },
+    gpus: None, psi: None, relay: None, checked_at: None,
+  }
+  // Seed a fixed CPU interval. The load beats carry no new CPU ticks.
+  let start = clock_now_ms(w) - 15000L
+  let c1 = station_jobs::CpuSample::{ total_ms: 10000L, idle_ms: 8000L, at_ms: start }
+  let c2 = station_jobs::CpuSample::{ total_ms: 20000L, idle_ms: 14000L, at_ms: start + 10000L }
+  let _ = sampler.note_sample(start, false, 4, Some(c1), None, true)
+  let _ = sampler.note_sample(start + 10000L, false, 4, Some(c2), None, true)
+  debug_assert(!sampler.record_beat(w, Some(db), load, None, allow_flush=false), "defer write")
+  debug_assert(sampler.st.with_lock(fn(s) { s[0].has_held_mem }), "deferred beat samples memory")
+  debug_assert(match db.first("SELECT 1 FROM host_15m", []) { Ok(None) => true; _ => false }, "no rows before serving")
+  debug_assert(sampler.record_beat(w, Some(db), load, None, allow_flush=true), "first serving beat drains")
+  match db.first("SELECT SUM(cpu_up_ms) AS ms FROM host_15m", []) {
+    Ok(Some(r)) => debug_assert(wl_i64(r, "ms") == 10000L, "full buffered interval")
+    _ => panic("missing CPU time")
+  }
+  db.close()
+}

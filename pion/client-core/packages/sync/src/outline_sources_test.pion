@@ -8,6 +8,7 @@ import "store"
 test "session detail asks for each thread once in station order, with its marks" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("detail-threads")
   let db = pcb_ok(store::open_account_db(sh.sh, "detail-threads")).db
   let _ = pcb_ok(db.run(
     "INSERT INTO thread(station,id,sort_at,created_at,last,read,unread,json) VALUES " +
@@ -38,6 +39,7 @@ test "session detail asks for each thread once in station order, with its marks"
 test "outline rows and search share sources per agent only within the call" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("outline-sources")
   let db = pcb_ok(store::open_account_db(sh.sh, "outline-sources")).db
   let core = ch_core_db(rt, ChStation::new(), db)
   let st = ch_st("st1")

@@ -528,7 +528,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
       add_tab(sf::t("web-main.letters.title"), "chats", "letters")
     }
     match v {
-      Some(cv) if !cv.opened.is_empty() => add_tab(sf::t("web-pages.chat.subchats"), "spawned", "subchats")
+      Some(cv) if cv.opened_count() > 0 => add_tab(sf::t("web-pages.chat.subchats"), "spawned", "subchats")
       _ => ()
     }
     match v {

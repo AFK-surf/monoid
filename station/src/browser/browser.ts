@@ -99,8 +99,8 @@ export type OpenTabOptions = {
   /// The home of the local account this sign-in is of: its own Chrome, on its own profile (account-browsers.ts); null
   /// or none: an isolated context of the station's browser, as `stateFile` says.
   home?: () => string | null;
-  /// Optional transparent `pool-netns` egress IP/DNS carried on a pool sign-in directive.
-  poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean };
+  /// Optional transparent `pool-netns` egress IP/DNS or proxy + browser environment carried on a pool sign-in directive.
+  poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string };
 };
 
 /// The pages on this machine's loopback: where a sign-in's page comes back to its command.

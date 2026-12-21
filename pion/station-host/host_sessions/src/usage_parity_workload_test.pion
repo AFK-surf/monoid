@@ -651,3 +651,35 @@ test "parity(turn-workload-ended): >64 bounded 64-row backfill and ReadIndexBuil
   debug_assert(c2 == 1L && cnt_wl == cnt_exp && cnt_wl == 80L, "turn backfill completed cleanly with exact 80 eligible rows, got c=" + c2.to_string() + " wl=" + cnt_wl.to_string() + " exp=" + cnt_exp.to_string())
   db.close()
 }
+
+test "usage-workload: flush_host_15m only deletes old rows when prune is set" {
+  let db = wl_db()
+  debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "old row")
+  for prune in [false, true] {
+    let at = if prune { WL_Q0 + 15000L } else { WL_Q0 }
+    let seg = station_store::CpuSegment::{ start_ms: at, end_ms: at + 15000L, busy_ratio: 0.5, peak_milli: 2000L, cpus: 4 }
+    debug_assert(station_store::flush_host_15m(db, [seg], [], at + 15000L, prune=prune).is_ok(), "flush")
+    let gone = match db.first("SELECT 1 FROM host_15m WHERE quarter = 0", []) { Ok(r) => r.is_none(); Err(e) => panic(e.message) }
+    debug_assert(gone == prune, "prune flag controls retention")
+  }
+  db.close()
+}
+
+test "usage-workload: sampler first prunes on a quarter change" {
+  let db = wl_db()
+  debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "old row")
+  let sampler = WorkloadSampler::new()
+  for i in 0..<5 {
+    let at = WL_Q0 - 45000L + i.to_int64() * 15000L
+    let _ = sampler.note_sample(at, false, 4, None, Some((4000000000L, 8000000000L)), true)
+    if i > 0 {
+      debug_assert(sampler.drain_to_db(db, at), "write memory segment")
+      let gone = match db.first("SELECT 1 FROM host_15m WHERE quarter = 0", []) { Ok(r) => r.is_none(); Err(e) => panic(e.message) }
+      debug_assert(gone == (i == 3), "retain until next quarter")
+      if i == 3 {
+        debug_assert(db.exec("INSERT INTO host_15m VALUES (0,0,0,0,0,0,0,0,0,0,0)").is_ok(), "second old row")
+      }
+    }
+  }
+  db.close()
+}

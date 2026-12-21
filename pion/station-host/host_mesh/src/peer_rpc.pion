@@ -6,6 +6,7 @@ import "mesh_door"
 import "station_cloud"
 import "station_common"
 import "station_mesh"
+import "station_store"
 import "station_sys"
 // `stillfail/station/2` (station/src/mesh/peer.ts): a JSON head line `{workspace, request, bytes?}` and, with
 // `bytes: true`, the request's bytes until the stream finishes; answered by `{result, bytes?}` or `{error}` and,
@@ -187,6 +188,12 @@ pub struct PeerRequest {
   pub bootstrap_peer : Bool
   // Of a station of another workspace (outside.pion): heard for what is shared with its workspace alone.
   pub outside : Bool
+  // Immutable Hub mailbox dedup scope carried with the request for its full execution lifetime,
+  // surviving timeouts, disconnects, and `h.inbound` clears.
+  pub hub_inbox_scope : Option[station_store::HubInboxScope]
+  // True when this request originated from a durable Hub mailbox sequence and MUST NOT execute
+  // without a valid `hub_inbox_scope`.
+  pub hub_inbox_required : Bool
   token : Int64
   inbox : PlaneInbox
   // Set to 1 by the plane when this request times out or the station stops while queued, so a stalled consumer
@@ -213,7 +220,7 @@ pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
 }
 
 pub fn PeerRequest::local(workspace : String, peer : String, request : String, inbox : PlaneInbox, spool : Option[Spooled] = None) -> PeerRequest {
-  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
+  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
 }
 
 // Removes any spooled file owned by an expired or dropped request.
@@ -226,20 +233,103 @@ pub fn PeerRequest::discard_spool(self : PeerRequest) -> Unit {
 
 pub fn PeerRequest::bind_chat(self : PeerRequest, chat : String) -> Unit {
   if self.outside && chat != "" {
-    let message = PlaneMessage::OutsideChat(self.token, chat)
-    let _ = self.inbox.input.send(move message)
+    self.inbox.send_peer_reply(PlaneMessage::OutsideChat(self.token, chat))
+  }
+}
+
+// Out-of-band Hub handler outcomes keyed by globally unique tokens `<= HUB_INBOX_TOKEN_BASE`.
+// The dedup scope itself lives immutably on `PeerRequest` (`hub_inbox_scope` / `hub_inbox_required`)
+// so timeouts, disconnects, or Hub rotations can never strip an executing handler's scope.
+let HUB_INBOX_TOKEN_BASE : Int64 = -1000000000L
+let HUB_INBOX_TOKEN_NEXT : AtomicInt = AtomicInt::new(0)
+let HUB_HANDLER_OUTCOMES : Mutex[Map[Int64, HubHandlerOutcome]] = Mutex::new(Map::new())
+
+pub enum HubHandlerOutcome {
+  None
+  ReceiptCommitted(Bool)
+  Rejected(String)
+}
+
+fn hub_inbox_token_next() -> Int64 {
+  HUB_INBOX_TOKEN_BASE - HUB_INBOX_TOKEN_NEXT.fetch_add(1).to_int64()
+}
+
+fn take_hub_handler_outcome(token : Int64) -> HubHandlerOutcome {
+  if token > HUB_INBOX_TOKEN_BASE {
+    return HubHandlerOutcome::None
+  }
+  HUB_HANDLER_OUTCOMES.with_lock(fn(outs) {
+    let got = outs.get(token).unwrap_or(HubHandlerOutcome::None)
+    let _ = outs.remove(token)
+    got
+  })
+}
+
+pub fn PeerRequest::hub_inbox_key(self : PeerRequest) -> Option[station_store::HubInboxScope] {
+  self.hub_inbox_scope
+}
+
+/// Attaches a durable Hub mailbox dedup scope immutably to a `PeerRequest`.
+pub fn PeerRequest::with_hub_inbox_key(self : PeerRequest, key : station_store::HubInboxScope) -> PeerRequest {
+  let token = hub_inbox_token_next()
+  PeerRequest::{ ..self, token, hub_inbox_scope: Some(key), hub_inbox_required: true }
+}
+
+/// Answers a `PeerRequest` after its handler already committed (or deduplicated) the Hub
+/// mailbox receipt in the EXACT SAME SQLite transaction as its business write.
+pub fn PeerRequest::answer_with_hub_receipt(
+  self : PeerRequest,
+  result : Result[PeerAnswer, String],
+  duplicate : Bool = false,
+  outside_chat : String = "",
+) -> Unit {
+  if self.token <= HUB_INBOX_TOKEN_BASE {
+    HUB_HANDLER_OUTCOMES.with_lock(fn(outs) {
+      outs.set(self.token, HubHandlerOutcome::ReceiptCommitted(duplicate))
+    })
+  }
+  self.answer(result, outside_chat)
+}
+
+/// Reports a typed deterministic permanent rejection (invalid payload, unknown method,
+/// unauthorized, permanent validation error). Hub mailbox messages persist a durable
+/// `'rejected'` receipt and advance cumulative ACK; non-inbox requests receive `Err(why)`.
+pub fn PeerRequest::reject(self : PeerRequest, why : String) -> Unit {
+  if self.token <= HUB_INBOX_TOKEN_BASE {
+    HUB_HANDLER_OUTCOMES.with_lock(fn(outs) {
+      outs.set(self.token, HubHandlerOutcome::Rejected(why))
+    })
+  }
+  self.answer(Err(why))
+}
+
+// Always put the binding on the priority queue. Its wake precedes any answer
+// on input. If input fills, the answer follows the binding on this FIFO.
+fn PlaneInbox::send_peer_reply(self : PlaneInbox, msg : PlaneMessage) -> Unit {
+  if self.actor_answers.send(move msg) {
+    let _ = self.input.try_send(PlaneMessage::ProbeWake)
   }
 }
 
 pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String], outside_chat : String = "") -> Unit {
-  let message = PlaneMessage::Answered(self.token, result, outside_chat)
-  let _ = self.inbox.input.send(move message)
+  if self.inbox.input.try_send(PlaneMessage::Answered(self.token, result, outside_chat)) { return }
+  self.inbox.send_peer_reply(PlaneMessage::Answered(self.token, result, outside_chat))
+}
+
+pub fn PeerRequest::answer_from_actor(self : PeerRequest, result : Result[PeerAnswer,String]) -> Unit {
+  self.answer(result)
 }
 
 /// Report a transient failure of a Hub mailbox event to the Plane without adding a wire error.
 pub fn PeerRequest::retry_hub_event(self : PeerRequest, why : String) -> Unit {
-  let message = PlaneMessage::ConnectorRetry(self.token, why)
-  let _ = self.inbox.input.send(move message)
+  if self.inbox.input.try_send(PlaneMessage::ConnectorRetry(self.token, why)) { return }
+  self.inbox.send_peer_reply(PlaneMessage::ConnectorRetry(self.token, why))
+}
+
+/// Forwards a negative-ID native shell completion from the sessions actor without blocking on a full `input`.
+pub fn PlaneInbox::complete_shell(self : PlaneInbox, id : Int64, error : String, json : String, bytes : Option[String]) -> Unit {
+  if self.input.try_send(PlaneMessage::Completion(id, error, json, bytes)) { return }
+  self.send_peer_reply(PlaneMessage::Completion(id, error, json, bytes))
 }
 
 // Who serves which methods (an entry ending in `.` is a prefix), and what `describe` says of it.
@@ -826,6 +916,7 @@ fn Plane::outside_chat(self : Plane, token : Int64, chat : String) -> Unit {
 
 fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String],outside_chat : String = "") -> Unit {
   if self.hub_peer_answer(token,result,host_shim::wall_ms()/1000L) { return }
+  let _ = take_hub_handler_outcome(token)
   let q=match self.net.waiting.get(token) { Some(q) => q; None => return }
   let _=self.net.waiting.remove(token)
   if q.outside && outside_chat != "" { q.outside_chat = outside_chat }

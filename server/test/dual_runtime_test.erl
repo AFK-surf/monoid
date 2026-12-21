@@ -18,7 +18,7 @@ run() ->
     %% 2. Single-source-of-truth ops & route matching
     Ops = monoid_server@ops:all_ops(),
     OpCount = length(Ops),
-    {some, {matched_op, {op_spec, MatchId, _, _, _, _, _, _}, _}} =
+    {some, {matched_op, {op_spec, MatchId, _, _, _, _, _, _, _}, _}} =
         monoid_server@ops:match_route(<<"GET">>, <<"/v1/orgs/org_vec/teams">>),
 
     %% 3. IAM perm scopes & path_end

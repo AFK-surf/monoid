@@ -738,7 +738,7 @@ test "hang_summary_metric_params preserves Android's exact attributes including 
     present_sample_of(1, 1, 30.0, 8.0),
   ])
   let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
-  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"dmg_whole_first\":1,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"atlas_resets\":1}"
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"dmg_whole_first\":1,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"worst_build_ms\":0,\"worst_layout_ms\":0,\"worst_fx_ms\":0,\"atlas_resets\":1}"
   if j != before {
     panic("Android's attributes changed: " + j)
   }
@@ -859,6 +859,77 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
 }
 
 ///|
+test "worst frame stages round independently and omit outliers" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_stages_params(attrs, ui::WorstFrameStages::{ build_ms: 1.234, layout_ms: 2.346, fx_ms: 3.456 })
+  attr_is(attrs, "worst_build_ms", 1.23)
+  attr_is(attrs, "worst_layout_ms", 2.35)
+  attr_is(attrs, "worst_fx_ms", 3.46)
+  for bad in [-1.0, 0.0 / 0.0, 1.0 / 0.0, hang_outlier_ms + 1.0] {
+    let omitted : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_worst_stages_params(omitted, ui::WorstFrameStages::{ build_ms: bad, layout_ms: bad, fx_ms: bad })
+    hang_summary_worst_run_delay_params(omitted, bad)
+    if omitted.length() != 0 {
+      panic("invalid stage time or run delay")
+    }
+  }
+  let edge : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_stages_params(edge, ui::WorstFrameStages::{ build_ms: -1.0, layout_ms: hang_outlier_ms + 1.0, fx_ms: 0.0 })
+  attr_is(edge, "worst_fx_ms", 0.0)
+  if edge.length() != 1 {
+    panic("invalid stage times must be omitted")
+  }
+}
+
+///|
+test "worst frame run delay includes zero and reports the change in the host counter" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_run_delay_params(attrs, 0.0)
+  attr_is(attrs, "worst_run_delay_ms", 0.0)
+  let summaries : Array[ui::HangSummary] = []
+  let previous = signals::ref_new(fn() -> Double { -1.0 })
+  let waited = signals::ref_new(10.0)
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      previous.v = h.thread_run_delay_ms
+      h.thread_run_delay_ms = fn() {
+        waited.v = waited.v + 4.567
+        waited.v
+      }
+      ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  let h = hostapi::host()
+  h.thread_run_delay_ms = previous.v
+  ui::hang_summary_told(Option::None)
+  t.dispose()
+  if summaries.length() != 1 {
+    panic("expected one summary")
+  }
+  let reported = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+  attr_is(reported, "worst_run_delay_ms", 4.57)
+}
+
+///|
+test "hang summary rounds memory and omits missing or invalid readings" {
+  let s = sealed_summary(0, 0.0, [])
+  for bad in [-1.0, 0.0, 0.0 / 0.0, 1.0 / 0.0, 1048577.0] {
+    let attrs = attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=bad))
+    if collections::ordered_map_get_mapkey(attrs, "mem_mb") is Some(_) {
+      panic("invalid memory reading")
+    }
+  }
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=123.456)), "mem_mb", 123.46)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=1048576.0)), "mem_mb", 1048576.0)
+}
+
+///|
 test "hang_summary_metric_params says what the worst frame's glyphs came of, and the atlas's and scale's resets only where some" {
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   hang_summary_worst_glyphs_params(attrs, ui::WorstFrameGlyphs::{ blocks_made: 14, glyphs_drawn: 230 })
@@ -901,6 +972,14 @@ test "hang_summary_metric_params says what the worst frame's glyphs came of, and
   let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
   attr_is(sattrs, "worst_blocks_made", 1.0)
   attr_is(sattrs, "worst_glyphs_drawn", 5.0)
+  match s.worst_frame_stages() {
+    Some(ws) => {
+      attr_is(sattrs, "worst_build_ms", bar_round2(ws.build_ms))
+      attr_is(sattrs, "worst_layout_ms", bar_round2(ws.layout_ms))
+      attr_is(sattrs, "worst_fx_ms", bar_round2(ws.fx_ms))
+    }
+    Option::None => panic("missing worst frame stages")
+  }
   attr_is(sattrs, "atlas_resets", 1.0)
   if collections::ordered_map_get_mapkey(sattrs, "scale_changes") is Some(_) {
     panic("scale_changes 0: left out")
@@ -1016,7 +1095,7 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   if attrs.length() != 0 {
     panic("unknown rate diagnostics")
   }
-  let r = hostapi::RateDiag::{
+  let r : hostapi::RateDiag = {
     ..hostapi::RateDiag::unknown(),
     active_hz_60: 1,
     active_vote_top: 2,
@@ -1060,6 +1139,23 @@ test "rate diagnostics keep the system default and omit unknown readings" {
   attr_is(known, "display_mode_changes", 6.0)
   attr_is(known, "surface_rate_hz", 0.0)
   attr_is(known, "surface_rate_calls", 7.0)
+  for bad in [-1.0, 0.0, 0.0 / 0.0, 1.0 / 0.0, hang_outlier_ms + 1.0] {
+    let filtered : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_rate_diag_params(filtered, {
+      ..r,
+      active_hz_90: 0,
+      active_hz_mid: 0,
+      active_period_min_ms: bad,
+      active_period_max_ms: bad,
+      active_mode_mismatch: 0,
+    })
+    attr_is(filtered, "active_hz_90", 0.0)
+    attr_is(filtered, "active_hz_mid", 0.0)
+    attr_is(filtered, "active_mode_mismatch", 0.0)
+    if filtered.length() != 13 {
+      panic("invalid periods must be omitted")
+    }
+  }
 }
 
 ///|
@@ -1079,6 +1175,11 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
         display_mode_changes: 2,
         surface_rate_hz: 120.0,
         surface_rate_calls: 3,
+        active_hz_90: 2,
+        active_hz_mid: 3,
+        active_period_min_ms: 8.334,
+        active_period_max_ms: 11.111,
+        active_mode_mismatch: 4,
       },
     },
     {
@@ -1095,6 +1196,11 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
         display_mode_changes: 4,
         surface_rate_hz: 0.0,
         surface_rate_calls: 5,
+        active_hz_90: 5,
+        active_hz_mid: 6,
+        active_period_min_ms: 10.0,
+        active_period_max_ms: 16.667,
+        active_mode_mismatch: 7,
       },
     },
   ])
@@ -1109,6 +1215,11 @@ test "hang summary sums rate counts, combines flags and keeps the last known pea
   attr_is(attrs, "display_mode_changes", 6.0)
   attr_is(attrs, "surface_rate_hz", 0.0)
   attr_is(attrs, "surface_rate_calls", 8.0)
+  attr_is(attrs, "active_hz_90", 7.0)
+  attr_is(attrs, "active_hz_mid", 9.0)
+  attr_is(attrs, "active_period_min_ms", 8.33)
+  attr_is(attrs, "active_period_max_ms", 16.67)
+  attr_is(attrs, "active_mode_mismatch", 11.0)
 }
 
 ///|

@@ -10,6 +10,17 @@ fn must(cond : Bool, what : String) -> Unit {
   }
 }
 
+test "temporary tables use memory on private and named connections" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  for name in [":memory:", "named", "named"] {
+    let db = cor_ok(sql::Sql::open(s.sh, name))
+    let rows = cor_ok(db.all("PRAGMA temp_store"))
+    must(rows.length() == 1 && sql::col_int(rows[0], 0) == 2, name)
+    db.close()
+  }
+  s.dispose()
+}
+
 test "sql.* on real SQLite: values keep their storage class, constraints refuse, a statement with rows is refused by run" {
   let s = SqliteShell::new(effect::Runtime::new())
   let db = match sql::Sql::open(s.sh, "a") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }

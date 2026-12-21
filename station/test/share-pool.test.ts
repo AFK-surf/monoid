@@ -14,6 +14,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { routeOf, statusOf, statusServer } from "../src/api/status.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { Refused } from "../src/mesh/bus.ts";
+import { readPoolEgressFrom, resolvePoolEgress } from "../src/ops/agent-env.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { PoolHostManaged, Sharing, poolMeet, portable, type SharingDeps } from "../src/share/index.ts";
@@ -443,7 +444,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     side = { state: () => pool.sharing.poolState(), put: (c) => pool.sharing.putPoolConfig(c) };
     const none = await onSocket(path, "GET", "/v1/pool/state");
     assert.equal(none.status, 200);
-    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, profile_mode_supported: true, egress_bind_supported: true, consumer_egress_bind_supported: true, egress_proxy_supported: true, profile_mode: "standard", revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null, logins: [] });
+    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, profile_mode_supported: true, egress_bind_supported: true, consumer_egress_bind_supported: true, egress_proxy_supported: true, login_env_supported: true, cgroup_egress_supported: process.platform === "linux" && existsSync("/sys/fs/cgroup/cgroup.controllers"), profile_mode: "standard", revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null, logins: [] });
     assert.equal((await onSocket(path, "PUT", "/v1/pool/config", "{not json")).status, 400);
     const leaky = await onSocket(path, "PUT", "/v1/pool/config", JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, targets: [], access_token: "x" }] }));
     assert.equal(leaky.status, 400);
@@ -2245,5 +2246,43 @@ test("poolMeet keeps what both configs allow, as walking the old config for each
     }
     assert.deepEqual(next, nextCopy, "next left as it was");
     assert.equal(met.revision, before.revision);
+  }
+});
+
+test("corrupted pool.json stays fail-closed across heardPoolHosts, putPoolHost, and deletePoolHost without overwriting disk", async () => {
+  const peer = station(D);
+  const corruptDir = mkdtempSync(join(tmpdir(), "share-pool-corrupt-"));
+  const poolPath = join(corruptDir, "share", "pool.json");
+  const corruptRaw = "{corrupt-pool-json";
+  mkdirSync(dirname(poolPath), { recursive: true });
+  writeFileSync(join(corruptDir, "config.json"), JSON.stringify({ profiles: [] }));
+  writeFileSync(poolPath, corruptRaw, "utf8");
+  const corruptConfig = new ConfigFile(corruptDir);
+  corruptConfig.check = checkConfig;
+  const corrupt = station(C, [], undefined, { data: corruptDir, config: corruptConfig });
+  await corrupt.sharing.start();
+  await peer.sharing.start();
+  readPoolEgressFrom(() => corrupt.sharing.poolEgressConfig(), corruptDir);
+  try {
+    assert.equal(corrupt.sharing.poolEgressConfig()?.egress_strict, true);
+    assert.ok(corrupt.sharing.poolEgressConfig()?.corrupt_reason);
+    assert.equal(resolvePoolEgress("any-profile").kind, "refused");
+
+    // putPoolHost and deletePoolHost must refuse without overwriting disk or clearing poolReadError.
+    await assert.rejects(() => corrupt.sharing.putPoolHost(CUST, { station: A, workspace: POOL, name: "p" }), PoolNotKept);
+    await assert.rejects(() => corrupt.sharing.deletePoolHost(CUST, A), PoolNotKept);
+
+    // heardPoolHosts from a valid same-workspace peer must not overwrite disk or clear poolReadError.
+    const hosts = [{ station: A, workspace: POOL, name: "p" }];
+    const at = Date.now();
+    const rec: PoolHostRecord = { at, station: D, hosts, sig: signs.get(D)!(hostRecordMessage(CUST, "member", "", { at, station: D, hosts })) };
+    await corrupt.sharing.handle(D, { method: "share.poolHosts", records: { member: rec } }, CUST);
+
+    assert.equal(readFileSync(poolPath, "utf8"), corruptRaw);
+    assert.equal(corrupt.sharing.poolEgressConfig()?.egress_strict, true);
+    assert.ok(corrupt.sharing.poolEgressConfig()?.corrupt_reason);
+    assert.equal(resolvePoolEgress("any-profile").kind, "refused");
+  } finally {
+    readPoolEgressFrom(() => null, null);
   }
 });

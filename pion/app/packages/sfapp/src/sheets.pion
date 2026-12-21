@@ -151,7 +151,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let agents = fn() { settings::items(chat(), "agents") }
   let opened_any = fn() {
     match view() {
-      Some(v) => v.opened.length() > 0
+      Some(v) => v.opened_count() > 0
       _ => false
     }
   }
@@ -292,8 +292,8 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // the chats its agent made (after who works in it): one row, 创建了 N 个对话, each of them in the menu it opens
     col.pick(fn() {
       match view() {
-        Some(v) if v.opened.length() > 0 =>
-        Some((collections::arr_map(v.opened, fn(o) { (o.chat.station, o.chat.session, o.archived) }), v.opened_text))
+        Some(v) if v.opened_count() > 0 =>
+        Some((collections::arr_map(sfbase::opened_list_now(src, r, v.opened), fn(o) { (o.chat.station, o.chat.session, o.archived) }), v.opened_text))
         _ => None
       }
     }, fn(p, made) {
@@ -301,7 +301,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       info_rule_node(p, fn() { agents().length() > 0 })
       let opened = fn() {
         match view() {
-          Some(cv) => cv.opened
+          Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
           Option::None => []
         }
       }
@@ -1616,8 +1616,10 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
   let tone = settings::text(j, "tone")
   if settings::flag(j, "service") && (tone == "up" || tone == "restart") {
     close()
-    sfbase::history_push()
-    sfbase::app.nav.push(sfbase::Page::Service(r.station, id))
+    sfbase::history_act(fn() {
+      promote_notice_sheet_if_open(sfbase::Page::Service(r.station, id))
+      sfbase::app.nav.push(sfbase::Page::Service(r.station, id))
+    })
   } else {
     dui.job_tab = if settings::flag(j, "service") { 1 } else { 0 }
     close()
@@ -1940,8 +1942,56 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
   true
 }
 
+fn clear_notice_drawer_state() -> Unit {
+  notice_drawer_open.v = Option::None
+  notice_drawer_chat.set(Option::None)
+}
+
+fn should_promote_notice_for(p : sfbase::Page) -> Bool {
+  match p {
+    .Service(_, _)
+    | .Screen(_)
+    | .Terminal(_)
+    | .History(_, _, _)
+    | .Chat(_)
+    | .Drive(_)
+    | .DriveRead(_)
+    | .DrivePlay(_)
+    | .PreviewFile(_, _, _, _)
+    | .SideTab(_)
+    | .WebPage(_) => true
+    _ => false
+  }
+}
+
+fn promote_notice_sheet_if_open(next : sfbase::Page) -> Unit {
+  let cur = match notice_drawer_open.v {
+    Some((_, shown)) => signals::untracked(fn() { shown.get() })
+    Option::None => Option::None
+  }
+  close_covering_sheets()
+  guard sfbase::shell.v.stacked && should_promote_notice_for(next) else { return }
+  match cur {
+    Some(c) => {
+      let same_top = match sfbase::app.nav.top() {
+        .Chat(top) => top.station == c.station && top.session == c.session
+        _ => false
+      }
+      let same_next = match next {
+        .Chat(r) => r.station == c.station && r.session == c.session
+        _ => false
+      }
+      if !same_top && !same_next {
+        sfbase::stack_open(.Chat(c))
+      }
+    }
+    Option::None => ()
+  }
+}
+
 fn close_covering_sheets() -> Unit {
   if notice_drawer_open.v is Some(_) || side_sheet_open.v > 0 {
+    clear_notice_drawer_state()
     sf::close_all_presented()
   }
 }
@@ -2115,7 +2165,7 @@ fn colab_gpu_row_node(k : view::View, item : () -> Option[sfbase::ChatGpu], clos
 fn open_subchats(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   let opened = fn() {
     match sfbase::chat_view_now(src, r) {
-      Some(cv) => cv.opened
+      Some(cv) => sfbase::opened_list_now(src, r, cv.opened)
       Option::None => []
     }
   }

@@ -5,7 +5,7 @@
 // extension's words are the catalog's as web/push-words.ts says them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -67,12 +67,14 @@ function putKeys(dir: string, keys: string[], table = TABLES[0]!): void {
   writeFileSync(f, lines.join("\n"));
 }
 const cli = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
+// Only the symlinks in copy() point to the same immutable catalog. A writable copy can change between calls.
+const sharedWords = {};
 function run(dir: string, ...args: string[]) {
   let stdout = "", stderr = "";
   const status = generateCarried(dir, args.includes("--check"), {
     log: (line: string) => { stdout += line + "\n"; },
     error: (line: string) => { stderr += line + "\n"; },
-  });
+  }, lstatSync(join(dir, "client/i18n/catalog")).isSymbolicLink() ? sharedWords : undefined);
   return { status, stdout, stderr };
 }
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));

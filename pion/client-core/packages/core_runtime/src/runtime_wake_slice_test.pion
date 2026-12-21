@@ -302,6 +302,7 @@ test "wake slice: a wake's flush writes 64 opened targets a turn, the opened lis
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(db) => db.db
     sql::SqlResult::Err(e) => panic(e.message)

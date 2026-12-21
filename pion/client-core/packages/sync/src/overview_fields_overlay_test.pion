@@ -29,7 +29,7 @@ fn ofo_changes(i : Int) -> Array[(String, base_codec::Json)] {
 fn ofo_fields(ps : Array[base_codec::Json], i : Int, notes : Int = 0) -> Array[(String, base_codec::Json)] {
   let fs : Array[(String, base_codec::Json)] = []
   for pair in ocs_fields(ps, "Station A", 1, notes) {
-    if !store::is_overview_overlay_field(pair.0) { fs.push(pair) }
+    if pair.0 == "disk" || !store::is_overview_overlay_field(pair.0) { fs.push(pair) }
   }
   if i >= 0 { for pair in ofo_changes(i) { fs.push(pair) } }
   fs
@@ -262,6 +262,7 @@ fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofo-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
   sh.keep_wal_file("ofo", path)
   let bound = [0L]
   let counted = shell::Shell::stood_in(

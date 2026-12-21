@@ -81,6 +81,7 @@ test "staged mirrors follow store reads, batch loss, workspace removal and reope
 fn pref_bench_sample(scene : Int) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-bench")
   let bytes = [0L]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
     if op == "sql.run" {
@@ -178,6 +179,7 @@ test "workspace preference SQLite benchmark" {
 test "late preset and star replies leave a removed workspace empty" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("late-carry")
   let db = css_real_db(sh, "late-carry")
   let core = ch_core_db(rt, ChStation::new(), db)
   let peer = HeldStation::new()

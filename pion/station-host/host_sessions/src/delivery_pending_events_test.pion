@@ -17,6 +17,10 @@ fn dpe_pending(key : String, n : Int) -> String {
   "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + "}"
 }
 
+fn dpe_running_pending(key : String, n : Int) -> String {
+  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + ",\"running\":true}"
+}
+
 fn dpe_run(tid : Int64, ns : Array[Int]) -> Running {
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
@@ -33,12 +37,12 @@ test "a turn's input written tells what its session has yet to take: one more wa
   let owner = dpe_owner(tmp, seen)
   owner.active.set(key, dpe_run(tid, [1]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
-  tc_must(seen == [dpe_pending(key, 1)], "the first taken, the second waiting: " + seen.join(" "))
+  tc_must(seen == [dpe_running_pending(key, 1)], "the first taken, the second waiting: " + seen.join(" "))
   tc_must(tc_delivered(db, key, 1) && !tc_delivered(db, key, 2), "only the first delivered")
   seen.clear()
   owner.active.set(key, dpe_run(tid, [2]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2100L).is_ok(), "written again")
-  tc_must(seen == [dpe_pending(key, 0)], "none left: " + seen.join(" "))
+  tc_must(seen == [dpe_running_pending(key, 0)], "none left: " + seen.join(" "))
   // Written again with nothing pending: nothing taken, nothing told.
   seen.clear()
   tc_must(handle_turn_written(db, owner, key, "t1", 2200L).is_ok(), "written once more")

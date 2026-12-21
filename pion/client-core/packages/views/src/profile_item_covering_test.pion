@@ -138,6 +138,7 @@ fn pic_open_with_schema_answers(sh : sqlite_shell::SqliteShell, name : String, a
 
 test "profile item covering: query plans use COVERING INDEX profile_item_key and PK seeks with no temp B-tree" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-plan")
   let db = pic_open(sh, "pic-plan")
   pic_seed_station(db, "ws/a", 10)
   let key = profile_rows_key("en")
@@ -402,6 +403,7 @@ test "profile item covering: read-only handle performs zero writes on both cover
 
 test "profile item covering: metadata preserves slots and only changed profiles need preparation" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-meta")
   let db = pic_open(sh, "pic-meta")
   pic_seed_station(db, "ws/a", 40)
   let memo = ProfilePartsMemo::new()
@@ -444,6 +446,7 @@ test "profile item covering: metadata preserves slots and only changed profiles 
 
 test "profile item covering: count, invalid metadata and changes between slim and whole drop every slot" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pic-count")
   let db = pic_open(sh, "pic-count")
   pic_seed_station(db, "ws/a", 40)
   let _ = pic_read_all(db, None, true)
