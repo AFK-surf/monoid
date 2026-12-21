@@ -34,7 +34,7 @@ export function OrgsPage({ account }: { account: Account }) {
       {value?.orgs.map((org) => (
         <section key={org.id} className={pages.card}>
           <div className={pages.cardFoot}>
-            <div className={css.grow}>
+            <div className={css.growStack}>
               <div className={css.hubPodHead}>
                 <b>{org.name}</b>
                 <span>{org.status === "active" ? t("web-pages.admin.orgs.active") : t("web-pages.admin.orgs.suspended")}</span>
