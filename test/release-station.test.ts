@@ -36,7 +36,12 @@ case "$5" in
   get) cp "$file" "$8" ;;
   *) exit 1 ;;
 esac`);
-  writeFileSync(path("scripts/native.ts"), 'import { appendFileSync } from "node:fs"; appendFileSync("fetches", process.argv[3] + ":" + process.argv[4] + "\\n");');
+  writeFileSync(path("scripts/native.ts"), `
+import { appendFileSync } from "node:fs";
+const [cmd, ...args] = process.argv.slice(2);
+if (cmd !== "fetch" && cmd !== "fetch-many") throw new Error(cmd);
+for (const spec of cmd === "fetch" ? [args.join(":")] : args) appendFileSync("fetches", spec + "\\n");
+`);
   writeFileSync(path("scripts/station-bundle.sh"), `set -eu
 if [ "$2" = darwin-arm64 ]; then test "$STILLFAIL_SIGN_STATION" = 1; fi
 mkdir -p "$1/stillfail"
