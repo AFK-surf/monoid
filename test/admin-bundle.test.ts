@@ -12,6 +12,19 @@ import { build } from "vite";
 const root = new URL("..", import.meta.url).pathname;
 const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
 
+const hasForbiddenRendererAsset = (file: string): boolean => {
+  const base = file.replace(/-[\w-]{8}(?=\.[^.]+$)/, "");
+  return /mermaid|cytoscape|katex|sqlite|iroh|dagre|elk/i.test(base);
+};
+
+test("the renderer check ignores Vite content hashes but checks asset names", () => {
+  assert.equal(hasForbiddenRendererAsset("page-CelK7HIg.js"), false);
+  assert.equal(hasForbiddenRendererAsset("elk-AbCd1234.js"), true);
+  assert.equal(hasForbiddenRendererAsset("mermaid-core-12345678.js"), true);
+  assert.equal(hasForbiddenRendererAsset("katex-12345678.css"), true);
+  assert.equal(hasForbiddenRendererAsset("elk.js"), true);
+});
+
 test("the console's build carries no core, and its first screen is small in every language", { timeout: 180_000 }, async (t) => {
   const out = mkdtempSync(join(tmpdir(), "cloud-admin-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
@@ -31,13 +44,13 @@ test("the console's build carries no core, and its first screen is small in ever
   // The shared sign-in page imports just its own table for each language.
   const catalogs = [...modules].filter((id) => id.includes("/client/i18n/catalog/")).map((id) => id.slice(id.indexOf("client/i18n/catalog/")));
   assert.deepEqual(catalogs.sort(), LANGS.map((lang) => `client/i18n/catalog/${lang}/web-login.json`).sort());
-  const forbidden = /\/(?:client\/(?:core-ts|iroh-wasm)|web\/src\/core|@sqlite\.org|sqlite-wasm|iroh-pkg)\/|\.wasm(?:\?|$)/;
+  const forbidden = /\/(?:client\/(?:core-ts|iroh-wasm)|web\/src\/core|@sqlite\.org|sqlite-wasm|iroh-pkg|mermaid|cytoscape|katex|dagre|elkjs)\/|\.wasm(?:\?|$)/i;
   assert.deepEqual([...modules].filter((id) => forbidden.test(id)).sort(), [], "no core, worker, SQLite, or iroh in the console's build graph");
   const assets = readdirSync(join(out, "assets"));
 
   assert.deepEqual(assets.filter((f) => /^worker-/.test(f)), [], "no core worker");
   assert.deepEqual(assets.filter((f) => f.endsWith(".wasm")), [], "no wasm (SQLite's, iroh's)");
-  assert.deepEqual(assets.filter((f) => /mermaid|cytoscape|katex|sqlite|iroh|dagre|elk/i.test(f)), [], "none of the chats' renderers, SQLite or iroh");
+  assert.deepEqual(assets.filter(hasForbiddenRendererAsset), [], "none of the chats' renderers, SQLite or iroh");
 
   // What the first screen waits on: the page's script, what it imports at once, and one language's words.
   const html = readFileSync(join(out, "index.html"), "utf8");
