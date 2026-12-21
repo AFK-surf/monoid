@@ -499,6 +499,86 @@ exit 0`;
   }
 });
 
+for (const mode of ["same-version handoff", "failed handoff", "direct restart"] as const) {
+  test(`install.sh rejects self-heal startedAt=0 during ${mode}`, () => {
+    const m = machine("linux");
+    const data = join(m.home, ".stillfail");
+    const app = join(data, "app");
+    const run = join(data, "run");
+    const receipt = join(run, "station.json");
+    const signals = join(run, "signals");
+    const launcher = join(m.root, "stillfail-station");
+    const same = mode === "same-version handoff";
+    const direct = mode === "direct restart";
+    const install = () => m.run([], { STILLFAIL_HANDOFF_WAIT: "2", STILLFAIL_START_WAIT: "2" }, installScript("https://app.still.fail", "stable", "en"));
+    let oldPid: number | undefined;
+    let newPid: number | undefined;
+    try {
+      assert.equal(m.run(["tok"]).status, 0);
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      mkdirSync(run, { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail"}');
+      if (!same) {
+        writeFileSync(join(app, "VERSION"), "old\n");
+        // The replacement launcher stays alive even though no child station starts.
+        newPid = startOldStation(data, "sh", "-c", `${holdLock}\nwait "$child"`);
+        writeFileSync(join(run, "idle"), JSON.stringify({ pid: newPid, startedAt: 0, version: "" }));
+        writeFileSync(join(m.root, "stub", "systemctl"), `#!/bin/sh
+if [ "$2" = restart ]; then
+  cat "${app}/VERSION" >> "${run}/restarts"
+  cp "${run}/idle" "${receipt}"
+fi
+if [ "$2" = show ]; then echo active; fi
+exit 0
+`);
+      }
+      writeFileSync(launcher, `#!/bin/sh
+cd "$STILLFAIL_DATA/run" || exit 1
+${holdLock}
+handover() {
+  echo USR2 >> signals
+  ${same ? `printf '{"pid":%s,"startedAt":1700000099999,"handoff":1,"drain":1,"renew":1}' "$$" > next` : "cp idle next"}
+  mv next station.json
+}
+trap handover USR2
+trap 'echo idle > drained' USR1
+touch listening
+while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+`, { mode: 0o755 });
+      oldPid = startOldStation(data, launcher, "--data", data);
+      waitForFixture(() => existsSync(join(run, "listening")), "launcher did not install signal handlers");
+      writeFileSync(receipt, JSON.stringify({ pid: oldPid, startedAt: same ? 0 : 1700000000000, version: same ? "" : "old", handoff: 1, drain: 1, renew: direct ? undefined : 1 }));
+      const result = install();
+      assert.equal(existsSync(join(run, "handoff-failed")), false);
+      if (direct) assert.equal(existsSync(signals), false);
+      else assert.equal(readFileSync(signals, "utf8"), "USR2\n");
+      if (same) {
+        assert.equal(result.status, 0, result.out);
+        assert.doesNotMatch(result.out, /already up to date/);
+        assert.equal(JSON.parse(readFileSync(receipt, "utf8")).startedAt, 1700000099999);
+        writeFileSync(join(app, "marker"), "keep");
+        const again = install();
+        assert.equal(again.status, 0, again.out);
+        assert.match(again.out, /already up to date/);
+        assert.equal(readFileSync(signals, "utf8"), "USR2\n");
+        assert.ok(existsSync(join(app, "marker")));
+      } else {
+        assert.equal(result.status, 1, result.out);
+        if (!direct) assert.match(result.out, /restarting instead/);
+        assert.match(result.out, /systemd station did not become ready .*rolled back to the previous version/);
+        assert.equal(readFileSync(join(run, "restarts"), "utf8"), "new\nold\n");
+        assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "old\n");
+        assert.equal(exited(newPid!), false);
+      }
+      assert.equal(existsSync(`${app}.old`), false);
+    } finally {
+      if (oldPid && !exited(oldPid)) stopFixture(oldPid);
+      if (newPid) stopFixture(newPid);
+      m.done();
+    }
+  });
+}
+
 test("non-handoff Linux systemd restart backs up unit before stopping, polls past activating, and rolls back when startedAt never advances", () => {
   for (const mode of ["restart-exit", "state-failed", "state-activating-timeout", "unreadable-unit"] as const) {
     const m = machine("linux", true);
