@@ -835,6 +835,8 @@ fn MemberEvents::invalidate_session_ws(self : MemberEvents, key : String) -> Uni
 fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
   self.samples.clear_joined_ws()
   self.samples.session_ws.clear()
+  self.shared.sessions.overview_sig.clear()
+  self.overview_soon()
 }
 
 // Store change dispatch (`MemberEvents::changed`) lives in `member_events_shared.pion`.

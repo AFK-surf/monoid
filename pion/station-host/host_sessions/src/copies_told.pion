@@ -152,9 +152,13 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
 // What a session has yet to take, told as its messages are taken (store.ts `markDelivered`: `{ type: "session", key,
 // pending }`, a `session-pending` on members' streams): its copies are not told, a session's row is not changed by it
 // (move/station.ts `#usesMayEnd` skips it too).
-fn told_session_pending(owner : TurnOwner, key : String, pending : Int64) -> Unit {
+fn told_session_pending(owner : TurnOwner, key : String, pending : Int64, running~ : Bool = false) -> Unit {
   match owner.told {
-    Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))])])
+    Some(f) => {
+      let fields = [("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))]
+      if running { fields.push(("running", base_codec::json_bool(true))) }
+      f([base_codec::json_obj(fields)])
+    }
     None => ()
   }
 }

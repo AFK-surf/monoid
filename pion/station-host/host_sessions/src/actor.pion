@@ -705,8 +705,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let card_seq = remoting.transport_changes_seq.load().to_int64()
         look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now)
         watch.at_sub(SUB_PROFILES)
-        let now_tick = owner.wall_ms(w)
-        let now_mono = owner.mono_ms()
+        let (now_tick, now_mono) = (owner.wall_ms(w), owner.mono_ms())
         // timer: backoff retry for pending cross-station handoff recovery
         if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
           let cloud_here_tick = field(remoting.cloud_state(), "station")
@@ -725,6 +724,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
         let _ = profiles.flush_status_writes_due(db, now_mono)
+        if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm) { remoting.events.overview_soon() }
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         else if remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)

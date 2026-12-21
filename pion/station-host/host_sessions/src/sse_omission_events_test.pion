@@ -70,11 +70,11 @@ test "sse omissions: what a session has yet to take counts its letters with its 
   let owner = dpe_owner(tmp, seen)
   owner.active.set(key, soe_run(tid, [(false, 1)]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
-  tc_must(seen == [dpe_pending(key, 1)], "the message taken, the letter waiting: " + seen.join(" "))
+  tc_must(seen == [dpe_running_pending(key, 1)], "the message taken, the letter waiting: " + seen.join(" "))
   seen.clear()
   owner.active.set(key, soe_run(tid, [(true, 1)]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2100L).is_ok(), "written again")
-  tc_must(seen == [dpe_pending(key, 0)], "the letter taken, none left: " + seen.join(" "))
+  tc_must(seen == [dpe_running_pending(key, 0)], "the letter taken, none left: " + seen.join(" "))
   db.close()
 }
 
