@@ -2067,6 +2067,13 @@ fn station_elevation_node(b : view::View, core : settings::Core, address : Strin
 /// Its advanced network controls (station_network's), folded until asked for: opened, a row of its card under the row
 /// that folds them, the congestion controller chosen for the next station start.
 fn station_network_node(b : view::View, core : settings::Core, address : String, network : () -> Option[codec::Json], manager : Bool) -> Unit {
+  let can_edit = fn() {
+    match settings::field(network(), "canEdit") {
+      Some(codec::Json::True) => true
+      Some(codec::Json::False) => false
+      _ => manager
+    }
+  }
   // (open as the settings keep it, by station: turned here, told there as well)
   let open = signals::signal(collections::ordered_map_get_mapkey(settings::station_network_open, address).unwrap_or(false))
   sf::group_node(b, fn(g) {
@@ -2080,7 +2087,7 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
         let busy = fn() { settings::is_doing(core, ["network.setCongestion"], [("station", address)]) }
         sf::select_node(c, fn() { settings::text(network(), "congestion") }, fn() { collections::arr_map(["cubic", "bbr"], fn(algorithm) { (algorithm, sf::t("web-pages.stations.network." + algorithm)) }) }, fn(algorithm) {
           settings::act(core, sf::t("web-pages.stations.network.what"), "network.setCongestion", settings::obj([("station", settings::str(address)), ("congestion", settings::str(algorithm))]), done=sf::t("web-pages.stations.network.saved"))
-        }, label=fn() { sf::t("web-pages.stations.network.algorithm") }, disabled=fn() { !manager || busy() }, whole=true, loc="src/sfpages/station_node.pion@stillfail")
+        }, label=fn() { sf::t("web-pages.stations.network.algorithm") }, disabled=fn() { !can_edit() || busy() }, whole=true, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
