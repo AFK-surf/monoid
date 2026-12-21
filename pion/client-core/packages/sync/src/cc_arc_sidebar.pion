@@ -802,6 +802,25 @@ fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span :
   }
 }
 
+fn ClientCore::advance_arc_over_undo_unread(self : ClientCore, stations : Array[String], before : Int64, after : Int64) -> Unit {
+  if stations.length() == 0 { self.advance_arc_over_untracked("", None); return }
+  let folders = self.chats_windows.arc_folders
+  let tops = self.chats_windows.arc_tops
+  if folders.length() > 0 && folders.advance(self.db, [before], [after]) {
+    for st in stations { arc_folder_drop_station(self.chats_windows, st) }
+  }
+  if tops.length() > 0 && tops.advance(self.db, [before], [after]) {
+    let empty : Map[String, Bool] = Map::new()
+    for key in tops.entries.keys() {
+      if tops.get(key) is Some(top) {
+        for st in stations {
+          if top.affected(st, true, empty) { tops.remove(key); break }
+        }
+      }
+    }
+  }
+}
+
 fn ClientCore::advance_arc_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, thread : Option[Int]) -> Unit {
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops

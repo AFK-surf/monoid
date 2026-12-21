@@ -540,6 +540,25 @@ pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], ro
   }
 }
 
+/// The only write deleted one live row. A window which excluded that
+/// row still has the same keys until the overlay itself comes off.
+pub fn RowsMemo::commit_restore_delete(
+  self : RowsMemo, db : sql::Sql, station : String, id : String, doc : base_codec::Json,
+  counts : Option[ListCountDelta], span : (Int64, Int64),
+) -> Unit {
+  self.count_commit(Some(span))
+  self.row_told(station, id, Some(doc), None, counts)
+  if counts.is_none() || span.0 < 0L || span.1 != span.0 + 1L || !self.fleet.guard_.matches_gens(db, [span.1]) { return }
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) && list.db_id == db.id && list.window_gen == span.0 &&
+    list.window is Some(win) && !list.group_by_project && list.has_changing && list.query is Some(q) && q.stations.contains(station) {
+      let mut found = false
+      for r in win { if r.station == station && r.id == id { found = true; break } }
+      if !found { list.window_gen = span.1 }
+    }
+  }
+}
+
 pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
   if self.row_gen_to >= 0L {
     let key = memo_key(station, id)
@@ -1251,8 +1270,13 @@ fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWind
   if was.unread != f.unread || was.tag != f.tag || was.project_mode != f.project_mode || was.project != f.project ||
   old.limit != q.limit || old.mine != q.mine || old.watching != q.watching || old.hidden != q.hidden || !same_list_args(old.stations, q.stations) { return None }
   if same_list_args(old.apart_threads, q.apart_threads) && same_list_args(old.apart_sessions, q.apart_sessions) { return None }
-  let ts = match added_apart(old.apart_threads, q.apart_threads) { Some(v) => v; None => return None }
-  let ss = match added_apart(old.apart_sessions, q.apart_sessions) { Some(v) => v; None => return None }
+  // Removing exclusions can expose other rows with the same thread or
+  // session. Keep the window only if the index finds no such live row.
+  let undo = old.apart_threads.length() + old.apart_sessions.length() > q.apart_threads.length() + q.apart_sessions.length()
+  let (a, b) = if undo { (q, old) } else { (old, q) }
+  if undo && (!valid_apart_keys(q.apart_threads) || !valid_apart_keys(q.apart_sessions)) { return None }
+  let ts = match added_apart(a.apart_threads, b.apart_threads) { Some(v) => v; None => return None }
+  let ss = match added_apart(a.apart_sessions, b.apart_sessions) { Some(v) => v; None => return None }
   if ts.length() + ss.length() == 0 || ts.length() + ss.length() > 8 { return None }
   // SQLite resolves both INDEXED BY clauses when it prepares the union, even for an empty input.
   if db.indexes_later.contains("chat_thread") || db.indexes_later.contains("chat_session") { return None }
@@ -1269,6 +1293,7 @@ fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWind
     sessions.push((parts[0], parts[1]))
   }
   let ids = match store::chat_ids_for_apart(db, threads, sessions) { sql::SqlResult::Ok(v) => v; _ => return None }
+  if undo { return if ids.length() == 0 { Some((win, true)) } else { None } }
   let removed : Map[String, Bool] = Map::new()
   for id in ids { removed.set(memo_key(id.0, id.1), true) }
   let kept : Array[store::ChatWindowRow] = []
@@ -1331,39 +1356,73 @@ pub fn RowsMemo::advance_over_unread(self : RowsMemo, db : sql::Sql, station : S
   }
 }
 
+/// Undo names every row it can change, even where a read receipt
+/// prevented the write. Carry the span once for all stations together.
+pub fn RowsMemo::advance_over_unread_stations(
+  self : RowsMemo, db : sql::Sql, touched : Map[String, Map[String, Bool]], first : Int64, last : Int64,
+) -> Unit {
+  if first < 0L || last <= first || !self.fleet.guard_.matches_gens(db, [last]) { return }
+  let stations = touched.keys()
+  if stations.length() == 0 { self.count_commit(None, rows_complete=false); return }
+  if self.row_gen_to == first && self.row_db is Some(d) && physical_equal(d, db) {
+    self.row_gen_to = last
+    for st in stations {
+      if touched.get(st) is Some(ids) { self.touch_unread(st, ids.keys(), last) }
+      if self.row_gen_to != last { break }
+    }
+  } else {
+    self.break_row_span()
+  }
+  self.advance_list_reads(db, stations, first, last, false)
+}
+
+fn RowsMemo::touch_unread(self : RowsMemo, station : String, ids : Array[String], last : Int64) -> Unit {
+  for id in ids {
+    let key = memo_key(station, id)
+    if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) { self.break_row_span(); break }
+    self.row_touched.set(key, last)
+  }
+}
+
 /// Archive pages leave live rows intact but may change their openers. A read
 /// changes only the named live rows and summaries that depend on unread.
 fn RowsMemo::advance_live_lists(self : RowsMemo, db : sql::Sql, station : String, first : Int64, last : Int64, unread : Int, ids : Array[String], archive_changed : Bool) -> Unit {
   if ids.length() >= unread && self.row_gen_to == first && self.row_db is Some(d) && physical_equal(d, db) {
     self.row_gen_to = last
-    if unread > 0 {
-      for id in ids {
-        let key = memo_key(station, id)
-        if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) { self.break_row_span(); break }
-        self.row_touched.set(key, last)
-      }
-    }
+    if unread > 0 { self.touch_unread(station, ids, last) }
   } else {
     self.break_row_span()
   }
+  self.advance_list_reads(db, if unread > 0 { [station] } else { [] }, first, last, archive_changed)
+}
+
+fn RowsMemo::advance_list_reads(self : RowsMemo, db : sql::Sql, stations : Array[String], first : Int64, last : Int64, archive_changed : Bool) -> Unit {
+  let unread = stations.length() > 0
   self.fleet.commit(Some((first, last)))
   self.commit_projects_for(db, first, last)
-  if unread > 0 && self.projects is Some(c) && c.db_id == db.id { c.projects.drop(station) }
+  if unread && self.projects is Some(c) && c.db_id == db.id { for st in stations { c.projects.drop(st) } }
   for key in self.list_keys {
     let list = match self.lists.get(key) { Some(l) => l; None => continue }
     if list.db_id != db.id { continue }
-    if list.count_gen != first || (unread > 0 && list.query.is_none()) {
+    if list.count_gen != first || (unread && list.query.is_none()) {
       list.drop_reads()
       list.count_gen = -1L
       continue
     }
-    if unread > 0 && list.query is Some(q) && q.stations.contains(station) {
+    let mut hit = false
+    if unread && list.query is Some(q) {
+      for st in stations {
+        if !q.stations.contains(st) { continue }
+        hit = true
+        if list.filter.unread { list.counts.remove(st) }
+        list.drop_groups(st)
+      }
+    }
+    if hit {
       list.count_gen = last
       list.body = None
       list.clear_told()
       list.overlay_shrink = false
-      if list.filter.unread { list.counts.remove(station) }
-      list.drop_groups(station)
       if list.filter.unread || list.group_by_project {
         list.drop_window()
       } else if list.window_gen == first {
