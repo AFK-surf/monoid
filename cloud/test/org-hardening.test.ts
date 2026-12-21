@@ -77,7 +77,7 @@ test("a workspace's agent station is swapped in one transaction, or nothing chan
     assert.deepEqual(await servingOf(h, won), [free.id]);
     assert.deepEqual(await servingOf(h, lostWs), []);
 
-    // Legacy workspace with two agent stations enrolled in reverse ID order: CAS matches `orgWorkspaces`'s `agent_station`.
+    // Legacy workspace with two agent stations enrolled in reverse ID order: a secondary swap keeps the primary.
     const ws4 = await orgWorkspace(olga, org, "Legacy");
     const [k1, k2] = [await stationKey(), await stationKey()];
     const [hi, lo] = k1.id > k2.id ? [k1, k2] : [k2, k1];
@@ -91,7 +91,10 @@ test("a workspace's agent station is swapped in one transaction, or nothing chan
     const wsAgent = async () => (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((w: { id: string }) => w.id === ws4).agent_station;
     const shown = await wsAgent();
     assert.equal(shown, hi.id);
-    assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: lo.id })), [409, "station_changed"]);
+    await json(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: lo.id }));
+    assert.equal(await wsAgent(), shown);
+    await json(olga("PATCH", `/v1/orgs/${org}/stations/${lo.id}`, { workspace: ws4, replace: x3.id }));
+    assert.equal(await wsAgent(), shown);
     await json(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: shown }));
     assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", hi.id))[0]!.workspace_id, null);
     assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", x3.id))[0]!.workspace_id, ws4);

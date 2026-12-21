@@ -6,7 +6,7 @@ import { audited, body, directory, enrollLang, readDirectory, withCommands } fro
 import { reply, type Claims } from "./auth";
 import { betaOrigin, header } from "./compat";
 import { ORG_PROVISION_KEY_PREFIX } from "./directory/orgs";
-import { RE_ORG_ITEM } from "./admin";
+import { RE_ORG_ITEM, RE_ORG_MIGRATION } from "./admin";
 import type { Env } from "./env";
 import { isLang, requestLang } from "./i18n.ts";
 import type { OrgAuditQuery } from "./org-audit";
@@ -134,6 +134,7 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
   }
 
   if (kind === "stations") {
+    if (target === "claim" && method === "POST") return directory(() => dir.claimOrgStations(sub, org, input));
     if (!target && method === "GET") return directory(async () => ({ stations: await readDirectory(env, (d) => d.orgStations(sub, org)) }));
     if (target === "enrollments" && !action && method === "POST") {
       return directory(async () => {
@@ -186,12 +187,34 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
   return reply({ error: "not_found" }, 404);
 }
 
+const guardrails = ["allow_byod_station", "guests_policy", "xshare_policy"];
+
+function auditFields(input: Record<string, unknown>, keys: string[]): string {
+  return keys.filter((k) => input[k] !== undefined).map((k) => `${k}=${String(input[k])}`).join(" ");
+}
+
 /** The operator's console's org routes (api.ts handleAdmin); null for a path not of them. */
 export async function orgAdminApi(env: Env, path: string, method: string, input: Record<string, unknown>, actor: string, by: string): Promise<Response | null> {
   const dir = env.DIRECTORY.getByName("primary");
   if (path === "/v1/admin/orgs" && method === "GET") return directory(async () => ({ orgs: await dir.adminListOrgs() }));
   if (path === "/v1/admin/orgs" && method === "POST") {
-    return audited(env, by, "org.create", typeof input.name === "string" ? input.name.trim() : "", typeof input.owner_email === "string" ? input.owner_email.trim().toLowerCase() : "", () => directory(() => dir.adminCreateOrg(actor, input)));
+    const owner = typeof input.owner_email === "string" ? input.owner_email.trim().toLowerCase() : "";
+    const detail = [owner, auditFields(input, guardrails)].filter(Boolean).join(" ");
+    return audited(env, by, "org.create", typeof input.name === "string" ? input.name.trim() : "", detail, () => directory(() => dir.adminCreateOrg(actor, input)));
+  }
+  const migration = RE_ORG_MIGRATION.exec(path);
+  if (migration && method === "POST") {
+    const id = migration[1]!;
+    const target = `org:${id}`;
+    const ws = typeof input.workspace === "string" ? input.workspace : "";
+    switch (migration[2]) {
+      case "members/import":
+        return audited(env, by, "org.member.import", target, "", () => directory(() => dir.adminImportOrgMembers(actor, id, input)));
+      case "adopt":
+        return audited(env, by, "org.workspace.adopt", target, input.dry_run === true ? `dry_run ${ws}` : ws, () => directory(() => dir.adminAdoptWorkspace(actor, id, input)));
+      case "stations/claim":
+        return audited(env, by, "org.station.claim", target, ws, () => directory(() => dir.adminClaimOrgStations(actor, id, input)));
+    }
   }
   const item = RE_ORG_ITEM.exec(path);
   if (!item) return null;
@@ -199,7 +222,7 @@ export async function orgAdminApi(env: Env, path: string, method: string, input:
   if (method === "GET") return directory(() => dir.adminGetOrg(org));
   // (`POST` is what operator consoles from before saved an org with: web/src/admin/api.ts `saveOrg` says `PATCH` now)
   if (method === "PATCH" || method === "POST") {
-    const detail = ["name", "status", "max_seats", "max_workspaces", "max_stations", "max_rigs"].filter((k) => input[k] !== undefined).map((k) => `${k}=${String(input[k])}`).join(" ");
+    const detail = auditFields(input, ["name", "status", "max_seats", "max_workspaces", "max_stations", "max_rigs", ...guardrails]);
     return audited(env, by, "org.update", `org:${org}`, detail, () => directory(() => dir.adminUpdateOrg(org, input)));
   }
   return null;

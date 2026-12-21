@@ -518,8 +518,9 @@ test("pool topology, agent CAS and admission caps", () =>
       const next = topology(f,t);
       if (op === "cas") {
         if (ok) {
-          assert.equal(replace,primary);
-          assert.equal(next.spaces.find(w => w.id === workspace)?.agent_station,agent);
+          if (replace === null) assert.equal(primary,null);
+          else assert(state.stations.some(x => x.station === replace && x.mode === "agent" && x.workspace_id === workspace));
+          assert.equal(next.spaces.find(w => w.id === workspace)?.agent_station,replace === primary ? agent : primary);
           if (replace && replace !== agent) assert.equal(next.stations.find(x => x.station === replace)?.workspace_id,null);
         } else assert.deepEqual(next,state);
       }
@@ -779,6 +780,8 @@ test("agent CAS uses the oldest enrollment before breaking ties by station id", 
     await f.enroll(t,"a",undefined,workspace);
     await f.enroll(t,"b");
     const swap = (replace: string) => f.orgs.updateOrgStation(owner,org,"b",{workspace,replace});
+    await swap("a");
+    assert.equal(f.db.one("SELECT agent_station FROM workspaces WHERE id=?",workspace)!.agent_station,"z");
     await assert.rejects(swap("a"),{status:409,code:"station_changed"});
     await swap("z");
     assert.equal(f.db.one("SELECT agent_station FROM workspaces WHERE id=?",workspace)!.agent_station,"b");

@@ -3,7 +3,7 @@ import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, UNDER, WORKSPACE_ROLES, accessOf, can, controlHolders, controlOf, controlRole, customRole, iamTargets, legacyRole, lineage, maxExpiry, pathEnd, permissionsOf, roleOf, workspacesNaming, workspacesOfSub, type Control, type RoleDef, type ScopeType } from "./org-iam";
-import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseTransportMode, parseUiPolicy, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
+import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseTransportMode, parseUiPolicy, preserveUiPolicyForOrg, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
 
 // ── enterprise orgs (RFD v4.1) ───────────────────────────────────────────
 // An org is a tenant above workspaces: its people (org_members, and emails invited before they signed in, org_invited),
@@ -33,7 +33,7 @@ import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, na
 export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
 /** The largest pool an operator gives an org. */
 const ORG_MAX = { seats: 100_000, workspaces: 10_000, stations: 10_000, rigs: 10_000 } as const;
-const ORG_PROVISION_KEYS_MAX = 20;
+const ORG_PROVISION_KEYS_MAX = 200;
 const PROVISION_USED_EVERY_S = 300;
 /** Who stands for an org in rows that name a person (a station's `enrolled_by`, a pool's binding): no account is. */
 export const orgActor = (org: string) => `org:${org}`;
@@ -135,6 +135,13 @@ const whole = (v: unknown, max: number): number => (typeof v === "number" && Num
 const policyOf = (v: unknown): OrgPolicyMode => (POLICY_MODES.includes(v as OrgPolicyMode) ? (v as OrgPolicyMode) : fail(400, "invalid_policy"));
 const principalType = (v: unknown): "user" | "team" => (v === "user" || v === "team" ? v : fail(400, "invalid_request"));
 const idOf = (v: unknown): string => (typeof v === "string" && v.length > 0 && v.length <= 200 ? v : fail(400, "invalid_request"));
+function guardrailsOf(input: Record<string, unknown>): Record<string, string | number> {
+  const set: Record<string, string | number> = {};
+  if (input.allow_byod_station !== undefined) set.allow_byod_station = asFlag(input.allow_byod_station);
+  for (const key of ["guests_policy", "xshare_policy"]) if (input[key] !== undefined) set[key] = policyOf(input[key]);
+  return set;
+}
+
 const nullableFlag = (v: unknown): 0 | 1 | null => (v === null ? null : asFlag(v));
 /** Text of at most `REASON_MAX` code points (an emoji one, not two halves), refused with `code` past it: never cut. */
 const bounded = (v: string, code: string): string => {
@@ -447,9 +454,9 @@ export class DirectoryOrgs {
    * A workspace's members made what its rules say at `now` (iamTargets), in the caller's transaction: those they let
    * in and are not are added, as `iam`; one in already otherwise (a guest, one from before the org) is taken over; the
    * `iam` ones they no longer let in go, their credentials revoked and their rigs there gone; a role lowered is
-   * revoked too, its credentials naming the old one.
+   * revoked too. During adoption an owner who stays a manager keeps the current connection.
    */
-  #project(org: string, ws: string, now = nowSeconds(), revokeAt = now): Moved {
+  #project(org: string, ws: string, now = nowSeconds(), revokeAt = now, opts?: { skipOwnerToAdminRevoke?: boolean }): Moved {
     const want = iamTargets(this.#db, org, ws, now);
     const have = new Map(this.#db.rows("SELECT sub, role, source FROM members WHERE workspace = ?", ws).map((r) => [r.sub as string, { role: r.role as Role, source: r.source as string }]));
     const moved: Moved = { ws, added: [], removed: [], changed: [], shared: false };
@@ -465,6 +472,8 @@ export class DirectoryOrgs {
       // (told even where its role stays: a guest taken over reads as the rules' from now on)
       moved.changed.push(sub);
       if (was.role === role) continue;
+      // Only adoption maps a standalone owner to the equivalent workspace manager role.
+      if (opts?.skipOwnerToAdminRevoke && was.role === "owner" && role === "admin") continue;
       // (lower than it was: the credentials it holds say more than it is now)
       if (was.role === "owner" || role === "member") this.#host.revoke(ws, "sub", sub, { at: revokeAt });
     }
@@ -538,8 +547,8 @@ export class DirectoryOrgs {
   }
 
   // ── the operator's console ──────────────────────────────────────────
-  // (what the operator does is kept in the platform's own `admin_audit` (org-api.ts `audited`), never in the org's log:
-  // its people would read of acts none of them can do, by an operator's account they were never told of)
+  // Platform settings stay in admin_audit. Migration also records the changes inside the org,
+  // identifying the operator there by role only. The platform log keeps the account.
 
   #view(row: Row, c?: Control): OrgView {
     const id = row.id as string;
@@ -563,12 +572,14 @@ export class DirectoryOrgs {
   adminCreateOrg(by: string, input: Record<string, unknown>): OrgView {
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const [owner] = emailsOf([input.owner_email]);
+    const policies = guardrailsOf(input);
     const max = this.#limits(input, true) as Required<OrgLimits>;
     const id = `org_${ulid()}`;
     const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run(`INSERT INTO orgs (id, name, status, max_seats, max_workspaces, max_stations, max_rigs, created_by, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
         id, name, max.max_seats, max.max_workspaces, max.max_stations, max.max_rigs, by, now);
+      for (const [column, value] of Object.entries(policies)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
       const accounts = this.#db.byEmail(owner!);
       if (accounts.length === 0) {
         this.#db.run("INSERT INTO org_invited (org, email, initial_role_id, added_by, added_at) VALUES (?, ?, 'owner', ?, ?)", id, owner, by, now);
@@ -601,7 +612,9 @@ export class DirectoryOrgs {
     const prev = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const status = input.status === undefined ? undefined : input.status === "active" || input.status === "suspended" ? input.status : fail(400, "invalid_status");
-    const max = this.#limits(input, false);
+    const policies = guardrailsOf(input);
+    const max = { ...this.#limits(input, false), ...policies };
+    let moved: Moved[] = [];
     if (name === undefined && status === undefined && Object.keys(max).length === 0) fail(400, "invalid_request");
     const suspending = status === "suspended" && prev.status !== "suspended";
     this.#db.ctx.storage.transactionSync(() => {
@@ -609,6 +622,7 @@ export class DirectoryOrgs {
       if (name !== undefined) this.#db.run("UPDATE orgs SET name = ? WHERE id = ?", name, id);
       if (status !== undefined) this.#db.run("UPDATE orgs SET status = ? WHERE id = ?", status, id);
       for (const [column, value] of Object.entries(max)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
+      if (policies.guests_policy !== undefined) moved = this.#dropGuests(id, null);
       if (suspending) {
         const wsMembers = this.#db.rows(
           "SELECT m.workspace, m.sub FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?",
@@ -620,9 +634,10 @@ export class DirectoryOrgs {
       }
     });
     // (its workspaces' members list it by name; suspended, their credentials are refused as asked again)
-    if (name !== undefined || status !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
+    this.#announce(moved);
+    if (name !== undefined || status !== undefined || Object.keys(policies).length) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
     this.#pushPolicy(id);
-    this.#told(id, "overview");
+    this.#told(id, "overview", "workspaces");
     return this.#view(this.#org(id));
   }
 
@@ -666,9 +681,8 @@ export class DirectoryOrgs {
     this.#need(c, "org.settings.write", null);
     const row = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
-    const set: Record<string, unknown> = {};
-    for (const key of ["allow_member_create_ws", "allow_byod_station"]) if (input[key] !== undefined) set[key] = asFlag(input[key]);
-    for (const key of ["guests_policy", "xshare_policy"]) if (input[key] !== undefined) set[key] = policyOf(input[key]);
+    const set = guardrailsOf(input);
+    if (input.allow_member_create_ws !== undefined) set.allow_member_create_ws = asFlag(input.allow_member_create_ws);
     if (name === undefined && Object.keys(set).length === 0) fail(400, "invalid_request");
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
@@ -1069,18 +1083,20 @@ export class DirectoryOrgs {
    * its first sign-in takes up. Who holds `people.manage` over the org adds anyone; over a team's subtree into its
    * teams alone, as `setTeamMember` does. The pool keeps a seat for each new one.
    */
-  async addOrgMembers(sub: string, id: string, input: Record<string, unknown>): Promise<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }> {
-    const c = this.#writer(sub, id);
+  async addOrgMembers(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }> {
+    const c = operator ? null : this.#writer(sub, id);
     const row = this.#org(id);
+    const rowActor = operator ? orgActor(id) : sub;
+    if (operator) orgWritable(row);
     const emails = emailsOf(input.emails);
     const teams = (Array.isArray(input.teams) ? input.teams : input.teams === undefined ? [] : fail(400, "invalid_request")).map((t) => this.#team(id, t));
-    if (teams.length === 0) this.#need(c, "people.manage", null);
+    if (c && teams.length === 0) this.#need(c, "people.manage", null);
     const line = new Set<string>();
     for (const t of teams) {
-      this.#need(c, "people.manage", t.path);
+      if (c) this.#need(c, "people.manage", t.path);
       for (const a of lineage(this.#db, id, t.path as string)) line.add(a.id);
     }
-    this.#guardInherit(c, [...line], true);
+    if (c) this.#guardInherit(c, [...line], true);
     if (orgSeats(this.#db, id, emails) > (row.max_seats as number)) fail(429, "org_seats_full");
     const teamIds = [...new Set(teams.map((t) => t.id as string))];
     const joined: string[] = [];
@@ -1104,10 +1120,10 @@ export class DirectoryOrgs {
           // (each team keeps who invited into it, checked for their own at the first sign-in: one inviting again, who may
           // now, stands for it)
           const inviters = invitersOf(kept?.initial_team_inviters_json, was, kept?.added_by as string | undefined);
-          for (const t of teamIds) inviters[t] = sub;
+          for (const t of teamIds) inviters[t] = rowActor;
           this.#db.run(`INSERT INTO org_invited (org, email, initial_teams_json, initial_team_inviters_json, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (org, email) DO UPDATE SET initial_teams_json = excluded.initial_teams_json, initial_team_inviters_json = excluded.initial_team_inviters_json`,
-            id, email, JSON.stringify(all), JSON.stringify(inviters), sub, now);
+            id, email, JSON.stringify(all), JSON.stringify(inviters), rowActor, now);
           invited.push(email);
           continue;
         }
@@ -1118,7 +1134,7 @@ export class DirectoryOrgs {
           // (a suspended member is put in no team by being added again: one restores them first, `setOrgMemberStatus`)
           if (member?.status === "suspended") continue;
           if (!member) {
-            this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?)", id, account, sub, now);
+            this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?)", id, account, rowActor, now);
             fresh = true;
           }
           active = true;
@@ -1127,9 +1143,9 @@ export class DirectoryOrgs {
         }
         (!active ? suspended : fresh ? joined : already).push(email);
       }
-      entered = this.#guardSelf(c, mine, before, now);
+      if (c) entered = this.#guardSelf(c, mine, before, now);
       moved = this.#projectAll(id, touched, now);
-      this.#audit(id, sub, "org.member.add", { kind: "org", id, label: row.name as string }, { emails, teams: teamIds, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
+      this.#audit(id, operator ? "operator" : sub, operator ? "org.member.import" : "org.member.add", { kind: "org", id, label: row.name as string }, { emails, teams: teamIds, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
     this.#announce(moved);
     if (teamIds.length > 0) this.#uiTeamsMoved(id, subs);
@@ -1295,6 +1311,8 @@ export class DirectoryOrgs {
         const by = new Map<string, { c: Control | null; self: boolean }>();
         const teams = given.filter((t) => {
           const who = inviters[t.id as string] ?? (r.added_by as string);
+          // Platform imports grant the team on behalf of this org, independent of a personal role.
+          if (who === orgActor(org)) return true;
           let x = by.get(who);
           if (!x) by.set(who, x = { c: controlOf(this.#db, org, who, now), self: this.#mine(who).has(sub) });
           return x.c !== null && this.#mayInherit(x.c, t.path as string, x.self);
@@ -1613,7 +1631,7 @@ export class DirectoryOrgs {
     return this.#workspaceViews(org, ws)[0]!;
   }
 
-  /** The org's workspaces as its control plane sees them (or the one `only`), in five reads whatever their number. */
+  /** The org's workspaces as its control plane sees them (or the one `only`), in six reads whatever their number. */
   #workspaceViews(org: string, only: string | null = null): OrgWorkspaceView[] {
     const pick = only === null ? "" : " AND w.id = ?";
     const args = only === null ? [org] : [org, only];
@@ -1625,12 +1643,18 @@ export class DirectoryOrgs {
       FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?${pick} GROUP BY m.workspace`, ...args)) {
       stations.set(r.workspace as string, { stations: r.stations as number, rigs: r.rigs as number });
     }
-    const agents = new Map<string, string>();
+    const unclaimed = new Map<string, OrgWorkspaceView["unclaimed_stations"]>();
+    for (const row of this.#wholeStations(org, org, only)) {
+      if (row.org !== null || row.claimable !== 1) continue;
+      const ws = row.workspace as string;
+      let list = unclaimed.get(ws);
+      if (!list) { list = []; unclaimed.set(ws, list); }
+      list.push({ id: row.station as string, name: row.name as string, last_seen: row.last_seen as number | null, version: row.version as string | null });
+    }
     const agentSet = new Map<string, Set<string>>();
     for (const r of this.#db.rows(`SELECT s.workspace_id, s.station FROM org_stations s JOIN workspaces w ON w.id = s.workspace_id WHERE s.org = ? AND s.mode = 'agent'${pick} ORDER BY s.enrolled_at, s.station`, ...args)) {
       const w = r.workspace_id as string;
       const st = r.station as string;
-      if (!agents.has(w)) agents.set(w, st);
       let set = agentSet.get(w);
       if (!set) { set = new Set(); agentSet.set(w, set); }
       set.add(st);
@@ -1644,7 +1668,8 @@ export class DirectoryOrgs {
       FROM workspaces w WHERE w.org = ?${pick} ORDER BY w.created_at, w.id`, ...args).map((w) => {
       const ws = w.id as string;
       const chosen = (w.agent_station as string | null) ?? null;
-      const primary = chosen && agentSet.get(ws)?.has(chosen) ? chosen : agents.get(ws) ?? null;
+      const agents = [...(agentSet.get(ws) ?? [])];
+      const primary = chosen && agentSet.get(ws)?.has(chosen) ? chosen : agents[0] ?? null;
       return {
         id: ws, name: w.name as string, created_at: w.created_at as number, team_id: (w.team_id as string | null) ?? null,
         members: people.get(ws)?.members ?? 0, guests: people.get(ws)?.guests ?? 0,
@@ -1653,7 +1678,7 @@ export class DirectoryOrgs {
         hub_enabled: w.hub_enabled === 1,
         transport_mode: w.transport_mode === "hub_only" ? "hub_only" : "hybrid",
         allow_guests_override: nullable(w.allow_guests_override), allow_external_xshare_override: nullable(w.allow_external_xshare_override),
-        agent_station: primary, pools: pools.get(ws) ?? [],
+        agent_station: primary, agent_stations: agents, unclaimed_stations: unclaimed.get(ws) ?? [], pools: pools.get(ws) ?? [],
         // (one kept before the org's defaults said what matches them read without it)
         ui_config: orgPolicyOf(parseUiPolicy(w.ui_config)),
       };
@@ -1792,22 +1817,85 @@ export class DirectoryOrgs {
     this.#told(id, "overview", "workspaces", "stations", "members", "access", "bindings", "pools");
   }
 
+  /** The same whole, single-workspace stations for preview, inventory and claim. Before adoption the
+   * workspace has no org yet. Never take a station away from another workspace, even a personal rig there. */
+  #wholeStations(targetOrg: string, wsOrg: string | null, only: string | null): Row[] {
+    return this.#db.rows(`SELECT m.workspace, m.station, m.name, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
+        o.org, o.mode, o.workspace_id,
+        (m.enrolled_by = ?
+          OR EXISTS (SELECT 1 FROM org_members om WHERE om.org = ? AND om.sub = m.enrolled_by AND om.status = 'active')
+          OR (m.enrolled_by LIKE 'pk:%' AND EXISTS (SELECT 1 FROM provision_keys pk WHERE pk.id = substr(m.enrolled_by, 4) AND pk.workspace = m.workspace))
+          OR EXISTS (SELECT 1 FROM managed_stations ms WHERE ms.workspace = m.workspace AND ms.station = m.station)
+        ) AS claimable
+      FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      LEFT JOIN stations s ON s.id = m.station LEFT JOIN org_stations o ON o.station = m.station
+      WHERE w.org IS ?${only === null ? "" : " AND w.id = ?"} AND m.rig IS NULL AND m.access IS NOT 'oneway'
+        AND NOT EXISTS (SELECT 1 FROM station_members x WHERE x.station = m.station AND x.workspace != m.workspace)
+      ORDER BY m.enrolled_at, m.station`, orgActor(targetOrg), targetOrg, wsOrg, ...(only === null ? [] : [only]));
+  }
+
+  #claim(org: string, ws: string, sub: string, row: Row): void {
+    this.#db.run(`INSERT INTO org_stations (station, org, name, mode, workspace_id, enrolled_at, enrolled_by)
+      VALUES (?, ?, ?, 'agent', ?, ?, ?)`, row.station, org, row.name, ws, row.enrolled_at, row.enrolled_by);
+    this.#audit(org, sub, "org.station.claim", { kind: "station", id: row.station as string, label: row.name as string }, { workspace: ws });
+  }
+
+  async claimOrgStations(sub: string, id: string, input: Record<string, unknown>, operator = false) {
+    const c = operator ? null : this.#writer(sub, id);
+    if (operator) orgWritable(this.#org(id));
+    const ws = idOf(input.workspace);
+    const w = this.#workspace(id, ws);
+    if (c) this.#need(c, "workspaces.manage", w.team_path);
+    if (!Array.isArray(input.stations) || !input.stations.length) return fail(400, "invalid_request");
+    const stations = new Set(input.stations.map(idOf));
+    const claimed: string[] = [];
+    const already: string[] = [];
+    this.#db.ctx.storage.transactionSync(() => {
+      const candidates = new Map(this.#wholeStations(id, id, ws).map((r) => [r.station, r]));
+      for (const station of stations) {
+        const row = candidates.get(station) ?? fail(404, "station_not_found");
+        if (row.org !== null) {
+          if (row.org !== id || row.workspace_id !== ws || row.mode !== "agent") fail(409, "station_already_managed");
+          already.push(station);
+          continue;
+        }
+        if (row.claimable !== 1) fail(409, "station_owner_not_in_org");
+        this.#claim(id, ws, operator ? "operator" : sub, row);
+        claimed.push(station);
+      }
+    });
+    if (claimed.length) {
+      for (const station of claimed) this.#host.sendState(station, true);
+      this.#host.changed(ws, true, [], null, "none");
+      this.#told(id, "overview", "workspaces", "stations");
+      await this.#host.delivered();
+    }
+    return { workspace: ws, claimed, already };
+  }
+
   /**
    * A workspace of no org brought into this one (under `team_id`, if given): by who holds `workspaces.manage` over that
-   * team and owns the workspace. Its people of the org are let in by bindings of their own, for good (owners and admins
+   * team and owns the workspace, or by the platform operator. Its people of the org are let in by bindings of their own, for good (owners and admins
    * as admins, its owner among them: as ever, no break-glass of theirs), the others stay
    * as guests where the org lets guests in (`workspace_has_external_members` where it lets none). One in safe mode is
    * unlocked first (the org's workspaces trust the cloud, a lock's do not); one of another org stays there. `dry_run`
-   * says what it would bring (its guests, whatever the policy) and changes nothing.
+   * says what it would bring (guests and unclaimed stations) and changes nothing.
    */
-  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>): Promise<{ workspace: string; adopted: boolean; guests: { sub: string | null; email: string; role: Role }[] }> {
-    const c = this.#writer(sub, id);
+  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{ workspace: string; adopted: boolean; unclaimed_stations?: { id: string; name: string }[]; guests: { sub: string | null; email: string; role: Role }[] }> {
+    const c = operator ? null : this.#writer(sub, id);
     const row = this.#org(id);
+    const rowActor = operator ? orgActor(id) : sub;
+    if (operator) orgWritable(row);
     const ws = typeof input.workspace === "string" ? input.workspace : fail(400, "invalid_request");
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
-    this.#need(c, "workspaces.manage", team?.path ?? null);
-    const caller = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws, sub) ?? fail(404, "workspace_not_found");
-    if (caller.role !== "owner") fail(403, "workspace_owner_required");
+    if (c) {
+      this.#need(c, "workspaces.manage", team?.path ?? null);
+      const caller = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws, sub) ?? fail(404, "workspace_not_found");
+      if (caller.role !== "owner") fail(403, "workspace_owner_required");
+    }
+    for (const key of ["preserve_ui_config", "claim_stations", "dry_run"]) {
+      if (input[key] !== undefined && typeof input[key] !== "boolean") fail(400, "invalid_request");
+    }
     const w = this.#db.one("SELECT id, name, org, ui_config FROM workspaces WHERE id = ?", ws) ?? fail(404, "workspace_not_found");
     if (w.org === id) fail(409, "already_in_org");
     if (w.org !== null) fail(409, "workspace_in_other_org");
@@ -1827,7 +1915,7 @@ export class DirectoryOrgs {
     }
     if (this.#db.one("SELECT 1 FROM station_members m JOIN org_stations o ON o.station = m.station WHERE m.workspace = ? AND o.org != ?", ws, id)) fail(409, "station_in_other_org");
     // (a station of it serving another workspace too would run agents for both: it serves one alone first)
-    if (this.#db.one("SELECT 1 AS x FROM station_members m1 JOIN station_members m2 ON m2.station = m1.station AND m2.workspace != m1.workspace WHERE m1.workspace = ? LIMIT 1", ws)) fail(409, "agent_station_single_workspace");
+    if (this.#db.one("SELECT 1 AS x FROM station_members m1 JOIN station_members m2 ON m2.station = m1.station AND m2.workspace != m1.workspace WHERE m1.workspace = ? AND m1.rig IS NULL AND m1.access IS NOT 'oneway' LIMIT 1", ws)) fail(409, "agent_station_single_workspace");
     const stations = this.#db.one(`SELECT COUNT(*) AS n FROM (SELECT station FROM org_stations WHERE org = ?
       UNION SELECT m.station FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE (w.org = ? OR w.id = ?) AND m.rig IS NULL)`, id, id, ws)!.n as number;
     if (stations > (row.max_stations as number)) fail(429, "too_many_stations");
@@ -1836,22 +1924,25 @@ export class DirectoryOrgs {
     if ((this.#db.one("SELECT COUNT(*) AS n FROM workspaces WHERE org = ?", id)!.n as number) >= (row.max_workspaces as number)) fail(429, "org_workspaces_full");
     const seats = this.#db.rows("SELECT u.email_lower AS e FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? UNION SELECT email FROM added WHERE workspace = ?", ws, ws).map((r) => r.e as string);
     if (orgSeats(this.#db, id, seats) > (row.max_seats as number)) fail(429, "org_seats_full");
-    if (input.dry_run === true) return { workspace: ws, adopted: false, guests };
+    const candidates = input.dry_run || input.claim_stations ? this.#wholeStations(id, null, ws).filter((r) => r.org === null && r.claimable === 1) : [];
+    if (input.dry_run === true) return { workspace: ws, adopted: false, guests,
+      unclaimed_stations: candidates.map((r) => ({ id: r.station as string, name: r.name as string })) };
     if (guests.length > 0 && row.guests_policy === "deny") fail(409, "workspace_has_external_members");
     const now = nowSeconds();
     let moved: Moved[] = [];
     const lowered: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("UPDATE workspaces SET org = ?, team_id = ?, allow_guests_override = ? WHERE id = ? AND org IS NULL", id, team?.id ?? null, guests.length > 0 && row.guests_policy === "by_workspace" ? 1 : null, ws);
-      // (what the operator turned on that the org does by default is kept as nothing: an org's keeps what differs alone)
-      if (w.ui_config !== null) {
-        const policy = orgPolicyOf(parseUiPolicy(w.ui_config));
+      if (input.claim_stations) for (const station of candidates) this.#claim(id, ws, operator ? "operator" : sub, station);
+      if (input.preserve_ui_config || w.ui_config !== null) {
+        const current = parseUiPolicy(w.ui_config);
+        const policy = input.preserve_ui_config ? preserveUiPolicyForOrg(current) : orgPolicyOf(current);
         this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", policy ? JSON.stringify(policy) : null, ws);
       }
       for (const m of members) {
         if (people.has(m.sub)) {
           this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at) VALUES (?, ?, 'user', ?, ?, 'workspace', ?, ?, 'adopted', ?)",
-            `b_${ulid()}`, id, m.sub, m.role === "owner" || m.role === "admin" ? "ws_admin" : "ws_member", ws, sub, now);
+            `b_${ulid()}`, id, m.sub, m.role === "owner" || m.role === "admin" ? "ws_admin" : "ws_member", ws, rowActor, now);
           continue;
         }
         this.#db.run("UPDATE members SET source = 'guest', role = 'member' WHERE workspace = ? AND sub = ?", ws, m.sub);
@@ -1863,8 +1954,8 @@ export class DirectoryOrgs {
       // (what waits for an email comes in as a guest, a member)
       this.#db.run("UPDATE added SET role = 'member' WHERE workspace = ?", ws);
       this.#db.run("UPDATE invitations SET role = 'member' WHERE workspace = ?", ws);
-      moved = [this.#project(id, ws, now)];
-      this.#audit(id, sub, "org.workspace.adopt", { kind: "workspace", id: ws, label: w.name as string }, { team_id: team?.id ?? null, guests: guests.map((g) => g.email) });
+      moved = [this.#project(id, ws, now, now, { skipOwnerToAdminRevoke: true })];
+      this.#audit(id, operator ? "operator" : sub, "org.workspace.adopt", { kind: "workspace", id: ws, label: w.name as string }, { team_id: team?.id ?? null, guests: guests.map((g) => g.email) });
     });
     this.#announce(moved);
     // (its members see it in the org, and its stations hear their workspace is the org's)
@@ -2278,14 +2369,20 @@ export class DirectoryOrgs {
     let touched = { stations: new Set<string>(), workspaces: new Set<string>() };
     const label = name ?? (s.name as string);
     this.#db.ctx.storage.transactionSync(() => {
+      const primary = replace === undefined ? null : this.#primaryAgent(id, ws!);
+      let promotePrimary = false;
       if (replace !== undefined) {
         // (a CAS pick/swap expects the candidate station to still be idle — or already serving this workspace — so two
         // workspaces racing for the same free station never steal it from the winner)
         const fresh = this.#db.one("SELECT workspace_id FROM org_stations WHERE station = ? AND org = ?", station, id);
         const nowAt = (fresh?.workspace_id as string | null | undefined) ?? null;
         if (nowAt !== null && nowAt !== ws) fail(409, "station_changed");
-        // (same primary-station rule as `orgWorkspaces` so CAS always compares against the station the console shows)
-        if (this.#primaryAgent(id, ws!) !== replace) fail(409, "station_changed");
+        if (replace === null) {
+          if (primary !== null) fail(409, "station_changed");
+        } else if (!this.#db.one("SELECT 1 AS x FROM org_stations WHERE station = ? AND org = ? AND mode = 'agent' AND workspace_id = ?", replace, id, ws!)) {
+          fail(409, "station_changed");
+        }
+        promotePrimary = primary === replace;
       }
       // (the one swapped out leaves first, so a workspace at its cap can still swap)
       if (ws && ws !== before && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) - (swapped !== null ? 1 : 0) >= this.#host.stationCap(ws))) fail(429, "too_many_stations");
@@ -2311,8 +2408,11 @@ export class DirectoryOrgs {
         for (const w of [before, ws]) if (w !== null) touched.workspaces.add(w);
         touched.stations.add(station);
       }
-      if (replace !== undefined && ws) {
+      if (promotePrimary && ws) {
         this.#db.run("UPDATE workspaces SET agent_station = ? WHERE id = ?", station, ws);
+      } else if (replace !== undefined && primary !== null && ws) {
+        // An older station from inventory must not take over an implicit primary on a secondary swap.
+        this.#db.run("UPDATE workspaces SET agent_station = COALESCE(agent_station, ?) WHERE id = ?", primary, ws);
       }
       if (pool !== undefined && pool.id !== s.pool_id) {
         this.#db.run("UPDATE org_stations SET pool_id = ? WHERE station = ?", pool.id, station);
@@ -2499,19 +2599,23 @@ export class DirectoryOrgs {
   /** The working org key of this hash (neither revoked nor expired, its org active, where it points still there). */
   #orgKey(hash: string): Row | null {
     const now = nowSeconds();
-    const row = this.#db.one(`SELECT k.*, o.name AS org_name FROM org_provision_keys k JOIN orgs o ON o.id = k.org
+    const row = this.#db.one(`SELECT k.*, o.name AS org_name, w.name AS workspace_name, p.name AS pool_name
+      FROM org_provision_keys k JOIN orgs o ON o.id = k.org
+      LEFT JOIN workspaces w ON w.id = k.workspace_id AND w.org = k.org
+      LEFT JOIN org_pools p ON p.id = k.pool_id AND p.org = k.org
       WHERE k.token_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?) AND o.status = 'active'
-      AND (k.workspace_id IS NULL OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id = k.workspace_id AND w.org = k.org))
-      AND (k.pool_id IS NULL OR EXISTS (SELECT 1 FROM org_pools p WHERE p.org = k.org AND p.id = k.pool_id))`, hash, now);
+      AND (k.workspace_id IS NULL OR w.id IS NOT NULL)
+      AND (k.pool_id IS NULL OR p.id IS NOT NULL)`, hash, now);
     if (!row) return null;
     const last = row.last_used_at as number | null;
     if (last === null || now - last >= PROVISION_USED_EVERY_S) this.#db.run("UPDATE org_provision_keys SET last_used_at = ? WHERE id = ?", now, row.id);
     return row;
   }
 
-  verifyOrgProvisionKey(hash: string): { key_id: string; name: string; prefix: string; org: string; org_name: string; mode: OrgStationMode; workspace: string | null; pool: string | null; expires_at: number | null } | null {
+  verifyOrgProvisionKey(hash: string): { key_id: string; name: string; prefix: string; org: string; org_name: string; workspace_name: string | null; pool_name: string | null; mode: OrgStationMode; workspace: string | null; pool: string | null; expires_at: number | null } | null {
     const row = this.#orgKey(hash);
     return row ? { key_id: row.id as string, name: row.name as string, prefix: row.prefix as string, org: row.org as string, org_name: row.org_name as string,
+      workspace_name: row.workspace_name as string | null, pool_name: row.pool_name as string | null,
       mode: row.mode as OrgStationMode, workspace: (row.workspace_id as string | null) ?? null, pool: (row.pool_id as string | null) ?? null, expires_at: (row.expires_at as number | null) ?? null } : null;
   }
 

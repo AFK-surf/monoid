@@ -1338,15 +1338,15 @@ test("P2-4 + P2-5: expiration/pruning, hub_key_missing, mode=all, revokeSessions
     }
 
     // 2. adoptWorkspace demotion: org allows guests, adopts wsPersonal -> external admin gus is demoted to guest/member
-    //    and org owner olga is projected from owner to ws_admin; both receive kicks at adoptAt.
+    //    and org owner olga is projected from owner to ws_admin; only gus receives a kick at adoptAt.
     await json(olga("PATCH", `/v1/orgs/${org}`, { guests_policy: "allow" }));
     const adoptAt = await later(h, 2);
     const adopted = await json(olga("POST", `/v1/orgs/${org}/workspaces/adopt`, { workspace: wsPersonal }));
     assert.equal(adopted.adopted, true);
     await h.settled();
-    assert.equal(received.length, 3, "adoptWorkspace emits kicks for olga (owner->ws_admin) and external admin gus (admin->member)");
+    assert.equal(received.length, 2, "adoption kicks only the external admin demoted to guest");
     const adoptSubs = new Set<string>();
-    for (const r of received.slice(1, 3)) {
+    for (const r of received.slice(1)) {
       const adKick = verifyKickJws(r.body, "https://hub.example.test/v1/hub/kick", keysRes.keys, adoptAt);
       assert.equal(adKick.ok, true, adKick.ok ? "" : adKick.reason);
       if (adKick.ok) {
@@ -1355,7 +1355,7 @@ test("P2-4 + P2-5: expiration/pruning, hub_key_missing, mode=all, revokeSessions
         adoptSubs.add(adKick.payload.sub as string);
       }
     }
-    assert.deepEqual(adoptSubs, new Set([sub.olga, sub.gus]));
+    assert.deepEqual(adoptSubs, new Set([sub.gus]));
     const gusRev = await dir.sqlRows("SELECT at FROM revocations WHERE workspace = ? AND kind = 'sub' AND id = ?", wsPersonal, sub.gus);
     assert.equal(gusRev[0]?.at, adoptAt);
 
@@ -1363,8 +1363,8 @@ test("P2-4 + P2-5: expiration/pruning, hub_key_missing, mode=all, revokeSessions
     const dropAt = await later(h, 2);
     await json(olga("PATCH", `/v1/orgs/${org}`, { guests_policy: "deny" }));
     await h.settled();
-    assert.equal(received.length, 4, "#dropGuests emits kick for evicted guest gus");
-    const dgKick = verifyKickJws(received[3]!.body, "https://hub.example.test/v1/hub/kick", keysRes.keys, dropAt);
+    assert.equal(received.length, 3, "#dropGuests emits kick for evicted guest gus");
+    const dgKick = verifyKickJws(received[2]!.body, "https://hub.example.test/v1/hub/kick", keysRes.keys, dropAt);
     assert.equal(dgKick.ok, true, dgKick.ok ? "" : dgKick.reason);
     if (dgKick.ok) {
       assert.equal(dgKick.payload.sub, sub.gus);
@@ -1415,7 +1415,7 @@ test("P2-4 + P2-5: expiration/pruning, hub_key_missing, mode=all, revokeSessions
     await later(h, 86401);
     await dir.retry();
     await h.settled();
-    assert.equal(received.length, 4, "expired pending row must not send HTTP request");
+    assert.equal(received.length, 3, "expired pending row must not send HTTP request");
     const expRow = await dir.sqlRows("SELECT state, last_error FROM hub_kick_outbox WHERE sub = ? AND last_error = 'expired'", sub.max);
     assert.equal(expRow.length, 1);
     assert.equal(expRow[0]!.state, "failed");
