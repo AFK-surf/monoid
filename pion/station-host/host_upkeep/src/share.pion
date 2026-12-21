@@ -589,6 +589,12 @@ fn told_of(h : Array[(String,base_codec::Json)]) -> Array[(String,base_codec::Js
 // no longer may reach marked to be told so (index.ts `syncHosted`). Written before anyone is told.
 fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_codec::Json] {
   let own = self.shares(w)
+  let profiles : Array[String] = []
+  for id in own.keys() {
+    let pid = jstr(own[id], "id")
+    if pid != "" && !profiles.contains(pid) { profiles.push(pid) }
+  }
+  let model_hashes = hosted_models_hashes(self.data, profiles)
   let mut dirty = false
   // (what it was, put back where what it is now is not written: nothing unwritten is told nor taken as written)
   let was : Map[String,String] = Map::new()
@@ -607,10 +613,13 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
       }
     }
     let hash = profile_hash(w,self.data,p,self.shared_in(p))
-    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name {
+    let model_hash = model_hashes.get(jstr(p, "id")).unwrap_or("")
+    let models_changed = model_hash != "" && model_hash != jstr(base_codec::json_obj(hosted), "modelsHash")
+    if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name || models_changed {
       let v = match version_of(hosted) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(hosted,"version",base_codec::json_int((v + 1.0).to_int()))
       base_codec::json_obj_set(hosted,"hash",base_codec::json_str(hash))
+      if model_hash != "" { base_codec::json_obj_set(hosted, "modelsHash", base_codec::json_str(model_hash)) }
       base_codec::json_obj_set(hosted,"name",base_codec::json_str(name))
       dirty = true
     }
