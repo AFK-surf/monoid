@@ -556,8 +556,11 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
       Some(r) => r
       None if runtime == "acp" => return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
       None => {
+        let bind_model = match prop(bind,"model") { Str(m) if m != "" => Some(m); _ => None }
+        match single_serves(db,data,cfg,runtime,bind,bind_model) { Some(e) => return Err(e); None => () }
         let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
         let (rt,prof,resolved) = resolve_connect_profile(data,runtime,named)
+        if prof == "" { return Err("no profile to run on") }
         let model = match prop(bind,"model") { Str(m) if m != "" => Some(m); _ => resolved }
         InboundRun::{ runtime: rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: prop(bind,"effort") }
       }

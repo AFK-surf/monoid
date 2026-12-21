@@ -413,14 +413,22 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
   out
 }
 
-// Sorted, deduplicated runtimes with at least one enabled profile allowed in `ws`
-// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`).
-fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String) -> Array[String] {
+// Sorted, deduplicated runtimes with at least one enabled, non-login-expired profile allowed in `ws`
+// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`, excluding terminal `check=login`).
+fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[String] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
   let at = if ws != "" { ws } else { home.unwrap_or("") }
   let out : Array[String] = []
   for entry in values(prop(cfg,"profiles")) {
     if prop(entry,"enabled") is Bool(false) { continue }
+    let pid = field(entry, "id")
+    match snap {
+      Some(s) if pid != "" => match s.status(pid).check {
+        Some(c) if c.state == "login" => continue
+        _ => ()
+      }
+      _ => ()
+    }
     let share = prop(entry,"share")
     let allowed = if prop(share,"borrowed") is Bool(true) {
       if at == "" { true } else {
@@ -454,6 +462,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
   let (held,queued_total,_) = backlog_by_account(db,owner)
+  let snap = ProfileStatusSnapshot::load(db)
   let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
@@ -464,7 +473,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
     let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
     let rts : Array[base_codec::Json] = []
-    for rt in enabled_runtimes_in(cfg,home,ws) { rts.push(base_codec::json_str(rt)) }
+    for rt in enabled_runtimes_in(cfg,home,ws,snap=Some(snap)) { rts.push(base_codec::json_str(rt)) }
     runtimes_by_ws.push((ws,base_codec::json_arr(rts)))
     match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }

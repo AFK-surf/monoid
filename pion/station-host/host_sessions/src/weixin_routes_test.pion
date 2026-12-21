@@ -365,7 +365,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir ack test dir")
 
-  let cfg_json = "{\"connects\":[{\"id\":\"wx-1\",\"name\":\"Bot\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\",\"bindingId\":\"bind-xyz\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+  let cfg_json = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"wx-1\",\"name\":\"Bot\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\",\"bindingId\":\"bind-xyz\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
   let att_json = base_codec::json_stringify(base_codec::json_arr([
     base_codec::json_obj([
