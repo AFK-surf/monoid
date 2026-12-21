@@ -2183,6 +2183,14 @@ pub fn Db::run_projects_live_thread(
   out
 }
 
+/// As `run_projects_live_thread` when the JSON number names an exact thread id.
+pub fn Db::run_projects_live_thread_json(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, SqlError] {
+  match outflow_thread_of(thread) {
+    Some(t) => self.run_projects_live_thread(sql, params, t)
+    None => self.run(sql, params)
+  }
+}
+
 /// `Db::all` of a plain `UPDATE threads SET ... RETURNING id, ...` not moving its `id`
 /// (`is_projects_live_threads_returning_sql`): each row returned tells `ProjectsLiveTouch::Thread(id)` (none for no
 /// row; everything for a row with no integer `id`, more than `PROJECTS_LIVE_TOUCHES_MOST` or a failed step). Any other
@@ -2227,7 +2235,7 @@ pub fn Db::run_projects_live_session(
 }
 
 /// `Db::run` of one write of thread `thread`'s rows alone (`is_thread_entry_sql`: an `INSERT [OR IGNORE] INTO`
-/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a delete from
+/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` or `deliveries` moving none to another thread, a delete from
 /// any of the three tables): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
 /// names the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every thread taken as
 /// changed.
@@ -2346,6 +2354,17 @@ pub fn Db::all_outflow_session(self : Db, sql : String, params : Array[base_code
   out
 }
 
+/// Write turns and name the affected sessions from the same statement. The caller must return
+/// the unmodified session_key of every row. An absent column or an invalid key drops all chats.
+pub fn Db::all_outflow_sessions(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  if !is_outflow_session_sql(sql) { return self.all(sql, params) }
+  self.outflow_returning = 3
+  let out = self.all(sql, params)
+  self.outflow_returning = 0
+  self.outflow_returning_hit = false
+  out
+}
+
 /// `Db::run` of a write to `usage_cache_15m` or `usage_cache_dirty` alone that changes what a read of the cache
 /// statistic gives of the quarters [`lo`, `hi`] alone (`usage_range_touched`). Any other statement runs as `Db::run`
 /// runs it, all quarters taken as changed.
@@ -2444,7 +2463,7 @@ fn Db::all_timed(
     self.note_answers_returning_rows(rows)
   }
   if !kept.reads_only && self.outflow_returning != 0 {
-    self.note_outflow_returning_rows(rows)
+    self.note_outflow_returning_rows(rows, kept.names)
   }
   self.flush_shared_writes()
   match self.observer {

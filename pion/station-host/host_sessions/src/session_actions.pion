@@ -267,7 +267,8 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     } else {
       "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
     }
-    marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k])?
+    let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k]
+    marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
   }
   let left = station_store::count_pending_in_tx(t, key)?
   Ok((marked > 0, Some(left)))

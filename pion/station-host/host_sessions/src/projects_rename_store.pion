@@ -270,7 +270,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
         for r in rows {
           let id = match sql_db::row_val(r,"id") { Num(v,_) => v.to_int64(); _ => 0L }
           last_id = id
-          let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id = ?2",[base_codec::json_str(effective_to),sql_db::int64_to_json(id)])?
+          let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id = ?2",[base_codec::json_str(effective_to),sql_db::int64_to_json(id)], sql_db::int64_to_json(id))?
           updated += 1
           thread_ids.push(id)
         }

@@ -201,10 +201,10 @@ fn classify_thread(db : sql_db::Db, events : MemberEvents, home : String, ws : S
     let tags_text = fn(xs : Array[String]) -> Option[String] { if xs.length() == 0 { None } else { Some(base_codec::json_stringify(strs(xs))) } }
     let changed = next_project != cur_project || !cur_locked || tags_text(next_tags) != tags_text(cur_tags)
     if changed {
-      let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1, tags = ?2 WHERE id = ?3",[
+      let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1, tags = ?2 WHERE id = ?3",[
         match next_project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() },
         match tags_text(next_tags) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() },tid,
-      ])?
+      ], tid)?
     }
     match t.first("SELECT * FROM threads WHERE id = ?1",[tid])? { Some(r) => Ok((r,changed)); None => Err(reject("unknown thread " + raw_thread)) }
   })

@@ -144,12 +144,17 @@ fn outflow_returning_mode(sql : String) -> Int {
   }
 }
 
+let OUTFLOW_THREAD_KEY_FORBIDDEN : ImmArray[String] = ["thread", "rowid", "_rowid_", "oid"]
+
 fn is_outflow_thread_sql(sql : String) -> Bool {
   match sql_write_target_table(sql) {
     Some("threads") => return is_plain_update_without(sql, "threads", OUTFLOW_THREAD_IDENTITY_COLUMNS) || is_plain_delete_sql(sql, "threads")
     Some("thread_sessions") => return is_projects_live_thread_sql(sql)
-    Some("comma_router_connects") => return is_plain_delete_sql(sql, "comma_router_connects")
-    Some("comma_task_participants") => return is_plain_delete_sql(sql, "comma_task_participants")
+    Some("thread_state") => return is_plain_update_without(sql, "thread_state", OUTFLOW_THREAD_KEY_FORBIDDEN)
+    Some("comma_router_connects") => return is_plain_delete_sql(sql, "comma_router_connects") ||
+    is_plain_upsert_sql(sql, "comma_router_connects", ["ignore"], ["thread", "connect"], ["thread", "connect", "rowid", "_rowid_", "oid"])
+    Some("comma_task_participants") => return is_plain_delete_sql(sql, "comma_task_participants") ||
+    is_plain_upsert_sql(sql, "comma_task_participants", ["ignore"], ["thread", "connect", "email"], ["thread", "connect", "email", "rowid", "_rowid_", "oid"])
     Some("reads") | Some("outflow_chat_order") => ()
     _ => return false
   }
@@ -1504,7 +1509,7 @@ fn answers_write_touches(tbl : String, sql : String) -> Bool {
 
 /// Whether `sql` is one write of a single thread's rows that `Db::run_thread_entry` may tell as that thread's alone: an
 /// `INSERT [OR IGNORE] INTO` `entries`, `deliveries` or `closed_cards`, or an `UPDATE` (moving no row to another thread)
-/// of `entries`, or a delete from any of the three tables.
+/// of `entries` or `deliveries`, or a delete from any of the three tables.
 fn is_thread_entry_sql(sql : String) -> Bool {
   let tbl = match sql_write_target_table(sql) {
     Some(t) => t
@@ -1526,12 +1531,7 @@ fn is_thread_entry_sql(sql : String) -> Bool {
       into && (tbl == "entries" || tbl == "deliveries" || tbl == "closed_cards")
     }
     "update" =>
-    tbl == "entries" &&
-    w1 == "entries" &&
-    (match update_set_columns(sql) {
-      Some(cols) => !cols.contains("thread") && !cols.contains("rowid") && !cols.contains("_rowid_") && !cols.contains("oid")
-      None => false
-    })
+    (tbl == "entries" || tbl == "deliveries") && is_plain_update_without(sql, tbl, OUTFLOW_THREAD_KEY_FORBIDDEN)
     "delete" => (tbl == "entries" || tbl == "deliveries" || tbl == "closed_cards") && is_plain_delete_sql(sql, tbl)
     _ => false
   }
@@ -2589,29 +2589,46 @@ fn Db::note_outflow_touch(self : Db) -> Unit {
     self.outflow_returning_hit = true
     return
   }
-  self.record_outflow_thread(self.outflow_thread)
+  self.record_outflow_touch(self.outflow_thread, self.outflow_session)
 }
 
 fn Db::note_outflow_returning_failed(self : Db) -> Unit {
-  if self.outflow_returning_hit { self.record_outflow_thread(None) }
+  if self.outflow_returning_hit { self.record_outflow_touch(None, None) }
   self.outflow_returning_hit = false
 }
 
-fn Db::note_outflow_returning_rows(self : Db, rows : Array[Map[String, base_codec::Json]]) -> Unit {
+fn Db::note_outflow_returning_rows(self : Db, rows : Array[Map[String, base_codec::Json]], names : Array[String]) -> Unit {
   if !self.outflow_returning_hit { return }
   self.outflow_returning_hit = false
-  let column = if self.outflow_returning == 1 { "id" } else { "thread" }
+  let column = match self.outflow_returning {
+    1 => "id"
+    2 => "thread"
+    _ => "session_key"
+  }
+  // No returned rows can also mean the writer omitted RETURNING entirely.
+  if !names.contains(column) {
+    self.record_outflow_touch(None, None)
+    return
+  }
   for row in rows {
     if self.pending_outflow_all { break }
-    self.record_outflow_thread(returned_thread(row, column))
+    if self.outflow_returning == 3 {
+      let session = match row.get(column) {
+        Some(base_codec::Json::Str(k)) if k != "" && !k.contains("\u{0}") => Some(k)
+        _ => None
+      }
+      self.record_outflow_touch(None, session)
+    } else {
+      self.record_outflow_touch(returned_thread(row, column), None)
+    }
   }
 }
 
-fn Db::record_outflow_thread(self : Db, thread : Option[Int64]) -> Unit {
+fn Db::record_outflow_touch(self : Db, thread : Option[Int64], session : Option[String]) -> Unit {
   self.pending_outflow_chats_write = true
   if self.pending_outflow_all { return }
   let named = self.pending_outflow_threads.length() + self.pending_outflow_sessions.length()
-  match (thread, self.outflow_session) {
+  match (thread, session) {
     (Some(t), None) => {
       if self.pending_outflow_threads.contains(t) { return }
       if named < OUTFLOW_TOUCH_MAX_PER_COMMIT {

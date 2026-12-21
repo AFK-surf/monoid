@@ -586,7 +586,7 @@ fn weixin_download_inbound_files(
             None => orig_n + 1L
           }
           let quotes_v = sql_db::row_val(orig, "quotes")
-          let _ = t.run(
+          let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
               sql_db::int64_to_json(tid),
@@ -599,6 +599,7 @@ fn weixin_download_inbound_files(
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],
+            tid,
           )?
         }
       }

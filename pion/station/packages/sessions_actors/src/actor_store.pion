@@ -21,7 +21,9 @@ pub struct StoreDb {
   pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
+  pub run_thread_entry : (String, Array[base_codec::Json], base_codec::Json) -> Result[Int, sql_db::SqlError]
   pub run_session : (String, Array[base_codec::Json], String) -> Result[Int, sql_db::SqlError]
+  pub all_outflow_sessions : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub all_session : (String, Array[base_codec::Json], String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError]
 }
@@ -36,7 +38,9 @@ pub fn StoreDb::new(
     has_schemas: None,
     all,
     run,
+    run_thread_entry: fn(s : String, p : Array[base_codec::Json], _thread : base_codec::Json) -> Result[Int, sql_db::SqlError] { run(s, p) },
     run_session: fn(s : String, p : Array[base_codec::Json], _k : String) -> Result[Int, sql_db::SqlError] { run(s, p) },
+    all_outflow_sessions: all,
     all_session: fn(s : String, p : Array[base_codec::Json], _k : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { all(s, p) },
     tx_err,
   }
@@ -55,8 +59,14 @@ fn store_db_of(
     run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
       db.run(sql, params)
     },
+    run_thread_entry: fn(sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+      db.run_thread_entry_json(sql, params, thread)
+    },
     run_session: fn(sql : String, params : Array[base_codec::Json], k : String) -> Result[Int, sql_db::SqlError] {
       db.run_outflow_session(sql, params, k)
+    },
+    all_outflow_sessions: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      db.all_outflow_sessions(sql, params)
     },
     all_session: fn(sql : String, params : Array[base_codec::Json], k : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       db.all_outflow_session(sql, params, k)
@@ -623,8 +633,8 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "setWaitFor" {
-    match (sdb.run)(
-      "UPDATE turns SET wait_for = ?, wait_watch = ? WHERE id = ?",
+    match (sdb.all_outflow_sessions)(
+      "UPDATE turns SET wait_for = ?, wait_watch = ? WHERE id = ? RETURNING session_key",
       [arg_at(args, 1), sql_flag(sessions_core::truthy(arg_at(args, 2))), arg_at(args, 0)],
     ) {
       Ok(_) => ()
@@ -644,8 +654,8 @@ pub fn ActorsGen::local_store_with_db(
       }
       _ => (base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
     }
-    match (sdb.run)(
-      "UPDATE turns SET about_thread = ?, about_n = ?, about_ts = ? WHERE id = ?",
+    match (sdb.all_outflow_sessions)(
+      "UPDATE turns SET about_thread = ?, about_n = ?, about_ts = ? WHERE id = ? RETURNING session_key",
       [t, n, ts, arg_at(args, 0)],
     ) {
       Ok(_) => ()
@@ -655,7 +665,7 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "setNeed" {
-    match (sdb.run)("UPDATE turns SET need = ? WHERE id = ?", [arg_at(args, 1), arg_at(args, 0)]) {
+    match (sdb.all_outflow_sessions)("UPDATE turns SET need = ? WHERE id = ? RETURNING session_key", [arg_at(args, 1), arg_at(args, 0)]) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -668,17 +678,9 @@ pub fn ActorsGen::local_store_with_db(
     let id = str_val(arg_at(args, 0))
     let left = self.waited.contains(id)
     let _ = self.waited.remove(id)
-    // (the turn's session read first by its key, so the write names it: `StoreDb::run_session`)
-    let of_turn = match (sdb.all)("SELECT session_key FROM turns WHERE id = ?", [arg_at(args, 0)]) {
-      Ok(r) => if r.length() > 0 { col(r[0], "session_key") } else { base_codec::json_null() }
-      Err(e) => return Err(e)
-    }
     let declare_sql = "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key"
     let declare_params = [arg_at(args, 1), arg_at(args, 2), arg_at(args, 0)]
-    let rows = match (match of_turn {
-      base_codec::Json::Str(k) => (sdb.all_session)(declare_sql, declare_params, k)
-      _ => (sdb.all)(declare_sql, declare_params)
-    }) {
+    let rows = match (sdb.all_outflow_sessions)(declare_sql, declare_params) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
@@ -849,15 +851,16 @@ pub fn ActorsGen::local_store_with_db(
       let mut marked = 0
       for i in 0..<handed.length() {
         let m = handed[i]
-        let sql = if is_json_true(sessions_core::jget(m, "apart")) {
+        let apart = is_json_true(sessions_core::jget(m, "apart"))
+        let sql = if apart {
           "UPDATE letter_deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ? AND delivered_at IS NULL"
         } else {
           "UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ? AND delivered_at IS NULL"
         }
-        let cnt = match (tx.run)(
-          sql,
-          [now, sessions_core::field_of(m, "thread"), sessions_core::field_of(m, "n"), a0],
-        ) {
+        let thread = sessions_core::field_of(m, "thread")
+        let params = [now, thread, sessions_core::field_of(m, "n"), a0]
+        let result = if apart { (tx.run)(sql, params) } else { (tx.run_thread_entry)(sql, params, thread) }
+        let cnt = match result {
           Ok(c) => c
           Err(e) => return Err(e)
         }
@@ -919,12 +922,16 @@ pub fn ActorsGen::local_store_with_db(
     match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
       for i in 0..<handed.length() {
         let m = handed[i]
-        let sql = if is_json_true(sessions_core::jget(m, "apart")) {
+        let apart = is_json_true(sessions_core::jget(m, "apart"))
+        let sql = if apart {
           "UPDATE letter_deliveries SET delivered_at = NULL WHERE thread = ? AND n = ? AND session = ?"
         } else {
           "UPDATE deliveries SET delivered_at = NULL WHERE thread = ? AND n = ? AND session = ?"
         }
-        match (tx.run)(sql, [sessions_core::field_of(m, "thread"), sessions_core::field_of(m, "n"), a0]) {
+        let thread = sessions_core::field_of(m, "thread")
+        let params = [thread, sessions_core::field_of(m, "n"), a0]
+        let result = if apart { (tx.run)(sql, params) } else { (tx.run_thread_entry)(sql, params, thread) }
+        match result {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
