@@ -235,12 +235,17 @@ jobs:
           echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
 
-  station:
-    needs: [plan, wait-natives, station-mac]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' }}
+  station-other:
+    needs: [plan, wait-natives]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) }}
     runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.digest }}
+      linux_x64_sha256: ${{ steps.stage.outputs.linux_x64_sha256 }}
+      linux_arm64_sha256: ${{ steps.stage.outputs.linux_arm64_sha256 }}
+      win32_x64_sha256: ${{ steps.stage.outputs.win32_x64_sha256 }}
+      win32_arm64_sha256: ${{ steps.stage.outputs.win32_arm64_sha256 }}
     environment: production
     timeout-minutes: 5
     steps:
@@ -259,28 +264,109 @@ jobs:
           sparse-checkout: *beta-station-station-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh # scripts/release-included.ts needs history for the signed list of changes
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
+      - name: Pack Linux and Windows stations
+        env:
+          STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: sh .github/release.sh station --station-other
+      - id: stage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          for p in linux-x64 linux-arm64 win32-x64 win32-arm64; do
+            case $p in win32-*) ext=zip ;; *) ext=tar.gz ;; esac
+            digest=$(sha256sum "$RUNNER_TEMP/release/beta/stillfail-station-$p.$ext")
+            echo "${p//-/_}_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+          done
+          sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
+      - id: hand
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/digest" sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  station:
+    needs: [plan, wait-natives, station-mac, station-other]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' && needs.station-other.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-sign-paths |
+            /.github/actions/node/
+            /.github/release.sh
+            /scripts/
+            /shared/
+            /.node-version
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-sign-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
       - uses: actions/cache@v6
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
-      - name: Get the Mac archive for the signed feed
+      - name: Get history and verify both handoffs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.station-mac.outputs.hand }}
-          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.station-mac.outputs.hand_sha256 }}
+          MAC_HAND: ${{ needs.station-mac.outputs.hand }}
+          MAC_DIGEST: ${{ needs.station-mac.outputs.hand_sha256 }}
+          OTHER_HAND: ${{ needs.station-other.outputs.hand }}
+          OTHER_DIGEST: ${{ needs.station-other.outputs.hand_sha256 }}
         run: |
-          : "${STILLFAIL_HAND_EXPECT_SHA256:?missing handoff digest}"
-          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" "${HANDED:?missing Mac handoff}"
-          STILLFAIL_UNSTAGE_MATCH=stillfail-station-darwin-arm64.tar.gz sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
-      - name: Pack Linux and Windows and sign all five builds
+          bash scripts/git-history.sh &
+          history=$!
+          # Extract into separate directories so each download sees only its own markers.
+          restore() {
+            local dir=$1 key=$2 digest=$3
+            shift 3
+            STILLFAIL_HAND_EXPECT_SHA256="${digest:?missing handoff digest}" sh scripts/release-put.sh --unhand "$dir" "${key:?missing handoff}"
+            local pids=() p pid failed=0
+            for p in "$@"; do
+              STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p" sh scripts/release-put.sh --unstage "$dir" &
+              pids+=("$!")
+            done
+            for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+            return "$failed"
+          }
+          restore "$RUNNER_TEMP/release" "$MAC_HAND" "$MAC_DIGEST" darwin-arm64.tar.gz &
+          mac=$!
+          restore "$RUNNER_TEMP/other" "$OTHER_HAND" "$OTHER_DIGEST" linux-x64.tar.gz linux-arm64.tar.gz win32-x64.zip win32-arm64.zip &
+          other=$!
+          failed=0
+          for pid in "$history" "$mac" "$other"; do wait "$pid" || failed=1; done
+          [ "$failed" = 0 ] || exit 1
+          mv "$RUNNER_TEMP/other/beta/"* "$RUNNER_TEMP/release/beta/"
+      - name: Sign all five builds
         env:
           STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
-          GH_TOKEN: ${{ github.token }}
           STATION_MAC_SHA256: ${{ needs.station-mac.outputs.archive_sha256 }}
+          STATION_LINUX_X64_SHA256: ${{ needs.station-other.outputs.linux_x64_sha256 }}
+          STATION_LINUX_ARM64_SHA256: ${{ needs.station-other.outputs.linux_arm64_sha256 }}
+          STATION_WIN32_X64_SHA256: ${{ needs.station-other.outputs.win32_x64_sha256 }}
+          STATION_WIN32_ARM64_SHA256: ${{ needs.station-other.outputs.win32_arm64_sha256 }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh station --station-merge

@@ -716,9 +716,25 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
   assert.doesNotMatch(merge, /KEYCHAIN/);
   assert.match(merge, /RELEASE_SIGNING_KEY/);
   assert.match(merge, /release\.sh station --station-merge/);
-  assert.match(merge, /STILLFAIL_UNSTAGE_MATCH=stillfail-station-darwin-arm64\.tar\.gz /);
-  for (const result of ["failure", "cancelled", "skipped"]) {
-    assert.equal(evalStationJob("station", { "station-mac": result }, { outputs: { station: "true" } }), false);
+  const other = jobBlock(betaStation, "station-other");
+  assert.match(other, /runs-on: ubuntu-24\.04/);
+  assert.match(other, /release\.sh station --station-other/);
+  assert.doesNotMatch(other, /KEYCHAIN|RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.doesNotMatch(merge, /actions\/(setup|natives)|pnpm/);
+  assert.match(merge, /STILLFAIL_HAND_EXPECT_SHA256="\$\{digest:\?/);
+  assert.match(merge, /STILLFAIL_UNSTAGE_MATCH="stillfail-station-\$p"/);
+  for (const job of ["station-mac", "station-other"]) {
+    const block = jobBlock(betaStation, job);
+    assert.match(block, /needs: \[plan, wait-natives\]/);
+    assert.equal(block.match(/^    if: .+$/m)?.[0], mac.match(/^    if: .+$/m)?.[0]);
+    assert.ok(merge.includes("needs." + job + ".outputs.hand_sha256"));
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      assert.equal(evalStationJob("station", { [job]: result }, { outputs: { station: "true" } }), false);
+    }
+  }
+  for (const target of ["linux_x64", "linux_arm64", "win32_x64", "win32_arm64"]) {
+    assert.ok(other.includes("steps.stage.outputs." + target + "_sha256"));
+    assert.ok(merge.includes("needs.station-other.outputs." + target + "_sha256"));
   }
 });
 
@@ -2597,12 +2613,13 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
 test("beta-station plans and waits for natives from the sparse checkout", () => {
   assert.doesNotMatch(betaStation, /git-sparse-expand\.sh/);
   const jobs = docs[".github/workflows/beta-station.yml"]!.jobs!;
-  for (const name of ["plan", "wait-natives"]) {
+  for (const name of ["plan", "wait-natives", "station"]) {
     const checkouts = jobs[name]!.steps!.filter((s) => s.uses?.startsWith("actions/checkout@"));
     assert.equal(checkouts.length, 2, name);
     for (const step of checkouts) {
       assert.equal(step.with?.["sparse-checkout-cone-mode"], false);
       assert.deepEqual(String(step.with?.["sparse-checkout"]).trim().split("\n"),
+        name === "station" ? ["/.github/actions/node/", "/.github/release.sh", "/scripts/", "/shared/", "/.node-version"] :
         ["/.github/actions/node/", "/scripts/", "/.node-version", "/package.json", "/pion/station/TOOLCHAIN"]);
     }
   }
