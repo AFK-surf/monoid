@@ -148,3 +148,25 @@ test "put preserves the UTF-8 BOM and non-ASCII script bytes" (w : World) {
   forget(file)
   debug_assert(actual == text, "complete script")
 }
+
+test "idle upgrade replaces cache, resets self-heal and reports an unusable update" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-idle-" + pid().to_string()
+  let run = base + "/run/"
+  let record = "{\"trippedAtMs\":1,\"reason\":\"test\",\"pionVersion\":\"0.1.16818\",\"fallbackEngine\":\"none\"}"
+  debug_assert(fs_mkdir_p(w, run) && put(run + "engine-circuit-breaker.json", record), "breaker")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : record, durable : true }
+  let s = initial(c, fixture().ports, fixture().times, "", never)
+  c.cache.push(Probe::{ path : "old", metadata : "old", until : never, words : [] })
+  s.heal_installing = true
+  s.restart = 1234L
+  debug_assert(!replace_idle(w, s, false), "ordinary switch")
+  debug_assert(s.heal_installing && s.restart == 1234L && c.cache.length() == 1, "state unchanged")
+  s.current = child(101, -1, empty_engine(), 0L, never)
+  debug_assert(!replace_idle(w, s, true), "active station")
+  s.current = vacant()
+  debug_assert(replace_idle(w, s, true), "idle handover")
+  debug_assert(c.cache.length() == 0 && !s.heal_installing && s.restart == never, "reset")
+  debug_assert(read(w, run + "handoff-failed").contains("cannot run stillfail-station-pion after update"), "installer failure")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("handoff_failed") && s.heal_at != never, "waiting again")
+  for name in ["engine-circuit-breaker.json", "station.json", "launcher-events.jsonl", "handoff-failed"] { forget(run + name) }
+}
