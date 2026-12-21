@@ -64,7 +64,14 @@ fn Plane::hub_connector_answered(self : Plane, frame : base_codec::Json, kind : 
     let code = hub_text(frame,"code")
     if ask.expected == "connect.list.ok" && (code == "forbidden" || code == "unsupported") {
       ask.reply.tell(Ok(PeerAnswer::of(base_codec::json_null(), None)))
-    } else { ask.reply.tell(Err(station_common::json_str_field(frame, "error").unwrap_or(code))) }
+    } else {
+      let msg = station_common::json_str_field(frame, "error").unwrap_or(code)
+      if code == "unavailable" {
+        ask.reply.tell(Err(if msg == "" || msg == "unavailable" { "unavailable" } else { "hub unavailable: " + msg }))
+      } else {
+        ask.reply.tell(Err(msg))
+      }
+    }
   } else { ask.reply.tell(Err("Unexpected Hub connector reply")) }
   true
 }

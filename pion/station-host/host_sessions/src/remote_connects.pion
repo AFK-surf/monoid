@@ -761,6 +761,8 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   let m = prop(prop(request, "event"), "message")
   let quoted = field(m, "quoted")
   let quoted_text = field(m, "quotedText")
+  let origin_session = field(m, "originSession").trim()
+  let card_message_id = field(m, "cardMessageId").trim()
   let quoted_files_json = match prop(m, "quotedFiles") {
     Arr(qfs) if qfs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(qfs))
     _ => ""
@@ -778,7 +780,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         auto_run_of(bind)
       }
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~)
     }
   }
 }
@@ -1254,7 +1256,7 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     }
   }
   if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title))
+    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title, session~))
   }
   let staged : Array[base_codec::Json] = []
   for rf in rel_files {
