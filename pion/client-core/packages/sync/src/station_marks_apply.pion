@@ -15,7 +15,7 @@ pub fn StationEvents::apply_marks_to_db(
   scoped_threads : Array[Int] = [],
   journal : Map[String, SharedMarkChange] = Map::new(),
   shared_fence : String = "",
-  pending_auth_confirm : Bool = false,
+  pending_auth_confirm : Bool = true,
   marks_tag : Option[(String, String)] = None,
   marks_epoch : Option[Int] = None,
   kept_gen : Option[Int64] = None,

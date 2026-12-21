@@ -475,8 +475,8 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
 }
 
 /// `#historyStart`: a sweep of a station's history, prepared asynchronously on the station's lane in cooperative
-/// slices (1:1 with TS `#historyStart`). Only `first` is prepared up front; `rest` stays owed (`rest_owed = true`)
-/// until `first` finishes and `history_rest` triggers `history_idle_on` while in view.
+/// slices. For priority threads, only Latest, After and Detail go in `first`.
+/// Range and Before wait in `rest` until the first reads finish and the workspace is in view.
 pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   self.history_sync_losses()
   let link = self.history_link(st)

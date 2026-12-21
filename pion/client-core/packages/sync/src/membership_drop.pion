@@ -179,16 +179,16 @@ pub fn run_drop_plan_in_burst(
 ) -> sql::SqlResult[Unit] {
   for i in 0..<plan.length() {
     let (stmt, params) = plan[i]
+    match b.run(stmt, params=params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     // (a station's position held for the deferred commit would put a row of the dropped workspace back)
     if stmt == "DELETE FROM workspace_pref WHERE workspace = ?" && params.length() == 1 {
       match params[0] {
         base_codec::Json::Str(ws) => store::heard_pending_forget_workspace(b.db, ws)
         _ => ()
       }
-    }
-    match b.run(stmt, params=params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
     }
   }
   sql::SqlResult::Ok(())

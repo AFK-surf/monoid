@@ -24,7 +24,14 @@ fn shared_delta_needs_slice(raw_rows : Option[(String, Array[RawSharedRow])], ch
   false
 }
 
-// A Hub read may finish on the first P2P link only while no fresh admission is required.
+pub fn format_shared_read_fence(shared_epoch : Int64, transport_epoch : Int64, account_epoch : Int64, cred_epoch : Int64, auth_gen : Int, link : Int, admitted : Int64) -> String {
+  shared_epoch.to_string() + ":" + transport_epoch.to_string() + ":" + account_epoch.to_string() + ":" +
+  cred_epoch.to_string() + ":" + auth_gen.to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+}
+
+// 0:0 means Hub or no link. A positive uid with admission 0 names an unadmitted link.
+// Only a read started at 0:0 can cross to a positive uid, with all five epochs
+// unchanged and no pending auth confirmation.
 pub fn shared_read_fence_compatible(start_fence : String, cur_fence : String, pending_auth_confirm : Bool) -> Bool {
   if start_fence == cur_fence { return true }
   if pending_auth_confirm || start_fence == "" || cur_fence == "" { return false }

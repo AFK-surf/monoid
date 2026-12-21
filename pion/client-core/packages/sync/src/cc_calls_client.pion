@@ -46,8 +46,9 @@ struct ClientReports {
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
-  /// Each station's first round under way (`station_first_round.pion`).
+  /// Latest known build per station, retained across reconnects.
   station_builds : Map[String, String]
+  /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64

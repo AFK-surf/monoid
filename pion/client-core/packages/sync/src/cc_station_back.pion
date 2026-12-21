@@ -41,7 +41,7 @@ pub fn ClientCore::start_station_back(self : ClientCore, st : String, events : S
     end_state: events.link.state,
     deadline: None,
   }
-  events.woke.reports = Some(r)
+  events.set_reports(r)
   r.backs.set(st, trace)
   trace.deadline = Some(rt.fork_quiet_named("station-back", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: close the recovery span after a full event-stream keepalive interval

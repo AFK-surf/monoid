@@ -24,6 +24,7 @@ struct InboxHandledHeld {
   db_id : Int
   sub : String
   wp_gen : Int64
+  staged : Option[String]
   entries : Array[base_codec::Json]
 }
 
@@ -103,10 +104,14 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
     None => return INBOX_NO_ITEMS
   }
   let wp_gen = db.table_generation("workspace_pref")
-  let keep = !db.is_read_only() && !store::pref_pending_has(db, ws, INBOX_HANDLED_PREF)
+  let staged = store::pref_pending_get(db, ws, INBOX_HANDLED_PREF)
+  let keep = !db.is_read_only() && store::heard_pending_get(db, ws, INBOX_HANDLED_PREF) is None
   if keep {
     match self.inbox_memo.handled.get(ws) {
-      Some(h) if h.db_id == db.id && h.sub == sub && h.wp_gen == wp_gen => return h.entries
+      Some(h) if h.db_id == db.id && h.sub == sub && (match staged {
+        Some(_) => h.staged == staged
+        None => h.staged.is_none() && h.wp_gen == wp_gen
+      }) => return h.entries
       _ => ()
     }
   }
@@ -118,7 +123,7 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
     }
   }
   if keep {
-    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ db_id: db.id, sub, wp_gen, entries })
+    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ db_id: db.id, sub, wp_gen, staged, entries })
   }
   entries
 }
