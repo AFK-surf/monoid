@@ -77,7 +77,16 @@ struct StationPickRole {
 
 ///|
 /// The many-station picker's rows and what it is searched and sorted by, shared by its wide table and narrow drawer.
+struct StationFilter {
+  key : String
+  label : String
+  members : Map[String, Bool]
+}
+
 struct StationPickList {
+  filters : () -> Array[StationFilter]
+  folder_topic : Option[signals::Computed[sfbase::TopicState]]
+  filter_key : signals::Signal[String]
   entries : Array[StationPickEntry]
   entry_by_key : collections::OrderedMap[String, Int]
   busy : signals::Computed[Bool]
@@ -91,7 +100,7 @@ struct StationPickList {
 }
 
 ///|
-fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json]) -> StationPickList {
+fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], workspace? : String) -> StationPickList {
   let entries : Array[StationPickEntry] = []
   let entry_by_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for i, s in stations {
@@ -114,17 +123,56 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json]) -> Sta
       net: net,
     })
   }
+  let filter_key = signals::signal("")
+  let topic = match workspace {
+    Some(ws) if stations.length() >= station_table_from => Some(src.topic("wsRecords", sfbase::station_records_params(ws)))
+    _ => Option::None
+  }
+  // A station can deliver records after the picker opens. Keep search, sort
+  // and keyboard focus in the same controls when the filter strip changes.
+  let index = signals::computed_by(fn(_) {
+    let filters : Array[StationFilter] = []
+    let names : Map[String, String] = Map::new()
+    guard topic is Some(t) else { return (filters, names) }
+    let (folders, items) = sfbase::station_records_of(t.get().value)
+    if !folders.is_empty() {
+      let g = sfbase::station_folder_groups(folders, items, stations, [])
+      for group in collections::arr_concat(g.team, g.personal) {
+        if group.members.is_empty() { continue }
+        let f = group.folder
+        let members : Map[String, Bool] = Map::new()
+        for m in group.members {
+          let id = sfbase::station_bare_id(m.row)
+          members.set(id, true)
+          names.set(id, names.get(id).unwrap_or("") + "\n" + utf16::to_lower(f.name))
+        }
+        filters.push(StationFilter::{ key: f.realm + "/" + f.id, label: f.name, members })
+      }
+      if !filters.is_empty() && !g.stations.is_empty() {
+        let loose : Map[String, Bool] = Map::new()
+        for row in g.stations { loose.set(sfbase::station_bare_id(row), true) }
+        filters.push(StationFilter::{ key: "loose", label: sf::t("web-pages.stations.folders.ungrouped"), members: loose })
+      }
+    }
+    (filters, names)
+  }, same=fn(a,b) { physical_equal(a.0, b.0) })
+  let filters = fn() { index.get().0 }
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let query_field = ui::Field::new()
   let sort : signals::Signal[Option[sf::TableSort]] = signals::signal(Option::None)
   let visible_indices = signals::computed(fn(_) {
     let needle = utf16::to_lower(query_field.text().trim())
-    let matched : Array[StationPickEntry] = if needle == "" {
+    let chosen = filter_key.get()
+    let (groups, names) = index.get()
+    let selected = collections::arr_find_first(groups, fn(g) { g.key == chosen })
+    let matched : Array[StationPickEntry] = if needle == "" && selected.is_none() {
       entries.copy()
     } else {
       let out : Array[StationPickEntry] = []
       for e in entries {
-        if sp_entry_matches_lower(needle, e) {
+        let id = sfbase::station_bare_id(e.station)
+        if selected is Some(group) && !group.members.contains(id) { continue }
+        if sp_entry_matches_lower(needle, e) || names.get(id).unwrap_or("").contains(needle) {
           out.push(e)
         }
       }
@@ -153,6 +201,7 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json]) -> Sta
     if at >= 0 && at < list.length() { Some(list[at]) } else { Option::None }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/station_picker_node.pion@stillfail")
   StationPickList::{
+    filters, filter_key, folder_topic: topic,
     entries: entries,
     entry_by_key: entry_by_key,
     busy: busy,
@@ -740,7 +789,7 @@ fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wo
   let is_auto = settings::flag(v, "autoStation")
   let pool = sfbase::count(v, "autoPoolCount")
   let show_auto = pool > 0 && !settings::flag(v, "presetStations")
-  let list = station_pick_list(src, settings::items(v, "stations"))
+  let list = station_pick_list(src, settings::items(v, "stations"), workspace=w.id)
   let role : StationPickRole = StationPickRole::{
     many: false,
     chosen: fn(e) { !is_auto && e.key == current },
@@ -778,14 +827,15 @@ fn sp_auto_pill_node(top : view::View, src : sfbase::Source, w : sfbase::Workspa
 ///|
 /// A choice beside the wide table's search (a new chat's automatic assignment, a preset's 不限 and 自动分配): lit with
 /// a tick while `on`.
-fn sp_pill_node(top : view::View, label : () -> String, icon : String, on : () -> Bool, press : () -> Unit) -> Unit {
+fn sp_pill_node(top : view::View, label : () -> String, icon : String, on : () -> Bool, press : () -> Unit, reach? : Double) -> Unit {
+  let height = reach.unwrap_or(sf::menu_row_min)
   sf::action_box_node(top, label, fn(_) { press() }, check=fn() { if on() { view::Check::On } else { .Off } }, fn(btn) {
     sf::style_node(btn, fn() {
-      (if on() { sp_auto_pill_on() } else { sp_auto_pill() }).then(ui::style(h=.Fixed(sf::menu_row_min)))
+      (if on() { sp_auto_pill_on() } else { sp_auto_pill() }).then(ui::style(h=.Fixed(height)))
     }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
     btn.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::hover_ground_node(btn, lit=Some(fn() { !on() && (sf::hovered_in_node(btn) || btn.focus_shown()) }))
-    sf::rippled_node(btn, press, sf::word_key_corner(sf::menu_row_min), label, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::rippled_node(btn, press, sf::word_key_corner(height), label, loc="src/sfpages/station_picker_node.pion@stillfail")
     sf::icon_node(btn, icon, 14.0, .By(fn() { if on() { sf::theme().p.accent_text } else { sf::theme().p.text } }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::words_node(btn, label, fn() { if on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     btn.show(at_once=true, on, fn(c) {
@@ -827,6 +877,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
     pill(top)
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
   |> ignore
+  sp_folder_filters_node(body, list)
   // Sortable table header + hairline divider + virtualized scrollable body via `@sf.data_table_node(Plain)`
   let is_highlighted = body.selected(fn() { list.highlighted_idx.get() })
   let wide_place : view::ListPlace[String] = view::ListPlace::new()
@@ -1029,6 +1080,7 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
     sp_search_node(sb, list, role, fn() { sf::t("web-main.newChat.stationSearch") })
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
   |> ignore
+  sp_folder_filters_node(body, list)
   let is_highlighted = body.selected(fn() { list.highlighted_idx.get() })
   let narrow_place : view::ListPlace[String] = view::ListPlace::new()
   let narrow_keys_c = signals::computed(fn(_) -> Array[String] {
@@ -1198,3 +1250,33 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sp_empty_words
+
+fn sp_folder_filters_node(body : view::View, list : StationPickList) -> Unit {
+  guard list.folder_topic is Some(topic) else { return }
+  let render = fn(host : view::View) {
+    let filters = (list.filters)()
+    guard !filters.is_empty() else { return }
+    host.box(fn(strip) {
+      sf::style_node(strip, fn() { sf::panel_field_in_node(strip) })
+      strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
+        row.row(.Is(true)).gap(.Is(6.0)) |> ignore
+        let chip = fn(key : String, label : String, icon : String) {
+          sp_pill_node(row, fn() { label }, icon, reach=if remote_key_finger() { remote_key_reach() } else { sf::menu_row_min }, fn() { list.filter_key.get() == key }, fn() {
+            list.search_at.set(0)
+            list.navigated.set(false)
+            list.filter_key.set(key)
+          })
+        }
+        chip("", sf::t("web-pages.stations.folders.all"), "list")
+        for f in filters {
+          chip(f.key, f.label + " " + f.members.length().to_string(), if f.key.starts_with("team/") { "users" } else if f.key == "loose" { "monitor" } else { "folder" })
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+  if signals::untracked(fn() { topic.get().value.is_some() }) && signals::untracked(list.filters).is_empty() {
+    // Already resolved with no memberships. No row or placeholder is needed.
+    return
+  }
+  body.switch_by(fn() { topic.get() }, contents=true, fn(slot, _) { render(slot) })
+}

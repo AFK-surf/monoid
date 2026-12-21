@@ -46,6 +46,37 @@ fn frf_item(realm : String, id : String, rank : String, folder : String, title :
 /// What the modes start 远程's folders with.
 pub fn fix_records_seed(mode : String) -> Unit {
   fix_records.clear()
+  if mode.contains("stations-folders") {
+    let big = mode == "place-stations-folders-40"
+    let names = if big { ["生产节点", "GPU 执行集群", "构建节点", "我的调试"] } else { ["生产节点", "GPU 执行集群", "我的调试"] }
+    let add = fn(n : Int, station : String, rank : String) {
+      let realm = if n == names.length() - 1 { "personal" } else { "team" }
+      fix_records.push(frf_row("station_item", realm, station, rank, frf_obj([("folderId", frf_str("sf" + n.to_string())), ("station", frf_str(station))])))
+    }
+    for n, name in names {
+      let realm = if n == names.length() - 1 { "personal" } else { "team" }
+      let fields = [("name", frf_str(name))]
+      if n == 1 { fields.push(("icon", frf_str("🚀"))); fields.push(("note", frf_str("GPU"))) }
+      fix_records.push(frf_row("station_folder", realm, "sf" + n.to_string(), "V" + n.to_string() + "V", frf_obj(fields)))
+    }
+    if big {
+      for i in 1..<41 {
+        let id = "exec-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+        add(if i <= 16 { 0 } else if i <= 28 { 1 } else if i <= 38 { 2 } else { 3 }, id, "V" + (100 + i).to_string() + "V")
+      }
+      add(3, "st1", "A")
+    } else {
+      add(0, "st1", "A")
+      add(1, "st2", "B")
+      if mode == "newchat-stations-folders" {
+        for i in 3..<10 { add(i % 3, "st" + i.to_string(), "V" + i.to_string() + "V") }
+      } else {
+        add(0, "aa11", "B")
+        add(2, "st1", "A")
+      }
+    }
+    return
+  }
   guard mode.starts_with("place-remote-folders") || mode.starts_with("place-remote-organize") || mode == "place-remote-20-folders" else { return }
   // (远程 at real size: the same, its machines named as there)
   let st1 = settings::remote20_name(mode, "ws1/st1", "Willow")
@@ -98,7 +129,7 @@ pub fn fix_records_batch(params : codec::Json) -> Result[codec::Json, codec::Jso
       if frf_text(op, "kind") == "remote_item" && (settings::text(target, "cwd").starts_with("term-") || settings::text(target, "terminal").starts_with("term-")) {
         return frf_refused("termId", "a terminal is kept by its station and working directory, not its id")
       }
-      let named = if frf_text(op, "kind") == "remote_folder" { settings::text(body, "name") } else { settings::text(body, "title") }
+      let named = if frf_text(op, "kind") == "station_item" { settings::text(body, "station") } else if frf_text(op, "kind") == "remote_folder" || frf_text(op, "kind") == "station_folder" { settings::text(body, "name") } else { settings::text(body, "title") }
       if named == "" {
         return frf_refused("badBody", "body: a name")
       }

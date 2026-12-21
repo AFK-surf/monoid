@@ -919,7 +919,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // stations (sfpages' stations_list.mbt, profiles_list.mbt); as a place of the bottom bar's, their ＋ the bar's notch
     .Setting(.Stations) =>
     made_at("stations", place, fn(p, core, here, frame, _stint, _acts, serial) {
-      sfpages::stations_list_node(p, core, here, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.shows(serial) })
+      sfpages::stations_list_node(p, core, here, src=src, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, frame, _stint, acts) {

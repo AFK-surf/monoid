@@ -67,3 +67,45 @@ pub fn typed_ws_records_from_base(j : base_codec::Json) -> TypedWsRecordsView {
 }
 
 pub fn typed_ws_records_same(a : TypedWsRecordsView, b : TypedWsRecordsView) -> Bool { a == b }
+
+#derive(Eq)
+pub struct TypedStationFolder {
+  pub realm : String, pub id : String, pub rank : String, pub name : String, pub note : String, pub icon : String
+}
+
+#derive(Eq)
+pub struct TypedStationItem {
+  pub realm : String, pub id : String, pub rank : String, pub folder : String, pub station : String
+}
+
+#derive(Eq)
+pub struct TypedStationRecordsView {
+  pub folders : ImmArray[TypedStationFolder], pub items : ImmArray[TypedStationItem], pub head : BusJson
+}
+
+pub fn typed_station_records_from_base(j : base_codec::Json) -> TypedStationRecordsView {
+  let folders : Array[TypedStationFolder] = []
+  let items : Array[TypedStationItem] = []
+  let present : Map[String, Bool] = Map::new()
+  for row in bitems(Some(j), "rows") {
+    let rv = Some(row)
+    let realm = btext(rv, "scope")
+    guard realm == "team" || realm == "personal" else { continue }
+    let body = bfield(rv, "body")
+    let id = btext(rv, "id")
+    let rank = btext(rv, "rank")
+    match btext(rv, "kind") {
+      "station_folder" => {
+        present.set(realm + "/" + id, true)
+        folders.push(TypedStationFolder::{ realm, id, rank, name: btext(body, "name"), note: btext(body, "note"), icon: btext(body, "icon") })
+      }
+      "station_item" => items.push(TypedStationItem::{ realm, id, rank, folder: btext(body, "folderId"), station: btext(body, "station") })
+      _ => ()
+    }
+  }
+  let kept : Array[TypedStationItem] = []
+  for i in items { if present.contains(i.realm + "/" + i.folder) { kept.push(i) } }
+  ws_rank_sort(folders, fn(f : TypedStationFolder) { f.rank }, fn(f : TypedStationFolder) { f.id })
+  ws_rank_sort(kept, fn(i : TypedStationItem) { i.rank }, fn(i : TypedStationItem) { i.id })
+  TypedStationRecordsView::{ folders: folders.take_imm(), items: kept.take_imm(), head: head_of_value(j, ["rows"]) }
+}

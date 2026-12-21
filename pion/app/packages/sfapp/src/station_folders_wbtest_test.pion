@@ -1,0 +1,156 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "signals"
+import "ui"
+
+fn station_menu_choose(t : ui::Tester, row : String, action : String) -> Unit {
+  let (x, y) = fat(t, row)
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  fmenu_tap(t, action)
+  t.run_for(ui::move_most_ms)
+}
+
+fn station_press_word(t : ui::Tester, word : String) -> Unit {
+  let (x, y) = fat(t, word)
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+}
+
+test "station folders: the first folder starts from a station menu, batch add, move scope, dissolve and undo" {
+  let (t, src) = fdesk("place-stations-tasks")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1") }) }
+  if t.find("未归类") is Some(_) || fkey(t, "新建文件夹") is Some(_) { panic("empty") }
+  station_menu_choose(t, "Willow", "新建文件夹…")
+  t.run_for(sf::presented_rest() - t.time())
+  t.type_text("Fleet")
+  fcreate(t)
+  t.run_for(ui::move_most_ms)
+  if read().1.length() != 1 || read().1[0].station != "st1" { panic("first item") }
+  station_menu_choose(t, "Fleet", "添加工作站…")
+  station_press_word(t, "搜索名称、地址或类型")
+  t.type_text("执行任务")
+  t.run_for(ui::move_most_ms)
+  station_press_word(t, "全选")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if read().1.length() != 3 { panic("filtered batch: " + read().1.length().to_string()) }
+  station_press_word(t, "Fleet")
+  if !sfbase::station_folder_folded("team", read().0[0].id) { panic("fold") }
+  station_press_word(t, "Fleet")
+  station_menu_choose(t, "Fleet", "转为个人文件夹")
+  let before = read()
+  if before.0[0].realm != "personal" || before.1.length() != 3 { panic("move") }
+  station_menu_choose(t, "Fleet", "解散文件夹")
+  if !read().0.is_empty() || !read().1.is_empty() { panic("dissolve") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if before != read() { panic("undo") }
+}
+
+test "station folders: drag between folders, reorder and return to ungrouped" {
+  let (t, src) = fdesk("place-stations-folders")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1").1 }) }
+  fcarry(t, "gpu-01", "生产节点")
+  let n = read().length()
+  if n != 5 { panic("attach: " + n.to_string()) }
+  fcarry(t, "gpu-01", "build-box")
+  let mut earlier = false
+  for i in read() {
+    if i.station == "gpu-01" || i.station == "bb22" { earlier = true }
+    if i.station == "aa11" && !earlier { panic("insert before") }
+  }
+  fcarry(t, "build-box", "我的调试")
+  for i in read() { if i.station == "aa11" && i.realm != "personal" { panic("scope") } }
+  station_menu_choose(t, "gpu-01", "移出文件夹")
+  fcarry(t, "build-box", "未归类")
+  if read().length() != n - 2 { panic("ungroup") }
+}
+
+test "station folders: layouts and touch targets in both themes" {
+  let errors : Array[String] = []
+  for mode in ["place-stations-folders", "settings-stations-folders", "place-stations-folders-40", "newchat-stations-folders"] {
+    for size in [(320.0,568.0), (390.0,844.0), (768.0,1024.0), (1280.0,800.0)] {
+      let (w, h) = size
+      for dark in [false,true] {
+        let audit = fn(scene : String) -> Array[String] {
+          new_run()
+          let src = fixture_app(scene)
+          sf::set_dark(Some(dark))
+          if dark { sf::set_language(Some("en")) }
+          if scene == "place-stations-tasks" { sfdesk::place_pick_station("ws1", "ws1/st1") }
+          let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=if w < 600.0 { 2 } else { 0 })
+          t.host_says_finger(Some(w < 600.0))
+          if dark { t.set_font_scale(1.3) }
+          t.run_for(first_page_ms + ui::move_most_ms)
+          let faults = t.audit()
+          t.set_font_scale(1.0)
+          sf::set_language(Option::None)
+          sf::set_dark(Option::None)
+          faults
+        }
+        let ref_mode = match mode {
+          "settings-stations-folders" => "settings-stations-tasks"
+          "newchat-stations-folders" => "newchat-station-many"
+          _ => "place-stations-tasks"
+        }
+        let faults = audit(mode)
+        if faults != [] {
+          let baseline = audit(ref_mode)
+          for fault in faults {
+            // The existing split handle intentionally straddles both panes.
+            // Require the same measured overlap on the ungrouped page.
+            if !fault.starts_with("apart:") || !fault.contains("edge_node.mbt") || !baseline.contains(fault) { errors.push(mode + " " + w.to_string() + ": " + fault) }
+          }
+        }
+      }
+    }
+  }
+  if errors != [] { panic(errors.join("\n")) }
+}
+
+test "station folders: no controls on empty station pages or pickers, chips and keyboard filter by folder" {
+  for mode in ["settings-stations-tasks", "newchat-station", "newchat-station-many"] {
+    let (t, _) = fdesk(mode)
+    if t.find("未归类") is Some(_) || fkey(t, "新建文件夹") is Some(_) { panic(mode) }
+  }
+  let t = npf_desk(mode="newchat-stations-folders")
+  station_press_word(t, "生产节点 4")
+  if t.find("exec-02") is Some(_) || t.find("exec-03") is None { panic("filter") }
+  station_press_word(t, "全部")
+  let fresh = npf_desk(mode="newchat-stations-folders")
+  fresh.type_text("GPU")
+  fresh.draw()
+  if fresh.find("exec-03") is Some(_) || fresh.find("exec-04") is None { panic("search") }
+  fresh.key(ui::key_code_down)
+  fresh.key(ui::key_code_up)
+  fresh.key(ui::key_code_enter)
+  npf_rest(fresh)
+  if sf::presenting() { panic("selection") }
+}
+
+test "station folders: move within scope and edit name, note and mark together" {
+  let (t, src) = fdesk("place-stations-folders")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1").0 }) }
+  station_menu_choose(t, "生产节点", "下移")
+  if read()[0].id != "sf1" { panic("down") }
+  station_menu_choose(t, "生产节点", "上移")
+  if read()[0].id != "sf0" { panic("up") }
+  station_menu_choose(t, "生产节点", "编辑文件夹")
+  t.run_for(sf::presented_rest() - t.time())
+  t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+  t.type_text("Build")
+  station_press_word(t, "一句话说明这个文件夹")
+  t.type_text("Daily")
+  t.click(.Button, label="更改图标")
+  t.run_for(ui::move_most_ms)
+  let cell = collections::opt_unwrap(collections::arr_iter(mark_cells(t)).find_first(fn(b) { b.label != "不使用图标" }))
+  t.click(.Button, label=cell.label)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  let f = read()[0]
+  if f.name != "Build" || f.note != "Daily" || f.icon == "" { panic("edit: " + f.name + "/" + f.note + "/" + f.icon) }
+}

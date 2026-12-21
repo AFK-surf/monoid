@@ -37,7 +37,7 @@ struct RigsFixture {
 ///|
 /// Whether the fixture's `mode` is one with the made-up rigs in it.
 fn rigs_fixture_mode(mode : String) -> Bool {
-  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks"
+  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks" || mode.contains("stations-folders")
 }
 
 ///|
@@ -86,7 +86,17 @@ fn rigs_fixture_name(id : String, name : String) -> String {
 
 ///|
 /// The made-up rigs as the workspace's view lists them (the settings' row counts them), by the fixture's mode.
+fn station_folder_rigs() -> codec::Json {
+  let rows : Array[codec::Json] = []
+  for i in 1..<41 {
+    let id = "exec-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    rows.push(obj([("id", str(id)), ("name", str(id)), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("mine", codec::Json::True), ("vouched", codec::Json::True), ("reached", if i == 16 || i == 28 { codec::Json::False } else { codec::Json::True })]))
+  }
+  codec::Json::Array(rows)
+}
+
 fn rigs_fixture_listed(mode : String) -> codec::Json {
+  if mode == "place-stations-folders-40" { return station_folder_rigs() }
   fx_rigs.outside = mode == "settings-stations-tasks-outside"
   if fleet_mode(mode) {
     return fleet_rigs_listed()
@@ -111,6 +121,7 @@ fn rigs_fixture_listed(mode : String) -> codec::Json {
 ///|
 /// The `rigs` topic of the made-up workspace, by the fixture's mode.
 fn rigs_fixture_topic(mode : String) -> codec::Json {
+  if mode == "place-stations-folders-40" { return obj([("locked", codec::Json::False), ("app", codec::Json::True), ("rigs", station_folder_rigs())]) }
   let locked = mode == "settings-station-tasks-locked"
   let rigs : Array[codec::Json] = []
   if true {

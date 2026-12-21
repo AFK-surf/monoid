@@ -56,6 +56,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
     Some(core_bus::TypedView::WsRecords(_)) => "wsRecords;" + head.stringify()
+    Some(core_bus::TypedView::StationRecords(_)) => "stationRecords;" + head.stringify()
     Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
     Some(core_bus::TypedView::StationMove(_)) => "stationMove;" + head.stringify()
     Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()

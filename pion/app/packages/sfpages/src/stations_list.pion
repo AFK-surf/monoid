@@ -24,7 +24,7 @@ import "view"
 /// that changes. `shown`: whether the page shows now (a stack keeps a page made once while another is over it): how
 /// each station is reached is sampled of it, so read only while it does, let go of as it is covered, as the old page's
 /// was.
-pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, shown? : () -> Bool) -> Unit {
+pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, shown? : () -> Bool, src? : sfbase::Source) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { true } }
   let tl = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Some(v) }) }
 
@@ -77,6 +77,33 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
   let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
   let rig_ids_now = signals::computed(fn(_) { collections::arr_map(rigs_now.get(), fn(x) { settings::text(Some(x), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let groups = signals::computed(fn(_) -> Option[sfbase::StationGroups] {
+    guard src is Some(source) else { return Option::None }
+    let (folders, items) = sfbase::station_records_of_ws(source, here().workspace)
+    guard !folders.is_empty() else { return Option::None }
+    Some(sfbase::station_folder_groups(folders, items, stations().unwrap_or([]), rigs_now.get()))
+  })
+  let loose_keys = fn() {
+    match groups.get() {
+      Some(g) => collections::arr_map(g.stations, fn(st) { settings::text(Some(st), "station") })
+      None => station_keys.get()
+    }
+  }
+  let loose_rigs = fn() {
+    match groups.get() {
+      Some(g) => collections::arr_map(g.rigs, sfbase::station_bare_id)
+      None => rig_ids_now.get()
+    }
+  }
+  let folder_menu = fn(id : String, origin : String) {
+    fn() -> Array[Option[sf::MenuItem]] {
+      match src {
+        Some(source) => station_row_folder_menu_items(source, here().workspace, id, origin=origin)
+        None => []
+      }
+    }
+  }
+  let group_lights : Map[String, sf::CardRowLit] = Map::new()
   let device_keys_now = signals::computed(fn(_) { collections::arr_map(devices_now.get(), fn(x) { "device/" + settings::text(Some(x), "station") + "/" + settings::text(Some(x), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (the rigs and the devices kept by their keys once, so a row is told only as its own one changes: View::keyed_by)
   let rigs_by = v.keyed_by(fn() { rigs_now.get() }, fn(x) { settings::text(Some(x), "id") })
@@ -119,15 +146,29 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       Some(a) => {
         // (a block each station, by its address, so the page's list makes only the rows in sight and near it
         // (View::scrolls_window), not all of them as it opens)
-        let rigs = rig_ids_now.get()
-        let out : Array[String] = if a.length() == 0 && rigs.is_empty() {
+        let rigs = loose_rigs()
+        let out : Array[String] = if a.length() == 0 && rigs.is_empty() && groups.get().is_none() {
           ["first"]
         } else {
           let xs : Array[String] = if unprotected_now.get() > 0 { ["unprotected", "overview"] } else { ["overview"] }
           if hub() is Some(_) {
             xs.push("hub")
           }
-          for addr in station_keys.get() {
+          if groups.get() is Some(g) {
+            xs.push("folders")
+            for group in collections::arr_concat(g.team, g.personal) {
+              let f = group.folder
+              let fk = f.realm + "/" + f.id
+              xs.push("folder/" + fk)
+              if sfbase::station_folder_folded(f.realm, f.id) { continue }
+              if group.members.is_empty() { xs.push("empty/" + fk) }
+              for member in group.members {
+                xs.push("fi/" + fk + "/" + (if member.rig { "r/" } else { "s/" }) + sfbase::station_bare_id(member.row))
+              }
+            }
+            if !g.stations.is_empty() || !g.rigs.is_empty() { xs.push("loose") }
+          }
+          for addr in loose_keys() {
             xs.push("station/" + addr)
           }
           if serverless_listed(core, here()) {
@@ -135,7 +176,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           }
           xs
         }
-        if !rigs.is_empty() {
+        if !rigs.is_empty() && (groups.get().is_none() || !loose_keys().is_empty() || serverless_listed(core, here())) {
           out.push("rigs")
         }
         for id in rigs {
@@ -181,12 +222,58 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/stations_list.pion@stillfail")
       }
       "hub" => hub_row_node(b, hub, fn() { (core.push)(.Hub) })
+      "folders" => {
+        if src is Some(source) {
+          sf::section_heading_with_ends_node(b, fn() { sf::t("web-main.folders.view_folders") }, fn(e) {
+            sf::icon_button_node(e, "folder-plus", fn() { sf::t("web-main.folders.new") }, fn() { station_folder_sheet(source, here().workspace) }, tips=tl) |> ignore
+          })
+        }
+      }
+      "loose" => sf::section_heading_node(b, fn() { sf::t("web-pages.stations.folders.ungrouped") })
+      k if k.starts_with("folder/") || k.starts_with("empty/") || k.starts_with("fi/") => {
+        guard src is Some(source) else { return }
+        let parts = k.split("/")
+        let fk = parts[1] + "/" + parts[2]
+        let group = fn() -> Option[sfbase::StationGroup] {
+          if groups.get() is Some(g) {
+            for x in (if parts[1] == "team" { g.team } else { g.personal }) {
+              if x.folder.id == parts[2] { return Some(x) }
+            }
+          }
+          Option::None
+        }
+        guard signals::untracked(group) is Some(first) else { return }
+        let current = fn() { group().unwrap_or(first) }
+        let folder = fn() { current().folder }
+        let ws = fn() { here().workspace }
+        if parts[0] == "folder" {
+          station_folder_heading_node(b, source, ws, .Whole, tl, folder, fn() { current().members.length() }, fn() { current().online })
+        } else if parts[0] == "empty" {
+          station_folder_empty_node(b, source, ws(), folder, .Whole)
+        } else {
+          let id = parts[4]
+          let address = ws() + "/" + id
+          let keys = fn() { collections::arr_map(current().members, fn(m) { sfbase::station_bare_id(m.row) }) }
+          let piece = sl_piece_of(keys, id)
+          let prev = sl_prev_of(keys, id)
+          let press = fn() { (core.push)(.Station(address)) }
+          let lit = match group_lights.get(fk) {
+            Some(l) => l
+            None => { let l = sf::CardRowLit::new(); group_lights.set(fk, l); l }
+          }
+          if parts[3] == "r" {
+            sl_rig_row_node(b, fn() { rigs_by.get(id) }, piece, press, lit=lit, key=id, prev_key=prev, folders=folder_menu(id, fk))
+          } else {
+            sl_station_row_node(b, core, fn() { stations_by.get(address) }, piece, press, shown, menu_address=address, lit=lit, key=id, prev_key=prev, tips=tl, folders=folder_menu(id, fk))
+          }
+        }
+      }
       "serverless" => serverless_block_node(b, core, here)
       "rigs" => sf::section_heading_node(b, fn() { sf::t("web-pages.rigs.mode.tasks") }, loc="src/sfpages/stations_list.pion@stillfail")
       "devices" => sf::section_heading_node(b, fn() { sf::t("web-pages.devices.title") }, loc="src/sfpages/stations_list.pion@stillfail")
       k if k.starts_with("station/") => {
         let address = utf16::exact_view(k, start=8)
-        let group_keys = fn() { station_keys.get() }
+        let group_keys = loose_keys
         // (its own station of the list, read by its address: told only as that one changes; while the block leaves
         // after its address leaves the list, keep the last known station and piece so the leaving row does not
         // blank, flip height or snap its corners mid-transition)
@@ -206,11 +293,11 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
         let piece = sl_piece_of(group_keys, address)
         let prev_key = sl_prev_of(group_keys, address)
-        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key, tips=tl)
+        sl_station_row_node(b, core, station, piece, fn() { (core.push)(.Station(address)) }, shown, menu_address=address, lit=station_lit, key=address, prev_key=prev_key, tips=tl, folders=folder_menu(sfbase::remote_bare_station(address), ""))
       }
       k if k.starts_with("rig/") => {
         let id = utf16::exact_view(k, start=4)
-        let in_group = signals::computed(fn(_) { rig_ids_now.get().contains(id) }, loc="src/sfpages/stations_list.pion@stillfail")
+        let in_group = signals::computed(fn(_) { loose_rigs().contains(id) }, loc="src/sfpages/stations_list.pion@stillfail")
         let last_rig : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
         let r = fn() {
           if !in_group.get() && last_rig.v is Some(_) {
@@ -224,10 +311,10 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
             Option::None => last_rig.v
           }
         }
-        let group_keys = fn() { rig_ids_now.get() }
+        let group_keys = loose_rigs
         let piece = sl_piece_of(group_keys, id)
         let prev_key = sl_prev_of(group_keys, id)
-        sl_rig_row_node(b, r, piece, fn() { (core.push)(.Station(here().workspace + "/" + id)) }, lit=rig_lit, key=id, prev_key=prev_key)
+        sl_rig_row_node(b, r, piece, fn() { (core.push)(.Station(here().workspace + "/" + id)) }, lit=rig_lit, key=id, prev_key=prev_key, folders=folder_menu(id, ""))
       }
       k if k.starts_with("device/") => {
         let in_group = signals::computed(fn(_) { device_keys_now.get().contains(k) }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -365,7 +452,7 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 ///   right; offline rows show their summary full-width on line 2.
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
-fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer) -> Unit {
+fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer, folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
   let menu_address = match menu_address { Some(v) => v, None => "" }
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
@@ -410,11 +497,17 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       if menu_address != "" {
         row.on_menu(fn(m) {
           let name = settings::text(signals::untracked(s), "name")
-          sf::menu(collections::arr_filter([
+          let menu = collections::arr_filter([
             Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right")),
             copy_item("web-pages.rowMenu.copyName", name),
             copy_item("web-pages.rowMenu.copyAddress", menu_address),
-          ], fn(i) { i is Some(_) }), from=sf::at_point(m.wx, m.wy))
+          ], fn(i) { i is Some(_) })
+          if folders is Some(make) {
+            let choices = signals::untracked(make)
+            if !choices.is_empty() { menu.push(Option::None) }
+            for item in choices { menu.push(item) }
+          }
+          sf::menu(menu, from=sf::at_point(m.wx, m.wy))
         })
         |> ignore
       }
@@ -916,7 +1009,7 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : 
 
 ///|
 /// Compact grouped row for a task-only station (rig).
-fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
+fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
@@ -924,6 +1017,12 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
+      if folders is Some(make) {
+        row.on_menu(fn(m) {
+          let choices = signals::untracked(make)
+          if !choices.is_empty() { sf::menu(choices, from=sf::at_point(m.wx, m.wy)) }
+        }) |> ignore
+      }
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
       row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
