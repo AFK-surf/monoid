@@ -1319,6 +1319,10 @@ void *sth_args(int64_t *out_len) {
     return all;
 }
 
+void sth_exit_now(int32_t code) {
+    _Exit((int)code);
+}
+
 int32_t sth_pid(void) {
 #ifdef _WIN32
     return (int32_t)GetCurrentProcessId();

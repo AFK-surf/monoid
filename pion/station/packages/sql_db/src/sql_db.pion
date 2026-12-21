@@ -1701,6 +1701,17 @@ pub fn Db::set_cache_size_kib(self : Db, kib : Int) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA cache_size = -" + kib.to_string())
 }
 
+/// During station handover, skip close checkpoints across all connections in this process.
+pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {
+  sqlite_ffi::set_no_ckpt_on_close_all(enable)
+}
+
+/// Skip the last connection's synchronous WAL checkpoint. The next opener can read the committed frames.
+pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
+  if self.closed { return false }
+  self.raw.set_no_ckpt_on_close(enable)
+}
+
 /// Waits for another's lock up to `ms` (`PRAGMA busy_timeout`, 0 none), moving no write generation.
 pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {

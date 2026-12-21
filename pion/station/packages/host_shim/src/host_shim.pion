@@ -37,6 +37,7 @@ extern "C" fn sth_shell_sync(op : Ptr, json : Ptr, json_len : Int64, out_len : P
 extern "C" fn sth_read_file_slice(path : Ptr, from : Int64, length : Int64, out_len : Ptr) -> Ptr
 extern "C" fn sth_sha256_hex(data : Ptr, len : Int64, out_hex : Ptr) -> Unit
 extern "C" fn sth_args(out_len : Ptr) -> Ptr
+extern "C" fn sth_exit_now(code : Int) -> Unit
 extern "C" fn sth_pid() -> Int
 extern "C" fn sth_exit(code : Int) -> Unit
 extern "C" fn sth_now_ms() -> Int64
@@ -718,6 +719,11 @@ pub fn split_nul_args(raw : Bytes) -> Array[String] {
 
 pub fn pid() -> Int {
   sth_pid()
+}
+
+/// Exit without running process destructors while another thread is still in SQLite.
+pub fn exit_now(code : Int) -> Unit {
+  sth_exit_now(code)
 }
 
 pub fn exit_process(code : Int) -> Unit {

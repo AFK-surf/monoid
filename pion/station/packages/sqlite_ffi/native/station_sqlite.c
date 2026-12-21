@@ -519,6 +519,10 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
 extern int sqlite3_close_v2(sqlite3 *db);
+#ifndef STQ_USE_SF_SQLITE3
+extern int sqlite3_db_config(sqlite3 *db, int op, ...);
+#define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
+#endif
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
 extern const char *sqlite3_errmsg(sqlite3 *db);
@@ -1965,6 +1969,36 @@ int64_t stq_table_use(int32_t what) {
     return n;
 }
 
+// During handover any actor may close the last connection. Apply this at close
+// so the owner of each connection still makes all SQLite calls on its thread.
+#ifndef STQ_USE_SF_SQLITE3
+static int32_t g_no_ckpt_on_close_all = 0;
+#endif
+
+void stq_set_no_ckpt_on_close_all(int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)enable;
+#else
+    STQ_STORE(g_no_ckpt_on_close_all, enable ? 1 : 0);
+#endif
+}
+
+int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)enable;
+    return 1; // The app does not expose sqlite3_db_config.
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) return STQ_SQLITE_MISUSE;
+    int mode = enable ? 1 : 0;
+    int out = 0;
+    int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, mode, &out);
+    if (rc != 0) return (int32_t)rc;
+    return out == mode ? 0 : 1; // SQLITE_ERROR
+#endif
+}
+
 int32_t stq_close(int64_t db_h) {
     uint32_t slot = 0, gen = 0;
     if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
@@ -2007,6 +2041,12 @@ int32_t stq_close(int64_t db_h) {
     if (db == NULL) {
         return STQ_SQLITE_MISUSE;
     }
+#ifndef STQ_USE_SF_SQLITE3
+    if (STQ_LOAD(g_no_ckpt_on_close_all) != 0) {
+        int out = 0;
+        (void)sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &out);
+    }
+#endif
     int32_t close_rc = (int32_t)sqlite3_close_v2(db);
 #ifndef _WIN32
     if (stamp_tracked) {

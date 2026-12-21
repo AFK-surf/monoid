@@ -32,6 +32,7 @@
 
 struct sqlite3 {
     int flags;
+    int no_ckpt;
     int busy_timeout;
     int changes;
     int autocommit;
@@ -272,10 +273,24 @@ static void test_search_match(void) {
 }
 #undef TEXT
 
+static _Thread_local int no_ckpt_at_close;
+
 int sqlite3_close_v2(sqlite3 *db) {
+    no_ckpt_at_close = db != NULL ? db->no_ckpt : -1;
     closed++;
     free(db);
     return 0;
+}
+
+static int config_rc, config_mismatch;
+int sqlite3_db_config(sqlite3 *db, int op, ...) {
+    if (op != 1006) return 1;
+    va_list args;
+    va_start(args, op);
+    db->no_ckpt = va_arg(args, int);
+    *va_arg(args, int *) = db->no_ckpt ^ config_mismatch;
+    va_end(args);
+    return config_rc;
 }
 
 int sqlite3_busy_timeout(sqlite3 *db, int ms) {
@@ -823,6 +838,14 @@ static void test_stop_word(void) {
     int64_t db = stq_open("stop.db", 2 | 64 | 32768, 250);
     sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
     REQUIRE(db > 0 && conn->busy_timeout == 250 && conn->progress == NULL);
+    REQUIRE(stq_set_no_ckpt_on_close(0, 1) == 21);
+    REQUIRE(stq_set_no_ckpt_on_close(db, 7) == 0 && conn->no_ckpt == 1);
+    REQUIRE(stq_set_no_ckpt_on_close(db, 0) == 0 && conn->no_ckpt == 0);
+    config_mismatch = 1;
+    REQUIRE(stq_set_no_ckpt_on_close(db, 1) == 1);
+    config_rc = 5;
+    REQUIRE(stq_set_no_ckpt_on_close(db, 0) == 5);
+    config_rc = config_mismatch = 0;
     REQUIRE(stq_stop_on(db, &word) == 0);
     REQUIRE(conn->progress != NULL && conn->progress_every == 1000 && conn->busy != NULL);
     // Not said: nothing given up; a wait for a lock waits as the busy timeout would.
@@ -1109,7 +1132,18 @@ static void *stq_stamp_tsan_worker(void *arg) {
 }
 #endif
 
+static void test_handover_close(void) {
+    int64_t first = stq_open("first.db", 6, 0);
+    int64_t second = stq_open("second.db", 6, 0);
+    REQUIRE(first > 0 && second > 0);
+    stq_set_no_ckpt_on_close_all(1);
+    REQUIRE(stq_close(first) == 0 && no_ckpt_at_close == 1);
+    stq_set_no_ckpt_on_close_all(0);
+    REQUIRE(stq_close(second) == 0 && no_ckpt_at_close == 0);
+}
+
 int main(void) {
+    test_handover_close();
     test_search_match();
     test_file_id();
     test_wal_hook();

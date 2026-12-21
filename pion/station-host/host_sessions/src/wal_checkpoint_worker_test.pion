@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_shim"
+import "host_runtime"
 import "sql_db"
 import "station_sys"
 
@@ -118,5 +119,70 @@ test "wal checkpoint: frames a reader's snapshot holds are written at the next s
   reader.close()
   ckpt.close()
   writer.close()
+  wck_clean(dir)
+}
+
+fn wck_size(path : String) -> Int {
+  match station_sys::read_file_strict(path) { Ok(b) => b.length(); Err(_) => panic("read " + path) }
+}
+
+test "wal checkpoint: worker close leaves committed frames for a normal connection" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("close")
+  let path = wck_store(dir)
+  let before = wck_size(path)
+  let worker = match wal_checkpoint_db(w, path, host_runtime::CancelToken::new()) {
+    Some(db) => db
+    None => panic("open worker")
+  }
+  wck_exec(worker, "INSERT INTO t(v) VALUES(hex(zeroblob(65536)))")
+  worker.close()
+  debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "no backfill")
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(reader.first("SELECT 1 FROM t WHERE v=hex(zeroblob(65536))", []) is Ok(Some(_)), "read full value")
+  reader.close()
+  debug_assert(wck_size(path) > before && station_sys::stat_raw(path + "-wal").is_none(), "normal close checkpoints")
+  wck_clean(dir)
+}
+
+test "wal checkpoint: handover skips the first wait and a completed step clears in_flight" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("handover")
+  let path = wck_store(dir)
+  let worker = match wal_checkpoint_db(w, path, host_runtime::CancelToken::new()) {
+    Some(db) => db
+    None => panic("open worker")
+  }
+  let before = wck_size(path)
+  wck_exec(worker, "INSERT INTO t(v) VALUES(hex(zeroblob(65536)))")
+  let flag = AtomicInt::new(0)
+  run_wal_checkpoint_worker(w, path, host_runtime::CancelToken::new(), handover=Some(AtomicInt::new(1)), in_flight=Some(flag))
+  debug_assert(flag.load() == 0 && wck_size(path) == before, "handover skipped checkpoint")
+  flag.store(1)
+  let dv = tracked_checkpoint_step(worker, -1L, Some(flag))
+  debug_assert(dv >= 0L && flag.load() == 0 && wck_size(path) > before, "step completed")
+  worker.close()
+  wck_clean(dir)
+}
+
+test "wal checkpoint: handover skips backfill on the last actor connection and resets" (w : World) {
+  station_sys::set_world(w)
+  let dir = wck_dir("last-actor")
+  let path = wck_store(dir)
+  let before = wck_size(path)
+  let c1 = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c2 = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Have the second connection read the WAL before the writer closes.
+  wck_exec(c1, "INSERT INTO t(v) VALUES(zeroblob(65536))")
+  debug_assert(c2.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", []) is Ok(Some(_)), "committed data")
+  sql_db::set_no_ckpt_on_close_all(true)
+  c1.close()
+  c2.close()
+  sql_db::set_no_ckpt_on_close_all(false)
+  debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "last actor left frames in WAL")
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(reader.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", []) is Ok(Some(_)), "reopened full value")
+  reader.close()
+  debug_assert(wck_size(path) > before && station_sys::stat_raw(path + "-wal").is_none(), "normal close restored")
   wck_clean(dir)
 }

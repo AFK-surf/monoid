@@ -113,6 +113,7 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex);
 
 // Process & runtime utilities.
 void *sth_args(int64_t *out_len);
+void sth_exit_now(int32_t code);
 int32_t sth_pid(void);
 void sth_exit(int32_t code);
 int64_t sth_now_ms(void);
