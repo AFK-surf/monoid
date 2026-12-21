@@ -34,8 +34,8 @@ test "tell_device_changes delivers workspace-scoped rig events without email fil
     }
     false
   }
-  debug_assert(has(alice_w1, "event: rig.changed") && has(alice_w1, "event: adb-grant"), "alice gets workspace rig event and own adb-grant")
-  debug_assert(has(bob_w1, "event: rig.changed") && !has(bob_w1, "event: adb-grant"), "bob gets workspace rig event only")
-  debug_assert(!has(alice_w2, "event: rig.changed") && !has(alice_w2, "event: adb-grant"), "other workspace gets neither")
+  debug_assert(has(alice_w1, "event: rigs") && !has(alice_w1, "event: rig.changed") && has(alice_w1, "event: adb-grant"), "alice gets workspace rigs snapshot and own adb-grant")
+  debug_assert(has(bob_w1, "event: rigs") && !has(bob_w1, "event: rig.changed") && !has(bob_w1, "event: adb-grant"), "bob gets workspace rigs snapshot only")
+  debug_assert(!has(alice_w2, "event: rigs") && !has(alice_w2, "event: adb-grant"), "other workspace gets neither")
   db.close()
 }

@@ -73,8 +73,25 @@ fn tell_device_notices(w : World, s : Scope, engine : SessionEngine, db : sql_db
   }
 }
 
-fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent]) -> Bool {
+fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent], on_rigs~ : Option[(String) -> Unit] = None) -> Bool {
+  let seen_rigs_ws : Map[String, Bool] = Map::new()
   for ev in items {
+    if ev.name.starts_with("rig.") {
+      if ev.workspace != "" && !seen_rigs_ws.contains(ev.workspace) {
+        seen_rigs_ws.set(ev.workspace, true)
+        match on_rigs {
+          Some(f) => f(ev.workspace)
+          None => {
+            let snap = base_codec::json_obj([
+              ("workspace", base_codec::json_str(ev.workspace)),
+              ("rigs", base_codec::json_arr([])),
+            ])
+            events.tell("rigs", snap, base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace))]), Some("rigs\u{0}" + ev.workspace))
+          }
+        }
+      }
+      continue
+    }
     let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
     let to_fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ev.workspace))]
     if ev.email != "" { to_fields.push(("email", base_codec::json_str(ev.email))) }

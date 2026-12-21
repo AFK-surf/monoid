@@ -1,8 +1,10 @@
 import "base_codec"
+import "builders_core"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_local"
 import "sql_db"
 
 // Shared chat list baseline, incremental diffing (`chat-shared` / `chat-shared-removed`),
@@ -81,6 +83,9 @@ struct PendingLocalOpen {
   ch : Channel[Int64]
 }
 
+let USAGE_EVERY_MS : Int64 = 60000L
+let WORKLOAD_EVERY_MS : Int64 = 60000L
+
 struct SharedEventsState {
   mut dirty_gen : Int64
   mut flushed_gen : Int64
@@ -103,6 +108,17 @@ struct SharedEventsState {
   names : Map[String, String]
   // The changed sessions whose summaries are told as `session` (member_events_sessions.pion): one read at a time.
   sessions : SessionEventsState
+  // Last observed running state per job id for accurate `was_running != is_running` workload SSE transitions.
+  job_running : Map[String, Bool]
+  // 1-minute leading+trailing throttles matching Node `station/src/api/events.ts` (`USAGE_EVERY_MS` / `WORKLOAD_EVERY_MS`).
+  mut usage_told : Int64
+  mut usage_due : Int64
+  mut usage_pending : Bool
+  mut usage_all : Bool
+  mut usage_from : Option[Int64]
+  mut workload_told : Int64
+  mut workload_due : Int64
+  mut workload_pending : Bool
 }
 
 fn SharedEventsState::new() -> SharedEventsState {
@@ -126,7 +142,124 @@ fn SharedEventsState::new() -> SharedEventsState {
     inflight_cancel: None,
     names: Map::new(),
     sessions: SessionEventsState::new(),
+    job_running: Map::new(),
+    usage_told: -USAGE_EVERY_MS,
+    usage_due: -1L,
+    usage_pending: false,
+    usage_all: false,
+    usage_from: None,
+    workload_told: -WORKLOAD_EVERY_MS,
+    workload_due: -1L,
+    workload_pending: false,
   }
+}
+
+fn MemberEvents::flush_usage_at(self : MemberEvents, now : Int64) -> Unit {
+  if !self.shared.usage_pending {
+    self.shared.usage_due = -1L
+    return
+  }
+  let payload = if self.shared.usage_all {
+    base_codec::json_obj([])
+  } else {
+    match self.shared.usage_from {
+      Some(f) => base_codec::json_obj([("from", sql_db::int64_to_json(f))])
+      None => base_codec::json_obj([])
+    }
+  }
+  self.shared.usage_pending = false
+  self.shared.usage_all = false
+  self.shared.usage_from = None
+  self.shared.usage_due = -1L
+  self.shared.usage_told = now
+  self.tell("usage", payload, base_codec::json_obj([]), None)
+}
+
+fn MemberEvents::note_usage_at(self : MemberEvents, from_opt : Option[Int64], now : Int64) -> Unit {
+  match from_opt {
+    None => {
+      self.shared.usage_all = true
+      self.shared.usage_from = None
+    }
+    Some(f) => if !self.shared.usage_all {
+      match self.shared.usage_from {
+        None => self.shared.usage_from = Some(f)
+        Some(prev) if f < prev => self.shared.usage_from = Some(f)
+        _ => ()
+      }
+    }
+  }
+  self.shared.usage_pending = true
+  if self.shared.usage_due >= 0L { return }
+  let due = self.shared.usage_told + USAGE_EVERY_MS
+  if due <= now {
+    self.flush_usage_at(now)
+  } else {
+    self.shared.usage_due = due
+  }
+}
+
+fn MemberEvents::flush_workload_at(self : MemberEvents, now : Int64) -> Unit {
+  if !self.shared.workload_pending {
+    self.shared.workload_due = -1L
+    return
+  }
+  self.shared.workload_pending = false
+  self.shared.workload_due = -1L
+  self.shared.workload_told = now
+  self.tell("workload", base_codec::json_obj([]), base_codec::json_obj([]), Some("workload"))
+}
+
+fn MemberEvents::note_workload_at(self : MemberEvents, now : Int64) -> Unit {
+  self.shared.workload_pending = true
+  if self.shared.workload_due >= 0L { return }
+  let due = self.shared.workload_told + WORKLOAD_EVERY_MS
+  if due <= now {
+    self.flush_workload_at(now)
+  } else {
+    self.shared.workload_due = due
+  }
+}
+
+fn MemberEvents::throttled_delay(self : MemberEvents, now : Int64) -> Int64 {
+  let mut best = -1L
+  if self.shared.usage_due >= 0L {
+    let d = if self.shared.usage_due <= now { 0L } else { self.shared.usage_due - now }
+    best = d
+  }
+  if self.shared.workload_due >= 0L {
+    let d = if self.shared.workload_due <= now { 0L } else { self.shared.workload_due - now }
+    if best < 0L || d < best { best = d }
+  }
+  best
+}
+
+fn MemberEvents::tick_throttled(self : MemberEvents, now : Int64) -> Unit {
+  if self.shared.usage_due >= 0L && now >= self.shared.usage_due {
+    self.flush_usage_at(now)
+  }
+  if self.shared.workload_due >= 0L && now >= self.shared.workload_due {
+    self.flush_workload_at(now)
+  }
+}
+
+fn MemberEvents::job_committed(self : MemberEvents, id : String, prev_running~ : Option[Bool] = None) -> Unit {
+  if id == "" { return }
+  let now_state = job_store_state(self.db, id)
+  if now_state == "" { return }
+  let now_running = now_state == "running"
+  let was_running = match prev_running {
+    Some(b) => b
+    None => self.shared.job_running.get(id).unwrap_or(false)
+  }
+  self.shared.job_running.set(id, now_running)
+  let rows : Array[base_codec::Json] = [
+    base_codec::json_obj([("type", base_codec::json_str("job")), ("id", base_codec::json_str(id))]),
+  ]
+  if was_running != now_running {
+    rows.push(base_codec::json_obj([("type", base_codec::json_str("workload"))]))
+  }
+  self.changed(rows)
 }
 
 fn MemberEvents::attach_pool(self : MemberEvents, pool : WaitPool, box : host_runtime::Mailbox[Request]) -> Unit {
@@ -825,7 +958,32 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         }
         self.tell("chat-mark", base_codec::json_obj(mark_fields), target, None)
       }
-      Some(base_codec::Json::Str("jobRemoved")) => self.tell("job-removed", base_codec::json_obj([("id", str(c, "id")), ("session", str(c, "session"))]), sees("session", str(c, "session")), Some("job\u{0}" + field(c, "id")))
+      Some(base_codec::Json::Str("job")) => {
+        let jid = field(c, "id")
+        if jid != "" {
+          let ask_job = base_codec::json_obj([
+            ("id", base_codec::json_str(jid)),
+            ("listed", base_codec::json_bool(true)),
+          ])
+          match readops_local::job(self.db, builders_core::ShellClient::new(), ask_job) {
+            Ok(shown) => self.tell("job", shown, sees("job", base_codec::json_str(jid)), Some("job\u{0}" + jid))
+            Err(_) => ()
+          }
+        }
+      }
+      Some(base_codec::Json::Str("jobRemoved")) => {
+        let jid = field(c, "id")
+        if jid != "" { let _ = self.shared.job_running.remove(jid) }
+        self.tell("job-removed", base_codec::json_obj([("id", str(c, "id")), ("session", str(c, "session"))]), sees("session", str(c, "session")), Some("job\u{0}" + jid))
+      }
+      Some(base_codec::Json::Str("usage")) => {
+        let from_opt : Option[Int64] = match base_codec::json_get(c, "from") {
+          Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+          _ => None
+        }
+        self.note_usage_at(from_opt, events_now())
+      }
+      Some(base_codec::Json::Str("workload")) => self.note_workload_at(events_now())
       _ => ()
     }
   }

@@ -717,8 +717,15 @@ fn stop_archived_session_db_jobs(
         match jobs.stop(id, now, true) {
           Ok(_) => stopped_ids.set(id, true)
           Err(_) => {
-            let _ = db.run("UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1) WHERE id = ?2", [sql_db::int64_to_json(now), base_codec::json_str(id)])
-            stopped_ids.set(id, true)
+            let was_running = job_store_state(db, id) == "running"
+            let n = db.run(
+              "UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1) WHERE id = ?2 AND state <> 'stopped'",
+              [sql_db::int64_to_json(now), base_codec::json_str(id)],
+            )?
+            if n > 0 {
+              note_job_committed(jobs, id, prev_running=Some(was_running))
+              stopped_ids.set(id, true)
+            }
           }
         }
       }
@@ -778,8 +785,14 @@ fn stop_archived_session_jobs(
 ) -> Result[Unit, sql_db::SqlError] {
   let stopped_ids : Map[String, Bool] = Map::new()
   // (its schedules, paused ones too: no process of their own, one statement: job_schedules.pion)
+  let prev_sched_running : Map[String, Bool] = Map::new()
+  match db.all("SELECT id FROM jobs WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running'", [base_codec::json_str(archived)]) {
+    Ok(rows) => { for r in rows { prev_sched_running.set(text_column(r, "id"), true) } }
+    Err(_) => ()
+  }
   for id in job_runs::schedules_stop_of_session_in_tx(db, archived, now)? {
     jobs.end_once(id, now)
+    note_job_committed(jobs, id, prev_running=Some(prev_sched_running.contains(id)))
     stopped_ids.set(id, true)
   }
   for j in jobs.list(Some(archived)) {

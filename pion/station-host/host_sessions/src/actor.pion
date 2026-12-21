@@ -133,6 +133,30 @@ fn actor_member_stream_note(
   }
 }
 
+fn actor_drain_usage_event(counter : UsageCounter, events : MemberEvents) -> Unit {
+  match counter.take_usage_event() {
+    Some(from_opt) => {
+      let fs : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("usage"))]
+      if let Some(f) = from_opt { fs.push(("from", sql_db::int64_to_json(f))) }
+      events.changed([base_codec::json_obj(fs)])
+    }
+    None => ()
+  }
+}
+
+fn actor_handle_move_shown(shown : Option[MovingOut], events : MemberEvents, publish : () -> Unit) -> Array[String] {
+  let keys = match shown {
+    Some(s) => {
+      s.taken()
+      s.take_released()
+    }
+    None => []
+  }
+  events.tell("move", base_codec::json_obj([("changed", base_codec::json_bool(true))]), base_codec::json_obj([]), Some("move"))
+  publish()
+  keys
+}
+
 fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) -> T {
   let is_fg_write = method != "GET" && method != "HEAD"
   let fg_guard = if is_fg_write { begin_active_fg_write(db_path) } else { None }
@@ -287,6 +311,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
     owner.failover.handoff_here = field(remoting.cloud_state(), "station")
+    owner.failover.tell_live = Some(fn(name : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
+      remoting.events.tell_now(name, payload, to)
+    })
+    let rigs_refresh = RigsRefreshState::new()
     owner.cmft.pool = Some(connect_pool); owner.cmft.mcp_pool = Some(cmft_mcp_pool); owner.cmft.mcp_call_pool = Some(cmft_mcp_call_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands) }
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
@@ -677,6 +705,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_REMOTING_FIRE)
         remoting.fire(remote_now())
         for uk in counted { remoting.notify_usage_counted(uk) }
+        actor_drain_usage_event(counter, remoting.events)
         watch.at_sub(SUB_LOGINS_OVERVIEW)
         let url_changed = profile_logins.drain_login_page_urls()
         let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
@@ -827,7 +856,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a request the vault let go with no decision told, its card's outcome queued: vault request_told.pion)
         match vault { Some(door) => if door.actor.take_card_outbox_dirty() { card_worker.wake(owner.wall_ms(w)) }; None => () }
         tell_stt_changes(remoting.events,plugins)
-        let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
+        let had_dev_ev = tell_device_changes(
+          remoting.events,
+          dev_ev.drain(),
+          on_rigs=if devices.is_some() { Some(fn(ws : String) -> Unit { rigs_refresh.mark_dirty(ws) }) } else { None },
+        )
+        if devices.is_some() && rigs_refresh.has_dirty() {
+          rigs_refresh.pump(owner.mono_ms(), waits, plane, box)
+        }
         if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
         tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
@@ -909,7 +945,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
-            if due { publish() }
+            if due {
+              remoting.events.tell("move", base_codec::json_obj([("changed", base_codec::json_bool(true))]), base_codec::json_obj([]), Some("move"))
+              publish()
+            }
             if delay >= 0L && (wait_ms < 0L || delay < wait_ms) { wait_ms = delay }
           }
           None => ()
@@ -920,6 +959,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
+        if devices.is_some() {
+          let rigs_wait_ms = rigs_refresh.delay(owner.mono_ms())
+          if rigs_wait_ms >= 0L && (wait_ms < 0L || rigs_wait_ms < wait_ms) { wait_ms = rigs_wait_ms }
+        }
         let auth_recheck_wait = auth_recheck_delay(owner, owner.mono_ms())
         if auth_recheck_wait == 0L {
           let _ = fire_due_auth_recheck_timeouts(w, s, engine, db, owner)
@@ -1153,17 +1196,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys,take_inbound)
               Some(MoveShown) => {
-                match owner.moves {
-                  Some(m) => {
-                    m.shown.taken()
-                    let keys = m.shown.take_released()
-                    if serving && keys.length() > 0 {
-                      match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () }
-                    }
-                  }
-                  None => ()
+                let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)
+                if serving && keys.length() > 0 {
+                  match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () }
                 }
-                publish()
               }
               Some(RostersChanged) => {
                 if remoting.has_active_rig_jobs() { remoting.reconcile_rig_revocations(w) }
@@ -1239,6 +1275,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
               Some(Told(name, data_json, to_json, key)) => apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
+              Some(TellLive(name, data_json, to_json)) => apply_told_live_event(remoting, name, data_json, to_json)
+              Some(RigsSnapshotDone(ws, body_opt)) => {
+                let rigs_now = owner.mono_ms()
+                match body_opt {
+                  Some(body) => {
+                    rigs_refresh.finish(ws, true, rigs_now)
+                    let to = base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws))]))
+                    apply_told_event(remoting, admin, copies, "rigs", body, to, "rigs\u{0}" + ws)
+                  }
+                  None => rigs_refresh.finish(ws, false, rigs_now)
+                }
+                if devices.is_some() && rigs_refresh.has_dirty() {
+                  rigs_refresh.pump(rigs_now, waits, plane, box)
+                }
+              }
               Some(MachineProfileFinish(runtime, list_json, done)) => {
                 let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews))
                 if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime) }
@@ -1482,9 +1533,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     let _ = schedules_stop_of(db, jobs, sess, now)
                     for j in jobs.list(Some(sess)) {
                       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-                        if jobs.stop(j.id, now, true).is_ok() {
-                          let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-                          let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+                        if let Ok(stopped_j) = jobs.stop(j.id, now, true) {
+                          if !job_stop_already_persisted(db, stopped_j) {
+                            let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+                            let was_running = job_store_state(db, j.id) == "running"
+                            match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+                              Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+                              _ => ()
+                            }
+                          }
                         }
                       }
                     }
@@ -2265,6 +2322,15 @@ fn apply_told_event(
     let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
     remoting.events.tell(name, said, to, if key == "" { None } else { Some(key) })
   }
+}
+
+fn apply_told_live_event(
+  remoting : Remoting,
+  name : String, data_json : String, to_json : String,
+) -> Unit {
+  let said = match base_codec::json_parse(data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  remoting.events.tell_now(name, said, to)
 }
 
 fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed : Bool, replaced : Bool) -> Array[String] {

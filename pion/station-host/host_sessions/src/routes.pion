@@ -264,6 +264,10 @@ pub enum Request {
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
+  // Ephemeral live SSE event (no replay log entry, no id; e.g., billed-fallback).
+  TellLive(String, String, String)
+  // Single-flight off-actor `rigs` snapshot result: `(workspace, Some(body_json) | None)`.
+  RigsSnapshotDone(String, Option[String])
   // A session told something by the station from another thread (its inbox read again).
   Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)

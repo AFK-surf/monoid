@@ -340,7 +340,7 @@ fn stop_remote_connect_sessions(
     let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
     let mut is_dup = false
     let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
-    let post_jobs : Array[(String, Bool, Bool, Int)] = []
+    let post_jobs : Array[(String, Bool, Bool, Bool, Int)] = []
     let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       is_dup = false
       effects.clear()
@@ -365,13 +365,13 @@ fn stop_remote_connect_sessions(
           if waiting {
             let jids = station_store::running_wait_job_ids(t, key)?
             for jid in jids {
-              let is_sched = match t.first(
-                "SELECT 1 AS x FROM jobs WHERE id = ?1 AND kind = 'schedule'",
+              let (is_sched, sched_was_running) = match t.first(
+                "SELECT state FROM jobs WHERE id = ?1 AND kind = 'schedule'",
                 [base_codec::json_str(jid)],
               ) {
-                Ok(Some(_)) => true
-                Ok(None) => false
-                Err(e) if e.message.contains("no such column") => false
+                Ok(Some(r)) => (true, text_column(r, "state") == "running")
+                Ok(None) => (false, false)
+                Err(e) if e.message.contains("no such column") => (false, false)
                 Err(e) => return Err(e)
               }
               if is_sched {
@@ -385,7 +385,7 @@ fn stop_remote_connect_sessions(
                     }
                     None => ()
                   }
-                  post_jobs.push((jid, true, true, idx))
+                  post_jobs.push((jid, true, true, sched_was_running, idx))
                 }
               } else {
                 let idx = action_idx
@@ -396,7 +396,7 @@ fn stop_remote_connect_sessions(
                   }
                   None => ()
                 }
-                post_jobs.push((jid, false, false, idx))
+                post_jobs.push((jid, false, false, false, idx))
               }
             }
           }
@@ -469,11 +469,11 @@ fn stop_remote_connect_sessions(
     let mut left_pending = false
     // Apply idempotent job stops strictly AFTER SQLite commit.
     for pj in post_jobs {
-      let (jid, is_sched, stopped_sched, idx) = pj
+      let (jid, is_sched, stopped_sched, sched_was_running, idx) = pj
       let job_done = if is_sched {
         if stopped_sched {
           jobs.end_once(jid, now_ms)
-          (jobs.on_notice_committed)(jid)
+          note_job_committed(jobs, jid, prev_running=Some(sched_was_running))
         }
         true
       } else {
