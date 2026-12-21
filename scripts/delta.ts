@@ -354,14 +354,32 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
         const n = run.made + run.len - scan;
         len = n + matchlen(pos + n, scan + n);
       } else {
-        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize && equal16(cur, scan)) {
-          pos = cur;
-          len = 16 + matchlen(cur + 16, scan + 16);
-          if (scsc < scan + len) {
-            oldscore += scan + len - scsc;
-            scsc = scan + len;
+        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize) {
+          if (equal16(cur, scan)) {
+            pos = cur;
+            len = 16 + matchlen(cur + 16, scan + 16);
+            if (scsc < scan + len) {
+              oldscore += scan + len - scsc;
+              scsc = scan + len;
+            }
+            if (len === oldscore) break;
+          } else {
+            // Relocations change a few bytes per instruction group. Keep the offset and recheck halfway through.
+            let eq = 0;
+            for (let k = 0; k < 16; k++) if (old[cur + k] === made[scan + k]) eq++;
+            if (eq >= 12) {
+              misses = 0;
+              let step = 8;
+              if (run && run.made > scan && run.made - scan < step) step = run.made - scan;
+              if (scan + step > newsize) step = newsize - scan;
+              for (let i = 0; i < step; i++) {
+                if (scan < scsc && at(scan + lastoffset) === made[scan]) oldscore--;
+                scan++;
+              }
+              if (scsc < scan) scsc = scan;
+              continue;
+            }
           }
-          if (len === oldscore) break;
         }
         len = searchSa(scan);
       }
