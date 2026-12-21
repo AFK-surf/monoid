@@ -2784,6 +2784,8 @@ function nativesStep(t: TestContext) {
     .join("\n")
     .replaceAll("${{ vars.MINI1 }}", "on");
 
+  // A short list can fit in the pipe before grep exits, so a successful run alone cannot rule out SIGPIPE.
+  assert.doesNotMatch(script, /(?<!\|)\|\s*grep\s+-\w*q/);
   const shared = mkdtempSync(join(tmpdir(), "natives-plan-"));
   t.after(() => rmSync(shared, { recursive: true, force: true }));
   const bin = join(shared, "bin");
@@ -3229,6 +3231,23 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     }
   }
   assert.ok(winJobs >= 17, `expected >= 17 Windows jobs, saw ${winJobs}`);
+});
+
+test("native plans match whole parts at either end of a list under pipefail", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  const shell = "shell-station:win32-x64";
+  const reader = "pion-reader:win32-x64";
+  const mesh = "mesh:win32-x64";
+  const helper = "helper:darwin-arm64";
+  const plan = (...parts: string[]) => run("merge_group", { station: "true" }, [...parts, reader]).out;
+  for (const parts of [[shell, mesh, "rescue:darwin-arm64", helper], [mesh, shell, helper, "shell-apple:darwin-arm64"]]) {
+    const out = plan(...parts);
+    assert.equal(out.missing_win_list, reader);
+    assert.equal(out.natives_mac_runner, '["self-hosted","quick"]');
+  }
+  const other = plan(mesh, "shell-station:win32-arm64", helper);
+  assert.equal(other.missing_win_list, "");
+  assert.equal(other.natives_mac_runner, '"macos-26"');
 });
 
 test("Windows x64 readers wait for Stage 2 only when Stage 1 builds their shell", { skip: process.platform === "win32" }, (t) => {
