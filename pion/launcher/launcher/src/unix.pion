@@ -5,18 +5,7 @@ fn replace(w : World, s : State) -> Unit {
   s.relink = never
   s.switch = false
   s.renew = false
-  if upgrade && !s.stopping && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && s.checking.id == 0 {
-    s.c.cache = []
-    reset_heal(s)
-    s.restart = never
-    forget(s.c.run + "handoff-failed")
-    let e = station(w, s.c, "run")
-    if e.kind == "" || e.kind == "none" {
-      failure(w, s, "cannot run stillfail-station-pion after update")
-      enter_self_heal(w, s, now())
-    } else { launch(w, s, false) }
-    return
-  }
+  if replace_idle(w, s, upgrade) { return }
   if s.stopping || s.current.id == 0 || s.current.ending || s.next.id > 1 || s.retiring.id > 1 { return }
   forget(s.c.run + "handoff-failed")
   if upgrade {
