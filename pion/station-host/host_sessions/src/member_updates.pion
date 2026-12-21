@@ -8,22 +8,9 @@ import "host_upkeep"
 // alone; each answered with the lines as they are after it. Asked of host_main's updates actor on the wait pool, which
 // waits for what it waits on (a reading, an installer's plan).
 
-// (the door kept for the overview: the actor's lines, never waited on)
-let UPDATES_SEEN : Mutex[Array[host_upkeep::UpdatesDoor]] = Mutex::new([])
-
-fn keep_updates_door(door : Option[host_upkeep::UpdatesDoor]) -> Unit {
-  match door {
-    Some(d) => { UPDATES_SEEN.with_lock(fn(held) { held.clear(); held.push(d) }) }
-    None => ()
-  }
-}
-
 /// The overview's `updates` (updates.ts `get` in the station's language); None where this host has no updates.
 fn updates_view(w : World, data : String) -> Option[base_codec::Json] {
-  let door = UPDATES_SEEN.with_lock(fn(held) {
-    let door = if held.length() > 0 { Some(held[0]) } else { None }
-    door
-  })
+  let door = updates_door_for(data)
   match door { Some(d) => Some(d.view(w, data, "")); None => None }
 }
 
@@ -124,4 +111,12 @@ fn updates_refusal(status : Int, e : String, code : Option[String]) -> host_http
     }
     None => said(status, e)
   }
+}
+
+fn updates_door_for(data : String) -> Option[host_upkeep::UpdatesDoor] {
+  match read_store_for(data) { Some(store) => store.updates; None => None }
+}
+
+fn notify_runtime_missing(data : String, runtime : String) -> Unit {
+  if let Some(d) = updates_door_for(data) { d.runtime_missing(runtime) }
 }

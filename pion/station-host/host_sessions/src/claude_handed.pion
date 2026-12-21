@@ -478,10 +478,11 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
     if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(key, st.turn, None, TurnFailKind::Other); continue }
-    match start_runner_from_login(w, s, e, db, owner, st, None, Some(cur)) {
+    let failure = [TurnFailKind::Other]
+    match start_runner_from_login(w, s, e, db, owner, st, None, Some(cur), failure~) {
       Ok(_) => ()
       // (a sign-in that cannot be made current is a login over here: rechecked and gone on from, as on another runtime)
-      Err(err) => settle(key, st.turn, Some(err), if is_open_auth_error(err) { TurnFailKind::Auth } else { TurnFailKind::Other })
+      Err(err) => settle(key, st.turn, Some(err), if failure[0] is TurnFailKind::RuntimeMissing(_) { failure[0] } else if is_open_auth_error(err) { TurnFailKind::Auth } else { TurnFailKind::Other })
     }
   }
 }

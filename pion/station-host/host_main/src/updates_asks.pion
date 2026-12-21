@@ -8,6 +8,7 @@ import "station_cli"
 
 fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::UpdatesAsk) -> Unit {
   match ask {
+    RuntimeMissing(kind) => self.missing_runtime(w, s, kind)
     CheckNow(_, reply) => self.check(w, s, true, true, Some(reply))
     PutChannel(channel, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
@@ -234,4 +235,26 @@ fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
     }
     Err(_) => ()
   }
+}
+
+fn Updates::missing_runtime_gen(self : Updates, kind : String) -> Option[Int] {
+  if kind == "acp" || kind == "mar" || kind == "station" { return None }
+  match self.items.get(kind) {
+    Some(item) if item.installed && item.updating.is_none() => Some(self.runtime_gen.get(kind).unwrap_or(0))
+    _ => None
+  }
+}
+
+fn Updates::missing_runtime(self : Updates, w : World, s : Scope, kind : String) -> Unit {
+  let gen = match self.missing_runtime_gen(kind) { Some(g) => g; None => return }
+  let data = self.data
+  let app = self.app
+  let stop = self.stop
+  let logins = self.logins
+  let works = self.works
+  let door = self.door
+  spawn(s, fn() -> Unit {
+    let seen = read_runtime(w, stop, logins, data, app, kind)
+    works.put(door, Work::RuntimeRead(kind, gen, seen))
+  })
 }

@@ -16,6 +16,7 @@ import "sql_db"
 struct OverviewProcTracker {
   mut active : Array[String]
   mut warm : Array[String]
+  mut failed : Array[String]
 }
 
 fn overview_same_keys[T](before : Array[String], now : Map[String, T]) -> Bool {
@@ -26,12 +27,14 @@ fn overview_same_keys[T](before : Array[String], now : Map[String, T]) -> Bool {
   true
 }
 
-fn OverviewProcTracker::sync(self : OverviewProcTracker, active : Map[String, Running], warm : Map[String, WarmRunner]) -> Bool {
+fn OverviewProcTracker::sync(self : OverviewProcTracker, active : Map[String, Running], warm : Map[String, WarmRunner], failed~ : Map[String, String] = Map::new()) -> Bool {
   let a = overview_same_keys(self.active, active)
   let w = overview_same_keys(self.warm, warm)
   if !a { self.active = active.keys() }
   if !w { self.warm = warm.keys() }
-  !a || !w
+  let f = overview_same_keys(self.failed, failed)
+  if !f { self.failed = failed.keys() }
+  !a || !w || !f
 }
 
 struct SessionEventsState {
@@ -56,7 +59,7 @@ struct SessionEventsState {
 }
 
 fn SessionEventsState::new() -> SessionEventsState {
-  SessionEventsState::{ procs: OverviewProcTracker::{ active: [], warm: [] }, overview_sig: Map::new(), seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new() }
+  SessionEventsState::{ procs: OverviewProcTracker::{ active: [], warm: [], failed: [] }, overview_sig: Map::new(), seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new() }
 }
 
 /// Queue `key` to be read unless it already waits.

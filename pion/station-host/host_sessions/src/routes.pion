@@ -116,6 +116,7 @@ pub enum Request {
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
+  RuntimeChanged(String, Bool, Bool)
   PublishOverview
   ProfilesConfigChanged
   CatalogRepriced(String)

@@ -158,7 +158,7 @@ fn stop_session_at(
     cancel_model_switch(owner,key)
     let _ = stop_waiting_session(db, owner, key)
     let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
-    let _ = owner.failed_input.remove(key)
+    clear_failed_input(owner, key)
     post_notice()?
     return Ok(())
   }
@@ -172,7 +172,7 @@ fn stop_session_at(
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
       let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
-      let _ = owner.failed_input.remove(key)
+      clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
       let _ = owner.failover.tools.cancel_retry(key)
@@ -215,7 +215,7 @@ fn stop_session_at(
         _ => false
       }
       let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
-      if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
+      if !keep_failed_retry { clear_failed_input(owner, key) }
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
       // (a wait stopped, tools retry stopped, or an active/stuck warm open lets its process go immediately, disposing any late process)
@@ -505,7 +505,7 @@ fn stop_remote_connect_sessions(
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           cancel_model_switch(owner, key)
           cancel_waiting(owner, key)
-          let _ = owner.failed_input.remove(key)
+          clear_failed_input(owner, key)
           match left { Some(n) => told_session_pending(owner, key, n); None => () }
           if stopped_wait { told_session(owner, key) }
         }
@@ -519,7 +519,7 @@ fn stop_remote_connect_sessions(
           let _ = owner.failover.refill_failures.remove(key)
           let _ = owner.failover.overloaded_retries.remove(key)
           if owner.failover.cap_queue.remove(key) { owner.borrow.release_slot(key) }
-          if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
+          if !keep_failed_retry { clear_failed_input(owner, key) }
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)
           let tools_cancelled = owner.failover.tools.cancel_retry(key)

@@ -86,7 +86,7 @@ fn suite_updates_routes_live(w : World) -> Unit {
                 seen.with_lock(fn(cur) { cur.push("uninstall:" + id) })
                 if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
-              Hup | Woken | ReleaseOut => ()
+              Hup | Woken | ReleaseOut | RuntimeMissing(_) => ()
             }
           }
           Ok(None) => break
