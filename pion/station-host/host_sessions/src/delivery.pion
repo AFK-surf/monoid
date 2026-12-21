@@ -185,11 +185,12 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   }
 }
 
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "") -> Result[base_codec::Json,sql_db::SqlError] {
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "") -> Result[base_codec::Json,sql_db::SqlError] {
   let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))])
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
+  let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
   let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING n",
-    [thread,sql_db::int64_to_json(count),base_codec::json_str(station_store::format_message_ts(now,count)),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
+    [thread,sql_db::int64_to_json(count),base_codec::json_str(eff_ts),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
   match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
 }
 

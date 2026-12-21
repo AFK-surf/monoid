@@ -1033,12 +1033,14 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
             Ok(eff_saw_card) => {
               let mut staged_cleanup : Array[(String, String)] = []
               let mut posted_attachments : Option[String] = None
+              let mut posted_begun : Option[BegunThread] = None
               let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state, session_key=job.session) {
                 Err(e) => Err(e)
                 Ok((staged_files, cleanup)) => {
                   staged_cleanup = cleanup
                   let posted = post_to_connect_thread(w, job, staged_files)
                   posted_attachments = posted.attachments
+                  posted_begun = posted.begun
                   match posted.weixin_partial {
                     Some(outcome) => {
                       let pseq = persist_weixin_partial_outbound(w, job, outcome)
@@ -1059,7 +1061,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                     Err(e) => Err(e.message)
                     Ok(wdb) => {
                       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
-                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card)
+                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun)
                       })
                       wdb.close()
                       match tx_out { Ok(c) => Ok(c); Err(e) => Err(e.message) }
@@ -1215,11 +1217,14 @@ fn try_post_connect_async(
   if kind != "" && turn_id == "" {
     return Some(Some(text_result("no active turn", true)))
   }
-  let sess_row = match db.first("SELECT connect, model, effort, runtime, workspace FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [sender]) {
+  let sess_row = match db.first("SELECT connect, profile, model, effort, runtime, workspace FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [sender]) {
     Ok(Some(r)) => r
     _ => return Some(Some(text_result("unknown chat", true)))
   }
   let session_connect = text_column(sess_row, "connect")
+  let session_profile = text_column(sess_row, "profile")
+  let session_runtime = text_column(sess_row, "runtime")
+  let session_model = text_column(sess_row, "model")
   let session_workspace = text_column(sess_row, "workspace")
   let identity = base_codec::json_stringify(base_codec::json_obj([
     ("model", sql_db::row_val(sess_row, "model")),
@@ -1244,16 +1249,19 @@ fn try_post_connect_async(
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      let resolved_cid = if cid != "" {
-        cid
-      } else if is_bare_feishu_surface_for_ws(surf, want_ws) && !feishu_connect_in_ws(owner.data, session_connect, want_ws, home_ws) {
-        resolve_feishu_post_connect_id(db, owner.data, session, session_connect, want_ws, home_ws)
-      } else {
-        session_connect
+      let resolved_cid = match effective_existing_post_connect_id(db, owner.data, session, cid, session_connect, session_profile, session_runtime, session_model, surf, want_ws, home_ws) {
+        Ok(c) => c
+        Err(e) => return Some(Some(text_result(e, true)))
       }
       (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), resolved_cid, ch, Some(tts), tid_n)
     }
-    None => (false, false, false, false, false, resolve_feishu_post_connect_id(db, owner.data, session, session_connect, want_ws, home_ws), new_feishu.unwrap_or(""), None, 0L)
+    None => {
+      let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
+        Ok(c) => c
+        Err(e) => return Some(Some(text_result(e, true)))
+      }
+      (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
+    }
   }
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
@@ -1335,26 +1343,112 @@ fn feishu_connect_in_ws(data : String, id : String, want_ws : String, home_ws : 
   }
 }
 
+fn effective_existing_post_connect_id(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  raw_m_connect : String,
+  session_connect : String,
+  session_profile : String,
+  session_runtime : String,
+  session_model : String,
+  surface : String,
+  want_ws : String,
+  home_ws : String,
+) -> Result[String, String] {
+  if raw_m_connect != "" { return Ok(raw_m_connect) }
+  if is_bare_feishu_surface_for_ws(surface, want_ws) && !feishu_connect_in_ws(data, session_connect, want_ws, home_ws) {
+    return resolve_feishu_post_connect_id(db, data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws)
+  }
+  Ok(session_connect)
+}
+
 fn resolve_feishu_post_connect_id(
   db : sql_db::Db,
   data : String,
   session : String,
   session_connect : String,
+  session_profile : String,
+  session_runtime : String,
+  session_model : String,
   want_ws : String,
   home_ws : String,
-) -> String {
+) -> Result[String, String] {
   if feishu_connect_in_ws(data, session_connect, want_ws, home_ws) {
-    return session_connect
+    return Ok(session_connect)
   }
-  let recent = recent_feishu_connect(db, data, session)
-  if recent != "" && feishu_connect_in_ws(data, recent, want_ws, home_ws) {
-    return recent
-  }
-  match host_connects::find_connect_cfg_in_data(data, "feishu", "", want_ws, home_ws) {
-    Ok(c) => return c.id
+  match db.all(
+    "SELECT m.connect FROM thread_sessions m INDEXED BY thread_sessions_session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'feishu%' OR t.surface LIKE 'lark%') ORDER BY m.thread DESC LIMIT 20",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        let c = text_column(r, "connect")
+        if c != "" && feishu_connect_in_ws(data, c, want_ws, home_ws) {
+          return Ok(c)
+        }
+      }
+    }
     Err(_) => ()
   }
-  resolve_empty_feishu_connect(data, home_ws, want_ws, true)
+  if want_ws == "" {
+    return Err("this station has no Feishu bot in this chat's workspace")
+  }
+  let home_opt = home_ws_opt(home_ws)
+  let bots : Array[(String, String, String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for c in host_connects::read_connects_config_path(data) {
+    if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
+      seen.set(c.id, true)
+      bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
+    }
+  }
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for kv in records {
+        let (local_key, rec) = kv
+        let station = field(rec, "station")
+        let desc = prop(rec, "described")
+        if station != "" && field(desc, "workspace") == want_ws && (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") && !seen.contains(local_key) {
+          seen.set(local_key, true)
+          let bind = prop(desc, "bind")
+          bots.push((local_key, field(bind, "profile"), field(bind, "runtime"), field(bind, "model")))
+        }
+      }
+    }
+    _ => ()
+  }
+  if bots.length() == 0 {
+    return Err("this station has no Feishu bot in this chat's workspace")
+  }
+  if bots.length() == 1 {
+    return Ok(bots[0].0)
+  }
+  if session_profile != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.1 == session_profile { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  if session_runtime != "" && session_model != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.2 == session_runtime && b.3 == session_model { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  if session_runtime != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.2 == session_runtime { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  let ids : Array[String] = []
+  for b in bots { ids.push(b.0) }
+  ids.sort()
+  Err("this chat has no Feishu bot of its own, and this workspace has several Feishu bots (" + ids.join(", ") + ")")
 }
 
 fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
