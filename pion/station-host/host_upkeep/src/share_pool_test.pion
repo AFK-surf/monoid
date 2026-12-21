@@ -163,15 +163,19 @@ test "pool ids are taken as the console makes them, and the pool's state says st
   let sharing = sp_sharing(root)
   let state = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}")) { Ok(v) => v; Err(e) => panic(e) }
   let bare = pool_array(state, "accounts")[0]
-  debug_assert(base_codec::json_get(bare, "plan").is_none() && base_codec::json_get(state, "workspace_name").is_none(), "unknown fields omitted")
+  debug_assert(base_codec::json_get(bare, "plan").is_none() && base_codec::json_get(state, "workspace_name").is_none() && base_codec::json_get(state, "station_name").is_none(), "unknown fields omitted")
   let mut home = "组"
-  for _ in 0..<99 { home = home + "🌊" }
-  sharing.rosters = parse_rosters(share_json("{\"home\":\"pool-ws\",\"home_name\":\"" + home + "🌊\"}"))
+  let mut st_name = "机"
+  for _ in 0..<99 { home = home + "🌊"; st_name = st_name + "🌊" }
+  sharing.rosters = parse_rosters(share_json("{\"station\":\"st-pool\",\"station_name\":\"" + st_name + "🌊\",\"home\":\"pool-ws\",\"home_name\":\"" + home + "🌊\"}"))
   let named = sharing.pool_state(None)
   debug_assert(jstr(named, "workspace") == "pool-ws" && jstr(named, "workspace_name") == home, "the home name within 200 UTF-16 units")
-  sharing.rosters = Rosters::{..sharing.rosters,removed:true}
+  debug_assert(jstr(named, "station") == "st-pool" && jstr(named, "station_name") == st_name, "the station name within 200 UTF-16 units")
+  sharing.rosters = Rosters::{..sharing.rosters,station_name:"st-pool"}
+  debug_assert(base_codec::json_get(sharing.pool_state(None), "station_name").is_none(), "station_name equal to station omitted")
+  sharing.rosters = Rosters::{..sharing.rosters,station_name:"Old Box",removed:true}
   let removed = sharing.pool_state(None)
-  debug_assert(jget(removed, "workspace") is Null && base_codec::json_get(removed, "workspace_name").is_none(), "removed home omitted")
+  debug_assert(jget(removed, "workspace") is Null && base_codec::json_get(removed, "workspace_name").is_none() && base_codec::json_get(removed, "station_name").is_none(), "removed home and station_name omitted")
   debug_assert(jget(bare, "runtime") is Str(r) && r == "", "a runtime is a string, \"\" where none is said")
   debug_assert(jget(bare, "access_kind") is Str(k) && k == "", "an access kind is a string, \"\" where none is said")
   debug_assert(jstr(bare, "label").length() == 200 && !jtrue(bare, "lendable"), "a label within what the console takes")
@@ -836,10 +840,10 @@ test "the pool's state keeps within its budget whatever its accounts say, every 
   for i in 0..<512 {
     accounts.push(base_codec::json_obj([("profile_id", base_codec::json_str("claude-sub-" + i.to_string())), ("label", base_codec::json_str(han)), ("email", base_codec::json_str(han)), ("check_text", base_codec::json_str(han)), ("plan", base_codec::json_str(han.slice(0, 64))), ("active_targets", base_codec::json_arr([]))]))
   }
-  let out = base_codec::json_obj([("workspace", base_codec::json_str("pool-ws")), ("workspace_name", base_codec::json_str(han)), ("accounts", base_codec::json_arr(accounts))])
+  let out = base_codec::json_obj([("workspace", base_codec::json_str("pool-ws")), ("workspace_name", base_codec::json_str(han)), ("station_name", base_codec::json_str(han)), ("accounts", base_codec::json_arr(accounts))])
   debug_assert(base_codec::json_stringify(out).to_bytes().length() > POOL_STATE_BUDGET, "over before")
   pool_state_budgeted(out, accounts, [])
-  debug_assert(base_codec::json_get(out, "workspace_name").is_none() && base_codec::json_get(accounts[0], "plan").is_none(), "optional fields cut")
+  debug_assert(base_codec::json_get(out, "workspace_name").is_none() && base_codec::json_get(out, "station_name").is_none() && base_codec::json_get(accounts[0], "plan").is_none(), "optional fields cut")
   debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET && pool_array(out, "accounts").length() == 512, "within, every account")
   // 21 accounts lent to 220 named stations each: the stations named cut, every count kept.
   let named : Array[base_codec::Json] = []

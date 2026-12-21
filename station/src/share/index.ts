@@ -5166,6 +5166,8 @@ export class Sharing {
     const c = this.deps.cloud.state;
     const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
     const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
+    const stId = typeof c?.station === "string" && c.station !== "" ? c.station : null;
+    const stName = stId && c?.removed_at === undefined && typeof c?.name === "string" ? c.name.trim() : "";
     const loginsList = this.poolLogins?.saidAll() ?? [];
     const out = {
       supported: true,
@@ -5191,6 +5193,7 @@ export class Sharing {
       station: typeof c?.station === "string" ? c.station : null,
       workspace,
       ...(name ? { workspace_name: unitsCut(name, 200) } : {}),
+      ...(stName && stName !== stId ? { station_name: unitsCut(stName, 200) } : {}),
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),

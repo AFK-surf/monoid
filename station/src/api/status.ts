@@ -72,6 +72,7 @@ export type LocalStatus = {
   workspace: string | null;
   workspaceName: string | null;
   station: string | null;
+  stationName: string | null;
   /// Whether it hears its control plane now.
   reached: boolean;
   agents: {
@@ -96,7 +97,7 @@ export type LocalStatus = {
 /// process's state (the hub's: `running` or `warm`), and the sessions waiting for a person.
 export type StatusInput = {
   version: string;
-  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; removed_at?: number } | null;
+  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; name?: string; removed_at?: number } | null;
   reached: boolean;
   running: { key: string; title: string | null; since: number | null }[];
   processes: Map<string, string>;
@@ -126,6 +127,7 @@ export function statusOf(i: StatusInput): LocalStatus {
     workspace: c?.workspace || null,
     workspaceName: c?.workspace_name || null,
     station: c?.station || null,
+    stationName: c?.name || null,
     reached: i.reached,
     agents: { busy: busyKeys.size, warm: warmKeys.length, total: all.size },
     waiting: waiting.length,

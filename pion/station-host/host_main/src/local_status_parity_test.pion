@@ -54,7 +54,7 @@ test "parity(local-status): station_status counts busy, warm, waiting, total eac
     Ok(d) => d
     Err(e) => panic("open ffi db: " + e.message)
   }
-  let state = obj([json::field("workspace", json::JsonValue::JStr("w1")), json::field("workspace_name", json::JsonValue::JStr("Lab")), json::field("station", json::JsonValue::JStr("st"))])
+  let state = obj([json::field("workspace", json::JsonValue::JStr("w1")), json::field("workspace_name", json::JsonValue::JStr("Lab")), json::field("station", json::JsonValue::JStr("st")), json::field("name", json::JsonValue::JStr("lab-box"))])
   let procs : Array[(String, String)] = [("a", "running"), ("b", "running"), ("c", "warm"), ("d", "running")]
   let raw = station_status_with_state(state, db, "0.1.9", now, procs)
   let parsed = match json::parse(raw) {
@@ -72,6 +72,7 @@ test "parity(local-status): station_status counts busy, warm, waiting, total eac
   debug_assert(ls_int(parsed, "waiting") == 1L, "waiting == 1 (a is busy again): " + raw)
   debug_assert(ls_bool(parsed, "enrolled"), "enrolled == true")
   debug_assert(ls_str(parsed, "workspaceName") == "Lab", "workspaceName == Lab")
+  debug_assert(ls_str(parsed, "stationName") == "lab-box", "stationName == lab-box")
   match json::obj_get(parsed, "tasks") {
     Some(json::JsonValue::JArr(ts)) => {
       debug_assert(ts.length() == 4, "4 deduped tasks, got " + ts.length().to_string())

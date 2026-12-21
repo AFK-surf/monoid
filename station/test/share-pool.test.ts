@@ -173,31 +173,39 @@ const borrowedCopy = (s: Station) => s.config.raw().profiles.find((p: any) => p.
 test("pool state takes only the home name and plan from the current snapshots, within UTF-16 limits", async () => {
   all.clear();
   const home = "组" + "🌊".repeat(99);
+  const stName = "机" + "🌊".repeat(99);
   const tier = "P" + "🌊".repeat(31);
-  const state = { ...cloudFor(A).state!, workspace_name: home + "🌊", name: "station" };
+  const state = { ...cloudFor(A).state!, workspace_name: home + "🌊", name: stName + "🌊" };
   const cloud = Object.create(cloudFor(A), { state: { value: state } });
   const health = { check: { plan: " Pro " }, quota: { plan: tier + "🌊", extra: "private" } };
   const pool = station(A, [SUB], () => health, { cloud });
   const put = await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   assert.equal(put.workspace, POOL);
   assert.equal(put.workspace_name, home);
+  assert.equal(put.station_name, stName);
   assert.equal(put.accounts[0].plan, tier);
   assert.equal(put.accounts[0].quota_summary, null);
   assert.ok(!JSON.stringify(put).includes("private"));
 
   health.quota.plan = "　";
   state.workspace_name = " ";
+  state.name = " ";
   const fallback = await pool.sharing.poolState();
   assert.equal(fallback.accounts[0].plan, "Pro");
   assert.equal(fallback.workspace, POOL);
   assert.ok(!("workspace_name" in fallback));
+  assert.ok(!("station_name" in fallback));
+  state.name = A;
+  assert.ok(!("station_name" in (await pool.sharing.poolState())));
 
   health.check.plan = "";
   state.workspace_name = "Old name";
+  state.name = "Old Station";
   state.removed_at = 1;
   const removed = await pool.sharing.poolState();
   assert.equal(removed.workspace, null);
   assert.ok(!("workspace_name" in removed));
+  assert.ok(!("station_name" in removed));
   assert.ok(!("plan" in removed.accounts[0]));
 });
 
@@ -1676,12 +1684,14 @@ test("the pool's state keeps within its budget whatever its accounts say, every 
   const han = (n: number) => "汉".repeat(n);
   // 512 accounts, each with a long name and a long check said.
   const many = Array.from({ length: 512 }, (_, i) => ({ ...SUB, id: `claude-sub-${i}`, name: han(160), home: `homes/claude-sub-${i}` }));
-  const pool = station(A, many, () => ({ check: { state: "failed", plan: han(64), detail: han(180), models: null, checkedAt: 1 }, quota: null }));
+  const cloud = Object.create(cloudFor(A), { state: { value: { ...cloudFor(A).state!, workspace_name: han(180), name: han(180) } } });
+  const pool = station(A, many, () => ({ check: { state: "failed", plan: han(64), detail: han(180), models: null, checkedAt: 1 }, quota: null }), { cloud });
   await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   const state = await pool.sharing.poolState();
   assert.equal(state.accounts.length, 512, "every account");
   assert.ok(state.accounts.every((a: any) => !("plan" in a)));
   assert.ok(!("workspace_name" in state));
+  assert.ok(!("station_name" in state));
   assert.ok(Buffer.byteLength(JSON.stringify(state)) <= POOL_STATE_BUDGET, `within: ${Buffer.byteLength(JSON.stringify(state))}`);
   // 21 accounts lent to 220 named stations each and a whole workspace.
   all.clear();
