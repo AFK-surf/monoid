@@ -1,3 +1,5 @@
+import "fs"
+
 fn expect(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic(msg)
@@ -202,4 +204,27 @@ test "check_nul_spawn rejects NUL in env value naming only key, never value" {
     },
     "clean SpawnOptions allowed",
   )
+}
+
+test "write_file_atomic without sync replaces the file and leaves no temporary files" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-atomic-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let path = fs::join(root, "item")
+  for text in ["first", "new"] {
+    expect(write_file_atomic(path, text.to_bytes(), sync=false), "publish")
+    let data = match read_file_strict(path) { Ok(b) => b; Err(_) => panic("read item") }
+    expect(data.to_string() == text, "exact contents")
+    let entries = match read_dir_under_nofollow(root, "") { Some(es) => es; None => panic("list") }
+    expect(entries.length() == 1 && entries[0].0 == "item", "no temporary file")
+    if !fs::is_windows() { expect(entries[0].2 == 384, "0600") }
+  }
+  if !fs::is_windows() {
+    let old = match file_open_ro(path) { Ok(f) => f; Err(_) => panic("open item") }
+    expect(write_file_atomic(path, "end".to_bytes(), sync=false), "replace")
+    let before = match old.pread(0L, 3L) { Ok(b) => b; Err(_) => panic("old reader") }
+    expect(old.close() && before.to_string() == "new", "open reader keeps the previous file")
+  }
+  expect(unlink(path) && mkdir_exclusive(path), "directory target")
+  expect(!write_file_atomic(path, "bad".to_bytes(), sync=false), "reject directory")
+  expect(rmdir(path) && rmdir(root), "no temporary files after rejection")
 }

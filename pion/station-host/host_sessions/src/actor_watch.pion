@@ -61,6 +61,12 @@ let SUB_STOP_HANDOVER_RUNNERS : Int = 41
 let SUB_STOP_HANDOVER_SESSIONS : Int = 42
 let SUB_STOP_HANDOVER_WRITE : Int = 43
 let SUB_STOP_HANDOVER_MODELS : Int = 44
+let SUB_STOP_POOLS_LOGINS : Int = 45
+let SUB_STOP_POOLS_REMOTING : Int = 46
+let SUB_STOP_POOLS_EVENTS_DRAIN : Int = 47
+let SUB_STOP_POOLS_EVENTS_WRITE : Int = 48
+let SUB_STOP_POOLS_WORKERS : Int = 49
+let SUB_STOP_POOLS_JOBS_TRACES : Int = 50
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
@@ -123,6 +129,12 @@ fn sub_step_name(step : Int, sub : Int) -> String {
     if sub == SUB_STOP_HANDOVER_WRITE { return "hand_over:write" }
     if sub == SUB_STOP_HANDOVER_MODELS { return "hand_over:models" }
     if sub == SUB_STOP_POOLS { return "pools_stop" }
+    if sub == SUB_STOP_POOLS_LOGINS { return "pools_stop:logins" }
+    if sub == SUB_STOP_POOLS_REMOTING { return "pools_stop:remoting" }
+    if sub == SUB_STOP_POOLS_EVENTS_DRAIN { return "pools_stop:events_drain" }
+    if sub == SUB_STOP_POOLS_EVENTS_WRITE { return "pools_stop:events_write" }
+    if sub == SUB_STOP_POOLS_WORKERS { return "pools_stop:workers" }
+    if sub == SUB_STOP_POOLS_JOBS_TRACES { return "pools_stop:jobs_traces" }
     if sub == SUB_STOP_PROFILES_FLUSH { return "profiles_flush" }
     if sub == SUB_STOP_ACTIVE_LEASES { return "active_leases" }
     if sub == SUB_STOP_TAR_WAITERS { return "tar_waiters" }
