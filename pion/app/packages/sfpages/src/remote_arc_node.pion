@@ -546,14 +546,17 @@ pub fn remote_band_new_node(line : view::View, src : sfbase::Source, ws : () -> 
 fn remote_filter_node(v : view::View, m : RemoteMachines, at : sf::ListAt) -> Unit {
   let compact = at is .Side && signals::untracked(sf::pointer_rests)
   v.show(fn() { m.all() || m.others() }, fn(slot) {
-    slot.shrink(.Is(0.0), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    // (its middle in the compact rows' end column: as wide as that column twice, no higher than the band's row; past
+    // that (words set large) the band's row high, the room it lacks before the end column given at its end)
+    let end = fn() { sf::list_end_column_compact(slot, at) }
+    let side = fn() { if compact { sf::dmin(sf::band_row_h(), 2.0 * end()) } else { remote_filter_side } }
+    slot.shrink(.Is(0.0), loc="src/sfpages/remote_arc_node.pion@stillfail").padding(.By(fn() { (0.0, 0.0, if compact { sf::dmax(0.0, end() - side() / 2.0) } else { 0.0 }, 0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
     let opener = sf::Opener::new()
     let label = fn() { remote_filter_named(m) }
     sf::action_box_node(slot, label, fn(f) {
       remote_filter_menu(m, sf::Beside::Node(f))
       opener.mark()
     }, expanded=fn() { opener.open() }, fn(f) {
-      let side = fn() { if compact { sf::dmin(sf::band_row_h(), 2.0 * sf::list_end_column_compact(f, at)) } else { remote_filter_side } }
       let hot = motion::hover_fade(f, fn() { sf::lit_node(f) || opener.open() }, duration_ms=sf::dur_ms, loc="src/sfpages/remote_arc_node.pion@stillfail")
       f
       .width(.By(fn() { Some(side()) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
