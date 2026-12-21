@@ -119,6 +119,7 @@ struct Gathering {
   mut tally : Option[Tally]
   most : Option[Int]
   mut walked : Int
+  mut room_real : Option[String]
 }
 
 fn Gathering::step(self : Gathering) -> Result[Unit, CarryError] {
@@ -511,10 +512,14 @@ fn Gathering::checkout(self : Gathering, dir : String, depth : Int) -> Result[Bo
   }
   let worktree = match gitdir {
     Some(g) => {
-      if self.files.absolute(g) {
-        match self.linked(dir) {
-          Ok(w) => w
-          Err(e) => return Err(e)
+      if self.files.absolute(g) || is_win_abs_path(g) {
+        if is_intra_room_gitdir(self.files, dir, g, self.room_real) {
+          None
+        } else {
+          match self.linked(dir) {
+            Ok(w) => w
+            Err(e) => return Err(e)
+          }
         }
       } else {
         None
@@ -589,11 +594,14 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
 }
 
 fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryError] {
+  let prev = self.room_real
+  self.room_real = Some(self.files.real_of(dir))
   let entries = match self.files.listing(dir) {
     Some(es) => es
     None => []
   }
   let here = names_of(entries)
+  let mut res : Result[Unit, CarryError] = Ok(())
   for i in 0..<entries.length() {
     let name = entries[i].0
     if name == "archive.lock" || str_has_suffix(name, ".writing") || is_carry_tmp_name(name) {
@@ -604,17 +612,24 @@ fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryErr
       if rebuilt_by_name(name, here) == 0 {
         match self.tree(path, 1) {
           Ok(()) => ()
-          Err(e) => return Err(e)
+          Err(e) => {
+            res = Err(e)
+            break
+          }
         }
       }
     } else {
       match self.add(path) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => {
+          res = Err(e)
+          break
+        }
       }
     }
   }
-  Ok(())
+  self.room_real = prev
+  res
 }
 
 fn Gathering::read_before(self : Gathering, at : String) -> Result[Unit, String] {
@@ -820,6 +835,7 @@ fn carry_gather_in(
     tally: None,
     most: None,
     walked: 0,
+    room_real: None,
   }
   match files.mkdir(files.join([scratch, "lists"])) {
     Ok(()) => ()
@@ -978,11 +994,16 @@ fn carry_gather_in(
       Ok(h) => h
       Err(e) => return Err(e)
     }
+    let real_room = match room {
+      Some(d) => Some(files.real_of(d))
+      None => None
+    }
     sessions.push(
       jval_obj([
         ("key", jval_str(key)),
         ("workspace", jval_str(workspace)),
         ("room", jval_opt_str(room)),
+        ("realRoom", jval_opt_str(real_room)),
         ("list", jval_str(hash)),
         ("files", jval_num(list.files.to_double())),
         ("bytes", jval_num(list.bytes)),
@@ -1052,6 +1073,7 @@ fn carry_gather_in(
   let index = jval_obj([
     ("v", jval_num(2.0)),
     ("dataDir", jval_str(data)),
+    ("realDataDir", jval_str(real_data)),
     ("sessions", jval_arr(sessions)),
     ("gits", jval_arr(g.gits)),
     ("skipped", jval_arr(skipped)),
@@ -1117,6 +1139,7 @@ pub fn carry_sizes(
     tally: None,
     most: Some(most),
     walked: 0,
+    room_real: None,
   }
   let out : Array[js_json::JValue] = []
   let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {
@@ -1538,6 +1561,7 @@ fn carry_place_body(
   let resolved_from = files.resolve(from)
   let real_from = files.real_of(resolved_from)
   let was = text_or(jval_get(index, "dataDir"), "")
+  let real_was = text_or(jval_get(index, "realDataDir"), "")
   let sessions = list_of(jval_get(index, "sessions"))
   for si in 0..<sessions.length() {
     let s = sessions[si]
@@ -1545,6 +1569,18 @@ fn carry_place_body(
     let (session_room, room) = match resolve_carry_session_ctx(files, root, was, data, s, projects, allowed_rooms, allowed_workspaces) {
       Ok(pair) => pair
       Err(e) => return Err(e)
+    }
+    let from_rooms = sender_rooms_for_session(
+      files,
+      was,
+      real_was,
+      text_or(jval_get(s, "room"), ""),
+      text_or(jval_get(s, "realRoom"), ""),
+      text_or(jval_get(s, "workspace"), ""),
+    )
+    let target_room = match session_room {
+      Some(sr) => Some(files.real_of(sr))
+      None => None
     }
     let list = match validate_carry_list_path(files, resolved_from, real_from, list_name) {
       Ok(Some(lp)) => lp
@@ -1584,16 +1620,9 @@ fn carry_place_body(
       }
       let there = files.lstat(safe_path)
       // Local trust boundary fast path: already placed by this handover (`placed.txt`) with matching regular file + size + mtime on disk.
-      if !is_link && opt_str_is(p.known.get(safe_path), same) {
-        match there {
-          Some(("file", tsize, _, tmtime)) => {
-            if tsize == size && js_json::js_trunc(tmtime) == js_json::js_trunc(mtime) {
-              kept = kept + 1
-              return Ok(())
-            }
-          }
-          _ => ()
-        }
+      if !is_link && known_placed_matches(p.known.get(safe_path), same, size, mtime, there) {
+        kept = kept + 1
+        return Ok(())
       }
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
@@ -1641,17 +1670,47 @@ fn carry_place_body(
         n_placed = n_placed + 1
         return Ok(())
       }
+      let mut rw_text_opt : Option[String] = None
+      let mut cached_blob : Option[String] = None
+      let mut checked_blob = false
+      if is_intra_room_git_pointer_path(files, session_room, safe_path, size) {
+        if let Some(tr) = target_room {
+          checked_blob = true
+          cached_blob = match files.safe_blob(resolved_from, hash) {
+            Ok(b) => b
+            Err(e) => return Err(e)
+          }
+          if let Some(blob) = cached_blob {
+            match files.lstat(blob) {
+              Some(("file", bsize, _, _)) if bsize <= 8192.0 => {
+                if let Ok(Some(raw_text)) = files.read(blob) {
+                  rw_text_opt = rewrite_intra_room_git_pointer_content(files, safe_path, raw_text, from_rooms, tr)
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      let (want_hash, want_size, want_same) = match rw_text_opt {
+        Some(rw_text) => {
+          let rw_bytes = js_json::utf8_bytes(rw_text)
+          let rw_size = rw_bytes.length().to_double()
+          (transcript_io::sha256_bytes_hex(rw_bytes), rw_size, same + "\t" + js_json::stringify(jval_num(rw_size)))
+        }
+        None => (hash, size, same)
+      }
       match there {
         Some((kind, tsize, _, _)) => {
-          if kind == "file" && tsize == size {
+          if kind == "file" && tsize == want_size {
             // (the same size and time are no proof of the same bytes: a file kept as it is only once its hash is
             // the copy's)
             let same_hash = match files.hash(safe_path) {
-              Ok(Some(h)) => h == hash
+              Ok(Some(h)) => h == want_hash
               _ => false
             }
             if same_hash {
-              match p.now(safe_path, same) {
+              match p.now(safe_path, want_same) {
                 Ok(()) => ()
                 Err(e) => return Err(e)
               }
@@ -1662,13 +1721,23 @@ fn carry_place_body(
         }
         None => ()
       }
-      let blob = match files.safe_blob(resolved_from, hash) {
-        Ok(Some(b)) => b
-        Ok(None) => {
-          missing = missing + 1
-          return Ok(())
+      let blob = if checked_blob {
+        match cached_blob {
+          Some(b) => b
+          None => {
+            missing = missing + 1
+            return Ok(())
+          }
         }
-        Err(e) => return Err(e)
+      } else {
+        match files.safe_blob(resolved_from, hash) {
+          Ok(Some(b)) => b
+          Ok(None) => {
+            missing = missing + 1
+            return Ok(())
+          }
+          Err(e) => return Err(e)
+        }
       }
       match files.mkdir(files.dir_of(safe_path)) {
         Ok(()) => ()
@@ -1683,9 +1752,25 @@ fn carry_place_body(
         let _ = files.remove(tmp)
         Err(e)
       }
-      match put_file(files, blob, tmp) {
-        Ok(()) => ()
-        Err(e) => return fail_tmp(e)
+      match rw_text_opt {
+        Some(rw_text) => {
+          let w = match Writer::open(tmp, false) {
+            Ok(wr) => wr
+            Err(e) => return fail_tmp(e)
+          }
+          let put_res = w.put(rw_text)
+          w.close()
+          match put_res {
+            Ok(()) => ()
+            Err(e) => return fail_tmp(e)
+          }
+        }
+        None => {
+          match put_file(files, blob, tmp) {
+            Ok(()) => ()
+            Err(e) => return fail_tmp(e)
+          }
+        }
       }
       let safe_mode = num_of(jval_get(f, "mode")).to_int() & 511
       match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
@@ -1717,7 +1802,7 @@ fn carry_place_body(
         }
         Some(_) => ()
       }
-      match p.now(safe_path, same) {
+      match p.now(safe_path, want_same) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }

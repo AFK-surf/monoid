@@ -87,6 +87,49 @@ fn updates_parse_ask(
   }
 }
 
+/// Structured audit fields for mutating `/updates*` requests; None for read-only `/updates/check`.
+fn updates_audit_fields(by : String, path : String, body : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {
+  if path == "/updates/check" { return None }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("by", base_codec::json_str(by)),
+    ("path", base_codec::json_str(path)),
+  ]
+  match path {
+    "/updates/channel" => {
+      if let Some(Str(c)) = base_codec::json_get(body, "channel") {
+        fields.push(("channel", base_codec::json_str(c.trim())))
+      }
+    }
+    "/updates/auto" => {
+      if let Some(Bool(on)) = base_codec::json_get(body, "on") {
+        fields.push(("on", base_codec::json_bool(on)))
+      }
+    }
+    "/updates/wait" => {
+      match base_codec::json_get(body, "wait") {
+        Some(Null) => fields.push(("cleared", base_codec::json_bool(true)))
+        Some(Arr(items)) => fields.push(("count", base_codec::json_int(items.length())))
+        _ => ()
+      }
+    }
+    "/updates" | "/updates/uninstall" => {
+      if let Some(Str(id)) = base_codec::json_get(body, "id") {
+        fields.push(("id", base_codec::json_str(id)))
+      }
+      if path == "/updates" {
+        if let Some(Str(to)) = base_codec::json_get(body, "to") {
+          fields.push(("to", base_codec::json_str(to)))
+        }
+        if let Some(Bool(repair)) = base_codec::json_get(body, "repair") {
+          fields.push(("repair", base_codec::json_bool(repair)))
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(fields)
+}
+
 /// What a member asked of the updates, asked and waited for on the wait pool; the lines after it, else its refusal.
 fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
   let words = member_words(w, data, ask.headers)
@@ -97,7 +140,12 @@ fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask 
     Err(r) => return r
   }
   match door.ask(120000L, make) {
-    Ok(_) => reply(200, base_codec::json_stringify(door.view(w, data, lang)))
+    Ok(_) => {
+      if let Some(fields) = updates_audit_fields(ask.viewer.email, path, body) {
+        host_upkeep::station_log_info(w, "updates", "member update request applied", fields)
+      }
+      reply(200, base_codec::json_stringify(door.view(w, data, lang)))
+    }
     Err((status, e, c)) => updates_refusal(status, e, c)
   }
 }

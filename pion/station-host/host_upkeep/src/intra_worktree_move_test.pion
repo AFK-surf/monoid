@@ -1,0 +1,370 @@
+// End-to-end and adversarial tests for intra-room linked git worktree migration:
+// 1. Planner (`workspace_repo_entries`) skips intra-room linked worktrees while keeping external ones
+//    and symlinked escapes pointing outside `real_room`.
+// 2. Real `git` round-trip (`carry_gather` -> `carry_place`) to a different-length destination path.
+// 3. Symlinked `dataDir` (alias -> real, mirroring macOS `/var` -> `/private/var`).
+// 4. Two-pass `carry_place` idempotency with omitted blobs, zero `aside/` pollution, `prune_carried` survival,
+//    and clean `unplace_carried` rollback.
+// 5. Security adversarial cases (escaping symlink, external `<data>/repos/` linked worktree regression).
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let IWM_EID_SEQ : AtomicInt = AtomicInt::new(81000)
+
+fn iwm_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn iwm_run(argv : Array[String], cwd : String) -> (Int, String) {
+  let rest : Array[String] = []
+  for i in 1..<argv.length() { rest.push(argv[i]) }
+  let eid = IWM_EID_SEQ.fetch_add(1).to_int64()
+  let env_list : Array[String] = [
+    "GIT_AUTHOR_NAME=Lin",
+    "GIT_AUTHOR_EMAIL=lin@example.com",
+    "GIT_COMMITTER_NAME=Lin",
+    "GIT_COMMITTER_EMAIL=lin@example.com",
+  ]
+  for entry in station_sys::env_all() {
+    let eq = entry.index_of("=")
+    if eq >= 0 {
+      let k = entry.slice(0, eq)
+      if k != "GIT_AUTHOR_NAME" && k != "GIT_AUTHOR_EMAIL" && k != "GIT_COMMITTER_NAME" && k != "GIT_COMMITTER_EMAIL" {
+        env_list.push(entry)
+      }
+    }
+  }
+  let child = match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
+    program: argv[0],
+    args: rest,
+    env: Some(env_list),
+    cwd: cwd,
+    new_pgid: false,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn " + argv[0] + ": " + e)
+  }
+  let chunks : Array[Bytes] = []
+  let mut code = -1
+  let mut exited = false
+  let mut out_eof = false
+  let mut err_eof = false
+  let deadline = host_shim::now_ms() + 30000L
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(b)) => chunks.push(b)
+          Some(station_sys::SysEvent::ProcStderr(b)) => chunks.push(b)
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
+          Some(station_sys::SysEvent::ProcExit(c)) => { code = c.code; exited = true }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let _ = child.close()
+  iwm_check(exited && out_eof && err_eof, "process finished: " + argv[0])
+  let mut total = 0
+  for c in chunks { total += c.length() }
+  let out = Bytes::new(total)
+  let mut pos = 0
+  for c in chunks {
+    for i in 0..<c.length() {
+      out[pos] = c[i]
+      pos += 1
+    }
+  }
+  (code, out.to_string())
+}
+
+fn iwm_git(dir : String, args : Array[String]) -> String {
+  let all : Array[String] = ["git", "-C", dir]
+  for a in args { all.push(a) }
+  let (rc, out) = iwm_run(all, dir)
+  iwm_check(rc == 0, "git " + args.join(" ") + " failed in " + dir + ": " + out)
+  out.trim()
+}
+
+fn iwm_read(path : String) -> String {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read " + path + " failed")
+  }
+}
+
+fn iwm_jstr(v : js_json::JValue, key : String) -> String {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 { js_json::JValue::Str(u) => return js_json::text(u); _ => return "" }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+fn iwm_jnum(v : js_json::JValue, key : String) -> Double {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 { js_json::JValue::Num(n) => return n; _ => return 0.0 }
+        }
+      }
+      0.0
+    }
+    _ => 0.0
+  }
+}
+
+fn iwm_jarr(v : js_json::JValue, key : String) -> Array[js_json::JValue] {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 { js_json::JValue::Arr(xs) => return xs; _ => return [] }
+        }
+      }
+      []
+    }
+    _ => []
+  }
+}
+
+fn iwm_stage_from_index(files : builders_replica::Files, idx_path : String, from_dir : String) -> Unit {
+  iwm_check(station_sys::mkdir_p(from_dir), "mkdir from_dir")
+  let idx_text = iwm_read(idx_path)
+  let idx = match js_json::parse(idx_text) { Ok(v) => v; Err(e) => panic(e) }
+  for s in iwm_jarr(idx, "sessions") {
+    let at_p = iwm_jstr(s, "at")
+    let list_h = iwm_jstr(s, "list")
+    iwm_check(files.copy(at_p, files.join([from_dir, list_h])).is_ok(), "stage list")
+    match files.each_line(at_p, fn(line : String) -> Result[Unit, String] {
+      if let Ok(rec) = js_json::parse(line) {
+        let h = iwm_jstr(rec, "hash")
+        let p = iwm_jstr(rec, "path")
+        if h != "" && p != "" {
+          files.copy(p, files.join([from_dir, h]))?
+        }
+      }
+      Ok(())
+    }) { Ok(()) => (); Err(e) => panic("stage blobs: " + e) }
+  }
+}
+
+fn iwm_seed_db(db_path : String, key : String, ws_dir : String) -> Unit {
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  iwm_check(station_store::init_schema(db).is_ok(), "init_schema")
+  iwm_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','thread','claude','cc',?2,'tok-1',1,1,'ws1')",
+      [base_codec::json_str(key), base_codec::json_str(ws_dir)],
+    ).is_ok(),
+    "insert session",
+  )
+  db.close()
+}
+
+fn iwm_init_repo_with_worktree(repo_dir : String, wt_dir : String, url : String) -> Unit {
+  iwm_check(station_sys::mkdir_p(repo_dir), "mkdir repo")
+  let _ = iwm_git(repo_dir, ["init", "-b", "main"])
+  let _ = iwm_git(repo_dir, ["config", "user.name", "Lin"])
+  let _ = iwm_git(repo_dir, ["config", "user.email", "lin@example.com"])
+  let _ = iwm_git(repo_dir, ["remote", "add", "origin", url])
+  iwm_check(station_sys::write_file_atomic(repo_dir + "/README.md", "hello\n".to_bytes()), "write README")
+  let _ = iwm_git(repo_dir, ["add", "README.md"])
+  let _ = iwm_git(repo_dir, ["commit", "-m", "init"])
+  let _ = iwm_git(repo_dir, ["worktree", "add", "-b", "lp", wt_dir, "HEAD"])
+}
+
+fn iwm_list_paths(list_path : String) -> Array[String] {
+  let out : Array[String] = []
+  for line in iwm_read(list_path).split("\n") {
+    if line == "" { continue }
+    if let Ok(rec) = js_json::parse(line) {
+      let p = iwm_jstr(rec, "path")
+      if p != "" { out.push(p) }
+    }
+  }
+  out
+}
+
+test "intra-room worktree planner skips intra-room repos and keeps external and escaping symlink repos" (w : World) {
+  station_sys::set_world(w)
+  let base_tmp = station_sys::tmpdir()
+  let canon_tmp = station_sys::realpath(base_tmp).unwrap_or(base_tmp)
+  let root = canon_tmp + "/sf-iwm-plan-" + station_sys::random_hex(6).unwrap_or("1")
+  let room = root + "/sessions/chat/wt-1"
+  let ws_dir = room + "/workspace"
+  let ext_repo = root + "/repos/shared"
+  iwm_init_repo_with_worktree(ws_dir + "/dc", ws_dir + "/dc-lp", "https://example.test/dc.git")
+  iwm_init_repo_with_worktree(ext_repo, ws_dir + "/shared", "https://example.test/shared.git")
+  // Symlink escape: room/workspace/esc -> external repo, with worktree pointing through the symlink.
+  let esc_repo = root + "/repos/esc"
+  iwm_init_repo_with_worktree(esc_repo, root + "/repos/esc-tmp", "https://example.test/esc.git")
+  let esc_link = ws_dir + "/esc"
+  iwm_check(station_sys::mkdir_p(ws_dir + "/esc-wt"), "mkdir esc-wt")
+  iwm_check(station_sys::symlink(esc_repo, esc_link), "symlink esc -> esc_repo")
+  let esc_wt_meta = esc_repo + "/.git/worktrees/esc-wt"
+  iwm_check(station_sys::mkdir_p(esc_wt_meta), "mkdir esc_wt_meta")
+  iwm_check(station_sys::write_file_atomic(esc_wt_meta + "/gitdir", (ws_dir + "/esc-wt/.git\n").to_bytes()), "write esc gitdir")
+  iwm_check(station_sys::write_file_atomic(ws_dir + "/esc-wt/.git", ("gitdir: " + esc_link + "/.git/worktrees/esc-wt\n").to_bytes()), "write esc .git")
+
+  // Verify separator-safe prefix check rejects sibling collision.
+  iwm_check(!path_is_same_or_within(root + "/sessions/chat/wt-10/workspace/dc", room), "sibling prefix must not match")
+  iwm_check(path_is_same_or_within(ws_dir + "/dc", room), "child must match")
+  iwm_check(path_is_same_or_within(room, room), "exact match")
+
+  let entries = workspace_repo_entries(ws_dir)
+  let ids : Array[String] = []
+  for e in entries { ids.push(e.0) }
+  iwm_check(!ids.contains("repo:https://example.test/dc.git"), "intra-room worktree must NOT emit repo:")
+  iwm_check(ids.contains("repo:https://example.test/shared.git"), "external worktree MUST emit repo:")
+  iwm_check(ids.contains("repo:https://example.test/esc.git"), "escaping symlink worktree MUST emit repo:")
+
+  let _ = upkeep_rm_rf_one_fs(base_tmp.as_cstr(), root.as_cstr(), -1, 30000)
+}
+
+test "intra-room worktree real git round-trip, symlinked dataDir, two-pass idempotency, prune_carried, and unplace_carried" (w : World) {
+  host_shim::set_world(w)
+  let base_tmp = station_sys::tmpdir()
+  let canon_tmp = station_sys::realpath(base_tmp).unwrap_or(base_tmp)
+  let root = canon_tmp + "/sf-iwm-e2e-" + station_sys::random_hex(6).unwrap_or("1")
+  let real_src = root + "/real-data"
+  let alias_src = root + "/alias-data"
+  let dst_data = root + "/destination-much-longer-path"
+  let scratch = root + "/scratch"
+  let from_dir = root + "/from"
+  let from_empty = root + "/from-empty"
+  iwm_check(station_sys::mkdir_p(real_src) && station_sys::mkdir_p(dst_data) && station_sys::mkdir_p(scratch), "mkdir roots")
+  iwm_check(station_sys::symlink(real_src, alias_src), "symlink alias-data -> real-data")
+  iwm_check(host_native::acquire_shell(alias_src), "acquire_shell")
+
+  let key = "chat:wt-1"
+  let src_room_alias = alias_src + "/sessions/chat/wt-1"
+  let src_room_real = real_src + "/sessions/chat/wt-1"
+  let src_ws_alias = src_room_alias + "/workspace"
+  let src_ws_real = src_room_real + "/workspace"
+  // Create git repo & linked worktree using real_src so .git stores real-data paths (mirroring macOS /var -> /private/var).
+  iwm_init_repo_with_worktree(src_ws_real + "/dc", src_ws_real + "/dc-lp", "https://example.test/dc.git")
+  // Also add an external linked worktree under real_src/repos/ext -> must stay in index.gits.
+  iwm_init_repo_with_worktree(real_src + "/repos/ext", src_ws_real + "/ext", "https://example.test/ext.git")
+  iwm_seed_db(alias_src + "/stillfail.db", key, src_ws_alias)
+
+  let client = builders_core::ShellClient::new()
+  let files = builders_replica::Files::new(client, "/")
+  // Direct sender check: symlink escaping outside `src_room_real` MUST be rejected as non-intra-room.
+  let esc_link_e2e = src_ws_real + "/esc-ext"
+  iwm_check(station_sys::symlink(real_src + "/repos/ext", esc_link_e2e), "symlink esc-ext -> repos/ext")
+  iwm_check(
+    !builders_replica::is_intra_room_gitdir(files, src_ws_real + "/ext", esc_link_e2e + "/.git/worktrees/ext", Some(src_room_real)),
+    "escaping symlink gitdir must NOT be classified intra-room",
+  )
+  iwm_check(
+    builders_replica::is_intra_room_gitdir(files, src_ws_real + "/dc-lp", src_ws_real + "/dc/.git/worktrees/dc-lp", Some(src_room_real)),
+    "true intra-room gitdir MUST be classified intra-room",
+  )
+  let _ = files.remove(esc_link_e2e)
+  let gathered = match builders_replica::carry_gather(files, alias_src, alias_src + "/stillfail.db", "ws1", true, scratch, None, Some([key]), []) {
+    Ok(v) => v
+    Err(e) => panic("carry_gather failed: " + e)
+  }
+  let idx_path = iwm_jstr(gathered, "index")
+  let idx = match js_json::parse(iwm_read(idx_path)) { Ok(v) => v; Err(e) => panic(e) }
+  iwm_check(iwm_jstr(idx, "realDataDir") == real_src, "index.realDataDir must be real_src")
+  let gits = iwm_jarr(idx, "gits")
+  iwm_check(gits.length() == 1 && iwm_jstr(gits[0], "remote") == "https://example.test/ext.git", "only external worktree in index.gits, got " + gits.length().to_string())
+  let sessions = iwm_jarr(idx, "sessions")
+  iwm_check(sessions.length() == 1, "expected 1 session")
+  iwm_check(iwm_jstr(sessions[0], "realRoom") == src_room_real, "session.realRoom must be real room")
+  let gathered_paths = iwm_list_paths(iwm_jstr(sessions[0], "at"))
+  iwm_check(gathered_paths.contains(src_ws_alias + "/dc-lp/.git"), "dc-lp/.git in file list")
+  iwm_check(gathered_paths.contains(src_ws_alias + "/dc/.git/worktrees/dc-lp/gitdir"), "worktrees/dc-lp/gitdir in file list")
+
+  iwm_stage_from_index(files, idx_path, from_dir)
+  let log_dir = root + "/logs"
+  let aside_dir = log_dir + "/aside"
+  let made_log = log_dir + "/made.txt"
+  let placed_log = log_dir + "/placed.txt"
+  iwm_check(station_sys::mkdir_p(log_dir), "mkdir log_dir")
+  let p1 = match builders_replica::carry_place(files, dst_data, idx_path, from_dir, Some(made_log), Some(aside_dir), Some(placed_log), false) {
+    Ok(v) => v
+    Err(e) => panic("carry_place pass 1 failed: " + e)
+  }
+  iwm_check(iwm_jnum(p1, "missing") == 0.0 && iwm_jnum(p1, "placed") >= 2.0, "pass 1 placed files")
+
+  let dst_room = dst_data + "/sessions/chat/wt-1"
+  let dst_dc_lp_git = iwm_read(dst_room + "/workspace/dc-lp/.git")
+  let dst_meta_gitdir = iwm_read(dst_room + "/workspace/dc/.git/worktrees/dc-lp/gitdir")
+  iwm_check(dst_dc_lp_git.contains(dst_room + "/workspace/dc/.git/worktrees/dc-lp"), "dc-lp/.git rewritten: " + dst_dc_lp_git)
+  iwm_check(dst_meta_gitdir.contains(dst_room + "/workspace/dc-lp/.git"), "worktrees/dc-lp/gitdir rewritten: " + dst_meta_gitdir)
+
+  // Pass 2 with omitted blobs MUST hit fast-path via placed.txt (0 placed, >= 2 kept, 0 missing, zero aside pollution).
+  // Run before `git status` so git does not refresh the worktree index mtime.
+  iwm_check(station_sys::mkdir_p(from_empty), "mkdir from_empty")
+  let list_h = iwm_jstr(sessions[0], "list")
+  iwm_check(files.copy(iwm_jstr(sessions[0], "at"), from_empty + "/" + list_h).is_ok(), "stage list only")
+  let p2 = match builders_replica::carry_place(files, dst_data, idx_path, from_empty, Some(made_log), Some(aside_dir), Some(placed_log), false) {
+    Ok(v) => v
+    Err(e) => panic("carry_place pass 2 failed: " + e)
+  }
+  iwm_check(iwm_jnum(p2, "placed") == 0.0, "pass 2 placed must be 0, got " + iwm_jnum(p2, "placed").to_string())
+  iwm_check(iwm_jnum(p2, "missing") == 0.0, "pass 2 missing must be 0, got " + iwm_jnum(p2, "missing").to_string())
+  iwm_check(iwm_jnum(p2, "kept") >= 2.0, "pass 2 kept must be >= 2, got " + iwm_jnum(p2, "kept").to_string())
+  iwm_check(station_sys::read_dir(aside_dir).unwrap_or([]).length() == 0, "aside dir must stay empty on idempotent pass 2")
+
+  // Real git commands MUST work cleanly inside the relocated worktree and main repo.
+  let wt_status = iwm_git(dst_room + "/workspace/dc-lp", ["--no-optional-locks", "status", "--short"])
+  iwm_check(wt_status == "", "clean git status in relocated dc-lp, got: " + wt_status)
+  let wt_list = iwm_git(dst_room + "/workspace/dc", ["worktree", "list"])
+  iwm_check(wt_list.contains("dc-lp"), "git worktree list includes dc-lp: " + wt_list)
+
+  // prune_carried must NOT delete rewritten intra-room git pointer files.
+  iwm_seed_db(dst_data + "/stillfail.db", key, dst_room + "/workspace")
+  let in_id = "iwm-prune"
+  let in_dir = handover_dir(dst_data) + "/in/" + in_id
+  let in_files_dir = in_files(dst_data, in_id)
+  iwm_check(station_sys::mkdir_p(in_files_dir), "mkdir handover in_files")
+  let idx_hash = match files.hash(idx_path) { Ok(Some(h)) => h; _ => panic("hash idx") }
+  iwm_check(files.copy(idx_path, in_files_dir + "/" + idx_hash).is_ok(), "copy index to in_files")
+  iwm_check(files.copy(iwm_jstr(sessions[0], "at"), in_files_dir + "/" + list_h).is_ok(), "copy list to in_files")
+  // Release the test's shell so `prune_carried`'s `with_files` can acquire `dst_data + "/shell"`.
+  host_native::release_shell()
+  let pruned = match prune_carried(w, dst_data, in_id, idx_hash, [key], base_codec::json_arr([])) {
+    Ok(j) => j
+    Err(e) => panic("prune_carried failed: " + e)
+  }
+  let pruned_n = match base_codec::json_get(pruned, "pruned") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+  iwm_check(pruned_n == 0, "prune_carried must keep all intra-room worktree files, got " + base_codec::json_stringify(pruned))
+  iwm_check(station_sys::read_file_strict(dst_room + "/workspace/dc-lp/.git").is_ok(), "dc-lp/.git survived prune_carried")
+  iwm_check(station_sys::read_file_strict(dst_room + "/workspace/dc/.git/worktrees/dc-lp/gitdir").is_ok(), "gitdir survived prune_carried")
+
+  // unplace_carried cleanly rolls back placed files.
+  iwm_check(station_sys::mkdir_p(in_dir), "mkdir in_dir")
+  iwm_check(station_sys::write_file_atomic(in_dir + "/made.txt", iwm_read(made_log).to_bytes()), "copy made.txt")
+  iwm_check(unplace_carried_inner(dst_data, in_id).is_ok(), "unplace_carried_inner succeeded")
+  iwm_check(station_sys::lstat_raw(dst_room + "/workspace/dc-lp/.git").is_none(), "dc-lp/.git removed on unplace")
+  iwm_check(station_sys::lstat_raw(dst_room + "/workspace/dc/.git/worktrees/dc-lp/gitdir").is_none(), "gitdir removed on unplace")
+
+  let _ = upkeep_rm_rf_one_fs(base_tmp.as_cstr(), root.as_cstr(), -1, 30000)
+}

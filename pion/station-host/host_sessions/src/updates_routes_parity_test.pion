@@ -227,3 +227,71 @@ test "overview separates elevation control from workspace editing" (w : World) {
   db.close()
   lw_rm(data)
 }
+
+test "updates_audit_fields outputs safe operator audit fields and skips read-only check" {
+  debug_assert(updates_audit_fields("lin@example.com", "/updates/check", base_codec::json_obj([])) is None, "check skips audit")
+  let as_map = fn(opt : Option[Array[(String, base_codec::Json)]]) -> Map[String, String] {
+    let m : Map[String, String] = Map::new()
+    match opt {
+      Some(fs) => {
+        for kv in fs {
+          m.set(kv.0, base_codec::json_stringify(kv.1))
+        }
+      }
+      None => panic("expected Some audit fields")
+    }
+    m
+  }
+  let m_ch = as_map(updates_audit_fields("lin@example.com", "/updates/channel", base_codec::json_obj([("channel", base_codec::json_str(" beta "))])))
+  debug_assert(m_ch.get("by") == Some("\"lin@example.com\"") && m_ch.get("path") == Some("\"/updates/channel\"") && m_ch.get("channel") == Some("\"beta\""), "channel audit fields")
+  let m_auto = as_map(updates_audit_fields("lin@example.com", "/updates/auto", base_codec::json_obj([("on", base_codec::json_bool(false))])))
+  debug_assert(m_auto.get("by") == Some("\"lin@example.com\"") && m_auto.get("on") == Some("false"), "auto audit fields")
+  let m_wait_clr = as_map(updates_audit_fields("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_null())])))
+  debug_assert(m_wait_clr.get("cleared") == Some("true"), "wait cleared")
+  let m_wait_cnt = as_map(updates_audit_fields("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_str("idle"), base_codec::json_str("night")]))])))
+  debug_assert(m_wait_cnt.get("count") == Some("2"), "wait count")
+  let m_upd = as_map(updates_audit_fields("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("codex")), ("to", base_codec::json_str("1.2.3")), ("repair", base_codec::json_bool(true))])))
+  debug_assert(m_upd.get("id") == Some("\"codex\"") && m_upd.get("to") == Some("\"1.2.3\"") && m_upd.get("repair") == Some("true"), "update audit fields")
+  let m_un = as_map(updates_audit_fields("lin@example.com", "/updates/uninstall", base_codec::json_obj([("id", base_codec::json_str("claude"))])))
+  debug_assert(m_un.get("id") == Some("\"claude\""), "uninstall audit fields")
+}
+
+test "updates_asked logs authenticated operator email and path on successful mutating request" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("updates-audit-e2e")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", "0123456789abcdef0123456789abcdef".to_bytes()), "write secret.key")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"provider\":\"stillfail\",\"station\":\"st-audit\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "write config.json")
+  let logs = host_upkeep::new_log_export_handle(root, "0.1.9999", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+  let door = host_upkeep::UpdatesDoor::new()
+  let ask_viewer = host_mesh::Viewer::{ ..ur_viewer("owner"), email: "lin@example.com" }
+  let ask = host_mesh::MemberAsk::new(ask_viewer, "POST", "/updates/channel", "{\"stillfail-lang\":\"en\"}", "{\"channel\":\"beta\"}", 1L, host_mesh::PlaneInbox::new())
+  let mut rep_status = 0
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match door.recv(2000L) {
+        Ok(Some(host_upkeep::UpdatesAsk::PutChannel(_, _, r))) => { let _ = r.send(Ok(())) }
+        _ => ()
+      }
+    })
+    let rep = updates_asked(w, root, door, ask, "/updates/channel")
+    rep_status = rep.status
+  })
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  host_upkeep::set_station_log(None)
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(rep_status == 200, "updates_asked returned 200, got " + rep_status.to_string())
+  debug_assert(drained && sent.length() == 1, "expected 1 drained log batch")
+  // Local station log line carries `by=lin@example.com`; OTLP drain scrubs email addresses to `<email>`.
+  debug_assert(sent[0].contains("\"key\":\"log.by\",\"value\":{\"stringValue\":\"<email>\"}"), "audit log must include scrubbed log.by email attribute: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.path\",\"value\":{\"stringValue\":\"/updates/channel\"}"), "audit log must include request path: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.channel\",\"value\":{\"stringValue\":\"beta\"}"), "audit log must include channel: " + sent[0])
+  debug_assert(sent[0].contains("member update request applied"), "audit log must include message: " + sent[0])
+}

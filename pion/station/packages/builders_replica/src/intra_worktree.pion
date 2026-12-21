@@ -1,0 +1,232 @@
+// Helpers for carrying linked git worktrees whose gitdir and commondir both stay inside
+// one session room, rewriting their pointer files atomically inside `carry_place`.
+
+import "js_json"
+
+fn intra_is_sep(c : Int) -> Bool { c == 47 || c == 92 }
+
+fn intra_strip_trailing_seps(p : String) -> String {
+  let mut end = p.length()
+  while end > 1 && intra_is_sep(p.code_unit_at(end - 1)) {
+    if end == 3 && is_win_abs_path(p) { break }
+    end = end - 1
+  }
+  if end == p.length() { p } else { str_slice(p, 0, end) }
+}
+
+fn intra_abs_any(p : String) -> Bool {
+  p.length() > 0 && (p.code_unit_at(0) == 47 || is_win_abs_path(p))
+}
+
+fn intra_last_sep(t : String) -> Int {
+  let mut idx = -1
+  for i in 0..<t.length() { if intra_is_sep(t.code_unit_at(i)) { idx = i } }
+  idx
+}
+
+fn intra_base_any(p : String) -> String {
+  let t = intra_strip_trailing_seps(p)
+  let idx = intra_last_sep(t)
+  if idx < 0 { t } else { str_slice(t, idx + 1, t.length()) }
+}
+
+fn intra_dir_any(p : String) -> String {
+  let t = intra_strip_trailing_seps(p)
+  let idx = intra_last_sep(t)
+  if idx == 2 && is_win_abs_path(t) { str_slice(t, 0, 3) }
+  else if idx <= 0 { if idx == 0 && t.code_unit_at(0) == 92 { "\\" } else { "/" } }
+  else { str_slice(t, 0, idx) }
+}
+
+fn intra_has_two_segments(p : String) -> Bool {
+  let t = intra_strip_trailing_seps(p)
+  let start = if is_win_abs_path(t) { 3 } else if t.length() > 0 && t.code_unit_at(0) == 47 { 1 } else { return false }
+  let mut count = 0
+  let mut seg_start = start
+  for i in start..<(t.length() + 1) {
+    if i == t.length() || intra_is_sep(t.code_unit_at(i)) {
+      if i > seg_start {
+        let seg = str_slice(t, seg_start, i)
+        if seg == "." || seg == ".." { return false }
+        count = count + 1
+      }
+      seg_start = i + 1
+    }
+  }
+  count >= 2
+}
+
+/// True when `gitdir_raw` and its git commondir both resolve strictly inside `room_real`.
+pub fn is_intra_room_gitdir(files : Files, _dir : String, gitdir_raw : String, room_real : Option[String]) -> Bool {
+  let rr = match room_real { Some(r) if r != "" => r; _ => return false }
+  if gitdir_raw == "" || has_nul(gitdir_raw) || !(files.absolute(gitdir_raw) || is_win_abs_path(gitdir_raw)) {
+    return false
+  }
+  let real_g = match files.real(gitdir_raw) { Some(r) => r; None => return false }
+  if !files.within(real_g, rr) { return false }
+  let commondir_path = files.join([real_g, "commondir"])
+  match files.lstat(commondir_path) {
+    Some(("file", _, _, _)) => {
+      let raw_cd = match files.read(commondir_path) { Ok(Some(t)) => js_json::trim_js(t); _ => return false }
+      if raw_cd == "" || has_nul(raw_cd) { return false }
+      match files.real(files.resolve_in(real_g, raw_cd)) {
+        Some(rc) => files.within(rc, rr)
+        None => false
+      }
+    }
+    Some(_) => false
+    None => {
+      if files.base_of(files.dir_of(real_g)) == "worktrees" {
+        match files.real(files.dir_of(files.dir_of(real_g))) {
+          Some(rc) => files.within(rc, rr)
+          None => false
+        }
+      } else { true }
+    }
+  }
+}
+
+/// Collect unique, non-root, absolute sender room roots ordered longest-first.
+pub fn sender_rooms_for_session(
+  files : Files,
+  was : String,
+  real_was : String,
+  s_room : String,
+  s_real_room : String,
+  s_workspace : String,
+) -> Array[String] {
+  let base : Array[String] = []
+  if s_room != "" { base.push(s_room) }
+  if s_real_room != "" { base.push(s_real_room) }
+  if s_workspace != "" && intra_base_any(s_workspace) == "workspace" {
+    base.push(intra_dir_any(s_workspace))
+  }
+  let all : Array[String] = []
+  for i in 0..<base.length() { all.push(base[i]) }
+  if real_was != "" && real_was != was {
+    for i in 0..<base.length() {
+      all.push(moved(files, base[i], was, real_was))
+      all.push(moved(files, base[i], real_was, was))
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<all.length() {
+    let raw = all[i]
+    if raw == "" || has_nul(raw) || !intra_abs_any(raw) { continue }
+    let norm = intra_strip_trailing_seps(raw)
+    if norm != "" && intra_has_two_segments(norm) { arr_push_unique_str(out, norm) }
+  }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1].length() < cur.length() {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+  }
+  out
+}
+
+/// True when `safe_path` is a small intra-room git pointer file (`.git`, `.../worktrees/<name>/gitdir`, or `commondir`).
+pub fn is_intra_room_git_pointer_path(files : Files, session_room : Option[String], safe_path : String, size : Double) -> Bool {
+  let sr = match session_room { Some(r) => r; None => return false }
+  if !files.within(safe_path, sr) || size < 0.0 || size > 8192.0 { return false }
+  let base = files.base_of(safe_path)
+  if base == ".git" { return true }
+  (base == "gitdir" || base == "commondir") && files.base_of(files.dir_of(files.dir_of(safe_path))) == "worktrees"
+}
+
+fn match_room_rel_segs(raw_ptr : String, room : String) -> Option[Array[String]] {
+  let r = intra_strip_trailing_seps(room)
+  let rlen = r.length()
+  if rlen == 0 || raw_ptr.length() <= rlen + 1 { return None }
+  for i in 0..<rlen {
+    let a = raw_ptr.code_unit_at(i)
+    let b = r.code_unit_at(i)
+    if a != b && !(intra_is_sep(a) && intra_is_sep(b)) { return None }
+  }
+  if !intra_is_sep(raw_ptr.code_unit_at(rlen)) { return None }
+  let segs : Array[String] = []
+  let mut start = rlen + 1
+  for i in start..<(raw_ptr.length() + 1) {
+    if i == raw_ptr.length() || intra_is_sep(raw_ptr.code_unit_at(i)) {
+      let seg = str_slice(raw_ptr, start, i)
+      if seg == "" || seg == "." || seg == ".." || has_nul(seg) { return None }
+      segs.push(seg)
+      start = i + 1
+    }
+  }
+  if segs.length() == 0 { None } else { Some(segs) }
+}
+
+/// Rewrite an intra-room `.git`, `gitdir`, or `commondir` pointer file from `from_rooms` to `target_room`.
+pub fn rewrite_intra_room_git_pointer_content(
+  files : Files,
+  safe_path : String,
+  raw_text : String,
+  from_rooms : Array[String],
+  target_room : String,
+) -> Option[String] {
+  if raw_text == "" || has_nul(raw_text) || target_room == "" || has_nul(target_room) { return None }
+  let (body, eol) = if str_has_suffix(raw_text, "\r\n") {
+    (str_slice(raw_text, 0, raw_text.length() - 2), "\r\n")
+  } else if str_has_suffix(raw_text, "\n") {
+    (str_slice(raw_text, 0, raw_text.length() - 1), "\n")
+  } else { (raw_text, "") }
+  if body == "" || str_find_byte(body, 10, 0).is_some() || str_find_byte(body, 13, 0).is_some() { return None }
+  let base = files.base_of(safe_path)
+  let raw_ptr = if base == ".git" {
+    if !str_has_prefix(body, "gitdir:") { return None }
+    js_json::trim_js(str_slice(body, 7, body.length()))
+  } else if base == "gitdir" || base == "commondir" {
+    js_json::trim_js(body)
+  } else { return None }
+  if raw_ptr == "" || has_nul(raw_ptr) { return None }
+  let mut matched : Option[Array[String]] = None
+  for i in 0..<from_rooms.length() {
+    if let Some(segs) = match_room_rel_segs(raw_ptr, from_rooms[i]) {
+      matched = Some(segs)
+      break
+    }
+  }
+  let rel_segs = match matched { Some(s) => s; None => return None }
+  let parts : Array[String] = [target_room]
+  for i in 0..<rel_segs.length() { parts.push(rel_segs[i]) }
+  let new_ptr = files.join(parts)
+  if !files.absolute(new_ptr) || !files.within(intra_strip_trailing_seps(files.join([new_ptr])), target_room) { return None }
+  let rewritten = if base == ".git" { "gitdir: " + new_ptr + eol } else { new_ptr + eol }
+  if rewritten == raw_text { None } else { Some(rewritten) }
+}
+
+fn parse_nonneg_size(s : String) -> Option[Double] {
+  if s == "" { return None }
+  let mut v = 0.0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    v = v * 10.0 + (c - 48).to_double()
+  }
+  Some(v)
+}
+
+/// Fast-path match for `placed.txt`: accepts plain `same` or rewritten `same\t<rw_size>`.
+pub fn known_placed_matches(
+  known_entry : Option[String],
+  same : String,
+  size : Double,
+  mtime : Double,
+  there : Option[(String, Double, Int, Double)],
+) -> Bool {
+  let (tsize, tmtime) = match there { Some(("file", s, _, m)) => (s, m); _ => return false }
+  if js_json::js_trunc(tmtime) != js_json::js_trunc(mtime) { return false }
+  let known = match known_entry { Some(k) => k; None => return false }
+  if known == same && tsize == size { return true }
+  let prefix = same + "\t"
+  if str_has_prefix(known, prefix) {
+    if let Some(rw_size) = parse_nonneg_size(str_slice(known, prefix.length(), known.length())) {
+      return rw_size == tsize
+    }
+  }
+  false
+}

@@ -7,17 +7,44 @@ import "station_sys"
 // linked git worktrees (`repos`), routed/non-routed connects (`connects`), running/kept/moved jobs (`jobs`),
 // vault owners (`vault`), and station settings (`settings`).
 
+fn strip_trailing_seps(p : String) -> String {
+  let mut end = p.length()
+  while end > 1 && (p.code_unit_at(end - 1) == 47 || p.code_unit_at(end - 1) == 92) {
+    if end == 3 && p.code_unit_at(1) == 58 { break }
+    end = end - 1
+  }
+  if end == p.length() { p } else { p.slice(0, end) }
+}
+
+fn path_is_same_or_within(path : String, root : String) -> Bool {
+  if path == "" || root == "" { return false }
+  let p = strip_trailing_seps(path)
+  let r = strip_trailing_seps(root)
+  if p == r { return true }
+  if r == "/" || r == "\\" { return p.starts_with("/") || p.starts_with("\\") }
+  if r.ends_with("/") || r.ends_with("\\") { return p.starts_with(r) }
+  p.starts_with(r + "/") || p.starts_with(r + "\\")
+}
+
 fn path_parent(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = strip_trailing_seps(p)
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
-  if idx <= 0 { "/" } else { trimmed.slice(0, idx) }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { idx = i }
+  }
+  if idx == 2 && trimmed.code_unit_at(1) == 58 { trimmed.slice(0, 3) }
+  else if idx <= 0 { if idx == 0 && trimmed.code_unit_at(0) == 92 { "\\" } else { "/" } }
+  else { trimmed.slice(0, idx) }
 }
 
 fn path_base(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = strip_trailing_seps(p)
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { idx = i }
+  }
   if idx < 0 { trimmed } else { trimmed.slice(idx + 1, trimmed.length()) }
 }
 
@@ -56,7 +83,8 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
     Some(st) if st.starts_with("dir|") => ()
     _ => return None
   }
-  let common = path_parent(path_parent(gitdir))
+  let real_gitdir = station_sys::realpath(gitdir).unwrap_or(gitdir)
+  let common = path_parent(path_parent(real_gitdir))
   let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
   let url = parse_origin_url(config)
   if url == "" { return None }
@@ -73,9 +101,19 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
     Some(st) if st.starts_with("dir|") => ()
     _ => return out
   }
+  let real_wd = station_sys::realpath(wd).unwrap_or(wd)
+  let real_room = if path_base(wd) == "workspace" {
+    station_sys::realpath(path_parent(wd)).unwrap_or(real_wd)
+  } else {
+    real_wd
+  }
   let add = fn(dir : String) -> Unit {
     match worktree_remote(dir) {
       Some((repo, url)) => {
+        let real_repo = station_sys::realpath(repo).unwrap_or(repo)
+        if path_is_same_or_within(real_repo, real_room) {
+          return
+        }
         let id = "repo:" + url
         if !seen.contains(id) {
           seen.push(id)

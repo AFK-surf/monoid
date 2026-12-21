@@ -1,0 +1,139 @@
+// Unit tests for `intra_worktree.pion`: sender room derivation, pointer path gating,
+// pointer content rewriting, prefix/traversal/NUL/multiline defenses, and placed.txt fast-path.
+// Full on-disk real-`git` / symlinked `dataDir` / `prune_carried` / `unplace_carried` tests live in
+// `pion/station-host/host_upkeep/src/intra_worktree_move_test.pion` where `libstillfail_shell.a` & SQLite link.
+
+import "builders_core"
+import "js_json"
+
+fn iw_expect(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+test "sender_rooms_for_session filters root, NUL, relative, deduplicates, and sorts longest-first" {
+  let files = Files::new(builders_core::ShellClient::new(), "/")
+  let rooms = sender_rooms_for_session(
+    files,
+    "/alias/data",
+    "/real/data",
+    "/alias/data/sessions/chat/k",
+    "/real/data/sessions/chat/k",
+    "/alias/data/sessions/chat/k/workspace",
+  )
+  iw_expect(rooms.length() == 2, "expected 2 unique rooms, got " + rooms.length().to_string())
+  iw_expect(rooms[0] == "/alias/data/sessions/chat/k", "longest first: alias room")
+  iw_expect(rooms[1] == "/real/data/sessions/chat/k", "second: real room")
+
+  // Malicious root / single-segment / relative / NUL candidates are rejected.
+  let bad = sender_rooms_for_session(files, "/alias/data", "", "/", "/single", "rel/workspace")
+  iw_expect(bad.length() == 0, "root/single/relative rooms must be rejected, got " + bad.length().to_string())
+  let bad_nul = sender_rooms_for_session(files, "/a/b", "", "/a/b\u{0}/c", "", "")
+  iw_expect(bad_nul.length() == 0, "NUL room must be rejected")
+
+  // Windows paths accepted with >= 2 segments after drive root.
+  let win_files = Files::new(builders_core::ShellClient::new(), "\\")
+  let win_rooms = sender_rooms_for_session(
+    win_files,
+    "C:\\alias\\data",
+    "C:\\real\\data",
+    "C:\\alias\\data\\sessions\\chat\\k\\",
+    "",
+    "C:\\alias\\data\\sessions\\chat\\k\\workspace",
+  )
+  iw_expect(win_rooms.length() == 2, "expected 2 win rooms, got " + win_rooms.length().to_string())
+  iw_expect(win_rooms[0] == "C:\\alias\\data\\sessions\\chat\\k", "win alias room")
+  iw_expect(win_rooms[1] == "C:\\real\\data\\sessions\\chat\\k", "win real room")
+}
+
+test "is_intra_room_git_pointer_path allows only .git and worktrees/<seg>/{gitdir,commondir} inside room" {
+  let files = Files::new(builders_core::ShellClient::new(), "/")
+  let room = Some("/dst/sessions/chat/k")
+  iw_expect(is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc-lp/.git", 64.0), ".git allowed")
+  iw_expect(is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc/.git/worktrees/dc-lp/gitdir", 64.0), "gitdir allowed")
+  iw_expect(is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc/.git/worktrees/dc-lp/commondir", 16.0), "commondir allowed")
+  iw_expect(!is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc/.git/config", 64.0), "config excluded")
+  iw_expect(!is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc/gitdir", 64.0), "plain gitdir excluded")
+  iw_expect(!is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k/workspace/dc-lp/.git", 8193.0), "oversized excluded")
+  iw_expect(!is_intra_room_git_pointer_path(files, room, "/dst/sessions/chat/k2/workspace/dc-lp/.git", 64.0), "sibling prefix room excluded")
+  iw_expect(!is_intra_room_git_pointer_path(files, None, "/dst/sessions/chat/k/workspace/dc-lp/.git", 64.0), "None room excluded")
+}
+
+test "rewrite_intra_room_git_pointer_content rewrites valid pointers and rejects traversal/prefix/NUL/multiline" {
+  let files = Files::new(builders_core::ShellClient::new(), "/")
+  let from_rooms = ["/src/sessions/chat/k"]
+  let target = "/dst-longer/sessions/chat/k"
+
+  // Valid .git rewrite preserving LF and CRLF and no-EOL.
+  match rewrite_intra_room_git_pointer_content(
+    files,
+    target + "/workspace/dc-lp/.git",
+    "gitdir: /src/sessions/chat/k/workspace/dc/.git/worktrees/dc-lp\n",
+    from_rooms,
+    target,
+  ) {
+    Some(rw) => iw_expect(rw == "gitdir: /dst-longer/sessions/chat/k/workspace/dc/.git/worktrees/dc-lp\n", "unexpected .git rewrite: " + rw)
+    None => panic("expected .git rewrite")
+  }
+  match rewrite_intra_room_git_pointer_content(
+    files,
+    target + "/workspace/dc/.git/worktrees/dc-lp/gitdir",
+    "/src/sessions/chat/k/workspace/dc-lp/.git\r\n",
+    from_rooms,
+    target,
+  ) {
+    Some(rw) => iw_expect(rw == "/dst-longer/sessions/chat/k/workspace/dc-lp/.git\r\n", "unexpected gitdir CRLF rewrite: " + rw)
+    None => panic("expected gitdir CRLF rewrite")
+  }
+  match rewrite_intra_room_git_pointer_content(
+    files,
+    target + "/workspace/dc/.git/worktrees/dc-lp/commondir",
+    "/src/sessions/chat/k/workspace/dc/.git",
+    from_rooms,
+    target,
+  ) {
+    Some(rw) => iw_expect(rw == "/dst-longer/sessions/chat/k/workspace/dc/.git", "unexpected commondir no-EOL rewrite: " + rw)
+    None => panic("expected commondir rewrite")
+  }
+
+  // Adversarial rejections: prefix collision, traversal, NUL, multiline, no-op, missing gitdir:.
+  let bad_cases = [
+    ("prefix", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k2/workspace/dc/.git/worktrees/dc-lp\n"),
+    ("dotdot", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k/workspace/../../outside/.git\n"),
+    ("dot", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k/./workspace/dc/.git\n"),
+    ("empty_seg", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k//workspace/dc/.git\n"),
+    ("nul", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k/workspace/dc\u{0}/.git\n"),
+    ("multiline", target + "/workspace/dc-lp/.git", "gitdir: /src/sessions/chat/k/workspace/dc/.git\nextra\n"),
+    ("no_prefix", target + "/workspace/dc-lp/.git", "/src/sessions/chat/k/workspace/dc/.git\n"),
+    ("same_target", target + "/workspace/dc-lp/.git", "gitdir: /dst-longer/sessions/chat/k/workspace/dc/.git\n"),
+  ]
+  for i in 0..<bad_cases.length() {
+    let (label, p, raw) = bad_cases[i]
+    iw_expect(rewrite_intra_room_git_pointer_content(files, p, raw, from_rooms, target) is None, "must reject: " + label)
+  }
+
+  // Windows separator sender rewritten to POSIX destination.
+  let win_from = ["C:\\data\\sessions\\chat\\k"]
+  match rewrite_intra_room_git_pointer_content(
+    files,
+    target + "/workspace/dc-lp/.git",
+    "gitdir: C:\\data\\sessions\\chat\\k\\workspace\\dc\\.git\\worktrees\\dc-lp\n",
+    win_from,
+    target,
+  ) {
+    Some(rw) => iw_expect(rw == "gitdir: /dst-longer/sessions/chat/k/workspace/dc/.git/worktrees/dc-lp\n", "unexpected win->posix rewrite: " + rw)
+    None => panic("expected win->posix rewrite")
+  }
+}
+
+test "known_placed_matches accepts plain same and rewritten same+rw_size with matching file and mtime" {
+  let same = "abc\t64\t1700"
+  let there_plain = Some(("file", 64.0, 420, 1700.9))
+  let there_rw = Some(("file", 92.0, 420, 1700.1))
+  iw_expect(known_placed_matches(Some(same), same, 64.0, 1700.0, there_plain), "plain match")
+  iw_expect(!known_placed_matches(Some(same), same, 64.0, 1700.0, there_rw), "plain rejects mismatched size")
+  iw_expect(known_placed_matches(Some(same + "\t92"), same, 64.0, 1700.0, there_rw), "rewritten match")
+  iw_expect(!known_placed_matches(Some(same + "\t92"), same, 64.0, 1700.0, Some(("file", 93.0, 420, 1700.0))), "rewritten rejects wrong rw_size")
+  iw_expect(!known_placed_matches(Some(same + "\t92"), same, 64.0, 1701.0, there_rw), "rejects mismatched mtime")
+  iw_expect(!known_placed_matches(Some(same + "\t92"), same, 64.0, 1700.0, Some(("link", 92.0, 420, 1700.0))), "rejects symlink")
+  iw_expect(!known_placed_matches(Some(same + "\tbad"), same, 64.0, 1700.0, there_rw), "rejects non-numeric rw_size")
+}
