@@ -386,7 +386,7 @@ fn platform_refusal(w : World, data : String, here : String, home : String, ws :
 fn platform_chats(data : String, home : String, ws : String) -> base_codec::Json {
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
-      let r = db.all("SELECT ts.connect, MIN(s.key) AS skey FROM sessions s JOIN thread_sessions ts ON ts.session=s.key JOIN threads t ON t.id=ts.thread WHERE (s.ws=?1 OR (?1=?2 AND COALESCE(s.ws,'')='')) AND t.surface NOT IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) GROUP BY ts.connect ORDER BY skey LIMIT 1001",[base_codec::json_str(ws),base_codec::json_str(home)])
+      let r = db.all("SELECT ts.connect, t.surface, MIN(s.key) AS skey FROM sessions s JOIN thread_sessions ts ON ts.session=s.key JOIN threads t ON t.id=ts.thread WHERE (s.ws=?1 OR (?1=?2 AND COALESCE(s.ws,'')='')) AND t.surface NOT IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) GROUP BY ts.connect, t.surface ORDER BY skey LIMIT 1001",[base_codec::json_str(ws),base_codec::json_str(home)])
       db.close()
       match r {
         Ok(rows) => {
@@ -394,7 +394,7 @@ fn platform_chats(data : String, home : String, ws : String) -> base_codec::Json
             return failed_item("chats",ws,"too many platform connectors on this station for one whole move")
           }
           for row in rows {
-            let local = text_column(row,"connect")
+            let local = resolve_platform_connect_for_move(data, home, ws, text_column(row, "connect"), text_column(row, "surface"), true)
             if !connect_chat_movable_in_whole_move(data,ws,local) {
               return failed_item("chats",text_column(row,"skey"),PLATFORM_STAYS)
             }

@@ -1,0 +1,410 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_mesh"
+import "station_sys"
+
+fn efc_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn efc_write_cfg(dir : String, connects_json : String) -> Unit {
+  let cfg = "{\"connects\":" + connects_json + "}"
+  efc_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+}
+
+fn efc_seed_web_with_platform_thread(db : sql_db::Db, dir : String, ws : String, surface : String, connect : String) -> Unit {
+  let room = dir + "/sessions/chat/web-1/workspace"
+  efc_check(station_sys::mkdir_p(room), "mkdir room")
+  efc_check(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:web-1','chat','chat:web-1','claude','cc','" + room + "','tok-1',1000,1000,'" + ws + "');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1000.000001',1000,'chat:web-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(2,'" + surface + "','oc_demo','om_demo1',1001,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:web-1','chat',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'chat:web-1','" + connect + "',1001);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'1000.000001','message','person','lin@example.com','web start','[]',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(2,1,'om_demo1','message','agent','bot','feishu note','[]',1001);",
+    ).is_ok(),
+    "seed web session with platform thread",
+  )
+}
+
+test "empty feishu connect: platform_chats positive, negative, and multi-remote determinism" (w : World) {
+  host_shim::set_world(w)
+
+  // 1. Positive: Hub feishu (fs-hub) + empty thread_sessions.connect on bare feishu -> Null
+  let dir_hub = rc_test_dir("efc-pc-hub")
+  let db_hub = hhp_init_station(dir_hub)
+  let desc_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  efc_check(remote_connect_learn(dir_hub, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+  efc_seed_web_with_platform_thread(db_hub, dir_hub, "ws-1", "feishu", "")
+  db_hub.close()
+  efc_check(platform_chats(dir_hub, "ws-1", "ws-1") is Null, "Hub feishu must allow empty connect bare feishu in platform_chats")
+
+  // 2. Negative: local enabled feishu -> PLATFORM_STAYS
+  let dir_loc = rc_test_dir("efc-pc-loc")
+  let db_loc = hhp_init_station(dir_loc)
+  efc_write_cfg(dir_loc, "[{\"id\":\"fs-local\",\"name\":\"Local Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true}]")
+  efc_check(remote_connect_learn(dir_loc, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub alongside local")
+  efc_seed_web_with_platform_thread(db_loc, dir_loc, "ws-1", "feishu", "")
+  db_loc.close()
+  let pc_loc = platform_chats(dir_loc, "ws-1", "ws-1")
+  efc_check(field(pc_loc, "error") == PLATFORM_STAYS, "local enabled feishu must fail whole move with PLATFORM_STAYS, got: " + base_codec::json_stringify(pc_loc))
+
+  // 3. Negative: 0 feishu connects -> PLATFORM_STAYS
+  let dir_none = rc_test_dir("efc-pc-none")
+  let db_none = hhp_init_station(dir_none)
+  efc_seed_web_with_platform_thread(db_none, dir_none, "ws-1", "feishu", "")
+  db_none.close()
+  let pc_none = platform_chats(dir_none, "ws-1", "ws-1")
+  efc_check(field(pc_none, "error") == PLATFORM_STAYS, "0 feishu connects must fail with PLATFORM_STAYS")
+
+  // 4. Negative: slack:T1 and telegram with empty connect -> PLATFORM_STAYS even when Hub feishu exists
+  for surf in ["slack:T1", "telegram"] {
+    let dir_s = rc_test_dir("efc-pc-nonfs")
+    let db_s = hhp_init_station(dir_s)
+    efc_check(remote_connect_learn(dir_s, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+    efc_seed_web_with_platform_thread(db_s, dir_s, "ws-1", surf, "")
+    db_s.close()
+    let pc_s = platform_chats(dir_s, "ws-1", "ws-1")
+    efc_check(field(pc_s, "error") == PLATFORM_STAYS, "empty connect on " + surf + " must stay refused")
+  }
+
+  // 5. Negative: multiple remote feishu connects with one single-session -> fail-closed PLATFORM_STAYS
+  let dir_mix = rc_test_dir("efc-pc-mix")
+  let db_mix = hhp_init_station(dir_mix)
+  let desc_single = base_codec::json_obj([
+    ("id", base_codec::json_str("fs-single")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("single-session")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Single Feishu")),
+  ])
+  efc_check(remote_connect_learn(dir_mix, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+  efc_check(remote_connect_learn(dir_mix, "fs-single@st-x", "st-x", desc_single).is_ok(), "learn single-session feishu")
+  efc_seed_web_with_platform_thread(db_mix, dir_mix, "ws-1", "feishu", "")
+  db_mix.close()
+  let pc_mix = platform_chats(dir_mix, "ws-1", "ws-1")
+  efc_check(field(pc_mix, "error") == PLATFORM_STAYS, "multi-remote with single-session must fail-closed")
+
+  // 6. Positive: multiple remote feishu connects all movable -> deterministic lexicographically first
+  let dir_multi = rc_test_dir("efc-pc-multi")
+  let db_multi = hhp_init_station(dir_multi)
+  let desc_routed = base_codec::json_obj([
+    ("id", base_codec::json_str("fs-routed")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("routed")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Routed Feishu")),
+  ])
+  efc_check(remote_connect_learn(dir_multi, "fs-z", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-z").is_ok(), "learn fs-z")
+  efc_check(remote_connect_learn(dir_multi, "fs-a@st-x", "st-x", desc_routed).is_ok(), "learn fs-a@st-x")
+  efc_seed_web_with_platform_thread(db_multi, dir_multi, "ws-1", "feishu", "")
+  db_multi.close()
+  efc_check(resolve_empty_feishu_connect(dir_multi, "ws-1", "ws-1", true) == "fs-a@st-x", "multi-remote all movable must pick lexicographically first key")
+  efc_check(platform_chats(dir_multi, "ws-1", "ws-1") is Null, "multi-remote all movable must pass platform_chats")
+}
+
+test "empty feishu connect: pack_chat_connects_described, end-to-end HandOut->HandIns, and handover_routes_with" (w : World) {
+  host_shim::set_world(w)
+  let dir_a = rc_test_dir("efc-e2e-a")
+  let dir_b = rc_test_dir("efc-e2e-b")
+  let db_a = hhp_init_station(dir_a)
+  let db_b = hhp_init_station(dir_b)
+  db_b.close()
+
+  let desc_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  efc_check(remote_connect_learn(dir_a, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub on A")
+  efc_seed_web_with_platform_thread(db_a, dir_a, "ws-1", "feishu", "")
+  db_a.close()
+
+  // Deduplication: ("fs-hub", "feishu") and ("", "feishu") collapse to a single described entry.
+  let dedup = match pack_chat_connects_described(dir_a, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("fs-hub", "feishu"), ("", "feishu")]) {
+    Ok(arr) => arr
+    Err(e) => panic("dedup pack failed: " + e)
+  }
+  efc_check(dedup.length() == 1, "expected deduplicated length 1, got " + dedup.length().to_string())
+
+  // End-to-end HandOut -> HandIns (via real hub_handover_in_with + HandIns::answer_from rows_ours guard).
+  let packed = match pack_chat_connects_described(dir_a, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(arr) => arr
+    Err(e) => panic("pack failed: " + e)
+  }
+  efc_check(packed.length() == 1, "expected 1 packed entry")
+
+  let hooks = host_upkeep::HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let ins = host_upkeep::HandIns::{
+    data: dir_b,
+    here: "st-b",
+    home: "ws-1",
+    lang: hhp_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let out = host_upkeep::HandOut::{
+    data: dir_a,
+    here: "st-a",
+    home: "ws-1",
+    id: "h-efc-e2e",
+    to: "st-b",
+    to_name: "st-b",
+    ws: "ws-1",
+    keys: ["chat:web-1"],
+    lang: hhp_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let move_res = host_upkeep::hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "handover.begin" {
+        let req_with_desc = with_key(req, "described", base_codec::json_arr(packed))
+        let peer_req = host_mesh::PeerRequest::local("ws-1", "st-a", base_codec::json_stringify(req_with_desc), plane)
+        let (prepared, _, _) = match hub_handover_in_with(
+          dir_b,
+          "st-b",
+          "ws-1",
+          peer_req,
+          fn(_ws : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))])) },
+          validate=Some(fn(p : base_codec::Json) -> Result[Unit, String] { ins.check_begin_repeat(w, "st-a", "ws-1", p) }),
+        ) {
+          Ok(Some(v)) => v
+          Ok(None) => panic("expected Some prepared req")
+          Err(e) => return Err(e)
+        }
+        ins.answer_from(w, "st-a", "ws-1", prepared.request, bytes, flushing=Some(hhp_noop_flush))
+      } else {
+        ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
+      }
+    },
+    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
+    },
+  )
+  ins.release_all_update_holds()
+  match move_res {
+    Ok(_) => ()
+    Err(e) => panic("hand_over failed: " + e)
+  }
+
+  // handover_routes_with safely skips empty local connect without erroring.
+  let db_a_after = match sql_db::Db::attach(dir_a + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let route_calls = [0]
+  let route_res = handover_routes_with(
+    out,
+    db_a_after,
+    "ws-1",
+    fn(_ws, _req) { route_calls[0] += 1; Ok(base_codec::json_obj([])) },
+    fn(_ws, _c, _ch, _ts, _to, _rev) { route_calls[0] += 1; Ok(()) },
+    fn(_ws, _st, _req) { route_calls[0] += 1; Ok(base_codec::json_obj([])) },
+  )
+  db_a_after.close()
+  efc_check(route_res.is_ok(), "handover_routes_with must succeed on empty connect")
+  efc_check(route_calls[0] == 0, "handover_routes_with must not call route APIs for empty connect, got: " + route_calls[0].to_string())
+
+  // Verify chat:web-1 landed on B with both threads intact.
+  let db_b_after = match sql_db::Db::attach(dir_b + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let got_b = match db_b_after.first("SELECT COUNT(*) AS n FROM thread_sessions WHERE session='chat:web-1'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  db_b_after.close()
+  efc_check(got_b == 2, "expected 2 thread_sessions on destination B, got " + got_b.to_string())
+
+  // Single-chat pack cases: local routed -> Ok; local single-session -> Err(connectFirst); 0 connects -> Err(connectFirst).
+  let dir_routed = rc_test_dir("efc-pack-routed")
+  efc_write_cfg(dir_routed, "[{\"id\":\"fs-local\",\"name\":\"Local Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true}]")
+  match pack_chat_connects_described(dir_routed, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(arr) => efc_check(arr.length() == 1, "local routed feishu must pack 1 entry")
+    Err(e) => panic("local routed feishu must pass single-chat pack, got: " + e)
+  }
+
+  let dir_single = rc_test_dir("efc-pack-single")
+  efc_write_cfg(dir_single, "[{\"id\":\"fs-single\",\"name\":\"Single Feishu\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"workspace\":\"ws-1\",\"enabled\":true}]")
+  match pack_chat_connects_described(dir_single, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(_) => panic("local single-session feishu must be refused")
+    Err(e) => efc_check(e.contains("Single Feishu"), "expected localized connectFirst mentioning connect name, got: " + e)
+  }
+
+  let dir_zero = rc_test_dir("efc-pack-zero")
+  match pack_chat_connects_described(dir_zero, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(_) => panic("0 connects must be refused")
+    Err(e) => efc_check(e.contains("chat:web-1"), "expected localized connectFirst mentioning chat label, got: " + e)
+  }
+}
+
+test "empty feishu connect: resolve_feishu_post_connect_id picks ws-scoped local or Hub feishu connect" (w : World) {
+  host_shim::set_world(w)
+
+  // 1. Local enabled feishu in ws-1 (with another feishu in ws-2) -> resolves to ws-1 local feishu, never "" or "chat" or ws-2.
+  let dir_loc = rc_test_dir("efc-post-loc")
+  let db_loc = hhp_init_station(dir_loc)
+  efc_write_cfg(
+    dir_loc,
+    "[{\"id\":\"fs-ws2\",\"name\":\"W2 Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-2\",\"enabled\":true},{\"id\":\"fs-ws1\",\"name\":\"W1 Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true}]",
+  )
+  let got_loc = resolve_feishu_post_connect_id(db_loc, dir_loc, "chat:web-1", "chat", "ws-1", "ws-1")
+  db_loc.close()
+  efc_check(got_loc == "fs-ws1", "expected ws-1 local feishu connect fs-ws1, got: " + got_loc)
+
+  // 2. No local feishu in ws-1, Hub feishu fs-hub in ws-1 (plus fs-other in ws-2) -> resolves to fs-hub.
+  let dir_hub = rc_test_dir("efc-post-hub")
+  let db_hub = hhp_init_station(dir_hub)
+  let desc_ws2 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-2")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-2")),
+    ("name", base_codec::json_str("Feishu W2")),
+  ])
+  let desc_ws1 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Feishu W1")),
+  ])
+  efc_check(remote_connect_learn(dir_hub, "fs-other", station_mesh::HUB_PEER, desc_ws2, wire_id="hc-feishu-2").is_ok(), "learn fs-other")
+  efc_check(remote_connect_learn(dir_hub, "fs-hub", station_mesh::HUB_PEER, desc_ws1, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+  let got_hub = resolve_feishu_post_connect_id(db_hub, dir_hub, "chat:web-1", "chat", "ws-1", "ws-1")
+  db_hub.close()
+  efc_check(got_hub == "fs-hub", "expected ws-1 Hub feishu connect fs-hub, got: " + got_hub)
+
+  // 3. Cross-workspace valid feishu session_connect (ws-2) must NOT be reused for ws-1.
+  let dir_xws = rc_test_dir("efc-post-xws")
+  let db_xws = hhp_init_station(dir_xws)
+  efc_write_cfg(
+    dir_xws,
+    "[{\"id\":\"fs-ws2\",\"name\":\"W2 Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-2\",\"enabled\":true},{\"id\":\"fs-ws1\",\"name\":\"W1 Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true}]",
+  )
+  let got_xws = resolve_feishu_post_connect_id(db_xws, dir_xws, "chat:web-1", "fs-ws2", "ws-1", "ws-1")
+  db_xws.close()
+  efc_check(got_xws == "fs-ws1", "ws-2 session_connect must not be reused for ws-1, got: " + got_xws)
+
+  // 4. Same-workspace ws-1 recent_feishu_connect must be reused; cross-workspace ws-2 recent must be skipped.
+  let dir_rec = rc_test_dir("efc-post-recent")
+  let db_rec = hhp_init_station(dir_rec)
+  efc_write_cfg(
+    dir_rec,
+    "[{\"id\":\"fs-ws1-a\",\"name\":\"W1 Feishu A\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true},{\"id\":\"fs-ws1-b\",\"name\":\"W1 Feishu B\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true},{\"id\":\"fs-ws2\",\"name\":\"W2 Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-2\",\"enabled\":true}]",
+  )
+  efc_check(
+    db_rec.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:rec-1','chat','chat:rec-1','claude','cc','" + dir_rec + "','tok-r1',1000,1000,'ws-1');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:rec-2','chat','chat:rec-2','claude','cc','" + dir_rec + "','tok-r2',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(10,'feishu','oc_demo1','om_r1',1001,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(11,'feishu','oc_demo2','om_r2',1002,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'chat:rec-1','fs-ws1-b',1001);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(11,'chat:rec-2','fs-ws2',1002);",
+    ).is_ok(),
+    "seed recent feishu threads",
+  )
+  let got_rec_same = resolve_feishu_post_connect_id(db_rec, dir_rec, "chat:rec-1", "chat", "ws-1", "ws-1")
+  let got_rec_other = resolve_feishu_post_connect_id(db_rec, dir_rec, "chat:rec-2", "chat", "ws-1", "ws-1")
+  db_rec.close()
+  efc_check(got_rec_same == "fs-ws1-b", "same-ws recent_feishu_connect must be reused, got: " + got_rec_same)
+  efc_check(got_rec_other == "fs-ws1-a", "cross-ws recent_feishu_connect must be skipped, got: " + got_rec_other)
+}
+
+test "empty feishu connect: workspace-scoped surface, multi-local/mixed fail-closed, and disabled local fallback" (w : World) {
+  host_shim::set_world(w)
+  let desc_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+
+  // (a) feishu@ws-1 and feishu@ws-1:2 pass in ws-1; cross-workspace feishu@ws-2 is refused.
+  for surf in ["feishu@ws-1", "feishu@ws-1:2"] {
+    let dir_ok = rc_test_dir("efc-surf-ok")
+    let db_ok = hhp_init_station(dir_ok)
+    efc_check(remote_connect_learn(dir_ok, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+    efc_seed_web_with_platform_thread(db_ok, dir_ok, "ws-1", surf, "")
+    db_ok.close()
+    efc_check(platform_chats(dir_ok, "ws-1", "ws-1") is Null, surf + " must pass platform_chats in ws-1")
+    match pack_chat_connects_described(dir_ok, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", surf)]) {
+      Ok(arr) => efc_check(arr.length() == 1, surf + " must pack 1 entry")
+      Err(e) => panic(surf + " must pack Ok in ws-1, got: " + e)
+    }
+  }
+  let dir_xws = rc_test_dir("efc-surf-xws")
+  let db_xws = hhp_init_station(dir_xws)
+  efc_check(remote_connect_learn(dir_xws, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+  efc_seed_web_with_platform_thread(db_xws, dir_xws, "ws-1", "feishu@ws-2", "")
+  db_xws.close()
+  let pc_xws = platform_chats(dir_xws, "ws-1", "ws-1")
+  efc_check(field(pc_xws, "error") == PLATFORM_STAYS, "feishu@ws-2 must fail platform_chats in ws-1 with PLATFORM_STAYS")
+  match pack_chat_connects_described(dir_xws, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu@ws-2")]) {
+    Ok(_) => panic("feishu@ws-2 must be refused by pack_chat_connects_described in ws-1")
+    Err(e) => efc_check(e.contains("chat:web-1"), "expected localized connectFirst error, got: " + e)
+  }
+
+  // (b) Two enabled local feishu connects in ws-1 with routed listed before single-session -> fail-closed with single-session name.
+  let dir_mloc = rc_test_dir("efc-multi-local")
+  efc_write_cfg(
+    dir_mloc,
+    "[{\"id\":\"fs-routed\",\"name\":\"Routed Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true},{\"id\":\"fs-single\",\"name\":\"Single Local Feishu\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"workspace\":\"ws-1\",\"enabled\":true}]",
+  )
+  match pack_chat_connects_described(dir_mloc, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(_) => panic("multi-local with single-session must fail-closed")
+    Err(e) => efc_check(e.contains("Single Local Feishu"), "expected localized connectFirst mentioning Single Local Feishu, got: " + e)
+  }
+
+  // (c) 1 enabled local routed feishu + 1 remote single-session feishu in ws-1 -> fail-closed Err.
+  let dir_mix_lr = rc_test_dir("efc-mix-loc-rem")
+  efc_write_cfg(
+    dir_mix_lr,
+    "[{\"id\":\"fs-routed\",\"name\":\"Routed Local\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true}]",
+  )
+  let desc_rem_single = base_codec::json_obj([
+    ("id", base_codec::json_str("fs-rem-single")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("single-session")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("name", base_codec::json_str("Remote Single Feishu")),
+  ])
+  efc_check(remote_connect_learn(dir_mix_lr, "fs-rem-single@st-x", "st-x", desc_rem_single).is_ok(), "learn remote single-session")
+  match pack_chat_connects_described(dir_mix_lr, "st-a", "ws-1", "ws-1", hhp_words(), "chat:web-1", [("", "feishu")]) {
+    Ok(_) => panic("local routed + remote single-session must fail-closed")
+    Err(e) => efc_check(e.contains("chat:web-1"), "expected localized connectFirst error, got: " + e)
+  }
+
+  // (d) Disabled local feishu (enabled: false) + Hub feishu in ws-1 -> platform_chats Null and resolves to Hub feishu.
+  let dir_dis = rc_test_dir("efc-disabled-local")
+  let db_dis = hhp_init_station(dir_dis)
+  efc_write_cfg(
+    dir_dis,
+    "[{\"id\":\"fs-local-off\",\"name\":\"Disabled Local\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"workspace\":\"ws-1\",\"enabled\":false}]",
+  )
+  efc_check(remote_connect_learn(dir_dis, "fs-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-feishu-1").is_ok(), "learn fs-hub")
+  efc_seed_web_with_platform_thread(db_dis, dir_dis, "ws-1", "feishu", "")
+  db_dis.close()
+  efc_check(platform_chats(dir_dis, "ws-1", "ws-1") is Null, "disabled local feishu must not block Hub feishu in platform_chats")
+  efc_check(resolve_empty_feishu_connect(dir_dis, "ws-1", "ws-1", true) == "fs-hub", "disabled local feishu must fall back to fs-hub")
+}
