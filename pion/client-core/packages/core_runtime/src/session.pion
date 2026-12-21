@@ -82,6 +82,7 @@ struct RuntimeSession {
   prefs_reread_in_flight : Array[Bool]
   prefs_reread_gen : Array[Int]
   station_online : Map[String, Bool]
+  deferred_subs : Array[(Int64, protocol::CoreRequest)]
   runtime_subs : protocol::Subscriptions[RuntimeSub]
   /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
   /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
@@ -472,6 +473,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 }
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
+  sess.deferred_subs.clear()
   sess.session_gen += 1L
   // (what an earlier session's reads left to tell is let go of with it)
   sess.cloud_told_soon.clear()
@@ -647,6 +649,7 @@ fn new_runtime_session(
     prefs_reread_in_flight: [false],
     prefs_reread_gen: [0],
     station_online: Map::new(),
+    deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
     router_typed: RouterTyped::new(),

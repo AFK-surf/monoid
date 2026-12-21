@@ -264,6 +264,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     startup_trace: None,
     telemetry: ClientTelemetry::sharing_steps(dev.telemetry.steps),
     station_online: Map::new(),
+    deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
     router_typed: RouterTyped::new(),
@@ -1149,7 +1150,7 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
 
 /// Whether subscription `id` is one slot `sess` answers (its own or its core's router's).
 fn is_held_by(sess : RuntimeSession, id : Int64) -> Bool {
-  sess.runtime_subs.get(id).is_some() || sess.core.router.active_sub_topic(id).is_some()
+  sess.runtime_subs.get(id).is_some() || sess.core.router.active_sub_topic(id).is_some() || has_deferred(sess, id)
 }
 
 fn prefs_map_to_json(m : Map[String, base_codec::Json]) -> base_codec::Json {
