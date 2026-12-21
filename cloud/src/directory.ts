@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { nowSeconds, type Identity } from "./auth";
 import type { Part } from "./changelog";
-import { normalizeClassicPrefs, serializeClassicPrefs } from "./classic";
+import { normalizeClassicPrefs, serializeClassicPrefs, type ClassicAdoptionStats } from "./classic";
 import type { Env } from "./env";
 import type { FeedbackInput } from "./feedback";
 import { setCloud, type Lang } from "./i18n.ts";
@@ -25,7 +25,7 @@ import type { Shows } from "./noticeText";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, ClassicPrefs, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceUiPolicy, WorkspaceView } from "./types";
+import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
 import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
@@ -468,12 +468,42 @@ export class Directory extends DurableObject<Env> {
       const row = this.#db.one("SELECT classic_rev FROM users WHERE sub = ?", sub);
       if (row && (row.classic_rev === null || (row.classic_rev as number) < rev)) {
         this.#db.run("UPDATE users SET classic = ?, classic_rev = ? WHERE sub = ?", serialized, rev, sub);
-        this.#admin.adminChanged("users");
       }
     }
     if (notifyPrimary) {
       this.#sockets.sendPrimaryAccount(sub, { type: "classic", classic: normalized, rev });
     }
+  }
+
+  /** Returns aggregate non-PII Classic mode adoption counts over `users`. */
+  classicAdoptionStats(): ClassicAdoptionStats {
+    const now = nowSeconds();
+    const activeWindow = 7 * 86_400;
+    const validObj = (expr: string) =>
+      `CASE WHEN classic IS NOT NULL THEN CASE WHEN json_valid(classic) THEN CASE WHEN json_type(classic) = 'object' THEN (${expr}) ELSE 0 END ELSE 0 END ELSE 0 END`;
+    const isTrue = (id: ClassicSwitchId) => `CASE WHEN json_type(classic, '$.${id}') = 'true' THEN 1 ELSE 0 END`;
+    const anySwitch = `CASE WHEN ${CLASSIC_SWITCH_IDS.map((id) => `json_type(classic, '$.${id}') = 'true'`).join(" OR ")} THEN 1 ELSE 0 END`;
+    const switchCols = CLASSIC_SWITCH_IDS.map((id) => `COALESCE(SUM(${validObj(isTrue(id))}), 0) AS s_${id}`).join(", ");
+    const row = this.#db.one(
+      `SELECT COUNT(*) AS users_total,
+        COALESCE(SUM(CASE WHEN last_seen > 0 AND ? - last_seen < ${activeWindow} THEN 1 ELSE 0 END), 0) AS users_active_7d,
+        COALESCE(SUM(${validObj(anySwitch)}), 0) AS users_enabled,
+        COALESCE(SUM(CASE WHEN last_seen > 0 AND ? - last_seen < ${activeWindow} THEN ${validObj(anySwitch)} ELSE 0 END), 0) AS users_enabled_active_7d,
+        ${switchCols}
+      FROM users`,
+      now,
+      now,
+    )!;
+    const switches = Object.fromEntries(
+      CLASSIC_SWITCH_IDS.map((id) => [id, Number(row[`s_${id}`] ?? 0)]),
+    ) as Record<ClassicSwitchId, number>;
+    return {
+      users_total: Number(row.users_total ?? 0),
+      users_enabled: Number(row.users_enabled ?? 0),
+      users_active_7d: Number(row.users_active_7d ?? 0),
+      users_enabled_active_7d: Number(row.users_enabled_active_7d ?? 0),
+      switches,
+    };
   }
 
   clearLock(

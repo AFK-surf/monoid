@@ -153,7 +153,6 @@ function OverviewBody({ view }: { view: Overview }) {
   const max = Math.max(1, ...view.weeks.map((w) => w.count));
   return (
     <>
-    <div className={css.overviewCards}>
     <div className={css.stats}>
       {view.stats.map((s) => (
         <Link key={s.label} className={css.stat} to={`${PATH[s.list]}?filter=${s.filter}`}>
@@ -175,35 +174,6 @@ function OverviewBody({ view }: { view: Overview }) {
         ))}
       </div>
     </section>
-    {view.classic && (
-      <section className={css.classicCard} aria-label={t("web-pages.classic.title")}>
-        <div className={css.classicHead}>
-          <b>{t("web-pages.classic.title")}</b>
-          <span className={css.classicSummary}>{t("web-pages.admin.classic.summary", { n: view.classic.users, percent: view.classic.percent })}</span>
-          <Link className={css.classicLink} to={`${PATH.users}?filter=classic`}>
-            {t("web-pages.admin.classic.viewUsers")}
-            <ChevronRight {...ICON} />
-          </Link>
-        </div>
-        <div className={css.classicGrid}>
-          {view.classic.switches.map((s) => {
-            const pct = view.classic!.users > 0 ? Math.min(100, (s.count / view.classic!.users) * 100) : 0;
-            return (
-              <div key={s.id} className={css.classicItem}>
-                <div className={css.classicItemRow}>
-                  <span className={css.classicItemLabel}>{s.label}</span>
-                  <span className={css.classicItemCount} data-zero={s.count === 0 || undefined}>{s.count}</span>
-                </div>
-                <div className={css.classicTrack}>
-                  <div className={css.classicFill} style={{ width: `${pct}%`, minWidth: s.count > 0 ? "4px" : "0" }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-    )}
-    </div>
     {view.todo.length > 0 && <>
       <h2 className={css.h2}>{t("web-pages.admin.todo")}</h2>
       <div className={css.list}>
@@ -483,14 +453,6 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
         <dt>{t("web-pages.admin.user.firstSignIn")}</dt><dd><Time stamp={stamp(u, "created_at")} /></dd>
         <dt>{t("web-pages.admin.user.lastSeen")}</dt><dd>{stamp(u, "last_seen") ? <Time stamp={stamp(u, "last_seen")} /> : t("web-pages.admin.neverSeen")}</dd>
         <dt>ID</dt><dd className={`${shellCss.mono} ${shellCss.muted}`}>{u.id}</dd>
-        {u.classic && u.classic.length > 0 && <>
-          <dt>{t("web-pages.classic.title")}</dt>
-          <dd>
-            <span className={css.classicPills}>
-              {u.classic.map((s) => <span key={s.id} className={css.classicPill}>{s.label}</span>)}
-            </span>
-          </dd>
-        </>}
       </dl>
       <div className={css.group}>Workspace {u.workspaces.length}</div>
       {u.workspaces.length === 0 && <div className={css.line} data-quiet>{t("web-pages.admin.user.noWorkspace")}</div>}

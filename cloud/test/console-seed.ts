@@ -38,14 +38,6 @@ export function seedConsole(sql: Sql, now: number, admin: { sub: string; email: 
     run(sql, "INSERT OR IGNORE INTO users (sub, email, name, picture, created_at, last_seen, admitted, beta) VALUES (?, ?, ?, '', ?, ?, ?, ?)",
       sub, email, name, now - created * DAY, seen === null ? null : now - Math.round(seen * DAY), admitted, beta);
   }
-  const classics: [string, string][] = [
-    ["seed-bob", JSON.stringify({ composerOpen: true, escStop: true, stopOnEmpty: true })],
-    ["seed-chen", JSON.stringify({ autoScroll: true, escStop: true, instantReply: true, stopOnEmpty: true, workingStop: true })],
-    ["seed-mia", JSON.stringify({ stopOnEmpty: true })],
-  ];
-  for (const [sub, classic] of classics) {
-    run(sql, "UPDATE users SET classic = ?, classic_rev = 1 WHERE sub = ?", classic, sub);
-  }
   run(sql, "INSERT OR IGNORE INTO pending (email, beta, may_create, added_by, added_at) VALUES ('newhire@acme.cn', 1, 0, ?, ?)", admin.sub, now - 2 * DAY);
 
   // A company's workspace (limits of its own), its CTO added and not signed in yet; a lab; one with no machine at all.

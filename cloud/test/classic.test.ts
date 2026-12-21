@@ -5,6 +5,7 @@ import { harness } from "./harness.ts";
 import type { AccountEvent } from "../src/types.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
+const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 async function listen(h: Harness, token: string) {
   const response = await h.fetch("/v1/events", {
@@ -59,6 +60,66 @@ const ZERO_SWITCHES = {
   stopOnEmpty: 0,
   workingStop: 0,
 };
+
+const ZERO_LOG_SWITCHES = {
+  "log.switch_autoScroll": 0,
+  "log.switch_composerOpen": 0,
+  "log.switch_escStop": 0,
+  "log.switch_instantReply": 0,
+  "log.switch_stopOnEmpty": 0,
+  "log.switch_workingStop": 0,
+};
+
+const ZERO_SPAN_SWITCHES = {
+  "stillfail.classic.switch.autoScroll": 0,
+  "stillfail.classic.switch.composerOpen": 0,
+  "stillfail.classic.switch.escStop": 0,
+  "stillfail.classic.switch.instantReply": 0,
+  "stillfail.classic.switch.stopOnEmpty": 0,
+  "stillfail.classic.switch.workingStop": 0,
+};
+
+function fakeGoogle(status = 200) {
+  const got: { url: string; headers: Record<string, string>; body: any }[] = [];
+  const waiting = new Set<() => void>();
+  const answer = async (request: Request) => {
+    got.push({ url: request.url, headers: Object.fromEntries(request.headers), body: JSON.parse(await request.text()) });
+    for (const wake of waiting) wake();
+    return new Response("{}", { status });
+  };
+  const until = async <T>(find: (g: typeof got) => T | undefined): Promise<T> => {
+    for (;;) {
+      const found = find(got);
+      if (found !== undefined) return found;
+      await new Promise<void>((resolve) => {
+        const wake = () => (waiting.delete(wake), resolve());
+        waiting.add(wake);
+      });
+    }
+  };
+  return { got, answer, until };
+}
+
+const readAttrs = (a: any[]) =>
+  Object.fromEntries(a.map((x: any) => [x.key, x.value.stringValue ?? x.value.boolValue ?? (x.value.intValue !== undefined ? Number(x.value.intValue) : x.value.doubleValue)]));
+const ownSpans = (got: { url: string; body: any }[], name: string) =>
+  got.filter((g) => g.url.endsWith("/v1/traces")).flatMap((g) => g.body.resourceSpans[0].scopeSpans[0].spans).filter((s: any) => s.name === name).map((s: any) => ({ ...s, at: readAttrs(s.attributes) }));
+const ownLines = (got: { url: string; body: any }[], message: string) =>
+  got.filter((g) => g.url.endsWith("/v1/logs")).flatMap((g) => g.body.resourceLogs[0].scopeLogs[0].logRecords).filter((r: any) => r.body.stringValue === message).map((r: any) => ({ ...r, at: readAttrs(r.attributes) }));
+
+async function runClassicCron(h: Harness, google: ReturnType<typeof fakeGoogle>, minute: number, expectCount: number) {
+  const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+  assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, minute)) })).outcome, "ok");
+  const line = (await google.until((got) => {
+    const found = ownLines(got, "classic adoption");
+    return found.length >= expectCount ? found : undefined;
+  }))[expectCount - 1]!;
+  const span = (await google.until((got) => {
+    const found = ownSpans(got, "cloud.classic.adoption");
+    return found.length >= expectCount ? found : undefined;
+  }))[expectCount - 1]!;
+  return { line, span };
+}
 
 test("classic mode switches sync per account with monotonic rev, merge, validation, and /v1/events push", async () => {
   const h = await harness();
@@ -293,116 +354,171 @@ test("classic mode recent_ops keeps 64 recent opIds and evicts the oldest beyond
   }
 });
 
-test("classic mode adoption is counted in admin overview, filtered in admin users, self-heals on /v1/me, survives move, and clears on delete", async () => {
-  const from = await harness();
-  const into = await harness({ moving: true, signingKey: from.signingKey });
+test("classic mode adoption reports hourly aggregate counts to Cloud Logging and Cloud Trace without admin UI exposure or PII", async () => {
+  const fromGoogle = fakeGoogle();
+  const intoGoogle = fakeGoogle();
+  const from = await harness({ telemetry: fromGoogle.answer });
+  const into = await harness({ moving: true, signingKey: from.signingKey, telemetry: intoGoogle.answer });
+  const noTel = await harness();
   try {
     const aliceTokens = await from.login("alice");
     const bobTokens = await from.login("bob");
     const charlieTokens = await from.login("charlie");
     const alice = from.as(aliceTokens);
     const bob = from.as(bobTokens);
+    const charlie = from.as(charlieTokens);
     const admin = from.as(aliceTokens, "admin");
+    const dir = await from.object("DIRECTORY", "primary");
+
+    // Mark alice and bob active (within 7d) and charlie stale (>7d ago).
+    const now = from.now();
+    await dir.sqlRun("UPDATE users SET last_seen = ? WHERE sub IN (?, ?)", now, aliceTokens.subject, bobTokens.subject);
+    await dir.sqlRun("UPDATE users SET last_seen = ? WHERE sub = ?", now - 8 * 86_400, charlieTokens.subject);
 
     // Register alice as the console operator and listen on admin events.
     assert.equal((await admin("GET", "/v1/me")).status, 200);
     const adminSock = await listenAdmin(from, aliceTokens.access_token);
     await adminSock.take();
 
-    // Fresh cloud reports zero Classic Mode users and switches.
-    const emptyOverview = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
+    // Admin Console endpoints do not expose Classic Mode fields or counts.
+    const overview = (await (await admin("GET", "/v1/admin/overview")).json()) as Record<string, unknown>;
+    assert.equal("classic" in overview, false);
+    const usersPage = (await (await admin("GET", "/v1/admin/users?limit=50")).json()) as {
+      counts: Record<string, unknown>;
+      users: Record<string, unknown>[];
     };
-    assert.deepEqual(emptyOverview.classic, { users: 0, switches: ZERO_SWITCHES });
-    const emptyPage = (await (await admin("GET", "/v1/admin/users?limit=50&filter=classic")).json()) as {
-      counts: { classic: number };
-      users: { sub: string }[];
-    };
-    assert.equal(emptyPage.counts.classic, 0);
-    assert.deepEqual(emptyPage.users, []);
-
-    // Alice enables stopOnEmpty + escStop, Bob enables stopOnEmpty + composerOpen, Charlie leaves all off.
-    assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true, escStop: true } })).status, 200);
-    const aliceMsgs = await adminSock.take();
-    assert.ok(aliceMsgs.includes(JSON.stringify({ type: "admin", lists: ["users"] })), JSON.stringify(aliceMsgs));
-    assert.equal((await bob("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true, composerOpen: true } })).status, 200);
-    await adminSock.take();
-
-    const overview1 = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overview1.classic, {
-      users: 2,
-      switches: { ...ZERO_SWITCHES, composerOpen: 1, escStop: 1, stopOnEmpty: 2 },
-    });
-
-    const filtered = (await (await admin("GET", "/v1/admin/users?limit=50&filter=classic")).json()) as {
-      counts: { classic: number };
-      users: { sub: string; classic?: string[] }[];
-    };
-    assert.equal(filtered.counts.classic, 2);
-    assert.deepEqual(
-      filtered.users.map((u) => [u.sub, u.classic]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-      [
-        [aliceTokens.subject, ["escStop", "stopOnEmpty"]],
-        [bobTokens.subject, ["composerOpen", "stopOnEmpty"]],
-      ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-    );
-
-    const allUsers = (await (await admin("GET", "/v1/admin/users?limit=50")).json()) as {
-      users: { sub: string; classic?: string[] }[];
-    };
-    const charlieRow = allUsers.users.find((u) => u.sub === charlieTokens.subject)!;
-    assert.equal("classic" in charlieRow, false);
-
+    assert.equal("classic" in usersPage.counts, false);
+    for (const row of usersPage.users) assert.equal("classic" in row, false);
     const aliceDetail = (await (await admin("GET", `/v1/admin/users/${aliceTokens.subject}`)).json()) as {
-      user: { classic?: string[] };
+      user: Record<string, unknown>;
     };
-    assert.deepEqual(aliceDetail.user.classic, ["escStop", "stopOnEmpty"]);
+    assert.equal("classic" in aliceDetail.user, false);
 
-    // Turning off one switch updates switch counts without dropping user count.
+    // Minute 16 does not emit Classic mode adoption telemetry.
+    const api = (await from.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, 16)) })).outcome, "ok");
+    await from.waited();
+    assert.equal(ownLines(fromGoogle.got, "classic adoption").length, 0);
+    assert.equal(ownSpans(fromGoogle.got, "cloud.classic.adoption").length, 0);
+
+    // Minute 17 emits zero baseline with 3 total users (2 active in 7d).
+    const base = await runClassicCron(from, fromGoogle, 17, 1);
+    assert.equal(base.line.severityText, "INFO");
+    assert.deepEqual(base.line.at, {
+      "log.target": "classic",
+      "log.origin": "relay.example",
+      "log.users_total": 3,
+      "log.users_enabled": 0,
+      "log.users_active_7d": 2,
+      "log.users_enabled_active_7d": 0,
+      ...ZERO_LOG_SWITCHES,
+    });
+    assert.equal(base.span.kind, 1);
+    assert.deepEqual(base.span.status, { code: 1 });
+    assert.deepEqual(base.span.at, {
+      "stillfail.origin": "relay.example",
+      "stillfail.classic.users_total": 3,
+      "stillfail.classic.users_enabled": 0,
+      "stillfail.classic.users_active_7d": 2,
+      "stillfail.classic.users_enabled_active_7d": 0,
+      ...ZERO_SPAN_SWITCHES,
+    });
+
+    // Alice (active): stopOnEmpty + escStop; Bob (active): stopOnEmpty + composerOpen; Charlie (stale): autoScroll.
+    assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true, escStop: true } })).status, 200);
+    assert.equal((await bob("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: true, composerOpen: true } })).status, 200);
+    assert.equal((await charlie("PATCH", "/v1/me/classic", { classic: { autoScroll: true } })).status, 200);
+
+    // Toggling Classic mode does not emit admin console reload events.
+    const adminMsgs = await adminSock.take();
+    assert.ok(!adminMsgs.includes(JSON.stringify({ type: "admin", lists: ["users"] })), JSON.stringify(adminMsgs));
+
+    const r1 = await runClassicCron(from, fromGoogle, 17, 2);
+    assert.deepEqual(r1.line.at, {
+      "log.target": "classic",
+      "log.origin": "relay.example",
+      "log.users_total": 3,
+      "log.users_enabled": 3,
+      "log.users_active_7d": 2,
+      "log.users_enabled_active_7d": 2,
+      ...ZERO_LOG_SWITCHES,
+      "log.switch_autoScroll": 1,
+      "log.switch_composerOpen": 1,
+      "log.switch_escStop": 1,
+      "log.switch_stopOnEmpty": 2,
+    });
+    assert.deepEqual(r1.span.at, {
+      "stillfail.origin": "relay.example",
+      "stillfail.classic.users_total": 3,
+      "stillfail.classic.users_enabled": 3,
+      "stillfail.classic.users_active_7d": 2,
+      "stillfail.classic.users_enabled_active_7d": 2,
+      ...ZERO_SPAN_SWITCHES,
+      "stillfail.classic.switch.autoScroll": 1,
+      "stillfail.classic.switch.composerOpen": 1,
+      "stillfail.classic.switch.escStop": 1,
+      "stillfail.classic.switch.stopOnEmpty": 2,
+    });
+
+    // Zero PII in emitted telemetry payloads.
+    const serialized = JSON.stringify([...ownLines(fromGoogle.got, "classic adoption"), ...ownSpans(fromGoogle.got, "cloud.classic.adoption")]);
+    for (const secret of [aliceTokens.subject, bobTokens.subject, charlieTokens.subject, "alice@example.test", "bob@example.test", "charlie@example.test"]) {
+      assert.ok(!serialized.includes(secret), `unexpected PII leaked in telemetry: ${secret}`);
+    }
+
+    // Admin endpoints remain clean after toggles.
+    assert.equal("classic" in ((await (await admin("GET", `/v1/admin/users/${aliceTokens.subject}`)).json()) as { user: Record<string, unknown> }).user, false);
+
+    // Turning off one switch updates switch counts without dropping enabled user counts.
     assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { escStop: false } })).status, 200);
-    const overview2 = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overview2.classic, {
-      users: 2,
-      switches: { ...ZERO_SWITCHES, composerOpen: 1, stopOnEmpty: 2 },
-    });
+    const r2 = await runClassicCron(from, fromGoogle, 17, 3);
+    assert.equal(r2.line.at["log.users_enabled"], 3);
+    assert.equal(r2.line.at["log.users_enabled_active_7d"], 2);
+    assert.equal(r2.line.at["log.switch_escStop"], 0);
+    assert.equal(r2.line.at["log.switch_stopOnEmpty"], 2);
 
-    // Turning off Alice's last switch drops classic.users to 1 and omits classic on Alice.
+    // Turning off Alice's last switch drops enabled counts by 1.
     assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { stopOnEmpty: false } })).status, 200);
-    const overview3 = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overview3.classic, {
-      users: 1,
-      switches: { ...ZERO_SWITCHES, composerOpen: 1, stopOnEmpty: 1 },
+    const r3 = await runClassicCron(from, fromGoogle, 17, 4);
+    assert.deepEqual(r3.line.at, {
+      "log.target": "classic",
+      "log.origin": "relay.example",
+      "log.users_total": 3,
+      "log.users_enabled": 2,
+      "log.users_active_7d": 2,
+      "log.users_enabled_active_7d": 1,
+      ...ZERO_LOG_SWITCHES,
+      "log.switch_autoScroll": 1,
+      "log.switch_composerOpen": 1,
+      "log.switch_stopOnEmpty": 1,
     });
-    const aliceDetailOff = (await (await admin("GET", `/v1/admin/users/${aliceTokens.subject}`)).json()) as {
-      user: { classic?: string[] };
-    };
-    assert.equal("classic" in aliceDetailOff.user, false);
 
     // Stale rev is ignored (Alice is already at rev 3).
-    const dir = await from.object("DIRECTORY", "primary");
     await dir.userClassicChanged(aliceTokens.subject, { autoScroll: true }, 1, false);
-    const overviewAfterStale = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overviewAfterStale.classic, overview3.classic);
+    const afterStale = plain(await dir.classicAdoptionStats());
+    assert.deepEqual(afterStale, {
+      users_total: 3,
+      users_enabled: 2,
+      users_active_7d: 2,
+      users_enabled_active_7d: 1,
+      switches: { ...ZERO_SWITCHES, autoScroll: 1, composerOpen: 1, stopOnEmpty: 1 },
+    });
 
     // GET /v1/me self-heals a cleared Directory copy without leaking classic_rev.
     await dir.sqlRun("UPDATE users SET classic = NULL, classic_rev = NULL WHERE sub = ?", bobTokens.subject);
     const bobMe = (await (await bob("GET", "/v1/me")).json()) as Record<string, unknown>;
     assert.equal("classic_rev" in bobMe, false);
     assert.deepEqual(bobMe.user_classic, { classic: { composerOpen: true, stopOnEmpty: true }, rev: 1 });
-    const overviewHealed = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overviewHealed.classic, overview3.classic);
+    assert.deepEqual(plain(await dir.classicAdoptionStats()), afterStale);
 
-    // Cloud move preserves Directory classic counts and filter results.
+    // Malformed JSON, non-boolean values, unknown keys, and non-object JSON neither crash SQLite nor inflate counts.
+    for (const badJson of ["{bad", '{"autoScroll":1,"unknown":true}', "[1]"]) {
+      await dir.sqlRun("UPDATE users SET classic = ? WHERE sub = ?", badJson, aliceTokens.subject);
+      assert.deepEqual(plain(await dir.classicAdoptionStats()), afterStale, badJson);
+    }
+    await dir.sqlRun("UPDATE users SET classic = NULL WHERE sub = ?", aliceTokens.subject);
+
+    // Cloud move preserves exact telemetry counts on the target cloud.
     await from.setMoving(true);
     const authHeader = (h: Harness) => ({ authorization: `Bearer ${h.adminToken}` });
     const exported = await (await from.fetch("/v1/admin/move/export", { method: "POST", headers: authHeader(from) })).json();
@@ -415,29 +531,43 @@ test("classic mode adoption is counted in admin overview, filtered in admin user
       200,
     );
     await into.setMoving(false);
-    const intoAdmin = into.as(aliceTokens, "admin");
-    const intoOverview = (await (await intoAdmin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(intoOverview.classic, overview3.classic);
-    const intoFiltered = (await (await intoAdmin("GET", "/v1/admin/users?limit=50&filter=classic")).json()) as {
-      counts: { classic: number };
-      users: { sub: string; classic?: string[] }[];
-    };
-    assert.equal(intoFiltered.counts.classic, 1);
-    assert.deepEqual(intoFiltered.users.map((u) => [u.sub, u.classic]), [[bobTokens.subject, ["composerOpen", "stopOnEmpty"]]]);
+    const moved = await runClassicCron(into, intoGoogle, 17, 1);
+    assert.deepEqual(moved.line.at, r3.line.at);
+    assert.deepEqual(moved.span.at, {
+      "stillfail.origin": "relay.example",
+      "stillfail.classic.users_total": 3,
+      "stillfail.classic.users_enabled": 2,
+      "stillfail.classic.users_active_7d": 2,
+      "stillfail.classic.users_enabled_active_7d": 1,
+      ...ZERO_SPAN_SWITCHES,
+      "stillfail.classic.switch.autoScroll": 1,
+      "stillfail.classic.switch.composerOpen": 1,
+      "stillfail.classic.switch.stopOnEmpty": 1,
+    });
 
-    // Deleting Bob removes his classic count from overview.
+    // Deleting Bob removes his classic counts from telemetry.
     assert.deepEqual(await (await into.as(bobTokens)("DELETE", "/v1/me")).json(), { deleted: true });
-    const afterDelete = (await (await intoAdmin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(afterDelete.classic, { users: 0, switches: ZERO_SWITCHES });
+    const afterDelete = await runClassicCron(into, intoGoogle, 17, 2);
+    assert.deepEqual(afterDelete.line.at, {
+      "log.target": "classic",
+      "log.origin": "relay.example",
+      "log.users_total": 2,
+      "log.users_enabled": 1,
+      "log.users_active_7d": 1,
+      "log.users_enabled_active_7d": 0,
+      ...ZERO_LOG_SWITCHES,
+      "log.switch_autoScroll": 1,
+    });
+
+    // Without GCP_TELEMETRY configured, scheduled at :17 still succeeds cleanly.
+    const noTelApi = (await noTel.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    assert.equal((await noTelApi.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, 17)) })).outcome, "ok");
 
     adminSock.ws.close();
   } finally {
     await from.close();
     await into.close();
+    await noTel.close();
   }
 });
 
@@ -452,15 +582,15 @@ test("classic mode persists counts and pushes events when DIRECTORY_SOCKETS=prim
     assert.equal(mode.status, 200);
     const aliceTokens = await h.login("alice");
     const alice = h.as(aliceTokens);
-    const admin = h.as(aliceTokens, "admin");
+    const dir = await h.object("DIRECTORY", "primary");
     const sock = await listen(h, aliceTokens.access_token);
 
     assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { instantReply: true } })).status, 200);
     assert.deepEqual(await sock.take(), [{ type: "classic", classic: { instantReply: true }, rev: 1 }]);
-    const overview = (await (await admin("GET", "/v1/admin/overview")).json()) as {
-      classic: { users: number; switches: Record<string, number> };
-    };
-    assert.deepEqual(overview.classic, { users: 1, switches: { ...ZERO_SWITCHES, instantReply: 1 } });
+    const stats = plain(await dir.classicAdoptionStats());
+    assert.equal(stats.users_total, 1);
+    assert.equal(stats.users_enabled, 1);
+    assert.deepEqual(stats.switches, { ...ZERO_SWITCHES, instantReply: 1 });
 
     sock.ws.close();
   } finally {

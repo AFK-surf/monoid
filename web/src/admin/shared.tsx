@@ -55,11 +55,6 @@ export const PENDING = "email:";
 export const SAMPLE_OVERVIEW: Overview = {
   stats: [3, 4, 3, 4].map((n, i) => ({ label: sampleWords(n), value: 100 + i, note: sampleWords(n + 3), list: "users", filter: "" })),
   weeks: [3, 5, 4, 6, 8, 5, 7, 9, 6, 8, 10, 7].map((count) => ({ count, label: sampleWords(2) })),
-  classic: {
-    users: 12,
-    percent: 12,
-    switches: [10, 8, 6, 5, 4, 2].map((count, i) => ({ id: String(i), label: sampleWords(8), count })),
-  },
   todo: [14, 10].map((n) => ({ text: sampleWords(n), hint: sampleWords(6), tone: "amber", list: "users", filter: "" })),
 };
 export const SAMPLE_RELAYS: Relay[] = [6, 8].map((n, i) => ({
@@ -74,7 +69,7 @@ export const sampleRows = (list: List): Row[] => [6, 8, 5, 7, 9, 6].map((n, i) =
 const SAMPLE_TIME = { created_at: sampleStamp(4), last_seen: sampleStamp(4) };
 export const SAMPLE_USER: UserPage = {
   id: "", title: sampleWords(5), person: { name: sampleWords(5), email: "", picture: "" }, email: sampleWords(16), admin: false, admission: sampleWords(4), code: null,
-  mayCreate: false, mayCreateHint: sampleWords(14), mayCreateFixed: false, beta: false, blocked: false, classic: [], time: SAMPLE_TIME,
+  mayCreate: false, mayCreateHint: sampleWords(14), mayCreateFixed: false, beta: false, blocked: false, time: SAMPLE_TIME,
   workspaces: [6, 4].map((n, i) => ({ id: String(i), name: sampleWords(n), line: sampleWords(n + 4) })),
 };
 export const SAMPLE_WORKSPACE: WorkspacePage = {

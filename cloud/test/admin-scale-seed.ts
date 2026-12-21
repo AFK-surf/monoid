@@ -3,8 +3,6 @@
 // emails given rights, bug reports with replies both ways, and counted referrals. Made up from a seed, the same each
 // run, with what the console's filters, sorts and search tell apart: times on the same second, nobody seen, accounts
 // gone, names in several scripts and cases (Σ at a word's end, İ), versions old and new.
-import { CLASSIC_SWITCH_IDS } from "../src/types.ts";
-
 type Sql = { exec(query: string, ...bindings: unknown[]): unknown };
 
 export type ScaleSpec = { users: number; workspaces: number; codes: number; pending: number; feedback: number; seed?: number; /** Said in every id, so a second seed adds to the first. */ tag?: string };
@@ -30,7 +28,6 @@ const ADMITTED = [null, null, "code", "granted", "invitation", "free", "referral
 
 export function seedScale(sql: Sql, now: number, spec: ScaleSpec): void {
   const r = random(spec.seed ?? 7);
-  const rc = random((spec.seed ?? 7) ^ 0x5f3759df);
   const tag = spec.tag ?? "";
   const pick = <T>(list: readonly T[]): T => list[Math.floor(r() * list.length)]!;
   const chance = (p: number) => r() < p;
@@ -43,19 +40,8 @@ export function seedScale(sql: Sql, now: number, spec: ScaleSpec): void {
     const name = `${pick(NAMES)}${chance(0.5) ? ` ${i}` : ""}`;
     const email = `user${tag}${i}@${pick(["example.test", "ACME.cn", "studio.io"])}`;
     // (as an account signing in writes it: workspaces.ts upsertUser)
-    let classic: string | null = null;
-    let classicRev: number | null = null;
-    if (rc() < 0.18) {
-      const picked = CLASSIC_SWITCH_IDS.filter((_, idx) => ((i + idx) % 6 === 0) || rc() < 0.35);
-      if (picked.length > 0) {
-        const obj: Record<string, true> = {};
-        for (const id of picked) obj[id] = true;
-        classic = JSON.stringify(obj);
-        classicRev = 1;
-      }
-    }
-    sql.exec("INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, admitted, beta, blocked, classic, classic_rev) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)",
-      sub, email, email.toLowerCase(), name, ago(120), chance(0.2) ? null : ago(60), pick(ADMITTED), chance(0.2) ? 1 : null, chance(0.05) ? 1 : null, classic, classicRev);
+    sql.exec("INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, admitted, beta, blocked) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?)",
+      sub, email, email.toLowerCase(), name, ago(120), chance(0.2) ? null : ago(60), pick(ADMITTED), chance(0.2) ? 1 : null, chance(0.05) ? 1 : null);
   }
   const someone = () => (chance(0.05) ? `gone-${Math.floor(r() * 1000)}` : pick(subs));
   const ws: string[] = [];

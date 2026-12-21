@@ -655,7 +655,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       if (!res.ok) return reply({ error: res.error }, 400);
       const notifyPrimary = res.changed && sockets.where(env) === "primary";
       if (res.changed || res.rev > 0) {
-        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary));
+        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
       }
       return reply({ classic: res.classic, rev: res.rev });
     }

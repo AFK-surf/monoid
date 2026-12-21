@@ -1,5 +1,14 @@
-// Canonical Classic mode preference helpers shared across Account DO, Directory DO, and admin views.
+// Canonical Classic mode preference helpers shared across Account DO, Directory DO, and adoption telemetry.
 import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicSwitchId } from "./types";
+
+/** Aggregate non-PII Classic mode adoption counts reported to Cloud telemetry. */
+export interface ClassicAdoptionStats {
+  users_total: number;
+  users_enabled: number;
+  users_active_7d: number;
+  users_enabled_active_7d: number;
+  switches: Record<ClassicSwitchId, number>;
+}
 
 /** Normalizes arbitrary input to a canonical ClassicPrefs object containing only `true` entries for known switch IDs. */
 export function normalizeClassicPrefs(raw: unknown): ClassicPrefs {
@@ -21,14 +30,4 @@ export function classicSwitchList(prefs: ClassicPrefs): ClassicSwitchId[] {
 export function serializeClassicPrefs(prefs: ClassicPrefs): string | null {
   const normalized = normalizeClassicPrefs(prefs);
   return classicSwitchList(normalized).length === 0 ? null : JSON.stringify(normalized);
-}
-
-/** Parses the `users.classic` SQLite column into sorted enabled switch IDs (empty array on null/invalid JSON). */
-export function parseClassicColumn(raw: unknown): ClassicSwitchId[] {
-  if (typeof raw !== "string" || !raw) return [];
-  try {
-    return classicSwitchList(normalizeClassicPrefs(JSON.parse(raw)));
-  } catch {
-    return [];
-  }
 }

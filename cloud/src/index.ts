@@ -57,9 +57,12 @@ import { checkModels } from "./models";
 import { PROBE_EVERY_MIN, probeRelays, probeRelaysHttp } from "./probes";
 import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, relaysToProbeHttp, type QuarantineChange } from "./relay-registry";
 import { allRelayUrls, sameUrl } from "./relays";
+import { CLASSIC_SWITCH_IDS } from "./types";
 
 /** The minute of each hour the models' catalog is made afresh (`scheduled`). */
 const MODELS_MINUTE = 7;
+/** The minute of each hour Classic mode adoption telemetry is reported (`scheduled`). */
+const CLASSIC_ADOPTION_MINUTE = 17;
 
 /**
  * How long a call nobody traced (no recorded traceparent), a socket's opening and a scheduled task take before they are
@@ -262,6 +265,9 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
   // (L4ES tokens no binding holds that L4ES did not answer for as their binding went: l4es.ts)
   ctx.waitUntil(runCron(env, ctx, "revokeRetired", undefined, () => revokeRetired(env)));
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
+  if (minute % 60 === CLASSIC_ADOPTION_MINUTE && env.GCP_TELEMETRY) {
+    ctx.waitUntil(runCron(env, ctx, "reportClassicAdoption", undefined, () => reportClassicAdoption(env)));
+  }
   const willProbe = env.RELAY_PROBES === "globalping" && minute % PROBE_EVERY_MIN === 0;
   if (willProbe) ctx.waitUntil(runCron(env, ctx, "probeAndSay", undefined, () => probeAndSay(env)));
   else if (minute % QUARANTINE_CHECK_EVERY_MIN === 0 && !env.FORWARD_TO) {
@@ -648,4 +654,39 @@ async function probeAndSay(env: Env): Promise<void> {
     await reconcileRelayQuarantine(env).catch(() => undefined);
     await dir.tellAdmins({ type: "relays" }).catch(() => undefined);
   }
+}
+
+/** Reports hourly aggregate non-PII Classic mode adoption counts to Cloud Logging and Cloud Trace. */
+async function reportClassicAdoption(env: Env): Promise<void> {
+  const started = clock.now();
+  const stats = await onceMore(() => env.DIRECTORY.getByName("primary").classicAdoptionStats());
+  const ended = clock.now();
+  let origin = env.PUBLIC_ORIGIN;
+  try {
+    origin = new URL(env.PUBLIC_ORIGIN).host;
+  } catch {
+    // Keep raw PUBLIC_ORIGIN if malformed.
+  }
+  const logFields: Record<string, string | number> = {
+    origin,
+    users_total: stats.users_total,
+    users_enabled: stats.users_enabled,
+    users_active_7d: stats.users_active_7d,
+    users_enabled_active_7d: stats.users_enabled_active_7d,
+  };
+  const spanAttrs: Record<string, string | number> = {
+    "stillfail.origin": origin,
+    "stillfail.classic.users_total": stats.users_total,
+    "stillfail.classic.users_enabled": stats.users_enabled,
+    "stillfail.classic.users_active_7d": stats.users_active_7d,
+    "stillfail.classic.users_enabled_active_7d": stats.users_enabled_active_7d,
+  };
+  for (const id of CLASSIC_SWITCH_IDS) {
+    logFields[`switch_${id}`] = stats.switches[id];
+    spanAttrs[`stillfail.classic.switch.${id}`] = stats.switches[id];
+  }
+  await Promise.all([
+    cloudLogToTelemetry(env, "INFO", "classic", "classic adoption", logFields),
+    recordRootSpan(env, "cloud.classic.adoption", started, ended, spanAttrs, false, 1),
+  ]);
 }

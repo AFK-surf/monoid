@@ -4,7 +4,6 @@ import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
 import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
-import { parseClassicColumn } from "../classic";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
@@ -211,21 +210,19 @@ export class DirectoryAdmin {
     }
     const these = scope("sub");
     // (one order for the same second: its account's id, as the console's pages order them, directory/admin-pages.ts)
-    return this.#db.rows(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, created_at, last_seen, admitted, beta, blocked, classic FROM users${these.sql} ORDER BY created_at DESC, sub`, ...these.args).map((row) => {
+    return this.#db.rows(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, created_at, last_seen, admitted, beta, blocked FROM users${these.sql} ORDER BY created_at DESC, sub`, ...these.args).map((row) => {
       const sub = row.sub as string;
       const workspaces = memberships.get(sub) ?? [];
       const admin = isAdmin(this.#db.env, row.email as string, sub);
       const admission: Admission | null = admin ? "admin" : (row.admitted as Admission | null) ?? (workspaces.length ? "early" : null);
       // As standard has it, without a query per account.
       const mayCreate = admin || standardOf(row.admitted, workspaces.length > 0);
-      const classic = parseClassicColumn(row.classic);
       return {
         sub, email: row.email as string, name: row.name as string, picture: row.picture as string,
         created_at: row.created_at as number, last_seen: row.last_seen as number | null, admission, workspaces, beta: Boolean(row.beta),
         // creator: no longer keeps the standard plan by itself (#standard); false so the console lets it be taken back.
         // plan: as accountCaps has it (caps.ts capsOf), the test channel's above the standard plan.
         may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
-        ...(classic.length > 0 ? { classic } : {}),
       };
     });
   }

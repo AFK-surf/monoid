@@ -10,7 +10,7 @@
 // there is made here too.
 import { isAdmin, redactInviteCode } from "../admin";
 import { b64url, nowSeconds } from "../auth";
-import { CLASSIC_SWITCH_IDS, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicSwitchId, type InviteCodeView } from "../types";
+import type { AdminPending, AdminUser, AdminWorkspace, InviteCodeView } from "../types";
 import type { DirectoryAdmin } from "./admin";
 import type { DirectoryDb } from "./db";
 import { COUNTED } from "./referrals";
@@ -39,7 +39,6 @@ export type AdminOverview = {
   stations: { total: number; active24h: number; stale7d: number; outdated: number; newest_version: string | null };
   invite_codes: { expiring3d: number };
   feedback: { fresh: number; replied: number };
-  classic: { users: number; switches: Record<ClassicSwitchId, number> };
   /** The last twelve weeks, oldest first: accounts made in (start, end]. */
   weeks: { start: number; end: number; count: number }[];
   /** The first time after `now` a count by the clock above holds otherwise (a code expiring or coming within three
@@ -149,7 +148,7 @@ const flagCols = (filters: readonly string[]) => filters.map((f) => `COALESCE(SU
 // ── the lists' rows ─────────────────────────────────────────────────────
 
 const USERS: Kind = {
-  filters: ["all", "active", "new", "stuck", "dormant", "creators", "beta", "classic", "blocked", "pending"],
+  filters: ["all", "active", "new", "stuck", "dormant", "creators", "beta", "blocked", "pending"],
   sorts: {
     seen: ["-(CASE WHEN seen > 0 THEN seen ELSE 0 END)", `-${created0}`, "p", "t"],
     created: [`-${created0}`, "p", "t"],
@@ -170,7 +169,7 @@ const CODES: Kind = { filters: ["all", "open", "used", "expired", "revoked"], so
  * (`p` 1, `t` its row: newest first, then as added), with what the users' filters look at (views/admin.ts `userKind`)
  * and, for a search, the names of its workspaces. the first parameter the admin's accounts (JSON).
  */
-function userRows(now: number, words: boolean, classicJson = false): string {
+function userRows(now: number, words: boolean): string {
   return `SELECT *,
       1 AS f_all,
       (p = 0 AND seen > 0 AND ${now} - seen < ${7 * DAY}) AS f_active,
@@ -179,16 +178,15 @@ function userRows(now: number, words: boolean, classicJson = false): string {
       (p = 0 AND (seen IS NULL OR seen <= 0 OR ${now} - seen > ${30 * DAY})) AS f_dormant,
       (CASE WHEN p = 1 THEN pmc ELSE (admin OR admitted IN ('code', 'granted', 'referral') OR (admitted IS NULL AND nws > 0)) END) AS f_creators,
       beta AS f_beta,
-      (p = 0 AND has_classic) AS f_classic,
       (p = 0 AND blocked) AS f_blocked,
       (p = 1) AS f_pending
     FROM (
       SELECT 0 AS p, u.sub AS t, u.sub, u.name, u.email, u.created_at AS created, u.last_seen AS seen, COALESCE(ws.n, 0) AS nws,
-        (u.sub IN (SELECT value FROM json_each(?))) AS admin, u.admitted, (COALESCE(u.beta, 0) <> 0) AS beta, (u.classic IS NOT NULL) AS has_classic${classicJson ? ", u.classic AS classic_json" : ""}, (COALESCE(u.blocked, 0) <> 0) AS blocked, 0 AS pmc
+        (u.sub IN (SELECT value FROM json_each(?))) AS admin, u.admitted, (COALESCE(u.beta, 0) <> 0) AS beta, (COALESCE(u.blocked, 0) <> 0) AS blocked, 0 AS pmc
         ${words ? ", (SELECT group_concat(name, char(31)) FROM (SELECT w.name FROM members m JOIN workspaces w ON w.id = m.workspace WHERE m.sub = u.sub ORDER BY w.created_at)) AS wsnames" : ""}
       FROM users u LEFT JOIN (SELECT m.sub, COUNT(*) AS n FROM members m JOIN workspaces w ON w.id = m.workspace GROUP BY m.sub) ws ON ws.sub = u.sub
       UNION ALL
-      SELECT 1, pe.rowid, '', '', pe.email, pe.added_at, NULL, 0, 0, NULL, (COALESCE(pe.beta, 0) <> 0), 0${classicJson ? ", NULL" : ""}, 0, (COALESCE(pe.may_create, 0) <> 0)${words ? ", NULL" : ""}
+      SELECT 1, pe.rowid, '', '', pe.email, pe.added_at, NULL, 0, 0, NULL, (COALESCE(pe.beta, 0) <> 0), 0, (COALESCE(pe.may_create, 0) <> 0)${words ? ", NULL" : ""}
       FROM pending pe WHERE pe.email <> ''
     )`;
 }
@@ -274,7 +272,6 @@ function userWhere(filter: string, now: number, admins: string): { users: Query 
     dormant: [`(u.last_seen IS NULL OR u.last_seen <= 0 OR u.last_seen < ${now - DAYS(30)})`, []],
     creators: [`(u.sub IN (SELECT value FROM json_each(?)) OR u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (${MEMBER})))`, [admins]],
     beta: ["COALESCE(u.beta, 0) <> 0", []],
-    classic: ["u.classic IS NOT NULL", []],
     blocked: ["COALESCE(u.blocked, 0) <> 0", []],
     pending: null,
   };
@@ -731,12 +728,10 @@ export class DirectoryAdminPages {
     for (let ago = 11; ago >= 0; ago--) ends.push(now - ago * 7 * DAY);
     workspaceLatestSeen(this.#db);
     const u = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(f_active), 0) AS active, COALESCE(SUM(f_new), 0) AS made, COALESCE(SUM(f_stuck), 0) AS stuck,
-      COALESCE(SUM(f_classic), 0) AS classic,
-      ${CLASSIC_SWITCH_IDS.map((id) => `COALESCE(SUM(json_extract(classic_json, '$.${id}') = 1), 0) AS classic_${id}`).join(", ")},
       MIN(CASE WHEN f_active THEN seen END) AS active_from, MIN(CASE WHEN f_new THEN created END) AS new_from,
       MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} END) AS weeks_turn,
       ${ends.map((end, i) => `COALESCE(SUM(created > 0 AND created > ${end - 7 * DAY} AND created <= ${end}), 0) AS w${i}`).join(", ")}
-      FROM (${userRows(now, false, true)}) WHERE p = 0`, this.#admins())!;
+      FROM (${userRows(now, false)}) WHERE p = 0`, this.#admins())!;
     const { newest, older } = this.#versions();
     // (active: a machine seen within the week, along workspaces_by_active; bare: none at all, each looked up by its own)
     const w = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(NOT EXISTS (${MACHINE})), 0) AS bare,
@@ -763,10 +758,6 @@ export class DirectoryAdminPages {
       stations: { total: s.total as number, active24h: s.today as number, stale7d: s.stale as number, outdated: s.old as number, newest_version: newest },
       invite_codes: { expiring3d: c.n as number },
       feedback: { fresh: f.fresh as number, replied: f.replied as number },
-      classic: {
-        users: u.classic as number,
-        switches: Object.fromEntries(CLASSIC_SWITCH_IDS.map((id) => [id, u[`classic_${id}`] as number])) as Record<ClassicSwitchId, number>,
-      },
       weeks: ends.map((end, i) => ({ start: end - 7 * DAY, end, count: u[`w${i}`] as number })),
       // (each the second it changes: within a week (a day) no longer at a week (a day) after; stale a second past a
       // week; a code within three days a second past three days before it ends, expired as it ends; an account made

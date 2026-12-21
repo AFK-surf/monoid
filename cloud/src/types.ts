@@ -255,8 +255,6 @@ export interface AdminUser extends UserView {
   creator?: boolean;
   /** Blocked by the admin from the console. Missing from a cloud from before. */
   blocked?: boolean;
-  /** Enabled Classic mode switch IDs (sorted); omitted when none are enabled or from a cloud before Classic mode. */
-  classic?: ClassicSwitchId[];
 }
 /** Rights the admin gave an email nobody has signed in with yet: the account it signs in with first has them. */
 export interface AdminPending {

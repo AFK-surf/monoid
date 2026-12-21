@@ -30,7 +30,6 @@ export type UserPage = Timed & {
   pending?: boolean;
   id: string; title: string; person: PersonLike; email: string; admin: boolean; admission: string; code: string | null;
   mayCreate: boolean | null; mayCreateHint: string; mayCreateFixed: boolean; beta: boolean | null; blocked: boolean | null;
-  classic?: { id: string; label: string }[];
   workspaces: { id: string; name: string; line: string }[];
 };
 export type Machine = Timed & { id: string; name: string; version: string | null; outdated: boolean; state: Presence };
@@ -98,7 +97,6 @@ export type RelayChart = { id: string; label: string; peak: string; series: { id
 export type Overview = {
   stats: { label: string; value: number; note: string; list: List; filter: string }[];
   weeks: { count: number; label: string }[];
-  classic?: { users: number; percent: number; switches: { id: string; label: string; count: number }[] };
   todo: { text: string; hint: string; tone: string; list: List; filter: string }[];
 };
 
