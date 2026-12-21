@@ -44,8 +44,13 @@ case "$mode" in
   push) range=${2:?push needs a range}; changed=$(git diff --name-only "$range") ;;
   full) full=1; range=${2:?full needs a range}; changed=$(git diff --name-only "$range") ;;
   all) full=1; changed=$(git ls-files) ;;
-  # Ask the very same selectors as check-base on Linux with check-linux beside it.
-  # Only reaching the end without scheduling any work proves the job empty.
+  # Run the same selectors as the CI jobs. Only reaching the end proves a shortcut safe.
+  plan-linux)
+    full=1
+    changed=$(cat)
+    STILLFAIL_CHECK_PART=ts
+    unset STILLFAIL_NO_PREP
+    ;;
   plan-base)
     full=1
     changed=$(cat)
@@ -60,7 +65,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Share Node's compile cache across all script checks and tests in this run so TypeScript stripping and module
 # compilation (typescript, scripts/lex.ts, scripts/native.ts, etc.) happen once instead of in every child process.
-if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+if [ "$mode" != plan-linux ] && [ -z "${NODE_COMPILE_CACHE:-}" ]; then
   NODE_COMPILE_CACHE="$tmp/node-compile-cache"
   mkdir -p "$NODE_COMPILE_CACHE"
   export NODE_COMPILE_CACHE
@@ -85,10 +90,11 @@ part() { [ -z "${STILLFAIL_CHECK_PART:-}" ] || case " $STILLFAIL_CHECK_PART " in
 failed=""
 n=0
 light=""
-# step <name> [after <prep>…] [heavy] <command…>: started now, in the background, once the preps it names are done. A
+# step [--inline] <name> [after <prep>…] [heavy] <command…>: started now, in the background, once the preps it names are done. A
 # heavy one (compiling: Rust, Android) waits for the light ones listed before it: those run in real time (the core's
 # mesh, the station's agents, cloud's workers) and on a machine all of whose cores compile they ran out of time.
 step() {
+  if [ "$1" = --inline ]; then shift; fi
   n=$((n + 1))
   printf '%s\n' "$1" > "$tmp/step.$n.name"
   shift
@@ -122,14 +128,12 @@ ready() {
   until [ -e "$tmp/prep.$1.done" ]; do sleep 0.1; done
   [ "$(cat "$tmp/prep.$1.done")" = 0 ]
 }
-# parsed <name> <command…>: a step reading code by TypeScript's parser, after the root's packages. Where none may be
-# made (STILLFAIL_NO_PREP: plan's inline guards, standing in for check-linux) it runs on those already there, and with
-# none it says it did not run here, rather than stop the whole check (an error in what CI plans without them).
+# A parser gate must have an owner even on a clean runner.
 parsed() {
   pname=$1; shift
   if [ -n "${STILLFAIL_NO_PREP:-}" ]; then
-    if node -e 'require.resolve("typescript")' > /dev/null 2>&1; then step "$pname" "$@"; else echo "· $pname … not run here: no root packages under STILLFAIL_NO_PREP"; fi
-    return 0
+    echo "check.sh: cannot run parser gate in plan: $pname" >&2
+    exit 1
   fi
   prep root deps .
   step "$pname" after root "$@"
@@ -329,7 +333,16 @@ TS
 }
 
 
-if [ "$mode" = plan-base ]; then
+if [ "$mode" = plan-linux ]; then
+  # Only marked steps can run on plan's clean checkout. Do not run commands or read the diff.
+  separate() { echo linux; exit 0; }
+  prep() { separate; }
+  remembered() { separate; }
+  parsed() { separate; }
+  wasm_pkg() { separate; }
+  step() { [ "$1" = --inline ] || separate; }
+  added() { :; }
+elif [ "$mode" = plan-base ]; then
   # Stop before installing packages, reading cache keys or spawning any check.
   prep() { exit 0; }
   remembered() { exit 0; }
@@ -361,7 +374,13 @@ paths_re() {
 ts_cloud=$(paths_re "$cloud_inputs")
 # The gates that read code by TypeScript's parser: the ts part's (check-linux), and the station part's where this run
 # has no ts part (check-base): plan leaves check-linux out of a change to the station alone, and they ran nowhere then.
+# Only plan can delegate these checks. A regular ts run always owns them.
+delegate=false
+if [ "$mode" = plan-linux ] || [ -n "${STILLFAIL_NO_PREP:-}" ]; then
+  if [ "${STILLFAIL_CHECK_BASE_RUNS:-}" = true ]; then delegate=true; fi
+fi
 parser_gates() {
+  if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
   if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
     # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
@@ -408,6 +427,8 @@ if part ts; then
   # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
   # does not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
   if touches "$ts_cloud"; then
+    # after_cloud_types is the ts job's only user of the check cache.
+    if [ "$mode" = plan-linux ]; then echo cache; exit 0; fi
     prep cloud deps cloud
     prep cloud-types after_cloud_types
     # (with a part named, the cloud's tests are part cloud-tests', below)
@@ -457,7 +478,7 @@ if part ts; then
     step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
-  step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  step --inline "AGENTS.md paths and sizes" node scripts/agents-paths.ts
   if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
     step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
   fi
@@ -466,7 +487,7 @@ if part ts; then
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
   if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
-    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
+    step --inline "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
     step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
@@ -481,11 +502,11 @@ if part ts; then
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
-  step "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
-  if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step "mesh front generation guard test" node --test test/front-generation.test.ts; fi
+  step --inline "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
+  if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step --inline "mesh front generation guard test" node --test test/front-generation.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
-  step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
+  step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
   if touches "$ts_plan_covers_paths"; then
@@ -733,7 +754,7 @@ if part ts; then
         'station/src/read/*-builder.ts' 'station/src/read/*-requests.ts' ':(exclude,glob)station/src/**/*worker.ts'
     } | grep -nE '\b(access|appendFile|chmod|chown|close|copyFile|cp|exists|fchmod|fchown|fdatasync|fstat|fsync|ftruncate|futimes|lchown|link|lstat|lutimes|mkdir|mkdtemp|open|opendir|read|readdir|readFile|readlink|readv|realpath|rename|rm|rmdir|stat|statfs|symlink|truncate|unlink|utimes|write|writeFile|writev|exec|execFile|spawn|gzip|gunzip|deflate|deflateRaw|inflate|inflateRaw|unzip|brotliCompress|brotliDecompress|zstdCompress|zstdDecompress)Sync(\.native)?\(' \
       | grep -v 'sync:' > "$tmp/syncs" || true
-    step "the station's main thread waits on nothing (in what this adds)" sh -c "! grep . '$tmp/syncs'"
+    step --inline "the station's main thread waits on nothing (in what this adds)" sh -c "! grep . '$tmp/syncs'"
     # A database the process serving writes as the next one starts beside it (a handover): what a change adds opens no
     # SQLite connection without a busy timeout, and begins no transaction but BEGIN IMMEDIATE outside one already open:
     # a deferred BEGIN or a SAVEPOINT begun outside a transaction that reads and then writes is refused the write at once,
@@ -741,7 +762,7 @@ if part ts; then
     # only reads, or one of its own (":memory:", a file no other connection opens), says so on its line with "deferred:".
     added 'station/src/*.ts' | grep -nE 'new DatabaseSync\(' | grep -vE 'timeout|":memory:"|deferred:' > "$tmp/sqlite" || true
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
-    step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
+    step --inline "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
   # Route handlers never silently drop caller-supplied items via `.slice(`: reject oversized inputs with 400 instead.
   # Any legitimate `.slice(` added or modified in a route file (display cap, string/path prefix strip, ISO timestamp)
@@ -756,7 +777,7 @@ if part ts; then
       'pion/station-host/host_sessions/src/message_quotes.pion' \
       ':(exclude,glob)pion/station-host/host_sessions/src/*_test.pion' \
       | grep -vE '^\+[[:space:]]*//' | grep -nE '\.slice\(' | grep -v 'cap:' > "$tmp/route_slices" || true
-    step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
+    step --inline "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
   # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
@@ -778,7 +799,7 @@ if part ts; then
   esac
   if touches '^station/src/|^scripts/(station|i18n)-words\.ts$|^scripts/station-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
+    step --inline "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
   fi
   if touches '^shared/|^scripts/i18n-words\.ts$|^scripts/shared-words\.allow$'; then
     # shellcheck disable=SC2086
@@ -791,15 +812,15 @@ if part ts; then
   fi
   if touches '^pion/client-core/packages/|^scripts/i18n-words\.ts$|^scripts/pion-core-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "pion core words: no Chinese literal in pion/client-core/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-core $words_args
+    step --inline "pion core words: no Chinese literal in pion/client-core/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-core $words_args
   fi
   if touches '^pion/station-main/packages/|^scripts/i18n-words\.ts$|^scripts/pion-station-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
+    step --inline "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
   fi
   if touches '^pion/station-host/|^scripts/i18n-words\.ts$|^scripts/pion-station-host-words\.allow$'; then
     # shellcheck disable=SC2086
-    step "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
+    step --inline "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
   fi
   if touches '^pion/app/packages/|^pion/app/scripts/gen-carried\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
     # shellcheck disable=SC2086
@@ -838,7 +859,7 @@ if part ts; then
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
   # still.fail's name in its code (scripts/mesh-base.ts lists the set and the leaves it may import).
   if touches '^station/src/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
-    step "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
+    step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
   if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
     case "$mode" in
@@ -854,13 +875,13 @@ if part ts; then
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086
-    step "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
+    step --inline "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
   # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git
   # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.
   if touches '^"?pion/'; then
-    step "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
+    step --inline "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
   fi
   # The SQLite handle tables are looked up with no lock: only what changes a table takes it (station_sqlite.c's head).
   if touches '^pion/station/packages/sqlite_ffi/native/station_sqlite\.[ch]$|^scripts/sqlite-table-lock\.py$'; then
@@ -869,7 +890,7 @@ if part ts; then
   fi
   # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
   if touches '^pion/station-host/(host_sessions/src/|tests/e2e/(read_lane_routes|pion_routes|pion_cond|route_scan_common)\.py$|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
-    step "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
+    step --inline "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
@@ -878,7 +899,7 @@ if part ts; then
   # the client core's the keys its sources name and every station key (a notice's code), each a `tr` call names being in
   # the catalog.
   if touches '^client/i18n/|^scripts/gen-pion-i18n\.mjs$|^pion/station-main/scripts/gen-i18n\.mjs$|^pion/station-main/packages/station_ops/src/i18n_catalog\.pion$|^pion/client-core/packages/'; then
-    step "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
+    step --inline "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
   fi
   # The shapes the Pion client core puts its values through are generated from the shared schema (shared/shapes/schema.ts:
   # pion/client-core/scripts/gen-pion-shapes.mjs).
@@ -933,7 +954,7 @@ if part ts; then
   # - no raw SQLite transaction SQL at statement start in string literals (case-sensitive; allows CREATE TRIGGER and prose/labels);
   # - listeners stay local ("127.0.0.1"/"::1"/"localhost", unix_listen, tcp_listen_fd, or { fd: ... }) and no tunnel names appear.
   if touches '^pion/station-main/packages/|^scripts/check\.sh$'; then
-    step "pion station-main: static invariants (timers, proc.run/sync, sqlite tx, local listeners, tunnels)" node --input-type=module -e '
+    step --inline "pion station-main: static invariants (timers, proc.run/sync, sqlite tx, local listeners, tunnels)" node --input-type=module -e '
       import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
       import { join } from "node:path";
 
@@ -1128,20 +1149,20 @@ if part ts; then
 fi
 
 # Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
-if { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
    touches '^pion/station-host/|^scripts/station-shared-table-guard\.ts$|^test/station-shared-table-guard\.test\.ts$'; then
-  step "station: shared table writes go through host_sessions" node scripts/station-shared-table-guard.ts
+  step --inline "station: shared table writes go through host_sessions" node scripts/station-shared-table-guard.ts
   if [ $tests_ran = 0 ]; then
-    step "station shared table guard test" node --test test/station-shared-table-guard.test.ts
+    step --inline "station shared table guard test" node --test test/station-shared-table-guard.test.ts
   fi
 fi
 
 # Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
-if { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
    touches '^pion/station-host/|^scripts/station-windows-posix-guard\.ts$|^test/station-windows-posix-guard\.test\.ts$'; then
-  step "station: Windows paths and environment reads" node scripts/station-windows-posix-guard.ts
+  step --inline "station: Windows paths and environment reads" node scripts/station-windows-posix-guard.ts
   if [ $tests_ran = 0 ]; then
-    step "station Windows POSIX guard test" node --test test/station-windows-posix-guard.test.ts
+    step --inline "station Windows POSIX guard test" node --test test/station-windows-posix-guard.test.ts
   fi
 fi
 
@@ -1270,3 +1291,4 @@ if [ -n "$failed" ]; then
   exit 1
 fi
 if [ "$mode" = plan-base ]; then echo empty; fi
+if [ "$mode" = plan-linux ]; then echo inline; fi

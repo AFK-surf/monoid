@@ -2106,3 +2106,22 @@ test("station_host_macos excluded pion/station/packages stay outside station-hos
     assert.equal(out.station_host_macos, "true", `${pkg} triggers station_host_macos`);
   }
 });
+
+test("a planned base job can take the shared parser gates without changing G3", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  const host = "pion/station-host/host_sessions/src/codex.pion";
+  const nested = "pion/station-host/tests/e2e/rows-parity.test.ts";
+  const inputs = ["station/src/cli.ts", "station/native/launcher/tests/windows.rs", "station/test/foo.test.ts",
+    host + "\n" + nested, nested, "pion/station-main/packages/station_sys/native/station_sys_test.c"];
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const rows = (r: string) => planMatrix(inputs.map(changed => ({
+      changed, range: r, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME,
+    })));
+    const old = rows("");
+    for (const [i, { flags }] of rows(range).entries()) {
+      assert.equal(flags.check_base, old[i]!.flags.check_base, inputs[i]);
+      assert.equal(flags.check_base_g3, old[i]!.flags.check_base_g3, inputs[i]);
+      assert.equal(flags.check_linux, String(inputs[i] === nested), inputs[i]);
+    }
+  }
+});

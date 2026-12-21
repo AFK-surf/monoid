@@ -68,6 +68,29 @@ base_empty() {
   selection=$(sh "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
 }
 
+# Use the unfiltered paths, including rules files. Only extend inline checks to known trees.
+linux_plan() {
+  local path selection inline=true bounded=true
+  while IFS= read -r path; do
+    case "$path" in
+      .github/*) [[ $path =~ $standalone_wf ]] || return 0; inline=false ;;
+      # The stable changelog counts commits back to the start of the repository.
+      docs/releases/*|scripts/changelog.ts) inline=false; bounded=false ;;
+      station/src/*|station/test/*|station/native/*|pion/station/*|pion/station-main/*|pion/station-host/*|pion/client-core/*|pion/launcher/*|scripts/front-generation.json) ;;
+      client/*|cloud/*|pion/*|scripts/*|shared/*|station/*|test/*|web/*|package.json|pnpm-lock.yaml|tsconfig.json) inline=false ;;
+      *) inline=false; bounded=false ;;
+    esac
+  done <<< "$1"
+  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base sh "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
+  case "$selection" in
+    inline|linux) check_linux_cache=false ;;
+    cache) ;;
+    *) return 0 ;;
+  esac
+  if [ "$selection" = inline ] && [ "$inline" = true ]; then check_linux=false; fi
+  check_linux_bounded=$bounded
+}
+
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
   # deploys and releases nothing (the TypeScript core's AGENTS.md alone once put out the web, the admin and three apps'
@@ -261,8 +284,7 @@ decide() {
       local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui|client-core)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py|mjs)$|pion/client-core/scripts/.*\.(mjs|sh|json)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$|pion/station-host/tests/(e2e|steady)/.*\.test\.ts$|scripts/(test-)?mq-cancel-stale\.py$|scripts/(test_)?ci_mq_native_artifact\.py$|scripts/(test_)?undone\.py$|pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*_test\.(pion|c)$|pion/client-core/test/.*\.(mjs|txt|json)$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|\.github/actions/(apt|ensure-sqlite-dev|pion-ui)/.*\.yml$|docs/|[^/]+\.md$|pion/[^/]+/.*\.md$)'
       local pure_excl='^pion/base/packages/(base_codec|wire)/'
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$|^pion/tui/(packages/[^/]+/)?pion\.(toml|lock)$"
-      # check.sh's test-sleeps, timers, and listeners gates need root deps (`prep`), so
-      # station/src/, station/native/, station/test/, and pion/(.../)?tests/ must run check-linux.
+      # This shortcut must work without a base job. Only the probe below can delegate parser gates.
       local linux_safe="${pure_safe}|^pion/base/pion\.toml$|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
@@ -274,6 +296,14 @@ decide() {
      [ "${GITHUB_REF:-}" != refs/heads/main ] && [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
      [[ ${range:-} = ?*..?* ]] && base_empty "$raw_changed"; then
     check_base=false
+  fi
+  # Pipeline PRs and queue runs provide both full SHAs. A missing or symbolic range is not proof.
+  check_linux_bounded=false
+  check_linux_cache=true
+  if [ "$check_linux" = true ] && [ "${GITHUB_REF:-}" != refs/heads/main ] &&
+     [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
+     [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
+    linux_plan "$raw_changed"
   fi
   # Keep G3 native binary planning scoped to changes that actually run check.sh's G3 step.
   local g3_paths=$_plan_g3_paths g3_paths_but=$_plan_g3_paths_but
@@ -390,6 +420,8 @@ print() {
     echo "check_base=$check_base"
     echo "check_base_g3=$check_base_g3"
     echo "check_linux=$check_linux"
+    echo "check_linux_bounded=$check_linux_bounded"
+    echo "check_linux_cache=$check_linux_cache"
     echo "check_rust=$check_rust"
     echo "check_rust_matrix=$check_rust_matrix"
     echo "win_installer_test=$win_installer_test"
