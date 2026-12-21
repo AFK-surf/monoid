@@ -495,6 +495,22 @@ static void test_win_info(void) {
 
     char dir[256], path[320];
     win_make_temp_dir(dir, sizeof(dir));
+    assert(sts_sync_dir(dir, 0) == 1);
+    assert(sts_sync_dir(dir, 1) == 1);
+    snprintf(path, sizeof(path), "%s", dir);
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    assert(sts_sync_dir(path, 0) == 1);
+    assert(sts_sync_dir(path, 1) == 1);
+    assert(sts_sync_dir("", 0) == 0);
+    assert(sts_sync_dir(NULL, 0) == 0);
+    snprintf(path, sizeof(path), "%s\\junction", dir);
+    char target[256];
+    win_make_temp_dir(target, sizeof(target));
+    assert(sts_symlink_err(target, path, 2) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
+    assert(RemoveDirectoryA(path));
+    assert(RemoveDirectoryA(target));
+
     assert_disk_space(dir);
     snprintf(path, sizeof(path), "%s\\spool.part", dir);
     HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -505,7 +521,9 @@ static void test_win_info(void) {
     }
     assert_disk_space(path);
     assert(CloseHandle(file));
+    assert(sts_sync_dir(path, 0) == 0);
     assert(DeleteFileA(path));
+    assert(sts_sync_dir(path, 0) == 0);
     assert(sts_disk_of(path, &len) == NULL && len == 0);
     assert(RemoveDirectoryA(dir));
 
@@ -1422,8 +1440,19 @@ static void test_machine_and_os_info(void) {
     assert(fd >= 0);
     assert_disk_space(path);
     assert(close(fd) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
     assert(unlink(path) == 0);
+    assert(sts_sync_dir(path, 0) == 0);
     assert(sts_disk_of(path, &len) == NULL && len == 0);
+
+    char dir[256], link[320];
+    make_temp_dir(dir, sizeof(dir));
+    assert(sts_sync_dir(dir, 0) == 1);
+    snprintf(link, sizeof(link), "%s/link", dir);
+    assert(symlink("/tmp", link) == 0);
+    assert(sts_sync_dir(link, 0) == 0);
+    assert(unlink(link) == 0);
+    assert(rmdir(dir) == 0);
 
     char *ms = (char *)sts_machine_stats(&len);
     assert(ms != NULL && len > 0);

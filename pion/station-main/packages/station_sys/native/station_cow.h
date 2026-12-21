@@ -108,9 +108,33 @@ int32_t sts_rename_excl(const char *src, const char *dst) {
     return renamex_np(src, dst, RENAME_EXCL) == 0;
 #endif
 }
+#elif defined(_WIN32)
+// Windows has no directory fsync here. Check the directory without following links.
+int32_t sts_sync_dir(const char *path, int32_t batch) {
+    (void)batch;
+    if (path == NULL || path[0] == '\0') return 0;
+    wchar_t *w = utf8_to_wide(path);
+    if (w == NULL) return 0;
+    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO info;
+    BOOL ok = GetFileInformationByHandleEx(h, FileAttributeTagInfo, &info, (DWORD)sizeof(info));
+    CloseHandle(h);
+    if (!ok || !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    // Reject name surrogates (symlinks and junctions), but allow cloud directories.
+    if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (info.ReparseTag & 0x20000000u)) return 0;
+    return 1;
+}
 #else
+int32_t sts_sync_dir(const char *p, int32_t b) { (void)p; (void)b; return 0; }
+#endif
+
+#if !defined(__linux__) && !defined(__APPLE__)
 int32_t sts_entry_info(const char *p, int64_t *v) { (void)p; (void)v; return -1; }
 int32_t sts_stage_clone(const char *s, const char *d) { (void)s; (void)d; return -8; }
-int32_t sts_sync_dir(const char *p, int32_t b) { (void)p; (void)b; return 0; }
 int32_t sts_rename_excl(const char *s, const char *d) { (void)s; (void)d; return 0; }
 #endif
