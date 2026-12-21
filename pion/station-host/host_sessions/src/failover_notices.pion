@@ -31,7 +31,7 @@ fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) ->
   if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
-  } else if !ran {
+  } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {
     "other"
   } else if upstream_failed(fail_kind, msg) {
     "overloaded"
