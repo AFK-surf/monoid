@@ -24,7 +24,21 @@ fn shared_delta_needs_slice(raw_rows : Option[(String, Array[RawSharedRow])], ch
   false
 }
 
+// A Hub read may finish on the first P2P link only while no fresh admission is required.
+pub fn shared_read_fence_compatible(start_fence : String, cur_fence : String, pending_auth_confirm : Bool) -> Bool {
+  if start_fence == cur_fence { return true }
+  if pending_auth_confirm || start_fence == "" || cur_fence == "" { return false }
+  let start = start_fence.split(":")
+  let cur = cur_fence.split(":")
+  if start.length() != 7 || cur.length() != 7 { return false }
+  for i in 0..<5 {
+    if start[i] != cur[i] || !all_digits(start[i]) { return false }
+  }
+  start[5] == "0" && start[6] == "0" && all_digits(cur[5]) && !cur[5].starts_with("0") && all_digits(cur[6])
+}
+
 struct SharedDeltaSlice {
+  source_fence : String
   rows : Array[base_codec::Json]
   raw_rows : Option[(String, Array[RawSharedRow])]
   gone : Array[String]
@@ -56,6 +70,7 @@ struct SharedDeltaSlice {
 
 /// What a whole marks answer left staged for `start_shared_slice`, as `apply_marks_to_db` would have written it in one.
 struct StagedSharedSlice {
+  source_fence : String
   rows : Array[base_codec::Json]
   raw_rows : Option[(String, Array[RawSharedRow])]
   gone : Array[String]
@@ -125,7 +140,8 @@ fn SyncScheduler::shared_slice_error(self : SyncScheduler, s : SharedDeltaSlice)
   if self.current_cred_epoch() != s.cred { return Some("cred_epoch_changed") }
   if self.current_auth_gen() != s.cap_gen { return Some("auth_stale") }
   if !self.is_admitted_for_commit(s.link, s.admitted, s.account) { return Some("admitted_cred_epoch_stale") }
-  if ev.shared_list_read_gen != s.read_gen || self.shared_read_fence() != s.fence ||
+  if ev.shared_list_read_gen != s.read_gen || !self.shared_fence_compatible(s.fence) ||
+  (s.source_fence != s.fence && !self.shared_fence_compatible(s.source_fence)) ||
   ev.marks_pending || ev.db.soon_rollback_count() != s.losses { return Some("shared_read_epoch_changed") }
   match ev.shared_viewer {
     Some(v) if v.me == s.viewer.me && v.hidden_known == s.viewer.hidden_known &&

@@ -763,3 +763,11 @@ fn ClientCore::marks_follow_focus(self : ClientCore) -> Unit {
     }
   }
 }
+
+// Range and Before fill older holes once the tail has caught up.
+fn history_is_backward_backfill(read : HistoryRead) -> Bool {
+  match read {
+    HistoryRead::Entries(_, TRead::Range(_, _, _)) | HistoryRead::Entries(_, TRead::Before(_)) => true
+    _ => false
+  }
+}
