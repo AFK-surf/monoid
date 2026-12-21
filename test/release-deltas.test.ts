@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -109,7 +109,7 @@ function rawInstaller(stub: Buffer, files: { name: string; data: Buffer }[]): Bu
 }
 
 // Signed as scripts/release-sign.ts signs (station/test/release-fakes.ts's way): a key of the test's own.
-const { privateKey } = generateKeyPairSync("ed25519");
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const signed = (words: object) => {
   const b = Buffer.from(JSON.stringify(words));
   return { release: b.toString("base64"), signature: sign(null, b, privateKey).toString("base64"), key: "test" };
@@ -198,9 +198,8 @@ function station(dir: string, n: number, names: { linux: string; win: string } =
 }
 
 /** Every feed, build 101 in `rel`, build 100 (and 99, which 100's deltas are from) published in `pub`. */
-function world(t: { after(f: () => void): void }, o: { android?: boolean } = {}) {
-  const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+function template(android: boolean) {
+  const tmp = mkdtempSync(join(tools, "world-"));
   const pub = join(tmp, "pub"), rel = join(tmp, "rel");
   // Mac: 100 published, its feed offering a delta from 99 (so 99 is a base too)
   for (const n of [99, 100]) put(pub, MAC(n), macZip(n));
@@ -220,7 +219,7 @@ function world(t: { after(f: () => void): void }, o: { android?: boolean } = {})
   put(rel, `${WIN(101)}.raw.zst`, zstdCompressSync(winRaw(101)));
   put(rel, "win/beta/latest.json", winFeed(101));
   // Android, repacked by the app's own code (platform/apk), as releases are
-  if (o.android) {
+  if (android) {
     for (const [dir, n] of [[pub, 100], [rel, 101]] as const) {
       put(tmp, `${n}.apk`, apkZip(n));
       java(["repack", join(tmp, `${n}.apk`), join(tmp, `${n}.re.apk`)]);
@@ -239,7 +238,24 @@ function world(t: { after(f: () => void): void }, o: { android?: boolean } = {})
   const now = station(rel, 101);
   const { words, ...feed } = now;
   put(rel, "station-beta.json", feed);
-  return { tmp, pub, rel, stationWords: words, prevStationWords: before.words };
+  return { tmp, stationWords: words, prevStationWords: before.words };
+}
+
+// Only the signed inputs are shared. Each case edits its own files and
+// metadata. The templates live under tools and are removed with it on exit.
+const templates = new Map<boolean, ReturnType<typeof template>>();
+function world(t: { after(f: () => void): void }, o: { android?: boolean } = {}) {
+  const android = o.android ?? false;
+  let source = templates.get(android);
+  if (!source) {
+    source = template(android);
+    templates.set(android, source);
+  }
+  const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  cpSync(source.tmp, tmp, { recursive: true, verbatimSymlinks: true });
+  const { stationWords, prevStationWords } = structuredClone(source);
+  return { tmp, pub: join(tmp, "pub"), rel: join(tmp, "rel"), stationWords, prevStationWords };
 }
 
 async function run(rel: string, pub: string, android = false) {
@@ -354,6 +370,7 @@ test("the station's feed carries the signed words of the releases before it, to 
   const prev = json(w.pub, "station-beta.json");
   await run(w.rel, w.pub);
   const st = json(w.rel, "station-beta.json");
+  assert.ok(verify(null, Buffer.from(prev.release, "base64"), publicKey, Buffer.from(prev.signature, "base64")), "valid signed station input");
   assert.deepEqual(st.earlier, [{ version: prev.version, release: prev.release, signature: prev.signature, key: prev.key }]);
   // (the archives they name are where a station downloads them: 100's under its own name)
   assert.ok(existsSync(join(w.pub, `station/archive/beta/100-${w.prevStationWords.builds["win32-x64"].sha256}-win32-x64.zip`)));
@@ -486,6 +503,9 @@ test("a station's base pruned, a package not the one its feed names: those left 
   assert.match(out, /station-beta win32-x64 101: from 100 not there/);
   // a package not the one its feed names: that feed left as it was, the others made
   const w2 = world(t);
+  assert.ok(existsSync(join(w2.pub, "station/archive")), "the first case pruned only its own archive");
+  assert.notEqual(w2.stationWords.builds, w.stationWords.builds);
+  assert.notEqual(w2.prevStationWords.builds, w.prevStationWords.builds);
   put(w2.rel, MAC(101), macZip(102));
   const r = cli(w2.rel, w2.pub);
   assert.equal(json(w2.rel, "mac/beta/latest.json").deltas, undefined);

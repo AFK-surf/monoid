@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { planMatrix } from "./plan-matrix.ts";
 
 const plan = (file: string, env: Record<string, string> = {}): Record<string, string> =>
   Object.fromEntries(
@@ -298,22 +299,28 @@ test("a branch runs only the inline base guards when Linux runs and check-base s
   const file = "test/pipeline-gates.test.ts";
   for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
     const env = { GITHUB_EVENT_NAME, range: "base..head" };
-    for (const path of [file, "web/src/admin/console.ts", "pion/app/android/app/src/main/AndroidManifest.xml",
-      ".github/workflows/rules.yml\npion/rules/protocol/check.sh"]) {
-      const out = plan(path, env);
-      assert.equal(out.check_linux, "true", path);
-      assert.equal(out.check_base, "false", path);
-    }
-    for (const path of [
+    const empty = [file, "web/src/admin/console.ts", "pion/app/android/app/src/main/AndroidManifest.xml",
+      ".github/workflows/rules.yml\npion/rules/protocol/check.sh"];
+    const nonempty = [
       "cloud/src/index.ts", "test/admin-words.ts", "web/src/admin/views/new.ts", "station/src/main.ts",
       "station/test/example.test.ts", "scripts/reader-skips.ts", "test/reader-skips.test.ts",
       "pion/rules/packages/lock/src/lock.pion", "pion/cli/scripts/test.sh", "scripts/check.sh",
       "cloud/AGENTS.md", "station/CLAUDE.md", ".github/AGENTS.md", ".github/workflows/pipeline.yml",
       "unknown/file.ts",
-    ]) {
-      const out = plan(file + "\n" + path, env);
-      assert.equal(out.check_linux, "true", path);
-      assert.equal(out.check_base, "true", path);
+    ];
+    const paths = [...empty, ...nonempty.map((p) => file + "\n" + p)];
+    const inputs = paths.map((changed) => ({ changed, GITHUB_REF: "refs/heads/branch", ...env }));
+    const plans = planMatrix(inputs);
+    for (const [i, { flags, raw }] of plans.entries()) {
+      const path = paths[i]!;
+      assert.equal(flags.check_linux, "true", path);
+      assert.equal(flags.check_base, String(i >= empty.length), path);
+      // Compare the full CLI response on both sides of the shortcut.
+      if (i === 0 || i === empty.length) {
+        assert.equal(raw, execFileSync("bash", ["scripts/plan.sh"], {
+          input: path + "\n", encoding: "utf8", env: { ...process.env, GITHUB_REF: "refs/heads/branch", ...env },
+        }));
+      }
     }
     assert.equal(plan(file, { ...env, range: "all" }).check_base, "true");
     assert.equal(plan(file, { ...env, range: "" }).check_base, "true");
