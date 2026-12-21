@@ -273,17 +273,17 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool 
 fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
   let _ = self.lending.keep_refused.remove(profile)
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return }
-  let id = jstr(jget(p,"share"),"id")
-  if id == "" || borrowed_profile(p) { return }
+  let id = self.share_id_of(p)
+  if id == "" { return }
   match self.state.hosted.get(id) {
     Some(h) => {
       let v = match version_of(h) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(h,"version",base_codec::json_int((v + 1.0).to_int()))
       match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }
-      self.pass(w)
     }
     None => ()
   }
+  self.pass(w)
 }
 
 fn status_told(reply : Channel[Result[String,String]], result : Result[host_mesh::PeerAnswer,String]) -> Unit {

@@ -996,6 +996,19 @@ fn Sharing::pool_leases(self : Sharing) -> Array[base_codec::Json] {
   if self.pool_role() == "pool" { pool_array(self.pool, "leases") } else { [] }
 }
 
+// A pool keeps a lease in pool.json, leaving the local profile unchanged (index.ts shareIdOf).
+fn Sharing::share_id_of(self : Sharing, p : base_codec::Json) -> String {
+  if jget(p, "share") is Obj(_) {
+    return if borrowed_profile(p) { "" } else { jstr(jget(p, "share"), "id") }
+  }
+  let profile = jstr(p, "id")
+  if profile == "" { return "" }
+  for l in self.pool_leases() {
+    if jstr(l, "profile_id") == profile { return jstr(l, "share_id") }
+  }
+  ""
+}
+
 fn Sharing::pool_lease(self : Sharing, id : String) -> Option[base_codec::Json] {
   for l in self.pool_leases() { if jstr(l, "share_id") == id { return Some(l) } }
   None

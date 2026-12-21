@@ -417,7 +417,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
     Some(among) if on => match self.allow_among(w,p,allow,among) { Ok(a) => a; Err(e) => return refused(409,e) }
     Some(_) => allow
   }
-  let had = jstr(jget(p,"share"),"id")
+  let had = self.share_id_of(p)
   let id = if had != "" { had } else { match new_share_id() { Ok(i) => i; Err(e) => return refused(500,e) } }
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     for x in list {

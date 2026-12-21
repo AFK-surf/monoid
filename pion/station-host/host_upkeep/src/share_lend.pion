@@ -171,7 +171,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       }
       if !self.renew_once(w,id,rejected=rejected) { lend_claude_creds(req,token,expires,rejected,now,now); return }
       let bounded = token != "" && token != rejected && expires - now >= CLAUDE_MIN_MS
-      self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"claude",rejected:rejected,began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"claude",rejected:rejected,began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
     "codex" => {
       let file = codex_file(w,self.data,p)
@@ -181,7 +181,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       if expires - now >= CODEX_LEND_MS { self.lend_codex_now(w,req,file,now); return }
       if !self.renew_once(w,id) { self.lend_codex_now(w,req,file,now); return }
       let bounded = expires - now >= CODEX_MIN_MS
-      self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
     "agy" => self.lend_agy(w,req,p)
     "vibe" => self.lend_vibe(w,req,p)
