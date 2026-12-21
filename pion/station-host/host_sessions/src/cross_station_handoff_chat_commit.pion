@@ -6,6 +6,9 @@ import "host_http"
 import "sql_db"
 import "station_sys"
 
+let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+
 let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
 let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
 
@@ -110,11 +113,11 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       Err(e) => return Err(e.message)
     }
     let _ = t.run(
-      "UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL",
+      HANDOFF_CHAT_MARK_MESSAGES,
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     let _ = t.run(
-      "UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL",
+      HANDOFF_CHAT_MARK_LETTERS,
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     Ok(())

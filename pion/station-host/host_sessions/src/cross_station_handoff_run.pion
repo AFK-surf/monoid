@@ -9,6 +9,8 @@ import "sql_db"
 import "station_mesh"
 import "station_sys"
 
+let HANDOFF_RUN_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+
 let HANDOFF_PERSON_MESSAGES : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.n ASC LIMIT 50"
 let HANDOFF_THREAD_MESSAGES : String = "SELECT e.ts,e.author,e.text,e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.thread=?2 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.n ASC"
 
@@ -574,7 +576,7 @@ fn handoff_collect_window_triggers(
     }
     Err(_) => ()
   }
-  let _ = db.run("UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL", [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+  let _ = db.run(HANDOFF_RUN_MARK_MESSAGES, [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
   ImmArray::from_array(merged)
 }
 

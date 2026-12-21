@@ -15,7 +15,7 @@ function fixture() {
   return { store, thread };
 }
 
-test("pending reads seek the partial indexes before and after ANALYZE", (t) => {
+test("pending reads and handover updates seek the partial indexes before and after ANALYZE", (t) => {
   const { store, thread } = fixture();
   const db = store.db;
   try {
@@ -29,7 +29,7 @@ test("pending reads seek the partial indexes before and after ANALYZE", (t) => {
       INSERT INTO letter_deliveries SELECT * FROM deliveries;
     `);
     const prepare = DatabaseSync.prototype.prepare;
-    const queries = new Set<string>([CMFT_READY, stores.STATS_OF]);
+    const queries = new Set<string>([CMFT_READY, stores.STATS_OF, stores.HANDOVER_MARK_MESSAGES]);
     const trace = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
       if (/^SELECT/i.test(sql) && sql.includes("deliveries") && sql.includes("delivered_at IS NULL")) queries.add(sql);
       return prepare.call(this, sql);
@@ -39,7 +39,7 @@ test("pending reads seek the partial indexes before and after ANALYZE", (t) => {
     assert.equal(store.sessionStats("s").get("s")?.pending, 2);
     store.markDelivered("s", [{ thread, n: 1, apart: false }]);
     trace.mock.restore();
-    assert.equal(queries.size, 7, [...queries].join("\n"));
+    assert.equal(queries.size, 8, [...queries].join("\n"));
     for (const analyzed of [false, true]) {
       if (analyzed) db.exec("ANALYZE");
       for (const sql of queries) {

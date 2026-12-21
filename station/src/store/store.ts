@@ -638,6 +638,7 @@ SELECT MAX(n) AS n FROM (
   SELECT (SELECT MAX(n) FROM entries WHERE thread = ?1 AND n < ?2 AND n >= (SELECT n FROM person)
     AND kind = 'message' AND options IS NOT NULL)
 )`;
+export const HANDOVER_MARK_MESSAGES = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at = ?2 WHERE session = ?1 AND delivered_at IS NULL";
 /// Whether a pending delivery can actually be read by the session, without loading the message's text or edits.
 export const HAS_PENDING_MESSAGE = `SELECT 1 FROM deliveries d INDEXED BY deliveries_pending
   JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message'
@@ -3841,7 +3842,7 @@ export class Store {
       this.#tx(() => {
         const now = this.now();
         for (const key of keys) {
-          if (this.#run("UPDATE deliveries SET delivered_at = ?2 WHERE session = ?1 AND delivered_at IS NULL", key, now) > 0) {
+          if (this.#run(HANDOVER_MARK_MESSAGES, key, now) > 0) {
             changed.push(key);
           }
         }
