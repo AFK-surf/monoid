@@ -117,6 +117,8 @@ struct RuntimeSession {
   mut cloud_told_soon_gen : Int64
   /// How many times the stations the cloud lists were reconciled (`reconcile_station_autodial`), for tests to count.
   mut autodial_runs : Int
+  /// A delayed station dial needs another pass when a window shows again.
+  mut autodial_paused_hidden : Bool
   mut push_primary_known : Bool
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
   inflight_ws_confirm : Map[String, Array[() -> Unit]]
@@ -663,6 +665,7 @@ fn new_runtime_session(
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,
+    autodial_paused_hidden: false,
     push_primary_known: false,
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
