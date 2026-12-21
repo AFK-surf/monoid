@@ -19,9 +19,15 @@ pub fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -
   false
 }
 
+fn is_listed_only_profile(p : base_codec::Json) -> Bool {
+  guard p is base_codec::Json::Obj(fs) else { return false }
+  fs.length() == 1 && fs[0].0 == "listed" && fs[0].1 is base_codec::Json::Obj(_)
+}
+
 // Only information needed for grouping and the conformed profile go on disk.
 // Whether its station is online and other stations' copies are always read live.
 fn prepare_profile(address : String, p : base_codec::Json, lang : String, served : (String) -> Bool) -> base_codec::Json {
+  if is_listed_only_profile(p) { return p }
   let share = match base_codec::json_get(p, "share") {
     Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
     _ => None
@@ -922,14 +928,24 @@ fn slim_profiled(r : Array[base_codec::Json], profiles : Option[String]) -> Opti
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
 /// Rebuild v5 rows from the station part, since v6 keys a subscription by the account its station marks (`account`) too.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v6"
+  "pion/1/" + lang + "/accounts-v7"
 }
 
 fn machine_profile_bindings_of(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for item in items {
-    let row = base_codec::json_get(item, "row").unwrap_or(base_codec::json_null())
     let fields : Array[(String, base_codec::Json)] = []
+    if is_listed_only_profile(item) {
+      let p = base_codec::json_get(item, "listed").unwrap_or(base_codec::json_null())
+      push_opt_str(fields, "runtime", j_opt_str(p, "runtime"))
+      fields.push(("email", base_codec::json_str(j_str(p, "email"))))
+      if j_bool(p, "machine") { fields.push(("machine", base_codec::json_bool(true))) }
+      let a = conform_access_mpv(base_codec::json_get(p, "access").unwrap_or(base_codec::json_null()))
+      fields.push(("access", base_codec::json_obj([("kind", base_codec::json_str(j_str(a, "kind")))])))
+      out.push(base_codec::json_obj(fields))
+      continue
+    }
+    let row = base_codec::json_get(item, "row").unwrap_or(base_codec::json_null())
     match base_codec::json_get(row, "runtime") {
       Some(v) => fields.push(("runtime", v))
       None => ()

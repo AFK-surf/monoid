@@ -104,12 +104,16 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-fn profile_listed_row_fast(shown : base_codec::Json, lang : String) -> base_codec::Json {
+fn profile_listed_row_fast(shown : base_codec::Json, lang : String, index : Option[Map[String, Int]] = None) -> base_codec::Json {
   let c = PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }
   let out : Array[(String, base_codec::Json)] = Array::with_capacity(WP_ROW_FIELDS.length())
   // No row key is a stamp. reauthAt produces no text at the zero clock.
+  let fields = cj_fields(shown)
   for key in WP_ROW_FIELDS {
-    let x = match cj_get(shown, key) { Some(v) => v; None => continue }
+    let x = match index {
+      Some(m) => match m.get(key) { Some(i) => fields[i].1; None => continue }
+      None => match cj_get(shown, key) { Some(v) => v; None => continue }
+    }
     if key == "quota" && cj_is_obj(x) {
       out.push((key, wp_row_quota(x, c)))
       continue
