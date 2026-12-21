@@ -1032,7 +1032,7 @@ fn seen_of(
   let mut jobs : Array[(String, Int)] = []
   let mut jobs_info : Map[Int, (String, String)] = Map::new()
   let places : Array[(String, String)] = []
-  let home = env_get(w, "HOME").unwrap_or("")
+  let home = station_sys::env_homedir()
   let runner_ids : Array[String] = []
   for lr in live_runners { if lr.2 != "" { runner_ids.push(lr.2) } }
   let mut runner_sessions : Map[String, String] = Map::new()

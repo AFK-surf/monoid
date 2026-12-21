@@ -290,3 +290,15 @@ test "Unix atomic rename never retries Windows lock codes" {
   expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"))
   expect_no_retry(false, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "busy"))
 }
+
+test "env_homedir_of uses USERPROFILE only on Windows when HOME is empty or missing" {
+  let profile = Some("C:/Users/lin")
+  expect(env_homedir_of("linux", Some("/home/lin"), profile) == "/home/lin", "POSIX HOME")
+  expect(env_homedir_of("linux", None, profile) == "", "POSIX ignores USERPROFILE")
+  expect(env_homedir_of("darwin", Some(""), profile) == "", "empty POSIX HOME")
+  expect(env_homedir_of("win32", Some("D:/home"), profile) == "D:/home", "Windows prefers HOME")
+  expect(env_homedir_of("win32", Some(""), profile) == "C:/Users/lin", "empty HOME")
+  expect(env_homedir_of("win32", None, profile) == "C:/Users/lin", "missing HOME")
+  expect(env_homedir_of("win32", None, Some("")) == "", "empty USERPROFILE")
+  expect(env_homedir_of("win32", None, None) == "", "missing USERPROFILE")
+}

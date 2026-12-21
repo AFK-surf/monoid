@@ -238,7 +238,7 @@ fn how_to_uninstall_with_home(path : String, home : String, kind : String, found
 }
 
 fn how_to_uninstall(w : World, path : String, kind : String, found : Found) -> Plan {
-  how_to_uninstall_for_os(path, env_get(w, "HOME").unwrap_or(""), env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
+  how_to_uninstall_for_os(path, station_sys::env_homedir(), env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
 }
 
 /// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
@@ -361,7 +361,7 @@ fn can_switch_codex_in_home(found : Found, home : String, os : String) -> Bool {
 }
 
 fn can_switch_codex(w : World, found : Found) -> Bool {
-  can_switch_codex_in_home(found, env_get(w, "HOME").unwrap_or(""), station_sys::os_name())
+  can_switch_codex_in_home(found, station_sys::env_homedir(), station_sys::os_name())
 }
 
 fn codex_needs_repair_with(found : Found, os : String, features_output : () -> Result[String, String]) -> Bool {
@@ -547,14 +547,13 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
     let fetched = if removal { None } else { fetch_npm_builds(w, s, stop, door, works, kind, asked, path) }
     let plan = match fetched { Some(v) => pin_npm_version(asked, kind_package(kind), v, false); None => asked }
     let watch_stop = host_runtime::CancelToken::new()
-    let home = env_get(w, "HOME").unwrap_or("")
+    let home = station_sys::env_homedir()
     if kind == "agy" && !removal {
       spawn(s, fn() -> Unit { watch_agy_download(w, stop, watch_stop, door, works, home) })
     }
     // (Claude Code's own installer, not `claude update` nor Homebrew)
     if kind == "claude" && !removal && (plan.program == "/bin/sh" || plan.program == "powershell") {
-      let profile = if station_sys::os_name() == "win32" { env_get(w, "USERPROFILE").unwrap_or("") } else { home }
-      spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, profile) })
+      spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, home) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
       let places = kiro_places(env_get(w, "TMPDIR"), home).to_imm()
@@ -596,7 +595,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
   let works = self.works
   let logins = self.logins
   let node_lock = self.node_install_lock
-  let home = env_get(w, "HOME").unwrap_or("")
+  let home = station_sys::env_homedir()
   let os = station_sys::os_name()
   let captured_lstat = station_sys::lstat_raw(found.on_path).unwrap_or("")
   let captured_stat = station_sys::stat_raw(found.on_path).unwrap_or("")

@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_sys"
 
 // A Claude login's current token, renewed without a prompt as accounts/oauth.ts `claudeOAuthToken` renews it: the one
 // kept unless it is `rejected` or lasts under five minutes, else renewed under Claude Code's own locks (its current one
@@ -23,7 +24,7 @@ struct ClaudeCreds {
 }
 
 // The machine's login's config directory: `~/.claude`.
-fn claude_machine_dir(w : World) -> String { env_get(w, "HOME").unwrap_or("") + "/.claude" }
+fn claude_machine_dir(_w : World) -> String { station_sys::env_homedir() + "/.claude" }
 
 // The login kept at `dir` (oauth.ts `read`): the machine's in the Keychain first on macOS, one there unreadable refused
 // rather than taken from an older file.

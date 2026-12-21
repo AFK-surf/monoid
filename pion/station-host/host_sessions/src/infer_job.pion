@@ -228,7 +228,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
     let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine,profile_id=profile.id) { Ok(h) => Ok((h.token, h.renews)); Err(e) => Err(e) }; None => match claude_token(w,profile) { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
     match got { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   } else { (None, true) }
-  let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let node_exec = match env_get(w,"STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))

@@ -100,7 +100,7 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let cwd = station_drivers::agy_home(p.home, sep)
   let _ = station_sys::mkdir_p(cwd)
-  let base = station_drivers::OpenOptions::new("models-" + p.id, p, cwd, "", "", env_get(w, "HOME").unwrap_or(""), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, cwd, "", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment() }
   let spec = station_drivers::build_agy_launch(opts)?
   let env : Map[String, String] = Map::new()
