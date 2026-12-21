@@ -1,8 +1,8 @@
 #!/bin/bash
 # mac-dmg.sh over a stand-in hdiutil, swift, tiffutil, ditto and codesign (no disk image, signing or Apple call; macOS
 # or Linux): an eject that fails after the unmount, Spotlight kept off the volume, converts answered EAGAIN, an image detached though hdiutil said it failed, an attach that
-# failed yet attached, a run failing with its image attached, two runs at once (create to verify one at a time, each
-# letting go before it signs), a holder killed, and one never letting go.
+# failed yet attached, a run failing with its image attached, two runs at once (create to detach one at a time, each
+# letting go before it compresses), a holder killed, and one never letting go.
 #   bash pion/app/scripts/mac-dmg-test.sh [mac-dmg.sh to test]
 # Ordered by FIFOs, never by time; a run not done in WATCHDOG_S (60) fails as hung.
 set -euo pipefail
@@ -62,8 +62,9 @@ cat > "$T/bin/hdiutil" <<'EOF'
 cmd=$1; shift
 echo "${ROLE:-x} $cmd $*" >> "$STATE/events"
 case "$cmd" in create|attach|detach|convert|verify)
-  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" held "$LOCKFILE"); then
-    echo "${ROLE:-x} hdiutil $cmd outside the lock: $why" >> "$STATE/violations"
+  case "$cmd" in convert|verify) mode=free ;; *) mode=held ;; esac
+  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" "$mode" "$LOCKFILE"); then
+    echo "${ROLE:-x} hdiutil $cmd expected lock $mode: $why" >> "$STATE/violations"
   fi ;;
 esac
 last() { for a do :; done; printf '%s' "$a"; }
@@ -90,6 +91,7 @@ case "$cmd" in
       : > "$STATE/attach-partial"; echo "hdiutil: attach failed - Resource temporarily unavailable" >&2; exit 35
     fi
     [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/a-attached"
+    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     printf '/dev/disk%s          \tGUID_partition_scheme          \t\n/dev/disk%ss1        \tApple_HFS                      \t%s\n' "$n" "$n" "$mnt" ;;
   info)
     printf 'framework       : 710\ndriver          : 710\n'
@@ -122,7 +124,6 @@ case "$cmd" in
     [ "$2 $3 $4 $5" = "-format ULMO -ov -o" ] || { echo "unexpected conversion: $*" >&2; exit 2; }
     printf 'ulmo\n' > "$6" ;;
   verify)
-    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     [ "${ROLE:-}" != b ] || echo verified > "$SYNC/b-verified" ;;
   *) echo "hdiutil: $cmd unknown" >&2; exit 2 ;;
 esac
@@ -243,14 +244,14 @@ run broken LAYOUT_FAIL=1
 [ "$(attached broken)" = 0 ] || fail "broken: its image left attached"
 python3 "$T/bin/lockcheck.py" free "$T/broken/hdiutil.lock" > /dev/null || fail "broken: the lock still held"
 
-# Two at once on one lock and one hdiutil: a holds it from create to verify while b waits on it; a signs only once b
+# Two at once on one lock and one hdiutil: a holds it from create to detach while b waits on it; a signs only once b
 # has verified (so a let it go before signing).
 mkfifo "$T/sync/a-attached" "$T/sync/b-waiting" "$T/sync/b-verified"
 mkdir -p "$T/pair/state/images" "$T/pair/Volumes"
 export SHARED_STATE="$T/pair/state" SHARED_VOLUMES="$T/pair/Volumes" LOCKFILE="$T/pair/hdiutil.lock"
 mkdir -p "$T/a" "$T/b"
 mkfifo "$T/b/errpipe"
-# (b's stderr read as it comes: its saying it waits on the lock is what lets a's verify end)
+# (b's stderr read as it comes: its saying it waits on the lock is what lets a's attach end)
 ( while IFS= read -r line; do
     printf '%s\n' "$line" >> "$T/b/err.seen"
     case $line in *"waiting up to"*) echo waiting > "$T/sync/b-waiting" ;; esac
@@ -270,9 +271,9 @@ ok a
 ok b
 grep -q 'waiting up to 90 s' "$T/b/err" || fail "pair: b never waited on the lock: $(cat "$T/b/err")"
 events=$T/pair/state/events
-last_a_verify=$(grep -n '^a verify' "$events" | tail -1 | cut -d: -f1)
+last_a_detach=$(grep -n '^a detach' "$events" | tail -1 | cut -d: -f1)
 first_b_create=$(grep -n '^b create' "$events" | head -1 | cut -d: -f1)
-[ "$last_a_verify" -lt "$first_b_create" ] || fail "pair: b's create before a's verify: $(cat "$events")"
+[ "$last_a_detach" -lt "$first_b_create" ] || fail "pair: b's create before a's detach: $(cat "$events")"
 # (a's signing waits on b's verify: had a kept the lock into signing, b could never have verified, and both hang)
 grep -q '^a codesign --force' "$events" || fail "pair: a never signed: $(cat "$events")"
 

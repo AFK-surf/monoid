@@ -66,11 +66,9 @@ render_bg "${SF_MAC_DMG_BG_CACHE_DIR:-$(dirname "$DMG_OUT")}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg.XXXXXX")"
 RW_DMG="$WORK/rw.dmg"
 
-# hdiutil's create, attach, detach, convert and verify (a few seconds) run one image at a time on a Mac: two at once
-# (.github/release-desktop-both.sh makes still.fail's and monoid's beside each other) leave diskimagesiod answering
-# EAGAIN or an eject unfinished. A flock on one file (fd 9) is held from create to verify alone, never over the
-# signing and notarizing after it, and is let go by the kernel with the last process holding it: one killed leaves
-# nothing to reclaim. Waited for SF_MAC_DMG_LOCK_WAIT_S (90) at most, then gone on without, as before there was one;
+# Keep create through detach serial across brands to avoid diskimagesiod EAGAIN and incomplete ejects.
+# Once detached, each brand can compress and verify its own image while the other mounts its volume.
+# The kernel releases fd 9 on exit. After SF_MAC_DMG_LOCK_WAIT_S (90), proceed without the lock.
 # SF_MAC_DMG_LOCK names another lock file (a test's own).
 HDIUTIL_LOCK="${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiutil.lock}"
 HDIUTIL_LOCK_WAIT_S="${SF_MAC_DMG_LOCK_WAIT_S:-90}"
@@ -235,16 +233,16 @@ detach_image || { echo "mac-dmg.sh: $RW_DMG is still attached after 6 detaches" 
 ATTACHED=""
 MOUNT_POINT=""
 ATTACH_DEV=""
+unlock_hdiutil
 
 # 5. Compress the read-only image with LZMA (ULMO) before signing.
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
 retry_hdiutil convert "$RW_DMG" -format ULMO -ov -o "$DMG_OUT" >/dev/null
-# release.sh verifies the final signed image under the same lock.
+# release.sh verifies the final signed image.
 if [ "${SF_MAC_DMG_SKIP_PRE_VERIFY:-}" != 1 ]; then
   retry_hdiutil verify "$DMG_OUT" >/dev/null
 fi
-unlock_hdiutil
 
 # 6. Sign DMG (Developer ID + timestamp when releasing, else ad-hoc) and single-pass notarize + best-effort staple.
 SIGN_HOW=(--timestamp=none)

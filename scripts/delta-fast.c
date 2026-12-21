@@ -2151,14 +2151,32 @@ static void bsdiff(Search *S, Chunker *out) {
         int64_t n = run->made + run->len - scan;
         len = n + matchlen(S, pos + n, scan + n);
       } else {
-        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize && memcmp(old + cur, made + scan, 16) == 0) {
-          pos = cur;
-          len = 16 + matchlen(S, cur + 16, scan + 16);
-          if (scsc < scan + len) {
-            oldscore += scan + len - scsc;
-            scsc = scan + len;
+        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize) {
+          if (memcmp(old + cur, made + scan, 16) == 0) {
+            pos = cur;
+            len = 16 + matchlen(S, cur + 16, scan + 16);
+            if (scsc < scan + len) {
+              oldscore += scan + len - scsc;
+              scsc = scan + len;
+            }
+            if (len == oldscore) break;
+          } else {
+            // Relocations change a few bytes per instruction group. Keep the offset and recheck halfway through.
+            int eq = 0;
+            for (int k = 0; k < 16; k++) if (old[cur + k] == made[scan + k]) eq++;
+            if (eq >= 12) {
+              misses = 0;
+              int64_t step = 8;
+              if (run && run->made > scan && run->made - scan < step) step = run->made - scan;
+              if (scan + step > newsize) step = newsize - scan;
+              for (int i = 0; i < step; i++) {
+                if (scan < scsc && AT(scan + lastoffset) == made[scan]) oldscore--;
+                scan++;
+              }
+              if (scsc < scan) scsc = scan;
+              continue;
+            }
           }
-          if (len == oldscore) break;
         }
         len = search_sa(S, scan, &pos);
       }

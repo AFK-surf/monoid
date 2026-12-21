@@ -79,6 +79,24 @@ const blobOf = (parts: Buffer[]) => {
   return { blob: Buffer.concat(parts), ranges };
 };
 
+test("ARM64-style relocations give the same records and bytes in C and JS", { skip }, () => {
+  const old = random(prng(6416), 64 * 1024);
+  for (let changes = 1; changes <= 4; changes++) {
+    const made = Buffer.from(old);
+    for (let at = 0; at < made.length; at += 16) {
+      for (let i = 0; i < changes; i++) {
+        const byte = at + 4 * i;
+        made[byte] = made[byte]! ^ 0x40;
+      }
+    }
+    const c = inC(() => makeDelta(old, made, [], [], []));
+    const js = inJs(() => makeDelta(old, made, [], [], []));
+    assert.ok(records(c).equals(records(js)), `${changes} changed bytes per 16`);
+    gives(c, old, made);
+    gives(js, old, made);
+  }
+});
+
 test("delta-fast.c's records are delta.ts's, on small and odd inputs", { skip }, () => {
   const rand = prng(42);
   const base = texty(rand, 50_000);
