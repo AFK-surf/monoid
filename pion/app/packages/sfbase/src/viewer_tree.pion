@@ -298,6 +298,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       vw.fetching.get(),
       vw.asked_told.get(),
       vw.whole_due(),
+      vw.whole_read_settled(),
     )
   }, fn(_) {
     vw.fetch(src)
@@ -749,7 +750,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     !marking.on && !vw.own_bar() && vw.shown_kind() == Some(KImage) && vw.image_loading()
   }, fn(h) {
     h.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-    sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { sf::viewer_room_of(h).1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    sf::viewer_coming_pill_node(h, fn() { vw.got_now() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { sf::viewer_room_of(h).1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
@@ -1762,7 +1763,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
       // a line of the bar's own (`viewer_coming_node`), never the stage's card (`file_progress_node`),
       // showing "正在打开" + sweeping bar before first bytes arrive and switching to sizes + determinate bar once heard
       row.show(fn() { !marked() && vw.image_loading() }, fn(r) {
-        sf::viewer_coming_node(r, fn() { vw.got.get() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tree.pion@stillfail")
+        sf::viewer_coming_node(r, fn() { vw.got_now() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tree.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
       // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
@@ -1781,7 +1782,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
     }, fn() {
       // (marking, which of its actions: marks_actions_node's)
       let m = if marked() { "\{marking.busy} \{marking.error} \{marks_any()} \{vw.draft_key() != ""}" } else { "" }
-      "\{whole()} \{downloading(dl())} \{vw.coming()} \{vw.upgrading()} \{vw.got.get() is Some(_)} \{m}"
+      "\{whole()} \{downloading(dl())} \{vw.coming()} \{vw.upgrading()} \{vw.got_now() is Some(_)} \{m}"
     }, fn() {
       vw.shut_tree()
     }, tips=tips, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -1835,7 +1836,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
     }
     // (while it comes or upgrades, from the start)
     row.show(fn() { !marked() && vw.image_loading() }, fn(r) {
-      sf::viewer_coming_node(r, fn() { vw.got.get() }, fn() { vw.file.size }, ink, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+      sf::viewer_coming_node(r, fn() { vw.got_now() }, fn() { vw.file.size }, ink, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
     }, loc="src/sfbase/viewer_tree.pion@stillfail")
     // (its tools; marking, marking's actions in their place)
     row.show(fn() { !marked() }, fn(r) {
@@ -2827,11 +2828,11 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
         return rest
       }
       let reading_words = sf::t("web-main.preview.loadingLabel")
-      let total = match vw.got.get() {
+      let total = match vw.got_now() {
         Some((_, Some(n))) if n > 0.0 => Some(n)
         _ => if vw.file.size > 0.0 { Some(vw.file.size) } else { Option::None }
       }
-      match (vw.got.get(), total) {
+      match (vw.got_now(), total) {
         (Some((loaded, _)), Some(n)) => reading_words + " " + (sf::dmin(1.0, loaded / n) * 100.0).floor().to_int().to_string() + "%"
         _ => reading_words
       }
@@ -2882,10 +2883,10 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
 /// What shows while it comes (WaitLine): how much has come out of its size once
 /// the core has said, else 正在打开 by a spinner, after a moment (wait_line's).
 fn viewer_coming_node(f : view::View, vw : Viewer) -> Unit {
-  f.show(fn() { vw.got.get() is Some(_) }, fn(r) {
-    file_progress_node(r, fn() { vw.got.get().unwrap_or((0.0, Option::None)) }, fn() { vw.file.size }) |> ignore
+  f.show(fn() { vw.got_now() is Some(_) }, fn(r) {
+    file_progress_node(r, fn() { vw.got_now().unwrap_or((0.0, Option::None)) }, fn() { vw.file.size }) |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
-  f.show(fn() { vw.got.get() is Option::None }, fn(r) { sf::wait_line_node(r, fn() { sf::t("common.opening") }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail")
+  f.show(fn() { vw.got_now() is Option::None }, fn(r) { sf::wait_line_node(r, fn() { sf::t("common.opening") }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
 ///|

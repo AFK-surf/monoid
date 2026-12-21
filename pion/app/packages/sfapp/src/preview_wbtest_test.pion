@@ -1560,3 +1560,134 @@ test "a finger taking a zoomed picture down pans it, never closing it" {
   if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at preview_wbtest.mbt:1453: expected true") }
   if !(z.zoomed_at(t.time())) { panic("assertion failed at preview_wbtest.mbt:1454: expected true") }
 }
+
+struct HeldPreview {
+  t : ui::Tester
+  file : sfbase::Attachment
+  progress : Array[(codec::Json) -> Unit]
+  replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]
+}
+
+fn held_apk(action : String) -> HeldPreview {
+  held_preview(action, false)
+}
+
+fn held_preview(action : String, video : Bool) -> HeldPreview {
+  new_run()
+  let base = sffixture::fixture(if video { "chat-preview-video" } else { "chat-preview-apk" })
+  let target = collections::opt_unwrap(sfbase::viewer.get()).file.name
+  let progress : Array[(codec::Json) -> Unit] = []
+  let replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, read_going: fn(name, params, value, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == target {
+      progress.push(value)
+      replies.push(done)
+    } else {
+      (base.read_going)(name, params, value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/preview_wbtest_test.pion@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "发布", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let file = collections::opt_unwrap(sfbase::viewer.get()).file
+  if video {
+    collections::opt_unwrap(sfbase::viewer.get()).ask_share()
+  } else {
+    t.tap_text(action)
+  }
+  t.frame()
+  if replies.length() != 1 { panic("one station.file expected") }
+  HeldPreview::{ t, file, progress, replies }
+}
+
+fn HeldPreview::reopen(self : HeldPreview) -> Unit {
+  sfbase::open_preview("ws1/st1", "s-c1", self.file, beside=false)
+  self.t.draw()
+  self.t.run_for(ui::move_most_ms)
+}
+
+fn HeldPreview::report(self : HeldPreview, percent : Double) -> Unit {
+  (self.progress[0])(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(percent, None)), ("total", codec::Json::Number(100.0, None))])))
+  self.t.draw()
+}
+
+fn HeldPreview::finish(self : HeldPreview, index : Int) -> Unit {
+  (self.replies[index])(Ok((codec::Json::Null, "body".to_bytes())))
+  self.t.frame()
+  self.t.frame()
+}
+
+test "APK whole read: reopen follows progress and installs once" {
+  let h = held_apk("安装")
+  h.report(92.0)
+  if h.t.find("正在读取 92%") is None { panic("missing initial progress") }
+  sfbase::close_now()
+  h.t.draw()
+  h.report(93.0)
+  h.reopen()
+  if h.t.find("正在读取 93%") is None { panic("missing progress on reopen") }
+  for label in ["下载", "分享"] {
+    let buttons = h.t.all(.Button, label=label)
+    if buttons.length() == 0 || collections::arr_iter(buttons).any(fn(b) { !b.disabled }) { panic("other actions must wait") }
+  }
+  h.finish(0)
+  if h.replies.length() != 1 || h.t.installs() != ["测试版.apk"] { panic("one read, one install") }
+}
+
+test "APK whole read: while closed only the bytes are kept" {
+  let h = held_apk("安装")
+  sfbase::close_now()
+  h.t.draw()
+  h.finish(0)
+  h.reopen()
+  if h.t.installs().length() != 0 || h.t.find("安装") is None { panic("wait for another press") }
+  h.t.tap_text("安装")
+  h.t.frame()
+  if h.replies.length() != 1 || h.t.installs() != ["测试版.apk"] { panic("install from cache") }
+}
+
+test "APK whole read: failure while closed or open permits a fresh attempt" {
+  for closed in [true, false] {
+    let h = held_apk("安装")
+    if closed {
+      sfbase::close_now()
+      h.t.draw()
+    }
+    (h.replies[0])(Err(codec::Json::String("offline")))
+    h.t.frame()
+    if closed { h.reopen() }
+    if h.t.find("安装") is None || h.t.installs().length() != 0 { panic("ready to retry") }
+    h.t.tap_text("安装")
+    h.t.frame()
+    if h.replies.length() != 2 { panic("retry should issue a new read") }
+    h.finish(1)
+    if h.t.installs() != ["测试版.apk"] { panic("retry must install once") }
+  }
+}
+
+test "APK whole read: share follows the reopened preview" {
+  let h = held_apk("分享")
+  sfbase::close_now()
+  h.t.draw()
+  h.report(93.0)
+  h.reopen()
+  if h.t.find("正在读取 93%") is None || !h.t.get(.Button, label="安装").disabled { panic("sharing still pending") }
+  h.finish(0)
+  if h.replies.length() != 1 || h.t.shared_out().length() != 1 || h.t.installs().length() != 0 { panic("share once") }
+}
+
+test "APK whole read: reset discards a late answer for the same file" {
+  let h = held_apk("分享")
+  sfbase::file_viewer_reset()
+  h.t.draw()
+  h.reopen()
+  h.t.tap_text("安装")
+  h.t.frame()
+  if h.replies.length() != 2 { panic("new session must read again") }
+  h.finish(0)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if sfbase::kept_read(v.id()) is Some(_) || v.bytes.get() is Some(_) || h.t.shared_out().length() != 0 { panic("stale bytes or action") }
+  h.finish(1)
+  if h.t.installs() != ["测试版.apk"] { panic("new read must survive") }
+}
