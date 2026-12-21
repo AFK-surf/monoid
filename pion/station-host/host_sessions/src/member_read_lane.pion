@@ -181,6 +181,7 @@ enum LaneAsked {
 enum LaneAfter {
   // answered as it was read (`answer_member_s1a_or_projected`)
   Answer
+  // as `Answer`, saying the event head taken before it was read (`stillfail-event`: a write's, or the shared list's)
   AnswerWithEvent(Option[String])
   // a chat's unknown action: its view read only to say whether the chat is there (`member_route`)
   Probe(String, String)
@@ -679,7 +680,7 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
   match self.to {
     Chan(ch) => { let _ = ch.send(raw) }
     Member(ask, after) => match after {
-      AnswerWithEvent(at) => answer_json_with_event(ask, raw, at)
+      AnswerWithEvent(at) => answer_member_s1a_or_projected(ask, raw, if etags.length() > 0 { Some(etags[0]) } else { None }, event_at=at)
       Answer => answer_member_s1a_or_projected(ask, raw, if etags.length() > 0 { Some(etags[0]) } else { None })
       Probe(method, path) => {
         let r = if raw.status != 200 { raw } else { no_route(method, path, "no route " + method + " " + path) }

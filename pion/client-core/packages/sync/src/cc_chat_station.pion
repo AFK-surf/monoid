@@ -590,7 +590,10 @@ pub fn ClientCore::check_restores(
                   })
                   match tx_res {
                     sql::SqlResult::Ok(_) => {
-                      if let Some(ev) = self.station_events(st) { ev.touch_shared_slice(row_id) }
+                      if let Some(ev) = self.station_events(st) {
+                        ev.touch_shared_slice(row_id)
+                        ev.forget_shared_event(row_id)
+                      }
                       self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
                       self.forget_drawn_chats(st, [row_id])
                       self.rows_memo.row_told(st, row_id, None, None)

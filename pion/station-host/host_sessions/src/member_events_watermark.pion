@@ -3,6 +3,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "reader_serve"
 
 struct SharedFlushWaiter {
   target_gen : Int64
@@ -23,6 +24,21 @@ fn MemberEvents::shared_has_work(self : MemberEvents) -> Bool {
 
 fn MemberEvents::event_head(self : MemberEvents) -> Option[String] {
   if self.shared_listening() { Some(self.log.at()) } else { None }
+}
+
+// How a member's read is answered: the shared list's with the head taken now, on the actor, before the lane's snapshot
+// begins (`shared_read_whole`); any other as it was read.
+fn MemberEvents::read_after(self : MemberEvents, method : String, path : String, query : String) -> LaneAfter {
+  if shared_read_whole(method, path, query) { LaneAfter::AnswerWithEvent(self.event_head()) } else { LaneAfter::Answer }
+}
+
+// The shared list read whole (`GET /chats?shared=1`, none scoped or archived) or what changed of it: each says the head
+// taken before its read (routes/chats.ts `wholeShared`), as every `chat-shared` up to it came of a read that ended first.
+fn shared_read_whole(method : String, path : String, query : String) -> Bool {
+  if method == "POST" { return path == "/changed/shared" }
+  if method != "GET" || path != "/chats" { return false }
+  let pairs = reader_serve::query_pairs(query)
+  s1a_query_has(pairs, "shared", "1") && !s1a_query_has(pairs, "marks", "1") && !s1a_query_scoped(pairs) && !s1a_query_has(pairs, "archived", "1")
 }
 
 // Callbacks stay on the sessions actor. Only the generation travels with the read.
@@ -55,16 +71,7 @@ fn MemberEvents::resolve_shared_waiters_up_to(self : MemberEvents, gen : Int64) 
 }
 
 fn answer_json_with_event(ask : host_mesh::MemberAsk, raw : host_http::Reply, at : Option[String]) -> Unit {
-  match at {
-    Some(id) if raw.status >= 200 && raw.status < 300 => {
-      let kind = base_codec::json_stringify(base_codec::json_obj([
-        ("content-type", base_codec::json_str("application/json")),
-        ("stillfail-event", base_codec::json_str(id)),
-      ]))
-      ask.answer_projected(raw.status, kind, raw.body, once_compat_project)
-    }
-    _ => answer_member_s1a_or_projected(ask, raw, None)
-  }
+  answer_member_s1a_or_projected(ask, raw, None, event_at=at)
 }
 
 // Like hand_reads, after drain_archived. Keep the read's original cancellation and viewer context.

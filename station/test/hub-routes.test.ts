@@ -1557,6 +1557,73 @@ test("row writes and keyed retries name a head covering their own viewer mark or
   }
 });
 
+test("the shared list read whole and its changes say the event head taken before they read", async () => {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const get = (query: [string, string][], headers: Record<string, string> = {}) =>
+      admin.handle({ method: "GET", path: "/chats", query, headers, body: Buffer.alloc(0), viewer, lang: "en" });
+    const changedShared = () =>
+      admin.handle({ method: "POST", path: "/changed/shared", query: [], headers: {}, body: Buffer.from(JSON.stringify({ held: {} })), viewer, lang: "en" });
+    // (no stream follows the log: no head is said)
+    const quiet = await get([["shared", "1"]]);
+    assert.equal(quiet.status, 200);
+    assert.equal(quiet.headers["stillfail-event"], undefined);
+    assert.equal((await changedShared()).headers["stillfail-event"], undefined);
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const frames: string[] = [];
+    const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
+    await events.whenSharedFlushed();
+    store.setThreadTitle(made.thread.id, "renamed");
+    assert.match((await events.whenSharedFlushed())!, /^[0-9a-f]+\.\d+$/);
+    // (taken as the read begins: at or after the head before it was asked, never past the head once it answered)
+    const said = (a: { headers: Record<string, string> }, before: string) => {
+      const at = a.headers["stillfail-event"]!;
+      assert.match(at, /^[0-9a-f]+\.\d+$/);
+      const after = events.eventHead()!;
+      assert.equal(at.split(".")[0], before.split(".")[0]);
+      assert.ok(Number(at.split(".")[1]) >= Number(before.split(".")[1]) && Number(at.split(".")[1]) <= Number(after.split(".")[1]));
+    };
+    const before = events.eventHead()!;
+    const whole = await get([["shared", "1"]]);
+    assert.equal(whole.status, 200);
+    said(whole, before);
+    assert.match(String(whole.body), /renamed/);
+    const tag = whole.headers.etag!;
+    const same = await get([["shared", "1"]], { "if-none-match": tag });
+    assert.equal(same.status, 304);
+    said(same, before);
+    const sameCheck = await get([["shared", "1"], ["check", "1"]], { "if-none-match": tag });
+    assert.equal(sameCheck.status, 304);
+    said(sameCheck, before);
+    const moved = await get([["shared", "1"], ["check", "1"]], { "if-none-match": "\"other\"" });
+    assert.equal(moved.status, 200);
+    assert.equal(String(moved.body), '{"changed":true}');
+    said(moved, before);
+    const delta = await changedShared();
+    assert.equal(delta.status, 200);
+    said(delta, before);
+    assert.ok(delta.headers.etag);
+    // (a scoped or archived read, and the marks, say none: only the whole list is read under the head)
+    assert.equal((await get([["shared", "1"], ["session", made.key]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["thread", String(made.thread.id)]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["shared", "1"], ["archived", "1"]])).headers["stillfail-event"], undefined);
+    assert.equal((await get([["marks", "1"], ["own", "1"]])).headers["stillfail-event"], undefined);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+});
+
 test("a personal folder pins for the creator and supplies only the launch instructions", async () => {
   const r = rig();
   try {

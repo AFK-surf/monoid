@@ -61,13 +61,15 @@ struct SharedDeltaSlice {
   read_gen : Int64
   dirty : Int
   tag : Option[(String, String)]
+  // (what it covers, never told over it, and the head kept once written where `tag` stands: `shared_read_cover`)
+  wm : SharedWm
   archive : Option[Int]
   losses : Int64
   touched : Map[String, Bool]
   affected : Array[String]
   mut count : Int
-  events : Array[String]
-  queued : Map[String, Bool]
+  // (a held event written by one of its slices: its validator never stands)
+  mut replayed : Bool
   listing : Option[SharedListing]
   // (what a whole marks answer released: `apply_marks_to_db`, `"marks"` ordered for it)
   marks_handoff : Bool
@@ -84,6 +86,8 @@ struct StagedSharedSlice {
   listing : Option[SharedListing]
   viewer : SharedViewer
   tag : Option[(String, String)]
+  // (what it covers and the head it keeps once written: `shared_read_cover`)
+  wm : SharedWm
   archive : Option[Int]
   reading : Int
   dirty : Int
@@ -138,6 +142,9 @@ fn StationEvents::cancel_shared_slice(self : StationEvents) -> Unit {
     }
   }
   self.woke.shared_slice_touched = None
+  self.woke.shared_slice_wm = SharedWm::none()
+  self.woke.shared_slice_read_gen = 0L
+  self.woke.shared_slice_draining = false
   self.woke.shared_slice_applying = false
 }
 
@@ -165,6 +172,8 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
   let ev = self.events
   ev.cancel_shared_slice()
   ev.woke.shared_slice_touched = Some(s.touched)
+  ev.woke.shared_slice_wm = s.wm
+  ev.woke.shared_slice_read_gen = s.read_gen
   if let Some(box) = ev.woke.archive_outbox {
     let slices = match box.shared_slices {
       Some(m) => m
@@ -196,7 +205,16 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
 }
 
 fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
-  if gen == self.woke.shared_slice_gen { self.cancel_shared_slice() }
+  if gen == self.woke.shared_slice_gen {
+    // (frames held for it, never written: the list is read whole again, each held till then, no head kept covering them)
+    if self.heard_held() && !self.stopped {
+      // (only a list read begun after this one brings them)
+      self.note_shared_unwritten(SharedUnwritten::NeedsList(self.shared_list_read_gen + 1L))
+      self.shared_refetch = true
+      self.woke.shared_watermark = None
+    }
+    self.cancel_shared_slice()
+  }
   if !self.stopped && s.affected.length() > 0 {
     self.rows_told_clear()
     self.publish_changed_rows(s.affected, s.listing is Some(l) && l.first)
@@ -249,6 +267,12 @@ fn SyncScheduler::after_live_slice_k(self : SyncScheduler, done : (effect::Exit[
   }
 }
 
+/// Whether a slice's validator stands: nothing written by an event since it began, nothing held it does not cover, no
+/// row it was to write written by another first.
+fn slice_clean(ev : StationEvents, s : SharedDeltaSlice) -> Bool {
+  !s.replayed && ev.woke.shared_dirty_gen == s.dirty && !ev.has_uncovered_shared_events(s.wm) && s.touched.length() == 0
+}
+
 fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
   let ev = self.events
   if start > 0 || s.yield_before_first {
@@ -277,7 +301,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       let row = l.carry[l.carried]
       l.carried += 1
       let id = j_str(row, "id")
-      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { rows.push(row) }
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) { rows.push(row) }
     }
   }
   let row_total = match s.raw_rows { Some((_, rs)) => rs.length(); None => s.rows.length() }
@@ -287,12 +311,12 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
   while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
     if end < s.gone.length() {
       let id = s.gone[end]
-      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { gone.push(id) }
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) { gone.push(id) }
     } else if s.raw_rows is Some((raw, rs)) {
       // Always admit one row, even when it alone exceeds the budget.
       if rows.length() > 0 && slice_bytes >= SHARED_DELTA_SLICE_BYTES { break }
       let span = rs[end - s.gone.length()]
-      if s.touched.get(span.id).is_none() && ev.shared_events.get(span.id).is_none() {
+      if s.touched.get(span.id).is_none() && !ev.shared_event_live(span.id, s.wm) {
         match parse_raw_shared_row(ev.rd.hot_chats.texts, raw, span) {
           Some(row) => { rows.push(row); slice_bytes += span.end - span.start }
           None => {
@@ -305,7 +329,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       let at = end - s.gone.length()
       let row = s.rows[at]
       let id = j_str(row, "id")
-      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() {
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) {
         match s.listing {
           Some(l) if !l.unskip && at < l.skipped.length() && l.skipped[at] => kept.push(row)
           _ => rows.push(row)
@@ -314,30 +338,29 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     }
     end += 1
   }
-  // A live write after the first slice already landed and was told. Only the
-  // earlier, deferred events still need replay. Bound that tail as well.
+  // The events held (`shared_events`, the one record of what is still to write of a row: a write of it committed here
+  // since lets go of it) written after the list, a slice's room at a time: read again after every yield, a chat's frame
+  // replaced meanwhile told as it is now, each let go of only once its slice is committed. Once the list's own rows are
+  // written (`shared_slice_draining`) what is heard is written as it comes, so none is added and this ends.
   let concurrent : Map[String, Option[base_codec::Json]] = Map::new()
+  let consumed : Array[String] = []
+  let mut more = false
   let mut last = false
-  if end >= total {
-    let ids = s.events
-    // During a read this map only grows or replaces a value. Recheck after
-    // every yield, including yields in the replay itself.
-    if ev.shared_events.length() != ids.length() {
-      for id in ev.shared_events.keys() {
-        if s.queued.get(id).is_none() {
-          ids.push(id)
-          s.queued.set(id, true)
+  let carry_done = match s.listing { Some(l) => l.carried == l.carry.length(); None => true }
+  if end >= total && carry_done {
+    for id in ev.shared_events.keys() {
+      if ev.shared_event_live(id, s.wm) {
+        if gone.length() + rows.length() + concurrent.length() >= SHARED_DELTA_SLICE_ROWS {
+          more = true
+          break
         }
-      }
-    }
-    while end - total < ids.length() && gone.length() + rows.length() + concurrent.length() < SHARED_DELTA_SLICE_ROWS {
-      let id = ids[end - total]
-      if s.touched.get(id).is_none() {
         if let Some(row) = ev.shared_events.get(id) { concurrent.set(id, row) }
+        consumed.push(id)
+      } else {
+        consumed.push(id)
       }
-      end += 1
     }
-    last = end - total == ids.length() && (match s.listing { Some(l) => l.carried == l.carry.length(); None => true })
+    last = !more
   }
   let room = SHARED_DELTA_SLICE_ROWS - gone.length() - rows.length() - concurrent.length()
   let affected : Array[String] = []
@@ -368,7 +391,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       }
     }
     if fin[0] {
-      let tag = if ev.woke.shared_dirty_gen == s.dirty && ev.shared_events.length() == 0 && s.touched.length() == 0 { s.tag } else { None }
+      let tag = if slice_clean(ev, s) { s.tag } else { None }
       if write_sync_tag_in_burst(b, ev.station, "shared", tag) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       if ev.put_shared_meta(b, s.viewer) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
@@ -386,21 +409,27 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       ev.burst_committed()
       s.count += n
       for id in affected { s.affected.push(id) }
+      // (what it told is let go of only now it is committed)
+      if !fin[0] {
+        if concurrent.length() > 0 { s.replayed = true }
+        for id in consumed { ev.forget_shared_event(id) }
+        // (looked at after the slice: one may carry rows of the list to the slices after it)
+        let baseline_done = end >= total && match s.listing { Some(l) => l.carried == l.carry.length(); None => true }
+        if baseline_done { ev.woke.shared_slice_draining = true }
+      }
     }
   }
   if fin[0] {
+    // (as clean as its last savepoint found it, looked at before what is held is let go of)
+    if slice_clean(ev, s) { ev.advance_shared_watermark(s.wm.advance) }
     ev.cancel_shared_slice()
     ev.shared_refetch = false
-    ev.staged_shared = None
-    ev.shared_events.clear()
+    ev.clear_staged_shared()
+    ev.clear_shared_events()
+    // (the position heard held back for the frames held for it, written down now they are)
+    ev.settle_shared_unwritten(s.read_gen)
     ev.clear_staged_delta()
-    let first = match s.listing {
-      Some(l) => {
-        ev.woke.staged_shared_tag = None
-        l.first
-      }
-      None => false
-    }
+    let first = match s.listing { Some(l) => l.first; None => false }
     ev.publish_changed_rows(s.affected, first)
     ev.read_committed(OverlayDomain::Shared, s.archive)
     self.pending_refresh.remove(s.key)

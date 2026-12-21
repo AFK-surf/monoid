@@ -103,6 +103,25 @@ struct StreamWoke {
   mut staged_archive_epoch : Option[Int]
   mut staged_delta_tag : Option[(String, String)]
   mut staged_shared_tag : Option[(String, String)]
+  // what each staged answer covers and the head it keeps once written (`shared_read_cover`)
+  mut staged_shared_wm : SharedWm
+  mut staged_delta_wm : SharedWm
+  // the list read (`shared_list_read_gen`) whose staged delta, and whose list a slice at a time, is being written
+  mut staged_delta_read_gen : Int64
+  mut shared_slice_read_gen : Int64
+  // (a list owed whole told a slice at a time has written its own rows: what is heard now is written as it comes, the
+  // frames held before it told after it, `hold_shared_rows`)
+  mut shared_slice_draining : Bool
+  // (station_shared_watermark.pion) the head of the event told now; the chats events wrote while a read was out, by
+  // head; one written not known by its chat; the head a written list holds, of the reconciliation it was written in
+  mut sse_event_id : Option[String]
+  shared_dirty_ids : Map[String, Option[String]]
+  mut shared_dirty_untracked : Bool
+  mut shared_watermark : Option[(String, Int64)]
+  // what the list a slice at a time is writing covers (`start_shared_slice`), and what of the shared rows heard is held
+  // unwritten (`SharedUnwritten`): the position heard is not written down past it
+  mut shared_slice_wm : SharedWm
+  mut shared_unwritten : SharedUnwritten
   mut overview_dirty_gen : Int
   /// Overviews a write's answer carried kept whole (`keep_inline_overview`) and committed overview writes (clean GET
   /// or inline reply): monotonically advance so older replies/reads never overwrite a newer overview.
@@ -251,7 +270,7 @@ fn StationEvents::apply_one_sse_event(
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, staged_shared_wm: SharedWm::none(), staged_delta_wm: SharedWm::none(), staged_delta_read_gen: 0L, shared_slice_read_gen: 0L, shared_slice_draining: false, sse_event_id: None, shared_dirty_ids: Map::new(), shared_dirty_untracked: false, shared_watermark: None, shared_slice_wm: SharedWm::none(), shared_unwritten: SharedUnwritten::Unheld, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -550,6 +569,15 @@ fn StationEvents::clear_staged_delta(self : StationEvents) -> Unit {
   self.woke.staged_delta_fence = ""
   self.woke.staged_delta_reading = 0
   self.woke.staged_delta_tag = None
+  self.woke.staged_delta_wm = SharedWm::none()
+  self.woke.staged_delta_read_gen = 0L
+}
+
+/// Clear a staged whole shared list (`apply_snapshot` waiting for marks).
+fn StationEvents::clear_staged_shared(self : StationEvents) -> Unit {
+  self.staged_shared = None
+  self.woke.staged_shared_tag = None
+  self.woke.staged_shared_wm = SharedWm::none()
 }
 
 /// Whether either a whole shared snapshot or a `POST /changed/shared` delta is currently staged waiting for marks.

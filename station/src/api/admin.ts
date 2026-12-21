@@ -53,7 +53,7 @@ import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
-import { type Events, overviewProjectedTag } from "./events.ts";
+import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
@@ -162,7 +162,8 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(projected.headers)) {
       const low = k.toLowerCase();
-      if (low === "stillfail-idempotent" || low === BUILD_HEADER) headers[k] = v;
+      // (the event head a shared list read says: kept on its `304` and `check=1` answers, routes/chats.ts)
+      if (low === "stillfail-idempotent" || low === BUILD_HEADER || low === EVENT_HEADER) headers[k] = v;
     }
     return headers;
   };
