@@ -142,7 +142,7 @@ extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 extern "C" fn host_serial_open(path : Ptr) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
-  let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
   let _ = mkdir(dir.as_cstr(), 493)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
