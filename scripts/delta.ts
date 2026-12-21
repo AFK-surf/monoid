@@ -23,8 +23,8 @@
 // were found, and only the rest of the old blob is sorted for bsdiff to search (sparseSuffixArray), each search starting
 // in the bucket of its first 3 bytes. From PREFIXED_FROM old bytes the search, the records and their deflating are
 // scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler is at hand.
-import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -573,6 +573,36 @@ const nativeBins = new Map<string, string | null>();
  * (`--raw-out`), deflated here (`rawOut`).
  */
 export function ensureNativeDelta(cacheDir?: string): string | null {
+  const build = nativeBuild(cacheDir);
+  let step = build.next();
+  while (!step.done) {
+    const { compiler, args } = step.value;
+    step = build.next(spawnSync(compiler, args, { encoding: "utf8" }));
+  }
+  return step.value;
+}
+
+type CompileResult = { status: number | null; stderr: string; error?: Error };
+
+export async function ensureNativeDeltaAsync(cacheDir?: string): Promise<string | null> {
+  const build = nativeBuild(cacheDir);
+  let step = build.next();
+  while (!step.done) {
+    const { compiler, args } = step.value;
+    const result = await new Promise<CompileResult>((resolve) => {
+      const child = spawn(compiler, args, { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      child.on("error", (error) => resolve({ status: null, stderr, error }));
+      child.on("close", (status) => resolve({ status, stderr }));
+    });
+    step = build.next(result);
+  }
+  return step.value;
+}
+
+// Both callers use the same cache, compiler order and fallback rules.
+function* nativeBuild(cacheDir?: string): Generator<{ compiler: string; args: string[] }, string | null, CompileResult> {
   if (process.env.STILLFAIL_DELTA_JS === "1") return null;
   const given = process.env.STILLFAIL_DELTA_FAST_BIN;
   if (given) {
@@ -587,9 +617,7 @@ export function ensureNativeDelta(cacheDir?: string): string | null {
   let found: string | null = existsSync(bin) ? bin : existsSync(raw) ? raw : null;
   if (!found) {
     // (into a name of its own, then renamed: makers compiling at once each leave a whole binary)
-    const tmp = `${base}.tmp.${process.pid}${exe}`;
-    const cc = (compiler: string, defines: string[], libs: string[]) =>
-      spawnSync(compiler, ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, ...libs], { encoding: "utf8" });
+    const tmp = `${base}.tmp.${randomUUID()}${exe}`;
     // (Windows has no libz: built without it by the first compiler there is, never $CC, which windows-arm64's job
     // names a cross compiler; elsewhere cc with zlib, its libz loaded at run time where zlib.h is not installed (no
     // zlib1g-dev), without it only where neither builds)
@@ -597,9 +625,9 @@ export function ensureNativeDelta(cacheDir?: string): string | null {
       ? [process.env.VS_LLVM_DIR ? join(process.env.VS_LLVM_DIR, "clang.exe") : "", "clang", "gcc", "C:\\msys64\\ucrt64\\bin\\gcc.exe", "C:\\mingw64\\bin\\gcc.exe", "cc"]
         .filter(Boolean).map((c) => [c, ["-DDELTA_NO_ZLIB"], [], raw])
       : [["cc", [], ["-lz"], bin], ["cc", ["-DDELTA_DLOPEN_ZLIB"], ["-ldl"], bin], ["cc", ["-DDELTA_NO_ZLIB"], [], raw]];
-    let first: ReturnType<typeof spawnSync> | null = null;
+    let first: CompileResult | null = null;
     for (const [compiler, defines, libs, out] of tries) {
-      const r = cc(compiler, defines, libs);
+      const r = yield { compiler, args: ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, ...libs] };
       first ??= r;
       if (r.status === 0) { renameSync(tmp, out); found = out; break; }
     }

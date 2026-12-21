@@ -2649,7 +2649,22 @@ test("each station shard downloads only delta inputs and shares one worker pool 
   assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
   assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
   assert.doesNotMatch(block, /tar\.xz/);
-  assert.ok(block.includes('platform_args+=(--platform "${platforms[i]}")'));
+  const station = jobBlock(betaStation, "station");
+  assert.deepEqual(needsOf(block), ["plan", "wait-natives", "station-mac", "station-other"]);
+  assert.equal(block.match(/^    if: .+$/m)?.[0], station.match(/^    if: .+$/m)?.[0]);
+  const opts = { outputs: { station: "true" } };
+  for (const result of ["success", "skipped", "failure", "cancelled"]) {
+    for (const pack of ["station-mac", "station-other"]) {
+      assert.equal(evalStationJob("deltas-station", { [pack]: result }, opts), result === "success");
+    }
+    assert.equal(evalStationJob("deltas-station", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
+  }
+  assert.ok(block.includes('STILLFAIL_HAND_EXPECT_SHA256="${2:?'));
+  assert.ok(block.includes('restore mac "$MAC_DIGEST" "$MAC_HAND"'));
+  assert.ok(block.includes('restore other "$OTHER_DIGEST" "$OTHER_HAND"'));
+  assert.ok(block.includes('--station-build "$BUILD_NUMBER" --channel beta'));
+  assert.ok(block.includes('platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")'));
+  assert.ok(block.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
   assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
   assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
   assert.equal(block.match(/release-put\.sh --files/g)?.length, 1);
