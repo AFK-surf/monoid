@@ -1182,10 +1182,10 @@ fn profile_rows_part(doc : base_codec::Json, items : Array[base_codec::Json]) ->
 }
 
 /// A station's profile as its rows are made of it (`present.ts` `profile`): its plan, its check in words and its tone;
-/// and the row the accounts' list keeps of it (`present`'s `profile_kept`).
+/// and the row the accounts' list keeps of it (`present`'s `profile_listed_kept`).
 fn ClientCore::profile_decorator(self : ClientCore) -> (base_codec::Json) -> base_codec::Json {
   let lang = self.lang
-  fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
+  fn(p : base_codec::Json) -> base_codec::Json { present::profile_listed_kept(p, lang) }
 }
 
 /// Whether a station's link is up as the accounts' rows take it (`views.ts` `stationOnline` of its `link`, the
@@ -1199,6 +1199,8 @@ pub fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Optio
 
 /// Whole account rows used by the pools, usage and fleet. Apply pending profile edits on the live path.
 fn ClientCore::profile_items(self : ClientCore, ws_scope : String, scope_ok : Bool) -> sql::SqlResult[Array[base_codec::Json]] {
+  // Whole rows also need fields absent from the list. Never write them under the list's key.
+  let lang = self.lang
   views::profiles_overview_items(
     self.db,
     ws_scope,
@@ -1206,8 +1208,8 @@ fn ClientCore::profile_items(self : ClientCore, ws_scope : String, scope_ok : Bo
     in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
-    keep_rows=self.profile_models.edits.length() == 0 && !self.profile_puts_shown(),
-    decorate=Some(self.profile_decorator()),
+    keep_rows=false,
+    decorate=Some(fn(p) { present::profile_kept(p, lang) }),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
     online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
   )

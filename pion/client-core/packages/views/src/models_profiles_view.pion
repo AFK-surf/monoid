@@ -646,10 +646,24 @@ pub fn project_profiles(
   in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let prepared : Map[String, Array[base_codec::Json]] = Map::new()
-  let source = match decorate {
+  let mut source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
     kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, in_soon~)
     _ => store::workspace_page_documents(db, ws_scope, "profiles")
+  }
+  // List rows omit fields such as sharedFrom and service. Read the original profiles for this projection.
+  if source is sql::SqlResult::Ok(_) {
+    for address in prepared.keys() {
+      let mut compact = false
+      for item in prepared.get(address).unwrap_or([]) {
+        if is_listed_only_profile(item) { compact = true; break }
+      }
+      if compact {
+        prepared.clear()
+        source = store::workspace_page_documents(db, ws_scope, "profiles")
+        break
+      }
+    }
   }
   let rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

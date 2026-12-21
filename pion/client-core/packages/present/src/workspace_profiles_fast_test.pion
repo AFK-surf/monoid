@@ -73,6 +73,21 @@ test "listed and kept profiles match the zero clock projection byte for byte" {
     "{\"state\":\"ok\",\"credits\":{\"balance\":5},\"creditsText\":\"old\",\"detail\":{\"checkedAt\":9},\"checkedAt\":10,\"resetCount\":2,\"machines\":[{}],\"scoped\":[{\"scope\":\"x\",\"usedPercent\":91,\"kind\":\"weekly\"}],\"windows\":[{\"minutes\":10080,\"usedPercent\":100,\"resetsAt\":1000},{\"minutes\":300,\"usedPercent\":44.5,\"label\":\"short\",\"kind\":\"rolling\"},{\"minutes\":300,\"usedPercent\":-1,\"scope\":null},null]}",
   ]
   let profiles = [profile, wpm_json("{}"), wpm_json("{\"workspaces\":[{\"updated_at\":3}],\"access\":null,\"share\":false,\"trouble\":null}")]
+  for raw in [
+    "null",
+    "[]",
+    "42",
+    "{\"access\":{\"kind\":\"env\",\"provider\":\"openai\"}}",
+    "{\"access\":{\"kind\":\"service\"},\"service\":\"colab\"}",
+    "{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\"}}",
+    "{\"enabled\":false}",
+    "{\"serving\":{\"state\":\"warm\"}}",
+    "{\"check\":{\"state\":\"ok\",\"reauthAt\":123}}",
+    "{\"enabled\":false,\"share\":{\"role\":\"user\",\"hostOff\":true}}",
+    "{\"quota\":{\"state\":\"blocked\"}}",
+    "{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"acp\",\"providerName\":\"External\"}",
+  ] { profiles.push(wpm_json(raw)) }
+  profiles.push(base_codec::json_obj([("name", base_codec::json_str("first")), ("name", base_codec::json_str("last")), ("checkTone", profile), ("checkTone", profile)]))
   for q in quotas { profiles.push(cj_with(profile, "quota", wpm_json(q))) }
   for lang in ["en", "zh"] {
     for p in profiles {
@@ -81,6 +96,10 @@ test "listed and kept profiles match the zero clock projection byte for byte" {
         if !(base_codec::json_stringify(profile_listed_row(v, lang)) == base_codec::json_stringify(ref_listed(v, lang))) {
           panic("listed profile changed: " + base_codec::json_stringify(v))
         }
+      }
+      let compact = base_codec::json_obj([("listed", cj_at(profile_kept(p, lang), "listed"))])
+      if base_codec::json_stringify(profile_listed_kept(p, lang)) != base_codec::json_stringify(compact) {
+        panic("expected " + base_codec::json_stringify(compact) + " got " + base_codec::json_stringify(profile_listed_kept(p, lang)))
       }
       let kept = cj_with(shown, "listed", ref_listed(shown, lang))
       if !(base_codec::json_stringify(profile_kept(p, lang)) == base_codec::json_stringify(kept)) { panic("kept profile changed") }
