@@ -9,7 +9,12 @@ import "station_store"
 
 fn apply_post_progress(owner : TurnOwner, key : String, turn_id : String, is_prog : Bool) -> Unit {
   match owner.active.get(key) {
-    Some(run) if run.turn == turn_id => run.progress_post = is_prog
+    Some(run) if run.turn == turn_id => {
+      run.progress_post = is_prog
+      if is_prog {
+        clear_declared_terminal_turn(owner.data, key)
+      }
+    }
     _ => ()
   }
 }

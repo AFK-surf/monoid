@@ -1991,6 +1991,7 @@ fn actor_handle_ended_with(
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
+  clear_declared_terminal_turn(owner.data, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
   // (a compaction keeps no turn: what it is its run says, never the store)

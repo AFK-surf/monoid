@@ -44,32 +44,32 @@ test "acp_stall_on_frame re-arms after tool completion, and ignores opening repl
 
   // During session/load (stage 2), replayed tool_call updates must not disarm the upcoming turn's stall guard.
   let load_call = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"old1\",\"status\":\"in_progress\"}}}")
-  acp_stall_on_frame(stall, load_call, "s1", 2, 2000L)
+  acp_stall_on_frame(stall, load_call, "s1", 2, "prompt:1", 2000L)
   debug_assert(stall.open_calls.length() == 0, "opening replay tool_call ignored")
   debug_assert(stall.stall_deadline_at == Some(2000L + station_drivers::ACP_STALL_MS), "deadline stays armed during opening")
 
   // Active turn: in_progress tool_call disarms stall; duplicate tool_call does not duplicate entry.
   let fg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"status\":\"in_progress\"}}}")
-  acp_stall_on_frame(stall, fg_start, "s1", 4, 3000L)
-  acp_stall_on_frame(stall, fg_start, "s1", 4, 3100L)
+  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3000L)
+  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3100L)
   debug_assert(stall.open_calls.length() == 1, "duplicate tool_call deduplicated")
   debug_assert(stall.stall_deadline_at is None, "open foreground tool call disarms stall deadline")
 
   // Completing the last open foreground call must immediately re-arm the stall deadline on that same frame.
   let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}}}")
-  acp_stall_on_frame(stall, fg_done, "s1", 4, 4000L)
+  acp_stall_on_frame(stall, fg_done, "s1", 4, "prompt:1", 4000L)
   debug_assert(stall.open_calls.length() == 0, "completed tool_call_update removes call")
   debug_assert(stall.stall_deadline_at == Some(4000L + station_drivers::ACP_STALL_MS), "completing last foreground call re-arms stall immediately")
 
   // Single-frame completed tool_call never leaves open_calls stuck.
   let single_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t2\",\"status\":\"completed\"}}}")
-  acp_stall_on_frame(stall, single_done, "s1", 4, 5000L)
+  acp_stall_on_frame(stall, single_done, "s1", 4, "prompt:1", 5000L)
   debug_assert(stall.open_calls.length() == 0, "single-frame completed tool_call does not linger")
   debug_assert(stall.stall_deadline_at == Some(5000L + station_drivers::ACP_STALL_MS), "single-frame completed tool_call keeps deadline armed")
 
 }
 
-test "open calls still suspend the watchdog after model output and steering" {
+test "backgrounded calls suspend undeclared watchdog and arm 60s grace after terminal declare" {
   let bg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg1\",\"status\":\"in_progress\"}}}")
   let main_text = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Waiting for workflow...\"}}}}")
   let main_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"thinking again\"}}}}")
@@ -77,12 +77,50 @@ test "open calls still suspend the watchdog after model output and steering" {
 
   let off = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
   off.stop.busy = true
-  acp_stall_on_frame(off, bg_start, "s1", 4, 1000L)
-  acp_stall_on_frame(off, main_thought, "s1", 4, 1100L)
-  acp_stall_on_frame(off, main_text, "s1", 4, 1200L)
-  acp_stall_on_frame(off, old_prompt_answer, "s1", 4, 1300L)
-  debug_assert(off.open_calls.length() == 1, "ACP never moves calls out of open_calls")
-  debug_assert(off.stall_deadline_at is None, "ACP keeps stall disarmed while call is open")
+  acp_stall_on_frame(off, bg_start, "s1", 4, "prompt:1", 1000L)
+  acp_stall_on_frame(off, main_thought, "s1", 4, "prompt:1", 1100L)
+  acp_stall_on_frame(off, main_text, "s1", 4, "prompt:1", 1200L)
+  acp_stall_on_frame(off, old_prompt_answer, "s1", 4, "steer:2", 1300L)
+  debug_assert(off.open_calls.length() == 0 && off.bg_calls.length() == 1 && off.has_blocking_calls(), "superseded call moves to bg_calls and blocks while undeclared")
+  debug_assert(off.stall_deadline_at is None, "ACP keeps stall disarmed while backgrounded call is open on undeclared turn")
+  let _ = off.set_declared_terminal(true, 1400L)
+  debug_assert(off.stall_deadline_at == Some(1400L + station_drivers::ACP_DECLARED_TERMINAL_GRACE_MS), "declared terminal arms 60s grace with hung bg1")
+
+  // Handover snapshot/take and acp_seed_and_arm_turn_guard preserve declaredTerminal + bg_calls + elapsed silence.
+  let empty_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let p_decl = AcpProcess::{
+    io: empty_io,
+    scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    kept: KeptTranscript::new("/tmp", "agy"),
+    state: AgyState::unwatched(),
+    session: "s1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
+    models: base_codec::json_null(),
+    default_model: "",
+    tools: "http://127.0.0.1:1/mcp",
+    owner: "prompt:1",
+    opening: false,
+    runtime: "agy", profile_id: "ag", sign_in_until: None, sign_in_opened_at: None, last_said: "", said_msg: "", said_in_msg: "",
+    warm: AcpWarmMeta::empty(),
+    pending_lines: [],
+  }
+  let decl_snap = acp_test_json("{\"id\":\"s1\",\"owner\":\"prompt:1\",\"turn\":{\"busy\":true,\"aborting\":false},\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\",\"n\":2,\"phase\":null},\"children\":[],\"declaredTerminal\":true,\"silentSince\":1999980000}")
+  p_decl.take(decl_snap, "s1", "http://127.0.0.1:1/mcp", true)
+  debug_assert(p_decl.warm.declared_terminal, "take restores declared_terminal when busy")
+  let decl_round = acp_test_json(p_decl.snapshot("r1"))
+  debug_assert(prop(decl_round, "declaredTerminal") is Bool(true), "snapshot persists declaredTerminal when busy")
+  let agy_spec = make_test_launch_spec(station_drivers::RuntimeKind::Agy, "agy", [])
+  let g_decl = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
+  g_decl.stop.busy = true
+  acp_seed_and_arm_turn_guard(agy_spec, p_decl, g_decl, true, 2_000_000_000L, 10_000L)
+  debug_assert(g_decl.declared_terminal && g_decl.open_calls.length() == 0 && g_decl.bg_calls.length() == 1, "adopted declaredTerminal seeded with bg1")
+  debug_assert(g_decl.stall_deadline_at == Some(10_000L + (station_drivers::ACP_DECLARED_TERMINAL_GRACE_MS - 20_000L)), "adopted declaredTerminal arms remaining 40s of 60s grace")
 }
 
 test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" (w : World) {
@@ -98,17 +136,20 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   let owner = mbw_make_owner(dir)
   fb66_seed_session(db, "s-decl", "t", "agy", "ag", false)
 
-  // 1. Declared all_done + trailing silent stall -> finishes completed (no disconnect error).
+  // 1. Declared all_done + trailing 60s declared-terminal silent stall -> finishes completed (no disconnect error).
   r2_seed_turn(db, "s-decl", "t1", "ag", "message", 1000L)
   owner.active.set("s-decl", r2_make_run("ag", "t1", ["ag"]))
   let _ = db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", [])
-  let stall_msg = "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended"
+  apply_state_write_post_commit(owner, "s-decl", "t1", "all_done", 0L, false, 1500L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t1"), "apply_state_write_post_commit marks declared terminal turn")
+  let stall_msg = "Antigravity CLI heard nothing from its model for 60 seconds after declaring the turn finished: its process was ended"
   let retried = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t1", Some(stall_msg), dir, 2000L, 2000L, fail_kind=TurnFailKind::Other)
   debug_assert(!retried, "trailing declared stall does not schedule failover retry")
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t1"), "actor_handle_ended_with clears declared terminal turn")
   let r1 = match db.first("SELECT outcome, declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
   debug_assert(text_column(r1, "outcome") == "completed" && text_column(r1, "declared") == "all_done", "t1 preserved completed/all_done")
 
-  // 2. Steered message read after need_human clears turns.declared so a subsequent stall/auth failure is NOT swallowed.
+  // 2. Switching to waiting, stateless progress post (kind == ""), or reading a steer clears declared-terminal marker.
   r2_seed_turn(db, "s-decl", "t2", "ag", "message", 3000L)
   let steered = r2_make_run("ag", "t2", ["ag"])
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,101,'3.000001','message','person','lin@example.com','follow-up',3001); INSERT INTO deliveries(thread,n,session) VALUES(1,101,'s-decl')").is_ok())
@@ -118,13 +159,42 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   owner.active.set("s-decl", steered)
   debug_assert(handle_turn_written(db, owner, "s-decl", "t2", 3100L) is Ok(false))
   debug_assert(steered.pending.is_none() && steered.has_unread_in(1L))
-  let _ = db.run("UPDATE turns SET declared='need_human' WHERE id='t2'", [])
+  let _ = db.run("UPDATE turns SET declared='need_help' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "need_human", 0L, false, 3120L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t2"), "need_human marks declared terminal turn")
+  // Stateless progress post (`kind == ""`, `set_progress = true`, `is_progress = true`) clears declared terminal marker.
+  apply_state_write_post_commit(owner, "s-decl", "t2", "", 0L, false, 3130L, true, true, progress_seq=1L, db=Some(db))
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t2"), "stateless progress post clears declared terminal marker")
+  // Re-declare need_human, then switch to waiting -> clears marker.
+  let _ = db.run("UPDATE turns SET declared='need_help' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "need_human", 0L, false, 3140L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t2"), "re-declared need_human marks marker")
+  let _ = db.run("UPDATE turns SET declared='waiting' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "waiting", 60L, false, 3150L, false, false, db=Some(db))
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t2"), "waiting clears declared terminal marker")
+  // Re-declare need_human then read steer -> clears both DB declared and marker.
+  let _ = db.run("UPDATE turns SET declared='need_help' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "need_human", 0L, false, 3160L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t2"), "re-declared need_human before steer read")
   let _ = handle_turn_read(db, owner, "s-decl", "t2")
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t2"), "handle_turn_read clears declared terminal marker")
   let r2_mid = match db.first("SELECT declared FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2") }
   debug_assert(text_column(r2_mid, "declared") == "", "handle_turn_read cleared stale declared state")
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t2", Some(stall_msg), dir, 4000L, 4000L, fail_kind=TurnFailKind::Other)
   let r2_end = match db.first("SELECT outcome FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2 end") }
   debug_assert(text_column(r2_end, "outcome") == "failed", "undeclared steered turn fails normally instead of being swallowed")
+
+  // 3. Node -> Pion handover adoption recognizes Node's `"final"` and `"block"` (as well as `"need_human"` / `"need_decision"`).
+  for pair in [("t-final", "final"), ("t-block", "block"), ("t-nh", "need_human"), ("t-nd", "need_decision")] {
+    let (tid, decl) = pair
+    r2_seed_turn(db, "s-decl", tid, "ag", "message", 5000L)
+    let _ = db.run("UPDATE turns SET declared=?1 WHERE id=?2", [base_codec::json_str(decl), base_codec::json_str(tid)])
+    clear_declared_terminal_turn(dir, "s-decl")
+    restore_adopted_declared_terminal(db, dir, "s-decl", tid)
+    debug_assert(is_declared_terminal_turn(dir, "s-decl", tid), "adopted turn with declared=" + decl + " marks declared terminal")
+    let _ = db.run("UPDATE turns SET ended_at=5100 WHERE id=?1", [base_codec::json_str(tid)])
+  }
+  clear_declared_terminal_turn(dir, "s-decl")
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
