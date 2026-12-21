@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type DiskTier, nextDiskLowPaused } from "../ops/disk.ts";
+import { type DiskSpace, diskTier, nextDiskLowPaused } from "../ops/disk.ts";
 import { log } from "../ops/log.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import type { Store } from "../store/store.ts";
@@ -255,7 +255,7 @@ export type CopiesDeps = {
   /// Active OTLP traces batcher for `replica.export` and `replica.level` spans.
   traces?: () => Traces | null;
   /// Optional startup disk-tier probe so a station starting under low disk refuses copies immediately.
-  diskTier?: () => Promise<DiskTier>;
+  diskSpace?: () => Promise<DiskSpace>;
   /// Persistent privacy-delete watermark per `(ws, targetId)`: when > 0, retire old S3 generations once synced.
   retireOldGensNeeded?: (ws: string, targetId: string) => number;
   clearRetireOldGens?: (ws: string, targetId: string, retiredAt: number) => void;
@@ -673,10 +673,12 @@ export class Copies {
   async start(): Promise<void> {
     // (what each place holds asked of it again as this station starts)
     for (const k of this.#keeping.values()) k.known = null;
-    if (this.#d.diskTier !== undefined) {
-      const tier = await this.#d.diskTier().catch(() => "ok" as const);
-      this.#diskPressure = tier !== "ok";
-      this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
+    if (this.#d.diskSpace !== undefined) {
+      const tier = await this.#d.diskSpace().catch(() => null);
+      if (tier !== null) {
+        this.#diskPressure = diskTier(tier.free, tier.total) !== "ok";
+        this.#diskLowPaused = nextDiskLowPaused(this.#diskLowPaused, tier);
+      }
     }
     await this.#sweepChatWork();
     await this.placesChanged();
@@ -1430,9 +1432,9 @@ export class Copies {
   }
 
   /// Updates the low-disk pause state with hysteresis (`low` pauses new incoming `replica.put` and announces
-  /// `acceptCopies: false`, `ok` resumes, `soft` holds). Never hands over or drops already-kept copies.
-  setDiskTier(tier: DiskTier): void {
-    this.#diskPressure = tier !== "ok";
+  /// `acceptCopies: false`, free space at the resume mark restores admission). Never hands over or drops already-kept copies.
+  setDiskSpace(tier: DiskSpace): void {
+    this.#diskPressure = diskTier(tier.free, tier.total) !== "ok";
     const next = nextDiskLowPaused(this.#diskLowPaused, tier);
     if (next === this.#diskLowPaused) return;
     this.#diskLowPaused = next;

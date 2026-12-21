@@ -1,0 +1,9 @@
+import "base_codec"
+
+test "low disk starts only stored small tasks without mirrors or uploads" {
+  let small = match base_codec::json_parse("{\"spec\":{\"small\":true}}") { Ok(v) => v; Err(_) => panic("invalid fixture") }
+  debug_assert(low_disk_task(small), "small")
+  for raw in ["{}", "{\"spec\":{\"small\":true,\"screen\":true}}", "{\"spec\":{\"small\":true,\"dir\":\"src\"}}", "{\"spec\":{\"small\":true},\"mirror\":\"m\"}", "{\"spec\":{\"small\":true},\"uploads\":{\"in\":true}}"] {
+    debug_assert(!low_disk_task(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("invalid fixture") }), raw)
+  }
+}
