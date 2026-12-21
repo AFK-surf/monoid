@@ -410,7 +410,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       Option::None => { lead = "agents"; ([], false) }
     }
     // Keep rows already on screen during the push. A chat opened before the first frame still has Home under it.
-    if !physical_equal(days, seen.v) && (seen.v.is_empty() || !keep_rows()) {
+    if !physical_equal(days, seen.v) && (seen.v.is_empty() || !keep_rows()) && !sidebar_same_days(days, seen.v) {
       seen.v = days
       stamp.v += 1
     }
@@ -512,8 +512,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
     let apply = fn() {
       ordered.set(shown)
-      rows.reset(names, by_name)
-      day_lines.set(lines)
+      sidebar_publish(rows, names, by_name, day_lines, lines)
       revision.set(revision.untracked() + 1)
     }
     if motion.watched || curtain_plan.v is Some(_) {
@@ -2415,4 +2414,42 @@ fn is_grouped_now(read : () -> (Option[sfbase::ChatsView], Option[String])) -> B
     Some(vw) => vw.grouped
     Option::None => false
   }
+}
+
+///|
+fn sidebar_same_days(days : Array[sfbase::ChatDay], old : Array[sfbase::ChatDay]) -> Bool {
+  guard days.length() == old.length() else { return false }
+  for i, day in days {
+    let prev = old[i]
+    if physical_equal(day, prev) { continue }
+    guard day.key == prev.key && day.label == prev.label && day.group_kind == prev.group_kind &&
+    day.group_folder == prev.group_folder && day.group_icon == prev.group_icon && day.collapsed == prev.collapsed &&
+    day.chat_count == prev.chat_count && day.running_count == prev.running_count && day.alert_count == prev.alert_count &&
+    day.asking_count == prev.asking_count && day.unread_count == prev.unread_count && day.day_breaks == prev.day_breaks &&
+    day.items.length() == prev.items.length() else { return false }
+    for j, item in day.items {
+      if !physical_equal(item, prev.items[j]) { return false }
+    }
+  }
+  true
+}
+
+///|
+fn sidebar_publish(rows : signals::KeyedList[String, sfbase::ChatItem], names : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], day_lines : signals::Signal[Array[String]], lines : Array[String]) -> Unit {
+  if names == rows.peek_keys() {
+    let mut batched = false
+    for name in names {
+      let item = collections::opt_unwrap(collections::ordered_map_get_mapkey(by_name, name))
+      if rows.peek(name) is Some(prev) && physical_equal(prev, item) { continue }
+      if !batched {
+        signals::start_batch()
+        batched = true
+      }
+      rows.put(name, item)
+    }
+    if batched { signals::end_batch() }
+  } else {
+    rows.reset(names, by_name)
+  }
+  if lines != day_lines.untracked() { day_lines.set(lines) }
 }

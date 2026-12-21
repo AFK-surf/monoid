@@ -401,6 +401,7 @@ struct ChatRowMeta {
   auto_scroll_cap : Bool
   arrival_kind : motion::StageArrivalKind
   is_working : Bool
+  is_mine_or_out : Bool
 }
 
 ///|
@@ -432,6 +433,7 @@ fn chat_row_meta_of_entry(e : sfbase::Entry) -> ChatRowMeta {
     auto_scroll_cap: match e { .Said(_) | .NoticeGroup(_) => true; _ => false },
     arrival_kind,
     is_working: e is .Working(_),
+    is_mine_or_out: match e { .Said(m) => m.mine; .Out(_) => true; _ => false },
   }
 }
 
@@ -445,16 +447,17 @@ fn chat_row_meta_of_said(s : sfbase::ChatSaid) -> ChatRowMeta {
     auto_scroll_cap: true,
     arrival_kind: if s.said { .ArrivalLive } else { .ArrivalCatchUp },
     is_working: false,
+    is_mine_or_out: s.mine,
   }
 }
 
 ///|
 /// A notice group can come, but only a Said row counts as live here.
 fn chat_row_meta_of_notice_group(last_said : Bool) -> ChatRowMeta {
-  ChatRowMeta::{ comes: last_said, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: true, arrival_kind: .ArrivalCatchUp, is_working: false }
+  ChatRowMeta::{ comes: last_said, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: true, arrival_kind: .ArrivalCatchUp, is_working: false, is_mine_or_out: false }
 }
 
 ///|
 fn chat_row_meta_of_sent() -> ChatRowMeta {
-  ChatRowMeta::{ comes: false, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: false, arrival_kind: .ArrivalStructural, is_working: false }
+  ChatRowMeta::{ comes: false, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: false, arrival_kind: .ArrivalStructural, is_working: false, is_mine_or_out: false }
 }

@@ -1,3 +1,4 @@
+import "signals"
 import "codec"
 import "collections"
 import "core_bus"
@@ -155,6 +156,7 @@ fn typed_rows_again(
   items : ImmArray[core_bus::TypedChatItem],
   was : Array[(core_bus::TypedChatItem, ChatItem)],
   at : Array[Int],
+  index : signals::Ref[Option[Map[String, Int]]],
   out : Array[(core_bus::TypedChatItem, ChatItem)],
 ) -> Unit {
   let n = was.length()
@@ -167,6 +169,23 @@ fn typed_rows_again(
         break
       }
       q += 1
+    }
+    // Share the fallback across days. A matching name alone cannot prove the row is unchanged.
+    if found < 0 && n > 0 {
+      let positions = match index.v {
+        Some(m) => m
+        None => {
+          let m : Map[String, Int] = Map::new()
+          for i, pair in was {
+            m.set(pair.0.station + "\u{1}" + pair.0.id, i)
+          }
+          index.v = Some(m)
+          m
+        }
+      }
+      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].0, t) {
+        found = i
+      }
     }
     if found >= 0 {
       at[0] = found + 1
@@ -197,10 +216,11 @@ fn station_on_typed(item : ChatItem, said : ImmArray[core_bus::TypedStationSaid]
 pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core_bus::TypedChatItem, ChatItem)]) -> (ChatsView, Array[(core_bus::TypedChatItem, ChatItem)]) {
   let read : Array[(core_bus::TypedChatItem, ChatItem)] = Array::with_capacity(snap.rows)
   let at = [0]
+  let index : signals::Ref[Option[Map[String, Int]]] = signals::ref_new(None)
   let days : Array[ChatDay] = Array::with_capacity(snap.days.length())
   for d in snap.days {
     let from = read.length()
-    typed_rows_again(d.items, prev, at, read)
+    typed_rows_again(d.items, prev, at, index, read)
     let items : Array[ChatItem] = Array::with_capacity(d.items.length())
     for k in from..<read.length() {
       let item = read[k].1
