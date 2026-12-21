@@ -228,3 +228,80 @@ fn apply_overview_patch(b : Array[(String, base_codec::Json)], p : base_codec::J
   }
   base_codec::json_stringify(base_codec::json_obj(out))
 }
+
+// Replay only complete transitions. As in events.ts OverviewPatch, the first frame
+// seeds each section, and a later whole profiles array supersedes earlier row edits.
+fn merge_overview_patch_json(prev_json : String, next_json : String) -> Option[String] {
+  merge_overview_patches([prev_json, next_json])
+}
+
+fn merge_overview_patches(patches : Array[String]) -> Option[String] {
+  let values : Map[String, base_codec::Json] = Map::new()
+  let deleted : Map[String, Bool] = Map::new()
+  let edits : Map[String, base_codec::Json] = Map::new()
+  let order : Array[String] = []
+  for i in 0..<patches.length() {
+    let fs = match base_codec::json_parse(patches[i]) { Ok(Obj(fs)) => fs; _ => return None }
+    let fields = match base_codec::json_obj_get(fs, "set") { Some(Obj(xs)) => xs; None => []; _ => return None }
+    let del = match base_codec::json_obj_get(fs, "del") { Some(Arr(xs)) => xs; None => []; _ => return None }
+    for kv in fields {
+      values.set(kv.0, kv.1)
+      let _ = deleted.remove(kv.0)
+      if kv.0 == "profiles" { edits.clear(); order.clear() }
+    }
+    for item in del {
+      let k = match item { Str(k) => k; _ => return None }
+      if i > 0 { let _ = values.remove(k) }
+      deleted.set(k, true)
+      if k == "profiles" { edits.clear(); order.clear() }
+    }
+    let rows = match base_codec::json_obj_get(fs, "profilesPatch") {
+      None => continue
+      Some(p) => match base_codec::json_get(p, "set") { Some(Arr(xs)) => xs; _ => return None }
+    }
+    if rows.length() == 0 { continue }
+    if i > 0 && deleted.contains("profiles") { return None }
+    if i == 0 || !values.contains("profiles") {
+      for row in rows {
+        let id = field(row, "id")
+        if id == "" { return None }
+        if !edits.contains(id) { order.push(id) }
+        edits.set(id, row)
+      }
+    } else {
+      let base = match values["profiles"] { Arr(xs) => xs; _ => return None }
+      let positions : Map[String, Int] = Map::new()
+      for j in 0..<base.length() {
+        let id = field(base[j], "id")
+        if id != "" && !positions.contains(id) { positions.set(id, j) }
+      }
+      for row in rows {
+        let at = match positions.get(field(row, "id")) { Some(n) => n; None => return None }
+        base[at] = row
+      }
+      edits.clear()
+      order.clear()
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  if values.length() > 0 {
+    let keys = values.keys()
+    keys.sort()
+    let set : Array[(String, base_codec::Json)] = []
+    for key in keys { set.push((key, values[key])) }
+    out.push(("set", base_codec::json_obj(set)))
+  }
+  if deleted.length() > 0 {
+    let keys = deleted.keys()
+    keys.sort()
+    let del : Array[base_codec::Json] = []
+    for key in keys { del.push(base_codec::json_str(key)) }
+    out.push(("del", base_codec::json_arr(del)))
+  }
+  if order.length() > 0 {
+    let rows : Array[base_codec::Json] = []
+    for id in order { rows.push(edits[id]) }
+    out.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(rows))])))
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_obj(out))) }
+}
