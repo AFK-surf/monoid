@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, decodeJwt, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
@@ -198,6 +198,42 @@ export async function readJsonSized(request: Request, maximum?: number): Promise
 
 export async function signToken(env: Env, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {
   return new SignJWT({ ...claims, type }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).setIssuedAt(issued).setExpirationTime(expires).sign(encoder.encode(env.AUTH_SIGNING_KEY));
+}
+
+export type SupportClaims = { sub: string; email: string; org: string; type: "org_support"; gen: number; iat: number; exp: number; audit_by?: string };
+export const ORG_ID = /^org_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+// Only selects the verifier. A claim grants nothing until jwtVerify checks the signature.
+export function isSupportToken(token: string | null): token is string {
+  if (!token || token.length > 4096) return false;
+  try {
+    return decodeJwt(token).type === "org_support";
+  } catch {
+    return false;
+  }
+}
+
+export function signSupportToken(env: Env, claims: SupportClaims): Promise<string> {
+  return new SignJWT({ ...claims, type: "org_support" }).setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).sign(encoder.encode(env.AUTH_SIGNING_KEY));
+}
+
+export async function verifySupportToken(env: Env, token: string): Promise<SupportClaims | null> {
+  if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
+  try {
+    const { payload: p } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
+      algorithms: ["HS256"], typ: "JWT", issuer: ACCEPTED_ISSUERS, audience: publicOrigins(env),
+      requiredClaims: ["sub", "email", "org", "gen", "iat", "exp", "type"], currentDate: new Date(clock.now()),
+    });
+    if (p.type !== "org_support" || typeof p.org !== "string" || !ORG_ID.test(p.org)
+      || typeof p.gen !== "number" || !Number.isInteger(p.gen) || p.gen < 0
+      || typeof p.sub !== "string" || !p.sub.trim() || typeof p.email !== "string" || !p.email.trim()
+      || (p.audit_by !== undefined && typeof p.audit_by !== "string")
+      || typeof p.iat !== "number" || p.iat > nowSeconds() || typeof p.exp !== "number" || p.exp <= nowSeconds() || p.exp - p.iat > 1800) return null;
+    return p as SupportClaims;
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyToken(env: Env, token: string, type: "access" | "refresh"): Promise<Claims | null> {

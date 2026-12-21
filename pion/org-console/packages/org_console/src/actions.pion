@@ -21,8 +21,11 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
 
 // Several writes in order (people put into a department one by one), the first refusal ending the chain where it stands.
 fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0) -> Unit {
-  if a.busy || !writer(a) || steps.length() == 0 { return }
+  if a.busy || steps.length() == 0 { return }
   let step = steps[0]
+  if step.0 == "POST" && step.1 == "/platform-access/revoke" {
+    if !can_revoke_platform_access(a) { return }
+  } else if !writer(a) { return }
   let args = [("method", q(step.0)), ("path", q("/v1/orgs/" + a.org + step.1))]
   if step.2 != "" { args.push(("body", step.2)) }
   ask(a, "api", args, fn(data) {
@@ -392,6 +395,8 @@ fn move_targets(a : App, id : String) -> Array[codec::Json] {
 fn allowed(a : App) -> Bool {
   if a.busy { return false }
   if a.dialog == "password" { return a.fields[0].text().trim() != "" && a.fields[1].text() != "" }
+  if a.dialog == "revokePlatformAccess" { return can_revoke_platform_access(a) && access_active(a) }
+  if a.dialog == "revokeOperatorKeys" { return can_revoke_platform_access(a) && !access_active(a) && operator_key_count(a) > 0 }
   if !writer(a) { return false }
   let named = a.fields[0].text().trim() != ""
   match a.dialog {
@@ -417,7 +422,8 @@ fn allowed(a : App) -> Bool {
     "clientReset" => client_customized(a.item)
     "teamAddMembers" => a.selected.length() > 0 && !join_breaks_self(a)
     "enroll" => named && (a.mode == "agent" && inventory(a) || a.option != "")
-    "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && inventory(a) || a.option != "")
+    "enablePlatformAccess" => can_edit_settings(a) && !access_active(a) && has(platform_spans, a.span)
+    "newKey" => makes_keys(a) && named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && inventory(a) || a.option != "")
     "roleDelete" => a.checked && bound_count(a, str(a.item, "id")) == 0
     "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "bindingRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
     _ => named
@@ -553,6 +559,8 @@ fn submit(a : App) -> Unit {
     "stationWorkspace" => write(a, "PATCH", "/stations/" + id, obj([("workspace", if a.option == "" { "null" } else { q(a.option) })]))
     "release" => write(a, "DELETE", "/stations/" + id, "")
     "enroll" => write(a, "POST", "/stations/enrollments", obj(target_pairs(a, [("name", q(value)), ("lang", q(a.lang))])))
+    "enablePlatformAccess" => write(a, "POST", "/platform-access", obj([("duration_sec", a.span)]))
+    "revokePlatformAccess" | "revokeOperatorKeys" => write(a, "POST", "/platform-access/revoke", obj([("revoke_keys", (a.dialog == "revokeOperatorKeys" || a.checked).to_string())]))
     "newKey" => {
       let days = a.fields[1].text().trim()
       let pairs = target_pairs(a, [("name", q(value))])
@@ -576,7 +584,7 @@ fn target_pairs(a : App, pairs : Array[(String, String)]) -> Array[(String, Stri
 
 // Inline writes, each the server's to say: a guardrail, a team's member, a pool's vault for a workspace.
 fn set_policy(a : App, key : String, value : String) -> Unit {
-  if a.busy || !writer(a) || !has_org_perm(a, "org.settings.write") || str(a.info, key) == value { return }
+  if a.busy || !can_edit_settings(a) || str(a.info, key) == value { return }
   write(a, "PATCH", "", obj([(key, if value == "true" || value == "false" { value } else { q(value) })]))
 }
 

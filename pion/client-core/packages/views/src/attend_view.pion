@@ -694,9 +694,21 @@ pub fn AttendState::chat(
       None => seq_of(m)
     }
   }
+  let mut first_seq = 0
+  let mut newest = 0
+  for i in 0..<messages.length() {
+    let s = seq_of(messages[i])
+    let e = end_seq_of(messages[i])
+    if i == 0 || s < first_seq {
+      first_seq = s
+    }
+    if i == 0 || e > newest {
+      newest = e
+    }
+  }
   let more = cl_is_true(value, "more")
   let calc_unread_line = fn(read : Int, opened : Int64) -> Option[Int] {
-    if more && (messages.length() == 0 || seq_of(messages[0]) > read + 1) {
+    if more && (messages.length() == 0 || first_seq > read + 1) {
       return None
     }
     for i in 0..<messages.length() {
@@ -727,7 +739,6 @@ pub fn AttendState::chat(
     return (due, set_unread_fields(value, calc_unread_line(known, now)))
   }
   let key = station + "\u{01}" + thread.to_string()
-  let newest = if messages.length() > 0 { end_seq_of(messages[messages.length() - 1]) } else { 0 }
   let offline = cl_is_true(value, "offline")
   let visit = match self.visits.get(key) {
     Some(existing) => existing

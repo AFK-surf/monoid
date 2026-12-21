@@ -49,6 +49,7 @@ fn typing_in(a : App) -> Option[ui::Field] {
 }
 
 fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  if is_support(a) {support_banner(n,a)}
   n.pick(fn(){
     let _=a.redraw.get()
     ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length(),a.nav_collapsed),(perm_key(a),teams_sig(a),bindings_sig(a)))
@@ -80,7 +81,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         let _=a.redraw.get()
         held.clear()
         match typing_in(a) { Some(f) => held.push(f), None => () }
-        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.team_filter,a.status_filter,a.tree_collapsed,(a.teams.length(),a.collapsed_teams.join(","),a.review.stringify(),a.rules.length()))),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()),(a.data_tick,a.audit_action))
+        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.team_filter,a.status_filter,a.tree_collapsed,(a.teams.length(),a.collapsed_teams.join(","),a.review.stringify(),a.rules.length()))),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && (a.page=="settings" || records(a).length()==0),a.error,records(a).length()),(a.data_tick,a.audit_action))
       },fn(p,_){
         p.rigid()
         // (a field being typed in on the page made again keeps its focus: an answer read never takes it away)

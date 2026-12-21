@@ -419,7 +419,7 @@ test "a connector upload owns its file until the Plane handles cancellation" (w 
   let reply = Reply::{ queue, token: 0L, wake: 0L }
   let file = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("no upload file") }
   let id = p.hub.connector_next
-  p.hub_connector_open("w1", "support", base_codec::json_obj([]), Some(file), stop, reply, 0L, 1L)
+  p.hub_connector_open("w1", "support", base_codec::json_obj([]), HubConnectorBody::File(file), stop, reply, 0L, 1L)
   debug_assert(p.hub.connector_streams[id].sent.to_int64() == station_mesh::HUB_WINDOW, "waiting for more credit")
   host_runtime::cancel(stop)
   debug_assert(wait_peer_reply(stop, queue, 300000L).is_err(), "the caller stopped waiting")
@@ -431,7 +431,7 @@ test "a connector upload owns its file until the Plane handles cancellation" (w 
   debug_assert(p.inbox.connector_stream(stop, "w1", "support", "upload", base_codec::json_null(), Some(unused)).is_err(), "cancelled before sending")
   debug_assert(unused.pread(0L, 1L).is_err(), "the unopened stream closed its file")
   let queued = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("no upload file") }
-  refuse_left(PlaneMessage::ConnectorStream("w1", "support", "{}", Some(queued), stop, reply))
+  refuse_left(PlaneMessage::ConnectorStream("w1", "support", "{}", HubConnectorBody::File(queued), stop, reply))
   debug_assert(queued.pread(0L, 1L).is_err(), "shutdown closed a queued file")
   let _ = station_sys::unlink(path)
 }
@@ -827,7 +827,7 @@ test "parity(hub-connector): positional connect.call/connect.route CAS, bidirect
   let q_stream = ReplyQueue::new(1)
   let out_before = p.hub.outbox.length()
   let up_req = base_codec::json_obj([("method", base_codec::json_str("upload")), ("params", base_codec::json_arr([base_codec::json_str("a.bin")]))])
-  p.hub_connector_open("w1", "sl", up_req, Some(ro), host_runtime::CancelToken::new(), Reply::{ queue: q_stream, token: 3L, wake: 0L }, 1000L, 100L)
+  p.hub_connector_open("w1", "sl", up_req, HubConnectorBody::File(ro), host_runtime::CancelToken::new(), Reply::{ queue: q_stream, token: 3L, wake: 0L }, 1000L, 100L)
   // First binary frame is ConnectorOpen with high ID >= HUB_CONNECTOR_STREAM_START, followed by DATA frames bounded by HUB_WINDOW.
   let open_frame = match p.hub.outbox[out_before] {
     HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
@@ -921,7 +921,7 @@ test "parity(hub-connector): positional connect.call/connect.route CAS, bidirect
     ])),
   ])
   let fs_out_idx = p.hub.outbox.length()
-  p.hub_connector_open("w1", "fs", fs_req, None, host_runtime::CancelToken::new(), Reply::{ queue: q_fs, token: 4L, wake: 0L }, 1100L, 100L)
+  p.hub_connector_open("w1", "fs", fs_req, HubConnectorBody::Empty, host_runtime::CancelToken::new(), Reply::{ queue: q_fs, token: 4L, wake: 0L }, 1100L, 100L)
   let fs_open = match p.hub.outbox[fs_out_idx] {
     HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
     _ => panic("expected Feishu binary OPEN")

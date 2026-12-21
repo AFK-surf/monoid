@@ -199,9 +199,7 @@ fn handle_command(
     DeviceCommand::DecidePhoneGrant(dec, reply) => {
       let dec_email = dec.email
       let dec_ws = dec.workspace
-      let granted = dec.grant_scope.is_some()
-      handle_decide_phone_grant(store, now_ms, now_secs, dec, reply, event_subs=event_subs)
-      if granted { regrant_owner_phones_in_actor(w, s, store, actor_mailbox, phones, event_subs, tcp_asked, product, dec_email, dec_ws, now_ms) }
+      handle_decide_phone_grant(store, now_ms, now_secs, dec, reply, event_subs=event_subs, on_granted=fn() -> Unit { regrant_owner_phones_in_actor(w, s, store, actor_mailbox, phones, event_subs, tcp_asked, product, dec_email, dec_ws, now_ms) })
     }
     DeviceCommand::RevokePhoneGrant(id, email, workspace, reply) => {
       handle_revoke_phone_grant(store, doors, phones, now_ms, now_secs, id, email, workspace, reply, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers), event_subs=event_subs)
@@ -636,6 +634,7 @@ fn handle_decide_phone_grant(
   dec : grant_proto::PhoneDecideRequest,
   reply : Channel[Result[String, String]],
   event_subs : Array[DeviceEventsQueue] = [],
+  on_granted : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let existing = match store.get_phone_request(dec.request_id) {
     Ok(Some(r)) => r
@@ -716,6 +715,8 @@ fn handle_decide_phone_grant(
         email: ascii_lower(updated.owner),
         key: "adb-grant\u{0}" + updated.id,
       })
+      emit_phone_notice(store, event_subs, updated)
+      if dec.grant_scope.is_some() { on_granted() }
       let _ = reply.send(Ok(updated.to_json()))
     }
     Err(e) => { let _ = reply.send(Err(e)) }
@@ -755,24 +756,15 @@ fn handle_revoke_phone_grant(
     let _ = reply.send(Err("only its owner takes a grant back"))
     return
   }
-  let ended = grant_proto::PhoneRequestRecord::{
-    id: existing.id,
-    session: existing.session,
-    chat: existing.chat,
-    owner: existing.owner,
-    reason: existing.reason,
-    at: existing.at,
-    status: grant_proto::GrantStatus::Ended,
-    grant_scope: existing.grant_scope,
-    exp: existing.exp,
-    thread: existing.thread,
-    card_ts: existing.card_ts,
-    why: Some("revoked"),
-    last_used_at: None,
-    signed: existing.signed,
-    link: existing.link,
-    told_link: existing.told_link,
+  match existing.status {
+    grant_proto::GrantStatus::Granted | grant_proto::GrantStatus::Pending => ()
+    st => { let _ = reply.send(Err("the request is " + status_to_sql(st) + " already")); return }
   }
+  let next_status = match existing.status {
+    grant_proto::GrantStatus::Pending => grant_proto::GrantStatus::Denied
+    _ => grant_proto::GrantStatus::Ended
+  }
+  let ended = grant_proto::PhoneRequestRecord::{ ..existing, status: next_status, why: Some("revoked"), last_used_at: None }
   match store.settle_phone_request_atomic(ended, false, true, ascii_lower(email), now_ms, None) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => {
@@ -786,6 +778,7 @@ fn handle_revoke_phone_grant(
         email: ascii_lower(ended.owner),
         key: "adb-grant\u{0}" + ended.id,
       })
+      emit_phone_notice(store, event_subs, ended)
       let _ = reply.send(Ok(()))
     }
   }

@@ -197,40 +197,47 @@ export function diskTier(free: number, total: number): DiskTier {
   return free < diskSoft(total) ? "soft" : "ok";
 }
 
-/// Hysteresis for pausing new incoming work under low disk: enters paused on `"low"`,
-/// clears only on `"ok"`, and holds its current state across the `"soft"` band (`diskLow..diskSoft`).
-export function nextDiskLowPaused(paused: boolean, tier: DiskTier): boolean {
-  if (tier === "low") return true;
-  if (tier === "ok") return false;
-  return paused;
+export type DiskSpace = { free: number; total: number };
+
+export const diskLowResume = (total: number): number => diskLow(total) + Math.min(5 * 2 ** 30, diskLow(total) / 2);
+export const diskEmergency = (total: number): number => Math.min(2 * 2 ** 30, total / 50);
+
+export function nextDiskLowPaused(paused: boolean, { free, total }: DiskSpace): boolean {
+  return free < (paused ? diskLowResume(total) : diskLow(total));
 }
 
-/// Caches local disk-tier probes for `cacheMs` (default `DISK_CHECK_CACHE_MS`) with hysteresis
+/// Caches local disk probes for `cacheMs` (default `DISK_CHECK_CACHE_MS`) with hysteresis
 /// (`nextDiskLowPaused`), single-flighting concurrent checks and failing open on probe errors.
 export class DiskLowGate {
   #paused = false;
+  #emergency = true;
   #hasChecked = false;
   #checkedAt = 0;
   #inflight: Promise<boolean> | null = null;
-  readonly #probe: () => Promise<DiskTier>;
+  readonly #probe: () => Promise<DiskSpace>;
   readonly #now: () => number;
   readonly #cacheMs: number;
 
-  constructor(probe: () => Promise<DiskTier>, opts?: { now?: () => number; cacheMs?: number }) {
+  constructor(probe: () => Promise<DiskSpace>, opts?: { now?: () => number; cacheMs?: number }) {
     this.#probe = probe;
     this.#now = opts?.now ?? (() => 0);
     this.#cacheMs = opts?.cacheMs ?? DISK_CHECK_CACHE_MS;
   }
 
-  /// Apply an externally sampled `tier` (for example from periodic `relieving()`).
-  update(tier: DiskTier, at = this.#now()): boolean {
-    this.#paused = nextDiskLowPaused(this.#paused, tier);
+  /// Apply an external disk sample (for example from periodic `relieving()`).
+  update(space: DiskSpace, at = this.#now()): boolean {
+    this.#emergency = space.free < diskEmergency(space.total);
+    this.#paused = nextDiskLowPaused(this.#paused, space);
     this.#hasChecked = true;
     this.#checkedAt = at;
     return this.#paused;
   }
 
-  /// Last observed pause state without probing disk.
+  /// Last sampled emergency state. A restored pause requires a successful probe before small tasks can run.
+  isEmergency(): boolean {
+    return this.#emergency;
+  }
+
   paused(): boolean {
     return this.#paused;
   }
@@ -243,7 +250,7 @@ export class DiskLowGate {
     }
     if (this.#inflight !== null) return await this.#inflight;
     const run = this.#probe()
-      .then((tier) => this.update(tier, this.#now()))
+      .then((space) => this.update(space, this.#now()))
       .catch(() => {
         this.#hasChecked = true;
         this.#checkedAt = this.#now();

@@ -816,11 +816,15 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "feishu_api",
-      "Call a Feishu (Lark) OpenAPI method as your Feishu bot, e.g. GET /open-apis/im/v1/chats/:chat_id, GET /open-apis/docx/v1/documents/:id/raw_content, POST /open-apis/im/v1/messages/:message_id/reactions. GET /open-apis/im/v1/messages/:message_id/resources/:file_key (params type: image or file) saves a message's image or file in your workspace and returns its local path, content type and size; other non-JSON answers are saved so too. It reads and changes what the app's permissions allow. Send and answer messages with chat_post, not this.",
+      "Call a Feishu (Lark) OpenAPI method as your Feishu bot, e.g. GET /open-apis/im/v1/chats/:chat_id, GET /open-apis/docx/v1/documents/:id/raw_content, POST /open-apis/im/v1/messages/:message_id/reactions. GET /open-apis/im/v1/messages/:message_id/resources/:file_key (params type: image or file) saves a message's image or file in your workspace and returns its local path, content type and size; other non-JSON answers are saved so too. Pass file_path (POST) for multipart/form-data file upload. It reads and changes what the app's permissions allow. Send and answer messages with chat_post, not this.",
       s_obj(
         [
           ("method", s_str("An HTTP method and the path, e.g. \"GET /open-apis/contact/v3/users/ou_xxx\".")),
-          ("params", s_any_obj("A GET's query parameters; for other methods the JSON body (its query parameters under \"query\").", true)),
+          ("params", s_any_obj("GET query params; for other methods JSON body (or multipart text fields with file_path), with URL query under \"query\".", true)),
+          ("file_path", s_str("Multipart upload (POST): workspace-relative file path.")),
+          ("file_field", s_str("Multipart file form field name (default \"file\").")),
+          ("file_name", s_str("Multipart filename (default basename of file_path).")),
+          ("mime", s_str("Multipart file MIME type (default application/octet-stream).")),
           ("to", s_str("CHANNEL/THREAD_TS of one of your Feishu conversations: whose bot to call as. Default: this session's own connect.")),
         ],
         ["method"],

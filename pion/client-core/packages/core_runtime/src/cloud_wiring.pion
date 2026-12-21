@@ -41,7 +41,7 @@ fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : 
         }
         true
       }
-      None => if !sess.core.links_workspace_now(ws) {
+      None => if !sess.core.links_workspace_now(ws) && !workspace_watched_by_sub(sess, ws) {
         // Unlinked workspace could not be patched in place: mark dirty so switching to it fetches once,
         // without firing an HTTP read while it is out of view.
         sess.ws_detail_fetched.remove(sess.session_gen.to_string() + "|" + ws)
@@ -230,6 +230,8 @@ fn wire_live_cloud_sync(
         Ok(false) => {
           if needs_workspace_cloud_confirm(sess, ws.id) || sess.pending_live_ws_replay_seq.get(ws.id).is_some() {
             trigger_workspace_confirm_fetch(sess, ws.id)
+          } else {
+            workspace_view_read_lost(sess, sess.session_gen, ws.id, req_seq)
           }
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
@@ -258,6 +260,9 @@ fn wire_live_cloud_sync(
       } else {
         done(sync::MeRefreshResult::TransientFailed("missing account"))
       }
+    }),
+    on_workspace_failed=Some(fn(wid : String, req_seq : Int64) -> Unit {
+      workspace_view_read_lost(sess, sess.session_gen, wid, req_seq)
     }),
     on_workspace_unauthorized=Some(fn(wid : String, b_id : Int64, b_gen : Int64, r_seq : Int64, _herr : sync::CloudHttpError) -> Unit {
       handle_workspace_confirm_401(sess, wid, b_id, b_gen, sess.session_gen, r_seq)

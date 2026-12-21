@@ -399,6 +399,13 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/enrollments", Some(body))
   }
+  if op == "org.provisionTargets" {
+    return make_cloud_op(params, "GET", "/v1/orgs/provision-targets", None)
+  }
+  if op == "org.createProvisionKey" {
+    let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/orgs/" + org + "/provision-keys", Some(p_pick(params, ["name", "mode", "workspace", "pool", "days"])))
+  }
   if op == "workspace.createProvisionKey" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/provision-keys", Some(p_pick(params, ["name", "days"])))

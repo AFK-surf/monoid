@@ -433,6 +433,22 @@ fn form(n : view::View, a : App) -> Unit {
   let key = a.dialog
   let it = a.item
   match key {
+    "enablePlatformAccess" => {
+      text(n, tr(a, "platformScope"), c.text_secondary)
+      dialog_segments(n, a, "lasts", platform_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
+    }
+    "revokePlatformAccess" => {
+      text(n, tr(a, "platformEndHint"), c.text_secondary)
+      let count = operator_key_count(a)
+      if count > 0 {
+        option_row(n, a, tr(a, "platformCheck").replace("{n}", count.to_string()), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
+        text(n, tr(a, "platformRisk"), c.text_tertiary, role=small_type)
+      }
+    }
+    "revokeOperatorKeys" => {
+      text(n, tr(a, "operatorKeysHint").replace("{n}", operator_key_count(a).to_string()), c.text_secondary)
+      text(n, tr(a, "platformRisk"), c.text_secondary)
+    }
     "password" => {
       entry(n, a, a.fields[0], tr(a, "email"))
       entry(n, a, a.fields[1], tr(a, "password"), secret=true)
@@ -819,6 +835,9 @@ fn action_words(a : App, key : String, item : codec::Json, risky : Bool) -> Stri
     "password" => "signin"
     "adopt" => "preview"
     "enroll" => "generate"
+    "enablePlatformAccess" => "platformEnable"
+    "revokePlatformAccess" => "platformRevoke"
+    "revokeOperatorKeys" => "platformDisableKeys"
     "newKey" => "create.key"
     "add" => "send"
     "clientReset" => "client.reset"

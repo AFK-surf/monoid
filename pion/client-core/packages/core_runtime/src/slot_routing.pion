@@ -330,6 +330,7 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 fn is_account_param_call(name : String) -> Bool {
   name.starts_with("auth.") ||
   name.starts_with("account.") ||
+  name.starts_with("org.") ||
   name.starts_with("workspace.") ||
   name.starts_with("invitation.") ||
   name.starts_with("loginSession.") ||

@@ -43,7 +43,7 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { DirectoryOrgs, orgOfWorkspace, orgWritable } from "./directory/orgs";
+import { type OrgCaller, DirectoryOrgs, orgOfWorkspace, orgWritable } from "./directory/orgs";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -1039,95 +1039,123 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.adminUpdateOrg(id, input);
   }
 
+  enablePlatformAccess(caller: OrgCaller, id: string, input: Record<string, unknown>) {
+    return this.#orgs.enablePlatformAccess(caller, id, input);
+  }
+
+  revokePlatformAccess(caller: OrgCaller, id: string, input: Record<string, unknown>) {
+    return this.#orgs.revokePlatformAccess(caller, id, input);
+  }
+
+  createOrgSupportSession(sub: string, email: string, id: string, auditBy = email) {
+    return this.#orgs.createOrgSupportSession(sub, email, id, auditBy);
+  }
+
+  exchangeOrgSupportCode(hash: string) {
+    return this.#orgs.exchangeOrgSupportCode(hash);
+  }
+
+  supportMe(org: string, gen: number) {
+    return this.#orgs.supportMe(org, gen);
+  }
+
+  supportOrgSummary(org: string, gen: number) {
+    return this.#orgs.supportOrgSummary(org, gen);
+  }
+
+  orgProvisionTargets(sub: string) {
+    return this.#orgs.orgProvisionTargets(sub);
+  }
+
   orgsOf(sub: string) {
     return this.#orgs.orgsOf(sub);
   }
 
-  org(sub: string, id: string) {
+  org(sub: OrgCaller, id: string) {
     return this.#orgs.org(sub, id);
   }
 
-  orgRead(sub: string, id: string): void {
+  orgRead(sub: OrgCaller, id: string): void {
     this.#orgs.orgRead(sub, id);
   }
 
-  updateOrg(sub: string, id: string, input: Record<string, unknown>) {
+  updateOrg(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.updateOrg(sub, id, input);
   }
 
-  orgTeams(sub: string, id: string) {
+  orgTeams(sub: OrgCaller, id: string) {
     return this.#orgs.orgTeams(sub, id);
   }
 
-  createTeam(sub: string, id: string, input: Record<string, unknown>) {
+  createTeam(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createTeam(sub, id, input);
   }
 
-  updateTeam(sub: string, id: string, team: string, input: Record<string, unknown>) {
+  updateTeam(sub: OrgCaller, id: string, team: string, input: Record<string, unknown>) {
     return this.#orgs.updateTeam(sub, id, team, input);
   }
 
-  deleteTeam(sub: string, id: string, team: string) {
+  deleteTeam(sub: OrgCaller, id: string, team: string) {
     return this.#orgs.deleteTeam(sub, id, team);
   }
 
-  setTeamMember(sub: string, id: string, team: string, target: string, on: boolean) {
+  setTeamMember(sub: OrgCaller, id: string, team: string, target: string, on: boolean) {
     return this.#orgs.setTeamMember(sub, id, team, target, on);
   }
 
-  orgGrants(sub: string, id: string) {
+  orgGrants(sub: OrgCaller, id: string) {
     return this.#orgs.orgGrants(sub, id);
   }
 
-  addGrant(sub: string, id: string, input: Record<string, unknown>) {
+  addGrant(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.addGrant(sub, id, input);
   }
 
-  removeGrant(sub: string, id: string, grant: string) {
+  removeGrant(sub: OrgCaller, id: string, grant: string) {
     return this.#orgs.removeGrant(sub, id, grant);
   }
 
-  orgRoles(sub: string, id: string) {
+  orgRoles(sub: OrgCaller, id: string) {
     return this.#orgs.orgRoles(sub, id);
   }
 
-  createRole(sub: string, id: string, input: Record<string, unknown>) {
+  createRole(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createRole(sub, id, input);
   }
 
-  updateRole(sub: string, id: string, role: string, input: Record<string, unknown>) {
+  updateRole(sub: OrgCaller, id: string, role: string, input: Record<string, unknown>) {
     return this.#orgs.updateRole(sub, id, role, input);
   }
 
-  deleteRole(sub: string, id: string, role: string): void {
+  deleteRole(sub: OrgCaller, id: string, role: string): void {
     this.#orgs.deleteRole(sub, id, role);
   }
 
-  orgBindings(sub: string, id: string) {
+  orgBindings(sub: OrgCaller, id: string) {
     return this.#orgs.orgBindings(sub, id);
   }
 
-  addBinding(sub: string, id: string, input: Record<string, unknown>) {
+  addBinding(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.addBinding(sub, id, input);
   }
 
-  removeBinding(sub: string, id: string, binding: string) {
+  removeBinding(sub: OrgCaller, id: string, binding: string) {
     return this.#orgs.removeBinding(sub, id, binding);
   }
 
-  orgWorkspaces(sub: string, id: string) {
+  orgWorkspaces(sub: OrgCaller, id: string) {
     return this.#orgs.orgWorkspaces(sub, id);
   }
 
-  createOrgWorkspace(sub: string, id: string, input: Record<string, unknown>) {
+  createOrgWorkspace(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createOrgWorkspace(sub, id, input);
   }
 
-  updateOrgWorkspace(sub: string, id: string, ws: string, input: Record<string, unknown>) {
+  updateOrgWorkspace(sub: OrgCaller, id: string, ws: string, input: Record<string, unknown>) {
     return this.#orgs.updateOrgWorkspace(sub, id, ws, input);
   }
 
-  deleteOrgWorkspace(sub: string, id: string, ws: string) {
+  deleteOrgWorkspace(sub: OrgCaller, id: string, ws: string) {
     return this.#orgs.deleteOrgWorkspace(sub, id, ws);
   }
 
@@ -1143,95 +1171,95 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.claimOrgStations(sub, id, input, true);
   }
 
-  claimOrgStations(sub: string, id: string, input: Record<string, unknown>) {
+  claimOrgStations(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.claimOrgStations(sub, id, input);
   }
 
-  adoptWorkspace(sub: string, id: string, input: Record<string, unknown>) {
+  adoptWorkspace(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.adoptWorkspace(sub, id, input);
   }
 
-  accessRules(sub: string, id: string, ws: string) {
+  accessRules(sub: OrgCaller, id: string, ws: string) {
     return this.#orgs.accessRules(sub, id, ws);
   }
 
-  addAccess(sub: string, id: string, ws: string, input: Record<string, unknown>) {
+  addAccess(sub: OrgCaller, id: string, ws: string, input: Record<string, unknown>) {
     return this.#orgs.addAccess(sub, id, ws, input);
   }
 
-  removeAccess(sub: string, id: string, ws: string, rule: string) {
+  removeAccess(sub: OrgCaller, id: string, ws: string, rule: string) {
     return this.#orgs.removeAccess(sub, id, ws, rule);
   }
 
-  accessReview(sub: string, id: string, query: { workspace?: string | null; pool?: string | null }) {
+  accessReview(sub: OrgCaller, id: string, query: { workspace?: string | null; pool?: string | null }) {
     return this.#orgs.accessReview(sub, id, query);
   }
 
-  removeOrgInvited(sub: string, id: string, email: string) {
+  removeOrgInvited(sub: OrgCaller, id: string, email: string) {
     this.#orgs.removeOrgInvited(sub, id, email);
   }
 
-  orgMembers(sub: string, id: string) {
+  orgMembers(sub: OrgCaller, id: string) {
     return this.#orgs.orgMembers(sub, id);
   }
 
-  addOrgMembers(sub: string, id: string, input: Record<string, unknown>) {
+  addOrgMembers(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.addOrgMembers(sub, id, input);
   }
 
-  updateOrgMember(sub: string, id: string, target: string, input: Record<string, unknown>) {
+  updateOrgMember(sub: OrgCaller, id: string, target: string, input: Record<string, unknown>) {
     return this.#orgs.updateOrgMember(sub, id, target, input);
   }
 
-  offboardMember(sub: string, id: string, target: string, mode: unknown) {
+  offboardMember(sub: OrgCaller, id: string, target: string, mode: unknown) {
     return this.#orgs.offboardMember(sub, id, target, mode);
   }
 
-  orgPools(sub: string, id: string) {
+  orgPools(sub: OrgCaller, id: string) {
     return this.#orgs.orgPools(sub, id);
   }
 
-  createPool(sub: string, id: string, input: Record<string, unknown>) {
+  createPool(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createPool(sub, id, input);
   }
 
-  updatePool(sub: string, id: string, pool: string, input: Record<string, unknown>) {
+  updatePool(sub: OrgCaller, id: string, pool: string, input: Record<string, unknown>) {
     return this.#orgs.updatePool(sub, id, pool, input);
   }
 
-  deletePool(sub: string, id: string, pool: string) {
+  deletePool(sub: OrgCaller, id: string, pool: string) {
     return this.#orgs.deletePool(sub, id, pool);
   }
 
-  bindPool(sub: string, id: string, pool: string, ws: string, input: Record<string, unknown> | null) {
+  bindPool(sub: OrgCaller, id: string, pool: string, ws: string, input: Record<string, unknown> | null) {
     return this.#orgs.bindPool(sub, id, pool, ws, input);
   }
 
-  orgStations(sub: string, id: string) {
+  orgStations(sub: OrgCaller, id: string) {
     return this.#orgs.orgStations(sub, id);
   }
 
-  updateOrgStation(sub: string, id: string, station: string, input: Record<string, unknown>) {
+  updateOrgStation(sub: OrgCaller, id: string, station: string, input: Record<string, unknown>) {
     return this.#orgs.updateOrgStation(sub, id, station, input);
   }
 
-  removeOrgStation(sub: string, id: string, station: string) {
+  removeOrgStation(sub: OrgCaller, id: string, station: string) {
     return this.#orgs.removeOrgStation(sub, id, station);
   }
 
-  createOrgEnrollment(sub: string, id: string, input: Record<string, unknown>) {
+  createOrgEnrollment(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createOrgEnrollment(sub, id, input);
   }
 
-  orgProvisionKeys(sub: string, id: string) {
+  orgProvisionKeys(sub: OrgCaller, id: string) {
     return this.#orgs.orgProvisionKeys(sub, id);
   }
 
-  createOrgProvisionKey(sub: string, id: string, input: Record<string, unknown>) {
+  createOrgProvisionKey(sub: OrgCaller, id: string, input: Record<string, unknown>) {
     return this.#orgs.createOrgProvisionKey(sub, id, input);
   }
 
-  revokeOrgProvisionKey(sub: string, id: string, keyId: string) {
+  revokeOrgProvisionKey(sub: OrgCaller, id: string, keyId: string) {
     return this.#orgs.revokeOrgProvisionKey(sub, id, keyId);
   }
 

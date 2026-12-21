@@ -798,8 +798,9 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Drive(at) =>
     made_at("drive/" + at.station + "/" + at.root.unwrap_or("") + "/" + at.path, false, fn(p, _core, _here, frame, _stint, _acts, serial) {
       guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
+      let drive_ws = sfbase::account_scope(w.id, at.station)
       let under = sfbase::app.nav.under()
-      sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
+      sfpages::drive_page_node(p, src, drive_ws, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
         sf::PageFrame::{ ..f, back: collections::opt_map(under, fn(u) { drive_back_label(src, w, u) }) }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })

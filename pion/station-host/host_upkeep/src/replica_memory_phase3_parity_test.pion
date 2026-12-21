@@ -179,8 +179,7 @@ test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies p
   // Probe real tmpdir: disk_space must succeed on Linux/macOS (never silently pass on None).
   match disk_space(base) {
     Some((free, total)) => {
-      let tier = station_ops::disk_tier(free, total)
-      let expected_paused = station_ops::next_disk_low_paused(true, tier)
+      let expected_paused = station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free, total })
       let got_paused = disk_low_now(base, h)
       debug_assert(got_paused == expected_paused, "disk_low_now matches next_disk_low_paused(true, tier)")
       let len = h.said.with_lock(fn(items) { items.length() })

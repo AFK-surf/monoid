@@ -1,7 +1,7 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
-import { AdoptWorkspaceDialog, ClaimStationsDialog } from "./org-migration-dialogs.tsx";
+import { AdoptWorkspaceDialog, ClaimStationsDialog, usePlatformAccess, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
 import { unclaimedStationsOf } from "./org-migration.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
@@ -19,6 +19,15 @@ import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limi
 import * as css from "./console.css.ts";
 import { Detail, Failed, PATH, SAMPLE_WORKSPACE, useKept } from "./shared.tsx";
 import type { Machine, WorkspacePage } from "./types.ts";
+
+function ClaimStationsButton({ account, orgId, onClick }: { account: Account; orgId: string; onClick(): void }) {
+  const { value } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
+  const enabled = usePlatformAccess(value?.orgs);
+  const org = value?.orgs.find((o) => o.id === orgId);
+  const disabled = !org || org.status !== "active" || !enabled(org);
+  return <Button disabled={disabled} title={disabled ? t("web-pages.admin.orgs.platformAccessHint") : undefined}
+    onClick={onClick}>{t("web-pages.admin.ws.claim")}</Button>;
+}
 
 export function WorkspaceDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: w, error } = useKept<WorkspacePage>({ topic: "adminItem", account: account.sub, list: "workspaces", id });
@@ -122,7 +131,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
       </>}
       <div className={css.actions}>
         {!bones && !w.org && <Button onClick={() => setMigration("adopt")}>{t("web-pages.admin.ws.adopt")}</Button>}
-        {!bones && w.org && unclaimed.length > 0 && <Button onClick={() => setMigration("claim")}>{t("web-pages.admin.ws.claim")}</Button>}
+        {!bones && w.org && unclaimed.length > 0 && <ClaimStationsButton account={account} orgId={w.org.id} onClick={() => setMigration("claim")} />}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
         {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}

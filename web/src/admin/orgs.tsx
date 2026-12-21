@@ -1,5 +1,5 @@
 // The operator opens an organization for its first owner and manages its shared quotas.
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Minus, Plus } from "@stillfail/ui/icons.tsx";
 import { t } from "../i18n.ts";
 import { Button, Dialog, Field, ICON, MobileBack, Segmented, SwitchRow, TextInput, Waiting } from "../ui.tsx";
@@ -8,8 +8,9 @@ import { useAction } from "./action.ts";
 import { admin } from "./api.ts";
 import type { Account } from "./auth.ts";
 import * as css from "./console.css.ts";
-import { AdoptWorkspaceDialog, DialogFooter, ImportMembersDialog, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
-import { POLICY_MODES, guardrailsOf, type OrgPolicyMode, DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
+import { AdoptWorkspaceDialog, DialogFooter, ImportMembersDialog, usePlatformAccess, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
+import { POLICY_MODES, guardrailsOf, type OrgPolicyMode, DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, openSupportSession, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
+import { stamp } from "./time.ts";
 import { Failed, useKept } from "./shared.tsx";
 
 type Org = AdminOrgSummary & { used: Pool; max: Pool };
@@ -19,10 +20,24 @@ const labels = () => ({
   stations: t("web-pages.admin.orgs.stations"), rigs: t("web-pages.admin.orgs.rigs"),
 });
 
+function SupportButton({ account, org, disabled }: { account: Account; org: Org; disabled: boolean }) {
+  const start = useAction(() => openSupportSession(
+    (url, target) => window.open(url, target),
+    () => admin.startOrgSupportSession(account.sub, org.id),
+    () => new Error(t("web-pages.admin.orgs.popupBlocked")),
+  ));
+  return <Button disabled={disabled} busy={start.busy} onClick={() => start.run()}>{t("web-pages.admin.orgs.enter")}</Button>;
+}
+
 export function OrgsPage({ account }: { account: Account }) {
   const { value, error } = useKept<{ orgs: Org[] }>({ topic: "admin", account: account.sub, list: "orgs" });
   const [editing, setEditing] = useState<Org | "new" | null>(null);
-  const [migration, setMigration] = useState<{ kind: "import" | "adopt"; org: Org } | null>(null);
+  const [migration, setMigration] = useState<{ kind: "import" | "adopt"; id: string } | null>(null);
+  const enabled = usePlatformAccess(value?.orgs);
+  const target = migration && value?.orgs.find((o) => o.id === migration.id && o.status === "active" && enabled(o));
+  useEffect(() => {
+    if (migration && !target) setMigration(null);
+  }, [migration, target]);
   const close = () => setMigration(null);
   const words = labels();
   return (
@@ -35,36 +50,44 @@ export function OrgsPage({ account }: { account: Account }) {
       <Failed error={error} />
       {!value && !error && <Waiting sample={<section className={pages.card}>{t("web-pages.admin.orgs.empty")}</section>} />}
       {value?.orgs.length === 0 && <p className={css.hint}>{t("web-pages.admin.orgs.empty")}</p>}
-      {value?.orgs.map((org) => (
-        <section key={org.id} className={pages.card}>
-          <div className={css.orgHead}>
-            <div className={css.growStack}>
-              <div className={css.hubPodHead}>
-                <b>{org.name}</b>
-                <span>{org.status === "active" ? t("web-pages.admin.orgs.active") : t("web-pages.admin.orgs.suspended")}</span>
+      {value?.orgs.map((org) => {
+        const canAssist = enabled(org);
+        return (
+          <section key={org.id} className={pages.card}>
+            <div className={css.orgHead}>
+              <div className={css.growStack}>
+                <div className={css.hubPodHead}>
+                  <b>{org.name}</b>
+                  <span>{org.status === "active" ? t("web-pages.admin.orgs.active") : t("web-pages.admin.orgs.suspended")}</span>
+                </div>
+                <span className={css.hint}>{org.id}</span>
               </div>
-              <span className={css.hint}>{org.id}</span>
+              <div className={css.dialogFootRow}>
+                {org.status === "active" && <>
+                  <SupportButton account={account} org={org} disabled={!canAssist} />
+                  <Button disabled={!canAssist} onClick={() => setMigration({ kind: "import", id: org.id })}>{t("web-pages.admin.orgs.import")}</Button>
+                  <Button disabled={!canAssist} onClick={() => setMigration({ kind: "adopt", id: org.id })}>{t("web-pages.admin.orgs.adopt")}</Button>
+                </>}
+                <Button onClick={() => setEditing(org)}>{t("web-pages.admin.orgs.edit")}</Button>
+              </div>
             </div>
-            <div className={css.dialogFootRow}>
-              {org.status === "active" && <>
-                <Button onClick={() => setMigration({ kind: "import", org })}>{t("web-pages.admin.orgs.import")}</Button>
-                <Button onClick={() => setMigration({ kind: "adopt", org })}>{t("web-pages.admin.orgs.adopt")}</Button>
-              </>}
-              <Button onClick={() => setEditing(org)}>{t("web-pages.admin.orgs.edit")}</Button>
-            </div>
-          </div>
-          <dl className={css.probeItems}>
-            {quotas.map((key) => <div key={key}><dt>{words[key]}</dt><dd>{`${org.used[key]} / ${org.max[key]}`}</dd></div>)}
-          </dl>
-          <dl className={css.probeItems}>
-            <div><dt>{t("web-pages.admin.orgs.byod")}</dt><dd>{policyLabel(org.allow_byod_station ? "allow" : "deny")}</dd></div>
-            <div><dt>{t("web-pages.admin.orgs.guests")}</dt><dd>{policyLabel(org.guests_policy ?? "deny")}</dd></div>
-            <div><dt>{t("web-pages.admin.orgs.share")}</dt><dd>{policyLabel(org.xshare_policy ?? "deny")}</dd></div>
-          </dl>
-        </section>
-      ))}
-      {migration?.kind === "import" && <ImportMembersDialog account={account} org={migration.org} onClose={close} />}
-      {migration?.kind === "adopt" && <AdoptWorkspaceDialog account={account} fixedOrg={migration.org} onClose={close} />}
+            <dl className={css.probeItems}>
+              {quotas.map((key) => <div key={key}><dt>{words[key]}</dt><dd>{`${org.used[key]} / ${org.max[key]}`}</dd></div>)}
+            </dl>
+            <dl className={css.probeItems}>
+              <div><dt>{t("web-pages.admin.orgs.byod")}</dt><dd>{policyLabel(org.allow_byod_station ? "allow" : "deny")}</dd></div>
+              <div><dt>{t("web-pages.admin.orgs.guests")}</dt><dd>{policyLabel(org.guests_policy ?? "deny")}</dd></div>
+              <div><dt>{t("web-pages.admin.orgs.share")}</dt><dd>{policyLabel(org.xshare_policy ?? "deny")}</dd></div>
+              <div><dt>{t("web-pages.admin.orgs.platformAccess")}</dt><dd>{canAssist
+                ? t("web-pages.admin.orgs.platformAccessUntil", { time: stamp(org, "platform_access_until")?.full ?? "" })
+                : t("web-pages.admin.orgs.platformAccessOff")}</dd></div>
+            </dl>
+            {org.status === "active" && !canAssist && <span className={css.hint}>{t("web-pages.admin.orgs.platformAccessHint")}</span>}
+          </section>
+        );
+      })}
+      {target && migration?.kind === "import" && <ImportMembersDialog account={account} org={target} onClose={close} />}
+      {target && migration?.kind === "adopt" && <AdoptWorkspaceDialog account={account} fixedOrg={target} onClose={close} />}
       {editing && <OrgDialog account={account} org={editing === "new" ? null : editing} close={() => setEditing(null)} />}
     </div>
   );
@@ -75,12 +98,13 @@ export function OrgsPage({ account }: { account: Account }) {
 function OrgDialog({ account, org, close }: { account: Account; org: Org | null; close(): void }) {
   const [name, setName] = useState(org?.name ?? "");
   const [owner, setOwner] = useState("");
+  const [days, setDays] = useState<"0" | "7" | "30">("0");
   const [active, setActive] = useState(org?.status !== "suspended");
   const [values, setValues] = useState<Written>(() => written(org?.max ?? PRESETS[DEFAULT_PRESET]));
   const words = labels();
   const [guardrails, setGuardrails] = useState(() => guardrailsOf(org));
   const tighter = org && POLICY_MODES.indexOf(guardrails.guests_policy) < POLICY_MODES.indexOf(guardrailsOf(org).guests_policy);
-  const input = saveInput(org, { name, owner, active, values, guardrails });
+  const input = saveInput(org, { name, owner, active, values, guardrails, platformAccessDays: days === "7" ? 7 : days === "30" ? 30 : 0 });
   const save = useAction(() => admin.saveOrg(account.sub, org?.id, input ?? {}), close);
   const submit = () => { if (input && !save.busy) save.run(); };
   const preset = presetOf(values);
@@ -102,6 +126,14 @@ function OrgDialog({ account, org, close }: { account: Account; org: Org | null;
         {!org && <Field label={t("web-pages.admin.orgs.owner")} htmlFor="org-owner">
           <TextInput id="org-owner" className={css.orgInput} type="email" inputMode="email" autoComplete="off" value={owner}
             placeholder={t("web-pages.admin.orgs.ownerPlaceholder")} onChange={(e) => setOwner(e.currentTarget.value)} />
+        </Field>}
+        {!org && <Field label={t("web-pages.admin.orgs.platformAccess")} hint={t("web-pages.admin.orgs.platformAccessCreateHint")}>
+          <Segmented<"0" | "7" | "30"> className={css.policy} label={t("web-pages.admin.orgs.platformAccess")} value={days} onChange={setDays}
+            options={[
+              { value: "0", label: t("web-pages.admin.orgs.platformAccessNone") },
+              { value: "7", label: t("web-pages.admin.orgs.platformAccessDays", { n: 7 }) },
+              { value: "30", label: t("web-pages.admin.orgs.platformAccessDays", { n: 30 }) },
+            ]} />
         </Field>}
         <div className={css.orgSize}>
           <span className={css.orgSizeLabel}>{t("web-pages.admin.orgs.size")}</span>

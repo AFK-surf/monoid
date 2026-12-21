@@ -1051,7 +1051,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
     }
     Ok(_) => written.store(1)
   }
-  for home in homes { let _ = sh_mkdir_p(w,if home.starts_with("/") { home } else { self.data + "/" + home }) }
+  for home in homes { let _ = sh_mkdir_p(w,station_sys::resolve_under(self.data, home)) }
   // (its home's transcripts linked to the shared place by the sessions actor)
   if homes.length() > 0 { self.homes_made(w) }
   base_codec::json_obj_set(had,"version",num_or0(jget(got,"version")))

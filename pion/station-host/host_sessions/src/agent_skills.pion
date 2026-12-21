@@ -361,7 +361,7 @@ fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[
 }
 
 fn sync_agent_home_skills(w : World, data : String, assets : String) -> Unit {
-  for e in sync_agent_home_skills_sys(data, assets, env_get(w, "STILLFAIL_SITE_SKILLS"), env_get(w, "STILLFAIL_CHANNEL")) {
+  for e in sync_agent_home_skills_sys(data, assets, session_env_get(w, "STILLFAIL_SITE_SKILLS"), env_get(w, "STILLFAIL_CHANNEL")) {
     io_eprintln(w, e)
   }
 }

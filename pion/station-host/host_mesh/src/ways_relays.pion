@@ -456,4 +456,5 @@ fn Plane::ways_cloud_changed(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.tell_ways_cloud(secs)
   self.look_ways_said(secs)
   self.sync_bound_relays(secs)
+  self.rescue_trust_changed(now)
 }

@@ -14,14 +14,14 @@ import "utf16"
 import "view"
 
 // A chat's big image opened whole-window: its station's preview read first (`station.file` with `preview`), the image
-// itself read in its place only as it is zoomed into or asked for (to share, save or install); one of preview_small or
+// itself read in its place only as it is zoomed into or opened for editing; one of preview_small or
 // less, and one a station from before answers with the image itself, read as they were.
 
 ///|
 /// The step fixture's first picture opened, said to be `size` bytes; its station answering a preview where it is asked
 /// for one and `makes` says so (else the image itself, as a station from before). What each `station.file` of it asked
 /// (whether with `preview`), in turn, and the viewer.
-fn preview_opened(size : Double, makes : Bool, refuse? : (Bool, Bool) -> Option[codec::Json]) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
+fn preview_opened(size : Double, makes : Bool, original? : Bytes, refuse? : (Bool, Bool) -> Option[codec::Json]) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
   let refuse = match refuse { Some(f) => f, None => fn(_, _) { Option::None } }
   sfapp::new_run()
   let base = sffixture::fixture("chat-preview-step")
@@ -30,7 +30,16 @@ fn preview_opened(size : Double, makes : Bool, refuse? : (Bool, Bool) -> Option[
   sfbase::close_now()
   let asked : Array[Bool] = []
   let preview_png = sffixture::fixture_png(300, 200)
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+    if name == "download.read" && original is Some(bytes) {
+      let offset = settings::number(Some(params), "offset").to_int()
+      let n = if offset == 0 { bytes.length() / 2 } else { bytes.length() - offset }
+      let head = codec::Json::Object(collections::ordered_map_from_array([("total", codec::to_json(bytes.length().to_double())), ("type", codec::Json::String("image/png"))]))
+      done(Ok((head, collections::bytes_makei(n, fn(i) { bytes[offset + i] }))))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  }, read_going: fn(name, params, on_value, done) {
     if name == "station.file" && settings::text(Some(params), "name") == a.name {
       let preview = settings::field(Some(params), "preview") is Some(codec::Json::True)
       asked.push(preview)
@@ -92,14 +101,25 @@ test "viewer preview: a big image opens as its station's preview; zoomed into, t
 }
 
 ///|
-test "viewer preview: shared while a preview shows, the image itself read first (never the preview handed on)" {
-  let (t, asked, v) = preview_opened(3_000_000.0, true)
-  if !(asked == [true]) { panic("assert_eq failed at viewer_preview_test.mbt:76") }
+test "viewer preview: share streams the original while the preview stays on screen" {
+  let original = sffixture::fixture_png(600, 400)
+  let (t, asked, v) = preview_opened(3_000_000.0, true, original=original)
+  let thumbnail = collections::opt_unwrap(v.bytes.get())
+  if thumbnail == original || !v.previewed.get() { panic("expected a distinct preview") }
   v.ask_share()
   t.draw()
   t.run_for(ui::move_most_ms)
-  if !(asked == [true, false]) { panic("assert_eq failed at viewer_preview_test.mbt:80") }
-  if !(!v.previewed.get()) { panic("assertion failed at viewer_preview_test.mbt:81: expected true") }
+  if asked != [true] || !t.shared_out().is_empty() { panic("never share the thumbnail or read the whole image") }
+  if sffixture::fix_downloads.length() != 1 || sffixture::fix_downloads[0].purpose != "share" { panic("expected one share download") }
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() {
+    d.loaded = d.size
+    d.state = "ready"
+  })
+  t.run_for(ui::move_most_ms)
+  let shared = t.shared_out()
+  if shared.length() != 1 || shared[0].3 != original || !t.kept().is_empty() { panic("share only the complete original") }
+  if asked != [true] || !v.previewed.get() || v.bytes.get() != Some(thumbnail) { panic("preview must stay unchanged") }
 }
 
 ///|

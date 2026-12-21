@@ -75,7 +75,7 @@ const OWNER = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
  * something is missing or wrong, or (editing) nothing changed.
  */
 export function saveInput(org: Partial<Guardrails> & { name: string; status: "active" | "suspended"; max: Pool } | null,
-  form: { name: string; owner: string; active: boolean; values: Written; guardrails?: Guardrails }): Record<string, string | number | boolean> | null {
+  form: { name: string; owner: string; active: boolean; values: Written; guardrails?: Guardrails; platformAccessDays?: 0 | 7 | 30 }): Record<string, string | number | boolean> | null {
   const name = form.name.trim();
   if (!name || (!org && !OWNER.test(form.owner.trim().toLowerCase()))) return null;
   if (QUOTAS.some((key) => valid(key, form.values[key]) === null)) return null;
@@ -87,11 +87,46 @@ export function saveInput(org: Partial<Guardrails> & { name: string; status: "ac
     }
   }
   if (name !== org?.name) input.name = name;
-  if (!org) input.owner_email = form.owner.trim();
+  if (!org) {
+    input.owner_email = form.owner.trim();
+    if (form.platformAccessDays) input.platform_access_days = form.platformAccessDays;
+  }
   if (org && form.active !== (org.status === "active")) input.status = form.active ? "active" : "suspended";
   for (const key of QUOTAS) {
     const n = valid(key, form.values[key])!;
     if (n !== org?.max[key]) input[`max_${key}`] = n;
   }
   return Object.keys(input).length > 0 ? input : null;
+}
+
+export type PopupWindow = {
+  readonly closed: boolean;
+  opener: unknown;
+  location: { replace(url: string): void };
+  close(): void;
+};
+
+type SupportSession = { url: string; code: string; org: string };
+
+export function supportSessionUrl(res: SupportSession): string {
+  return `${res.url.replace(/\/$/, "")}/#support_code=${encodeURIComponent(res.code)}&org=${encodeURIComponent(res.org)}`;
+}
+
+// Reserve a tab during the click. A blocked popup must not consume a single-use code.
+export async function openSupportSession(
+  open: (url: string, target: string) => PopupWindow | null,
+  start: () => Promise<SupportSession>,
+  blockedError: () => Error,
+): Promise<void> {
+  const w = open("about:blank", "_blank");
+  if (!w) throw blockedError();
+  try {
+    const res = await start();
+    if (w.closed) return;
+    try { w.opener = null; } catch { /* The browser may restrict opener access. */ }
+    w.location.replace(supportSessionUrl(res));
+  } catch (error) {
+    try { w.close(); } catch { /* Keep the original error. */ }
+    throw error;
+  }
 }

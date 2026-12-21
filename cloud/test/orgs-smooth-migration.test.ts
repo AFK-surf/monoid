@@ -118,7 +118,7 @@ test("shared whole stations block adoption, claims are atomic, scoped and idempo
 test("operator imports, previews, adopts and claims with both audit logs and no workspace ownership", async () => {
   const h = await harness();
   try {
-    const { org, operator, olga, gus, sub } = await orgSetUp(h);
+    const { org, operator, olga, gus, sub } = await orgSetUp(h, { platform_access_days: 7 });
     const admin = `/v1/admin/orgs/${org}`;
     for (const suffix of ["/members/import", "/adopt", "/stations/claim"]) {
       assert.deepEqual(adminRouteScope("POST", admin + suffix)?.allow, ["workspaces:admin"]);
@@ -170,7 +170,7 @@ test("operator imports, previews, adopts and claims with both audit logs and no 
 test("a team assigned by operator import grants workspace access at first sign-in", async () => {
   const h = await harness();
   try {
-    const { org, operator, olga } = await orgSetUp(h);
+    const { org, operator, olga } = await orgSetUp(h, { platform_access_days: 7 });
     const teamId = await team(olga, org, "Build");
     const workspace = await orgWorkspace(olga, org, "Builds");
     await json(olga("POST", `/v1/orgs/${org}/bindings`, {
@@ -247,7 +247,7 @@ test("a guest's station is excluded from preview and adoption and blocks the ent
 test("operator adoption claims active members and workspace infrastructure, then permits the imported owner", async () => {
   const h = await harness();
   try {
-    const { org, operator, olga, gus, sub } = await orgSetUp(h);
+    const { org, operator, olga, gus, sub } = await orgSetUp(h, { platform_access_days: 7 });
     const workspace = (await json(gus("POST", "/v1/workspaces", { name: "External" }))).id;
     const admin = `/v1/admin/orgs/${org}`;
     await json(operator("PATCH", admin, { guests_policy: "allow" }));
@@ -344,7 +344,7 @@ test("removing an admin grant outside adoption still revokes the higher role", a
 test("both adoption routes protect live workspace keys and personal rigs until BYOD is enabled", async () => {
   const h = await harness();
   try {
-    const { org, adam, olga, operator, sub } = await orgSetUp(h);
+    const { org, adam, olga, operator, sub } = await orgSetUp(h, { platform_access_days: 7 });
     const workspace = (await json(adam("POST", "/v1/workspaces", { name: "Legacy" }))).id;
     const made = await json(adam("POST", `/v1/workspaces/${workspace}/provision-keys`, { name: "Fleet" }));
     const verify = () => h.fetch("/v1/provision/verify", { headers: { authorization: `Bearer ${made.key}` } });

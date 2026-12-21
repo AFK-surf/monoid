@@ -771,7 +771,8 @@ fn notify_phone_link_change(
     }
     if grant_ws != workspace { continue }
     if g.link == Some(adb_state) { continue }
-    let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state) }
+    let tell = (adb_state == "connected" || adb_state == "unpaired") && g.told_link != Some(adb_state)
+    let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state), told_link: if tell { Some(adb_state) } else { g.told_link } }
     if store.settle_phone_request_atomic(updated, false, false, owner_lc, now_ms, None).is_ok() {
       store.flush_card_outbox(event_subs, now_ms)
       emit_device_event(event_subs, DeviceEvent::{
@@ -781,6 +782,7 @@ fn notify_phone_link_change(
         email: owner_lc,
         key: "adb-grant\u{0}" + updated.id,
       })
+      if tell { emit_phone_link_notice(event_subs, updated) }
     }
   }
 }

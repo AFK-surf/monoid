@@ -1420,3 +1420,94 @@ fn KeptSim::release_sets(self : KeptSim) -> Unit {
     (sets[i])()
   }
 }
+
+test "downloads: install and share live only in memory and reuse kept parts after done" {
+  for purpose in ["install", "share"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let p = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":5,\"mtime\":77,\"purpose\":"
+    for bad in ["false", "123", "\"open\""] {
+      dl_must(dl_call(core, 1, "download.start", p + bad + "}").contains("invalid_params"), "invalid purpose")
+    }
+    let arg = p + "\"" + purpose + "\"}"
+    let _ = dl_call(core, 2, "download.start", arg)
+    let _ = rt.run_ready()
+    dl_must(core.downloads_has(DL_DRIVE_ID) && dl_list(core, 90).contains("\"purpose\":\"" + purpose + "\""), "foreground intent")
+    dl_must(kept.download_ids.length() == 0, "no pending save")
+    let cold = dl_core(rt, FileStation::new(), kept)
+    cold.downloads_resume()
+    let _ = rt.run_ready()
+    dl_must(!cold.downloads_has(DL_DRIVE_ID), "no relaunch")
+    st.part(5L, Some(77L), dl_bytes(0L, 5L))
+    let _ = rt.run_ready()
+    dl_must(dl_call(core, 3, "download.take", dl_id_param(DL_DRIVE_ID)).contains("\"taken\":true"), "ready")
+    let _ = dl_call(core, 4, "download.done", dl_id_param(DL_DRIVE_ID))
+    dl_must(!core.downloads_has(DL_DRIVE_ID) && kept.kept_bytes(DL_DRIVE_ID) == 5L, "only the parts remain")
+    let _ = dl_call(core, 5, "download.start", arg)
+    let _ = rt.run_ready()
+    dl_must(st.seen.length() == 1 && dl_list(core, 91).contains("\"state\":\"ready\""), "local replay")
+    dl_must(kept.download_ids.length() == 0, "still transient")
+  }
+}
+
+test "downloads: saving a pending install upgrades it permanently" {
+  let rt = effect::Runtime::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, FileStation::new(), kept)
+  let arg = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":5,\"mtime\":77,\"purpose\":\"install\"}"
+  let _ = dl_call(core, 1, "download.start", arg)
+  dl_must(kept.download_ids.length() == 0, "temporary")
+  dl_must(!dl_start_drive(core, 2, 5L, 77L).contains("purpose") && kept.download_ids.length() == 1, "save recorded")
+  let _ = dl_call(core, 3, "download.start", arg)
+  dl_must(!dl_list(core, 90).contains("purpose") && kept.download_ids.length() == 1, "never downgraded")
+}
+
+test "downloads: a fresh start after failure replaces purpose and reuses kept parts" {
+  for first in ["install", "save"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let size = DL_PART + 5L
+    let arg = fn(purpose : String) {
+      "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":" + size.to_string() + ",\"mtime\":77,\"purpose\":\"" + purpose + "\"}"
+    }
+    let _ = dl_call(core, 1, "download.start", arg(first))
+    let _ = rt.run_ready()
+    st.part(size, Some(77L), dl_bytes(0L, DL_PART))
+    let _ = rt.run_ready()
+    st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"not yours\"}".to_bytes())
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 90).contains("\"state\":\"failed\"") && kept.kept_bytes(DL_DRIVE_ID) == DL_PART, "failed with one part")
+    dl_must(kept.download_ids.length() == (if first == "save" { 1 } else { 0 }), "initial persistence")
+    let next = if first == "save" { "install" } else { "share" }
+    let _ = dl_call(core, 2, "download.start", arg(next))
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 91).contains("\"purpose\":\"" + next + "\"") && kept.download_ids.is_empty(), "only the new purpose")
+    let cold = dl_core(rt, FileStation::new(), kept)
+    cold.downloads_resume()
+    let _ = rt.run_ready()
+    dl_must(!cold.downloads_has(DL_DRIVE_ID), "no old save after restart")
+    dl_must(st.seen.length() == 3 && st.seen[2] == st.seen[1], "asked only for the missing part")
+    st.part(size, Some(77L), dl_bytes(DL_PART, 5L))
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 92).contains("\"state\":\"ready\"") && kept.kept_bytes(DL_DRIVE_ID) == size, "ready from both parts")
+  }
+}
+
+test "downloads: start wakes a waiting download when its transport is back" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FAV/st2"
+  let arg = "{\"station\":\"" + other + "\",\"root\":\"/d\",\"path\":\"a\",\"name\":\"a\",\"size\":5,\"mtime\":1}"
+  let _ = dl_call(core, 1, "download.start", arg)
+  let _ = rt.run_ready()
+  dl_must(dl_list(core, 90).contains("\"state\":\"waiting\""), "waiting for transport")
+  core.attach_station_transport(other, st.transport())
+  let _ = dl_call(core, 2, "download.start", arg)
+  let _ = rt.run_ready()
+  dl_must(st.waiting() == 1 && dl_list(core, 91).contains("\"state\":\"going\""), "waiting download resumed")
+}

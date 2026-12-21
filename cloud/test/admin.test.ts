@@ -784,7 +784,7 @@ test("parallel Directory RPCs on /v1/me, /v1/admin/relays/list, and /v1/admin/us
 test("workspace lists and detail show the organization and which whole stations it manages", async () => {
   const h = await harness();
   try {
-    const { operator, adam, org, sub } = await orgSetUp(h);
+    const { operator, adam, org, sub } = await orgSetUp(h, { platform_access_days: 7 });
     const workspace = (await json(adam("POST", "/v1/workspaces", { name: "Studio" }))).id;
     const dir = await h.object("DIRECTORY", "primary");
     const first = "a".repeat(64), second = "b".repeat(64);

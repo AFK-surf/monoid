@@ -663,7 +663,7 @@ let doc_note_w : Double = 320.0
 pub let doc_notes_foot_room : Double = 56.0
 
 // origin: downloads.mbt:20:1:29:29
-let downloads : Downloads = Downloads::{ saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0, index_cache: [] }
+let downloads : Downloads = Downloads::{ intents: collections::ordered_map_new(), saving: collections::ordered_map_new(), copy: None, retry_notice: None, unread: 0, index_cache: [] }
 
 // origin: downloads.mbt:25:1:49:49
 let saved_paths : sf::LiveMap[String, String] = sf::LiveMap::new()
