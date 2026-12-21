@@ -144,6 +144,16 @@ fn engine_choice(w : World, c : Config) -> Result[String, String] {
   config_engine(parse(read(w, path)))
 }
 
+fn select_retry_pion(w : World, c : Config) -> Result[Engine, String] {
+  match engine_choice(w, c) {
+    Err(reason) => return Err(reason)
+    Ok(name) => if name != "pion" { return Err("Pion is no longer selected") }
+  }
+  let path = heal_path(w, c)
+  let needed = role(parse(read(w, c.data + "/mesh/cloud.json")))
+  pion(c, path, "pion", "run", needed)
+}
+
 fn requested(w : World, c : Config) -> String {
   match engine_choice(w, c) {
     Ok(name) => name

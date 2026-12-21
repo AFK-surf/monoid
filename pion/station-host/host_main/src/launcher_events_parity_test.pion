@@ -31,6 +31,16 @@ fn le_cleanup(dir : String) -> Unit {
 
 let LE_HUNG_JSON : String = "{\"at\":1795091426000,\"kind\":\"node_hung_killed\",\"level\":\"error\",\"pid\":4242,\"version\":\"0.1.1000\",\"uptimeMs\":3600000,\"heartbeatTimeoutMs\":90000,\"healthAgeMs\":92000,\"rssBytes\":734003200,\"openFds\":812,\"heldMaxMs\":1200,\"front\":\"ok\",\"presenceOnline\":true,\"relayConflict\":false}"
 
+test "parity(launcher-events): launcher events keep the engine and retry delay and filter unknown fields" {
+  let ev = match launcher_event_of("{\"kind\":\"engine_self_heal_retry_failed\",\"engine\":\"pion\",\"delayMs\":1800000,\"unknown\":true}") {
+    Some(e) => e
+    None => panic("missing retry")
+  }
+  le_assert(station_common::json_str_field(ev.fields, "engine") == Some("pion"), "engine")
+  le_assert(station_common::json_int64_field(ev.fields, "delayMs") == Some(1800000L), "delayMs")
+  le_assert(base_codec::json_get(ev.fields, "unknown") is None, "unknown field")
+}
+
 test "parity(launcher-events): pre-ready crashes keep the startup duration and reason" {
   let ev = match launcher_event_of("{\"kind\":\"node_crashed\",\"startMs\":60003,\"reason\":\"ready_timeout\"}") {
     Some(e) => e

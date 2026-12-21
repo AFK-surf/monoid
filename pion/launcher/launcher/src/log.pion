@@ -43,9 +43,13 @@ fn how(status : Int) -> String {
   if status < 256 { "exited with " + status.to_string() } else { "was ended by signal " + (status - 256).to_string() }
 }
 
+fn engine_field(a : Child) -> String {
+  if a.engine.kind == "" { "" } else { ",\"engine\":" + quote(a.engine.kind) }
+}
+
 fn crash_fields(a : Child, t : Int64, status : Int, failures : Int) -> String {
   let mut fields = "\"pid\":" + a.id.to_string() + ",\"version\":" + quote(a.version) + ",\"how\":" + quote(how(status))
-  fields = fields + ",\"taken\":" + (if a.taken { "true" } else { "false" }) + ",\"failures\":" + failures.to_string()
+  fields = fields + engine_field(a) + ",\"taken\":" + (if a.taken { "true" } else { "false" }) + ",\"failures\":" + failures.to_string()
   if a.ready <= t { fields = fields + ",\"uptimeMs\":" + (t - a.ready).to_string() }
   if a.ready == never && a.started > 0L && a.started <= t {
     fields = fields + ",\"startMs\":" + (t - a.started).to_string()

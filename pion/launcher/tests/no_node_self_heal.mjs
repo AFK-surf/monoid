@@ -82,14 +82,14 @@ async function scenario(n) {
   put(data + "/config.json", '{"engine":"pion","http":{"port":0}}');
   const checks = [];
   let server, child, done, log = "", requests = 0, downloads = 0, origin = "";
-  if (n === 4) {
+  if (n === 4 || n === 5) {
     release(data + "/stillfail", 16819);
     const tar = execFileSync("tar", ["-C", data, "-czf", "-", "stillfail"], { maxBuffer: 32 << 20 });
     server = createServer((req, res) => {
       if (req.url === "/releases/station.json") {
         checks.push(performance.now());
         requests++;
-        res.end(signed(requests <= 3 ? 16818 : 16819, tar, requests === 4));
+        res.end(n === 5 ? signed(16818, tar, false) : signed(requests <= 3 ? 16818 : 16819, tar, requests === 4));
       } else if (req.url === "/releases/station/archive/stable/16819-" + sha(tar) + "-" + platform + ".tar.gz") {
         assert(requests >= 5);
         downloads++;
@@ -105,7 +105,9 @@ async function scenario(n) {
     child = spawn(app + "/" + launcher, ["run", "--app", app, "--data", data, "--port", "0"], {
       env: { HOME: data, PATH: process.env.PATH, TMPDIR: data, STILLFAIL_CONTAINER: "1", STILLFAIL_NO_RESCUE: "1",
         STILLFAIL_RELEASE_KEYS: raw.toString("base64"), NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1", TEST_ORIGIN: origin,
-        STILLFAIL_LAUNCHER_TIMES: "backoff=10,backoff_max=20,stable=30,heal_backoff=50,heal_backoff_max=160" },
+        STILLFAIL_LAUNCHER_TIMES: n === 5
+          ? "backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000"
+          : "backoff=10,backoff_max=20,stable=30,heal_backoff=50,heal_backoff_max=160" },
     });
     assert(child.pid > 1);
     child.stderr.on("data", b => { log += b; });
@@ -147,7 +149,7 @@ async function scenario(n) {
     }
     release(app, 16818);
     if (n !== 2) crash(16818);
-    if (n === 4) crash(16817);
+    if (n === 4 || n === 5) crash(16817);
     start();
     if (n === 2) {
       await expect("rotated", () => json(run + "pion-last-good/meta.json").version === "0.1.16818");
@@ -168,6 +170,31 @@ async function scenario(n) {
         await expect("idle drain", () => read(run + "drained") === "0");
         await expect("backoff", () => events().filter(e => e.kind === "engine_self_heal_waiting").length >= 2);
         assert.deepEqual(starts(), ["16818", "16818", "16818"]);
+      } else if (n === 5) {
+        const initial = ["16817", "16818", "16818", "16818", "16817", "16817", "16817"];
+        const breaker = read(latch);
+        await expect("first trial failed", () => events().some(e => e.kind === "engine_self_heal_retry_failed"));
+        const first = events();
+        assert(first.some(e => e.kind === "engine_self_heal_checked" && e.update === false));
+        const trial = first.findIndex(e => e.kind === "engine_self_heal_retrying");
+        assert(trial >= 0 && first.slice(trial).some(e => e.kind === "node_crashed" && e.engine === "pion"));
+        const failure = first.find(e => e.kind === "engine_self_heal_retry_failed");
+        assert.equal(failure.delayMs, 1000);
+        assert.deepEqual(starts(), [...initial, "16818"]);
+        assert.equal(read(latch), breaker);
+        rmSync(data + "/crash-16818");
+        await expect("same release serving", () => station().version === "0.1.16818");
+        assert.equal(read(latch), breaker);
+        await expect("stable trial", () => events().some(e => e.kind === "engine_self_heal_recovered" && e.pionVersion === "0.1.16818"));
+        const trials = events().filter(e => e.kind === "engine_self_heal_retrying");
+        assert.equal(trials.length, 2);
+        assert(trials[1].at - trials[0].at >= failure.delayMs - 1);
+        assert.deepEqual(starts(), [...initial, "16818", "16818"]);
+        assert(!existsSync(latch));
+        assert.equal(station().pid, child.pid);
+        assert(station().startedAt > 0 && station().version === "0.1.16818");
+        assert(requests > 0);
+        assert.equal(downloads, 0);
       } else {
         await expect("bad signature rejected", () => requests === 4 && events().some(e => e.kind === "engine_self_heal_failed"));
         assert.equal(downloads, 0);
@@ -200,6 +227,7 @@ async function scenario(n) {
 }
 try {
   await Promise.all([1, 2, 3, 4].map(scenario));
+  await scenario(5);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

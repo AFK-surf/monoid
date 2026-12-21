@@ -8,14 +8,18 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
     if next { failure(w, s, "cannot run stillfail-station-pion for this role") } else { stop(s, now(), 1) }
     return
   }
+  let _ = spawn_engine(w, s, e, next, false)
+}
+
+fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool) -> Bool {
   let args = command(e)
   for v in station_args(s) { args.push(v) }
   let list = argv(args)
   let id = spawn_station(list, s.ports.mcp, s.ports.admin, s.front.socket.as_cstr())
   ptr_free(list)
   if id <= 1 {
-    if next { failure(w, s, "could not start station") } else { delay_restart(s, now(), true) }
-    return
+    if next { failure(w, s, "could not start station") } else if !heal_trial { delay_restart(s, now(), true) }
+    return false
   }
   let label = engine_label(e.kind)
   if next {
@@ -25,8 +29,10 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
   }
   let started = now()
   let a = child(id, peer(), e, started, started + s.times.ready)
+  a.heal_trial = heal_trial
   a.linked = s.front.id > 1
   if next { s.next = a } else { s.current = a }
+  true
 }
 
 fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
@@ -47,6 +53,11 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
   if !next && a.reason != "hung" {
     event(w, s, "node_crashed", crash_fields(a, t, status, s.failures))
+  }
+  if !next && a.heal_trial {
+    let why = if a.reason != "" { a.reason } else { how(status) }
+    fail_heal_retry(w, s, t, a.engine.version, why)
+    return
   }
   let tripped = crash(w, s, a, t, status)
   if s.next.id > 1 || s.current.id > 1 { return }
@@ -72,7 +83,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
   }
   if heartbeat_active(s, a) && a.heartbeat <= t {
     info(engine_label(a.engine.kind) + " " + a.id.to_string() + " said nothing for " + (s.times.heartbeat.to_double() / 1000.0).to_string() + " s")
-    event(w, s, "node_hung_killed", diagnosis(w, a.id))
+    event(w, s, "node_hung_killed", diagnosis(w, a.id) + engine_field(a))
     abandon(w, s, a, t, "")
   } else if t >= a.by {
     if a.killed {
@@ -92,9 +103,12 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
     else if a.ready == never { abandon(w, s, a, t, engine_label(a.engine.kind) + " not ready") }
     else { abandon(w, s, a, t, "did not take over: " + missing(a)) }
   }
-  if a.engine.kind == "pion" && a.taken && !a.saved && t >= a.ready + s.times.stable && !a.ending {
-    a.saved = true
-    save_good(w, s.c, a.engine)
+  if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) && t >= a.ready + s.times.stable && !a.ending {
+    if a.heal_trial { finish_heal_retry(w, s, a) }
+    if !a.saved {
+      a.saved = true
+      save_good(w, s.c, a.engine)
+    }
   }
 }
 
@@ -110,10 +124,13 @@ fn poll_until(w : World, s : State) -> Unit {
     by = earlier(by, s.relink)
     if s.front.id > 1 || (s.next.id == 0 && s.retiring.id == 0) { by = earlier(by, s.front.due) }
     if s.checking.id == 0 && s.current.id == 0 && s.retiring.id == 0 && s.next.id == 0 {
-      by = earlier(by, earlier(s.heal_at, earlier(s.heal_poll, s.heal_install_deadline)))
       if s.cold && s.abandoned.length() > 0 {
         for p in s.abandoned { by = earlier(by, p.by) }
-      } else { by = earlier(by, s.restart) }
+      } else {
+        by = earlier(by, s.restart)
+        by = earlier(by, earlier(s.heal_at, earlier(s.heal_poll, s.heal_install_deadline)))
+        if !s.heal_installing { by = earlier(by, s.heal_retry_at) }
+      }
     }
     let probe = s.front.connection
     if probe.fd > 2 {
@@ -128,7 +145,7 @@ fn poll_until(w : World, s : State) -> Unit {
       by = earlier(by, a.by)
       if !a.ending {
         if heartbeat_active(s, a) { by = earlier(by, a.heartbeat) }
-        if a.engine.kind == "pion" && a.taken && !a.saved { by = earlier(by, a.ready + s.times.stable) }
+        if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) { by = earlier(by, a.ready + s.times.stable) }
       }
     }
   }
@@ -238,6 +255,8 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     restart : never,
     heal_at : never,
     heal_delay : tm.heal_backoff,
+    heal_retry_at : never,
+    heal_retry_delay : tm.heal_retry,
     heal_installing : false,
     heal_install_deadline : never,
     heal_poll : never,

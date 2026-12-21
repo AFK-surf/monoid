@@ -16,6 +16,7 @@ struct Child {
   mut extended : Bool
   mut taken : Bool
   mut saved : Bool
+  mut heal_trial : Bool
   mut ending : Bool
   mut killed : Bool
   mut reason : String
@@ -40,6 +41,7 @@ fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Ch
     extended : false,
     taken : false,
     saved : false,
+    heal_trial : false,
     ending : false,
     killed : false,
     reason : "",
@@ -71,6 +73,8 @@ struct State {
   mut stopping : Bool
   mut heal_at : Int64
   mut heal_delay : Int64
+  mut heal_retry_at : Int64
+  mut heal_retry_delay : Int64
   mut heal_installing : Bool
   mut heal_install_deadline : Int64
   mut heal_poll : Int64
@@ -105,8 +109,7 @@ fn publish(w : World, s : State) -> Unit {
   if can_publish(s) {
     let a = s.current
     a.taken = true
-    clear_heal(s)
-    s.heal_delay = s.times.heal_backoff
+    if a.heal_trial { clear_heal(s) } else { reset_heal(s) }
     s.mesh_since = never
     s.mesh_ready = never
     a.by = never

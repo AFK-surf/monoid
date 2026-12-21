@@ -47,3 +47,56 @@ test "station-plan leaves the current build to the version check" {
   debug_assert(plan_bad_builds("16818", "16818") == "", "omit empty flag")
   debug_assert(plan_bad_builds("16818,16817", "0") == "16818,16817", "unknown current")
 }
+
+test "same-version trials keep the breaker through publication and back off independently" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-retry-" + pid().to_string()
+  let run = base + "/run/"
+  debug_assert(fs_mkdir_p(w, run), "mkdir")
+  let file = run + "engine-circuit-breaker.json"
+  let record = "{\"trippedAtMs\":1,\"reason\":\"test\",\"pionVersion\":\"0.1.16818\",\"fallbackEngine\":\"none\"}"
+  debug_assert(put(file, record), "breaker")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : record, durable : true }
+  let s = initial(c, fixture().ports, fixture().times, "", never)
+  enter_self_heal(w, s, 10L)
+  debug_assert(s.heal_retry_at == 900010L, "first retry")
+  apply_plan(w, s, parse("{\"ok\":true,\"update\":false}"), "", "")
+  debug_assert(s.heal_retry_at == 900010L, "no update")
+  enter_self_heal(w, s, 300010L)
+  debug_assert(s.heal_retry_at == 900010L, "same deadline")
+  s.heal_installing = true
+  s.heal_install_deadline = 910010L
+  heal_tick(w, s, 900010L)
+  debug_assert(s.heal_installing && s.heal_retry_at == 900010L && s.heal_at == never, "installer first")
+  clear_heal(s)
+  s.heal_retry_at = never
+  let e = Engine::{ program : "", script : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let a = child(101, -1, e, 900010L, never)
+  a.heal_trial = true
+  a.ready = 900011L
+  a.admin = 1
+  a.mcp = 2
+  a.version = e.version
+  s.current = a
+  publish(w, s)
+  debug_assert(a.taken && str(parse(read(w, run + "station.json")), "version") == e.version, "published")
+  debug_assert(s.heal_delay == 300000L && s.heal_retry_delay == 1800000L && read(w, file) == record && c.latch == record, "still on trial")
+  ended(w, s, a, 900012L, 1)
+  let offline = parse(read(w, run + "station.json"))
+  debug_assert(num(offline, "pid") == pid() && num(offline, "startedAt") == 0 && str(offline, "version") == "", "offline")
+  debug_assert(s.failures == 0 && s.history.length() == 0 && s.restart == never, "no restart loop")
+  debug_assert(s.heal_retry_at == 2700012L && s.heal_retry_delay == 3600000L, "double")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_retry_failed"), "failure event")
+  fail_heal_retry(w, s, 2700012L, e.version, "ready_timeout")
+  debug_assert(s.heal_retry_at == 6300012L && s.heal_retry_delay == 3600000L, "cap")
+  debug_assert(c.durable && c.latch == record && read(w, file) == record, "breaker unchanged")
+  finish_heal_retry(w, s, a)
+  debug_assert(!a.heal_trial && !fs_exists(w, file) && c.latch == "" && !c.durable, "recovered")
+  debug_assert(s.heal_retry_at == never && s.heal_retry_delay == 900000L && s.heal_delay == 60000L, "reset")
+  debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_recovered"), "recovery event")
+  let disabled = initial(c, fixture().ports, fixture_with_retry(0L).times, "", never)
+  enter_self_heal(w, disabled, 0L)
+  debug_assert(disabled.heal_at == 60000L && disabled.heal_retry_at == never, "only plan checks")
+  debug_assert(schedule_heal_retry(disabled, 1L) == 0L && disabled.heal_retry_at == never, "disabled")
+  forget(run + "station.json")
+  forget(run + "launcher-events.jsonl")
+}
