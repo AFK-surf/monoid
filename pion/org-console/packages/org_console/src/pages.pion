@@ -90,7 +90,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
           p.takes_back(fn(){ if a.dialog=="" && a.detail=="" {back_to_list(a)} })
           p.on_key(fn(k){if k.code==ui::key_escape && a.dialog=="" && a.detail=="" && a.subview!="" {back_to_list(a);true}else{false}})
         }
-        // (a suspended organization says so above every page: its controls are gone, not refused one by one)
+        // (a suspended organization says so above every page: only operator revocation remains available)
         if suspended(a) {
           frame(p,a,page_width(a).0,(page_width(a).1,12.0),fn(e){caution(e,tr(a,"err.org_suspended"))})
         }

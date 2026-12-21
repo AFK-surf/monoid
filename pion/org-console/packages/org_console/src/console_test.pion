@@ -3880,3 +3880,195 @@ test "the audit list and drawer identify platform operators without an email" {
   let _ = in_drawer(t, label)
   t.dispose()
 }
+
+test "operator provisioning is quiet until enabled and only settings writers can turn it off" {
+  for value in ["", "false", "true"] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(s) { sent.push(s) })
+    let info = [("roles", "[\"admin\"]"), ("my_permissions", demo_perms("infraView"))]
+    if value != "" { info.push(("operator_provision", value)) }
+    a.info = json(obj(info))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    if t.find(tr(a, "opProvision")).is_some() != (value == "true") { panic("visibility " + value) }
+    if t.query(view::Role::Button, label=tr(a, "opProvisionTurnOff")).is_some() { panic("settings write required") }
+    open_dialog(a, "revokeOpProvision", a.info)
+    submit(a)
+    if a.dialog != "" || sent.length() != 0 { panic(sent.join("\n")) }
+    t.dispose()
+  }
+}
+
+test "with no operator keys the dialog offers no revocation and still checks permission at submit" {
+  let sent : Array[String] = []
+  let a = sample("settings", false, send=fn(s) { sent.push(s) })
+  stage(a, "opProvision")
+  a.keys = [a.keys[1]]
+  open_dialog(a, "revokeOpProvision", a.info)
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+  t.frame(ms=250.0)
+  if !allowed(a) || a.flag || t.find(tr(a, "opProvisionAlsoRevokeHint")).is_some() { panic("unexpected bulk revocation") }
+  a.info = json(obj([("operator_provision", "true"), ("my_permissions", demo_perms("infraView"))]))
+  submit(a)
+  if sent.length() != 0 { panic("permission lost") }
+  t.dispose()
+}
+
+test "operator keys survive by default, revocation is explicit and a refused write keeps the choice" {
+  let sent : Array[String] = []
+  let a = sample("settings", false, send=fn(s) { sent.push(s) })
+  stage(a, "opProvision")
+  a.keys.push(json("{\"created_by\":\"operator\",\"expires_at\":1}"))
+  a.keys.push(json("{\"created_by\":\"operator\",\"revoked_at\":1}"))
+  a.flag = true
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if active_operator_keys(a) != 1 { panic("only live operator keys") }
+  t.click(view::Role::Button, label=tr(a, "opProvisionTurnOff"))
+  t.frame(ms=250.0)
+  if a.flag || a.dialog != "revokeOpProvision" { panic("default choice") }
+  submit(a)
+  let req = last(sent)
+  if str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/operator-provision/revoke" || get(req, "body").stringify() != "{\"revoke_keys\":false}" { panic(req.stringify()) }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{}")]))
+  t.frame(ms=250.0)
+  if a.dialog != "revokeOpProvision" || a.error == "" || !t.find(a.error).is_some() { panic("missing refusal") }
+  t.click(view::Role::Checkbox, label=tr(a, "opProvisionAlsoRevoke").replace("{n}", "1"))
+  t.frame(ms=100.0)
+  a.demo_mode = false
+  submit(a)
+  if get(last(sent), "body").stringify() != "{\"revoke_keys\":true}" { panic(sent.join("\n")) }
+  ok(a, "{\"ok\":true,\"revoked_keys\":1}")
+  if a.dialog != "" || a.feedback == "" || str(last(sent), "path") != "/v1/orgs/" + a.org { panic("overview refresh") }
+  ok(a, "{\"roles\":[\"owner\"]}")
+  for _ in 0..<3 { ok(a, "{}") }
+  if str(last(sent), "path") != "/v1/orgs/" + a.org + "/provision-keys" { panic(sent.join("\n")) }
+  ok(a, "{\"keys\":[]}")
+  t.frame(ms=250.0)
+  if t.find(tr(a, "opProvision")).is_some() { panic("closed provisioning still shown") }
+  t.dispose()
+}
+
+test "the operator label appears only on operator keys in both lists and in the drawer" {
+  for issued in [true, false] {
+    for width in [1440.0, 390.0, 320.0] {
+      let a = sample("settings", false)
+      stage(a, "opProvision")
+      let creator = if issued { "operator" } else { "lin" }
+      a.keys = [json(obj([("id", q("opk_long")), ("name", q("Acme Ops production compute pool autoscaling group")), ("created_by", q(creator))]))]
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=1800.0)
+      t.frame(ms=250.0)
+      // The English quota hint also mentions the platform operator.
+      let labels : Array[String] = []
+      for r in t.text_runs() {
+        labels.push(r.text)
+        if r.text == tr(a, "actor.operator") && r.x1 > width - 40.0 { panic("issuer overlaps menu") }
+      }
+      if has(labels, tr(a, "actor.operator")) != issued { panic("issuer in list " + width.to_string()) }
+      t.dispose()
+    }
+    let a = sample("settings", false)
+    stage(a, "opProvision")
+    a.detail = "keys"
+    let x = a.keys[if issued { 0 } else { 1 }]
+    let t = ui::Tester::tree(fn(root) { record_drawer(root, a, x) }, w=440.0, h=900.0)
+    t.frame(ms=250.0)
+    if t.find(tr(a, "col.issuer")).is_some() != issued || t.find(tr(a, "actor.operator")).is_some() != issued { panic("issuer in drawer") }
+    t.dispose()
+  }
+}
+
+test "operator provisioning revocation has a translated audit action in all languages" {
+  let code = "org.operator_provision.revoke"
+  if !has(audit_actions, code) { panic(code) }
+  let labels : Array[String] = []
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let label = word(lang, "action." + code)
+    if label == "" || label == "action." + code || has(labels, label) { panic(lang) }
+    labels.push(label)
+  }
+}
+
+test "after operator provisioning ends, settings writers can revoke the remaining keys without a checkbox" {
+  for can_write in [false, true] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(s) { sent.push(s) })
+    stage(a, "opProvisionOffKeys")
+    if !can_write { a.info = json(obj([("roles", "[\"admin\"]"), ("my_permissions", demo_perms("infraView")), ("operator_provision", "false")])) }
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let button = tr(a, "opProvisionRevokeKeys").replace("{n}", "2")
+    if said_count(t, tr(a, "opProvision")) != 1 || !t.find(tr(a, "opProvisionOffWithKeys").replace("{n}", "2")).is_some() { panic("remaining keys hidden") }
+    if !can_write {
+      if said_count(t, tr(a, "opProvisionOff")) != 1 || t.query(view::Role::Button, label=button).is_some() { panic("read-only state") }
+      open_dialog(a, "revokeOpProvision", a.info)
+      submit(a)
+      if a.dialog != "" || sent.length() != 0 { panic("revocation without permission") }
+    } else {
+      t.click(view::Role::Button, label=button)
+      t.frame(ms=250.0)
+      if a.dialog != "revokeOpProvision" || !t.find(tr(a, "opProvisionRevokeTitle")).is_some() || !t.find(tr(a, "opProvisionRevokeNote").replace("{n}", "2")).is_some() { panic("revocation confirmation") }
+      if a.flag || t.query(view::Role::Checkbox, label=tr(a, "opProvisionAlsoRevoke").replace("{n}", "2")).is_some() || t.find(tr(a, "opProvisionNote")).is_some() { panic("unexpected choice") }
+      a.demo_mode = false
+      t.click(view::Role::Button, label=tr(a, "opProvisionRevokeAction"))
+      let req = last(sent)
+      if str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/operator-provision/revoke" || get(req, "body").stringify() != "{\"revoke_keys\":true}" { panic(req.stringify()) }
+      ok(a, "{\"ok\":true,\"revoked_keys\":2}")
+      ok(a, "{\"roles\":[\"owner\"]}")
+      for _ in 0..<3 { ok(a, "{}") }
+      if str(last(sent), "path") != "/v1/orgs/" + a.org + "/provision-keys" { panic("missing key refresh") }
+      ok(a, "{\"keys\":[]}")
+      t.frame(ms=300.0)
+      if a.dialog != "" || a.keys.length() != 0 || t.find(tr(a, "opProvision")).is_some() { panic("revoked keys kept the row") }
+    }
+    t.dispose()
+  }
+}
+
+test "suspension permits operator revocation with settings permission but blocks ordinary writes" {
+  for on in [true, false] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(s) { sent.push(s) })
+    stage(a, "opProvisionOffKeys")
+    a.info = json(obj([("roles", "[\"admin\"]"), ("status", q("suspended")), ("my_permissions", "{\"owner\":false,\"org\":[\"org.settings.write\"]}"), ("operator_provision", if on { "true" } else { "false" })]))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let button = if on { tr(a, "opProvisionTurnOff") } else { tr(a, "opProvisionRevokeKeys").replace("{n}", "2") }
+    t.click(view::Role::Button, label=button)
+    t.frame(ms=250.0)
+    write(a, "PATCH", "", "{}")
+    if writer(a) || sent.length() != 0 || !allowed(a) || a.dialog != "revokeOpProvision" { panic("suspension permissions") }
+    submit(a)
+    let req = last(sent)
+    let expected = if on { "{\"revoke_keys\":false}" } else { "{\"revoke_keys\":true}" }
+    if str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/operator-provision/revoke" || get(req, "body").stringify() != expected { panic(req.stringify()) }
+    t.dispose()
+  }
+}
+
+test "settings keeps creation and operator provisioning together above the key list, with one empty-state action" {
+  for empty in [false, true] {
+    let a = sample("settings", false)
+    stage(a, "opProvision")
+    if empty { a.keys = []; a.scroll.put(160.0) }
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let buttons = t.all(view::Role::Button, label=tr(a, "newKey"))
+    if buttons.length() != 1 { panic("expected one key action, got " + buttons.length().to_string()) }
+    let (x, y, w, h) = buttons[0].rect
+    let mid = fn(label : String) {
+      match t.find(label) { Some(at) => at.1, None => panic("missing " + label) }
+    }
+    let keys = mid(tr(a, "keys"))
+    let provision = mid(tr(a, "opProvision"))
+    if x + w > sidebar_width + 880.0 || y <= mid(tr(a, "quota")) { panic("key creation outside its section") }
+    if provision <= keys { panic("operator provisioning above keys") }
+    if empty {
+      if y <= provision { panic("empty list action in header") }
+    } else {
+      if y > keys || y + h < keys { panic("key action not aligned with its heading") }
+      if provision >= mid(str(a.keys[0], "name")) { panic("operator provisioning below the list") }
+    }
+    t.dispose()
+  }
+}

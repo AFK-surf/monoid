@@ -3,6 +3,16 @@
 import "comma_ui"
 import "comma_icons"
 import "view"
+import "ui"
+
+fn active_operator_keys(a : App) -> Int {
+  let now = ui::wall_ms() / 1000.0
+  let mut count = 0
+  for x in a.keys {
+    if str(x, "created_by") == "operator" && key_status(x, now) == "valid" { count += 1 }
+  }
+  count
+}
 
 let quota_keys : Array[String] = ["seats", "workspaces", "stations", "rigs"]
 
@@ -42,11 +52,38 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     })
     col.box(fn(sec){
       sec.rigid().gap(12.0)
-      section_head(sec,a,tr(a,"keys"),tr(a,"keysHint"),fn(_){()})
-      let data=shown(a)
+      let data = shown(a)
+      let create = fn() {
+        if !a.busy { open_dialog(a, "newKey", json(obj([("mode", q(if enrolls_agents(a) { "agent" } else { "compute" }))]))) }
+      }
+      section_head(sec, a, tr(a, "keys"), tr(a, "keysHint"), fn(k) {
+        if makes_keys(a) && data.length() > 0 {
+          if a.narrow { k.lies_along(view::Lies::End) }
+          command(k, a, tr(a, "newKey"), create, primary=true, leading?=plus(a))
+        }
+      })
+      let op_on = bool(a.info, "operator_provision")
+      let op_keys = active_operator_keys(a)
+      if op_on || op_keys > 0 {
+        let hint_key = if !op_on { "opProvisionOffWithKeys" } else if op_keys > 0 { "opProvisionHintWithKeys" } else { "opProvisionHint" }
+        let hint = tr(a, hint_key).replace("{n}", op_keys.to_string())
+        panel(sec, a, fn(box) {
+          setting_row(box, a, tr(a, "opProvision"), hint, fn(k) {
+            if a.narrow { k.lies_along(view::Lies::End) }
+            if has_org_perm(a, "org.settings.write") {
+              let label = if op_on { tr(a, "opProvisionTurnOff") } else { tr(a, "opProvisionRevokeKeys").replace("{n}", op_keys.to_string()) }
+              command(k, a, label, fn() { open_dialog(a, "revokeOpProvision", a.info) }, while_busy=true)
+            } else { text(k, tr(a, if op_on { "opProvisionOn" } else { "opProvisionOff" }), c.text_secondary) }
+          })
+        }) |> ignore
+      }
       if data.length()==0 {
         if a.busy {loading_line(sec,a)}
-        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if makes_keys(a) {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))])))} },primary=true)}})}
+        else {
+          empty_state(sec, a, comma_icons::outlined_key_2, tr(a, "noKeys"), tr(a, "noKeysHint"), fn(r) {
+            if makes_keys(a) { command(r, a, tr(a, "newKey"), create, primary=true) }
+          })
+        }
       } else {table(sec,a,layer,data)}
     })
   })

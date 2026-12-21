@@ -677,6 +677,18 @@ fn form(n : view::View, a : App) -> Unit {
       label_head(n, a, "col.team")
       choice_list(n, a, team_choices(a, managed_teams(a), none_for(a, "noTeam")))
     }
+    "revokeOpProvision" => {
+      let count = active_operator_keys(a)
+      if bool(a.info, "operator_provision") {
+        text(n, tr(a, "opProvisionNote"), c.text_secondary)
+        if count > 0 {
+          text(n, tr(a, "opProvisionKeep").replace("{n}", count.to_string()), c.text_secondary)
+          option_row(n, a, tr(a, "opProvisionAlsoRevoke").replace("{n}", count.to_string()), fn() { a.flag }, fn() { a.flag = !a.flag; draw(a) }, hint=tr(a, "opProvisionAlsoRevokeHint"))
+        }
+      } else if count > 0 {
+        text(n, tr(a, "opProvisionRevokeNote").replace("{n}", count.to_string()), c.text_secondary)
+      }
+    }
     "enroll" | "newKey" => {
       // (opened from a workspace's or a pool's own page: that one is what it enrolls into, said once at the top, and
       // neither the mode nor another target is offered)
@@ -797,6 +809,7 @@ fn enroll_locks(a : App) -> (Bool, Bool, Bool) {
 // workspace, a node into this pool), never the general one.
 fn dialog_title(a : App, key : String) -> String {
   match key {
+    "revokeOpProvision" => if bool(a.info, "operator_provision") { "opProvisionTitle" } else { "opProvisionRevokeTitle" }
     "menu" => "title"
     "once" => "copy"
     "add" => "invite"
@@ -819,6 +832,7 @@ fn action_words(a : App, key : String, item : codec::Json, risky : Bool) -> Stri
     "password" => "signin"
     "adopt" => "preview"
     "enroll" => "generate"
+    "revokeOpProvision" => if bool(a.info, "operator_provision") { "opProvisionTurnOff" } else { "opProvisionRevokeAction" }
     "newKey" => "create.key"
     "add" => "send"
     "clientReset" => "client.reset"

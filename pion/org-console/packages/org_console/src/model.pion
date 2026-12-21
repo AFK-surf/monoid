@@ -27,6 +27,17 @@ fn get(v : codec::Json, k : String) -> codec::Json {
   }
 }
 
+fn bool(v : codec::Json, k : String) -> Bool {
+  match get(v, k) {
+    codec::Json::True => true
+    _ => false
+  }
+}
+
+fn can_revoke_operator_provision(a : App) -> Bool {
+  has_org_perm(a, "org.settings.write") && (bool(a.info, "operator_provision") || active_operator_keys(a) > 0)
+}
+
 fn str(v : codec::Json, k : String) -> String {
   match get(v, k) {
     codec::Json::String(s) => s
@@ -169,6 +180,7 @@ struct App {
   mut preserve_ui_config : Bool
   mut claim_stations : Bool
   mut checked : Bool
+  mut flag : Bool
   mut role : String
   mut fields : Array[ui::Field]
   mut selected : Array[String]
@@ -210,7 +222,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, flag: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -244,10 +256,10 @@ fn is_owner(a : App) -> Bool {
   }
 }
 
-// (a suspended organization gives nobody anything to write: the cloud's `org_suspended`; its audit is still read)
+// (suspension blocks ordinary writes but still permits revoking operator provisioning and its keys)
 fn suspended(a : App) -> Bool { str(a.info, "status") == "suspended" }
 
-// (what the caller holds, as reading needs it; each write offered also asks `writer`, which a suspended organization denies)
+// (what the caller holds, as reading needs it; ordinary writes also require `writer`)
 fn has_org_perm(a : App, perm : String) -> Bool {
   if is_owner(a) { return true }
   for p in words_of(my_perms(a), "org") { if p == perm { return true } }
@@ -301,7 +313,6 @@ fn managed_teams_for(a : App, perm : String) -> Array[codec::Json] {
 // (any permission of the control plane's that writes, anywhere: the console's writes are theirs, the server saying
 // where; reading the audit log writes nothing)
 fn writer(a : App) -> Bool {
-  // (a suspended organization takes no writes from anyone: `org_suspended`, its pages still read)
   if suspended(a) { return false }
   if is_owner(a) { return true }
   for p in words_of(my_perms(a), "org") { if p != "audit.read" { return true } }
@@ -909,6 +920,7 @@ fn close(a : App) -> Unit {
   a.item = json("{}")
   a.fields = inputs()
   a.checked = false
+  a.flag = false
   a.preserve_ui_config = true
   a.claim_stations = false
   a.selected = []
@@ -920,6 +932,7 @@ fn close(a : App) -> Unit {
 }
 
 fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
+  if kind == "revokeOpProvision" && !can_revoke_operator_provision(a) { return }
   // (a role copied is a new one made from it: its name marked a copy, its words, permissions and scopes)
   if kind == "roleCopy" { open_dialog(a, "roleNew", item); return }
   close(a)

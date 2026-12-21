@@ -374,6 +374,21 @@ fn stage(a : App, page : String) -> Unit {
     "adopt_team" => { a.page = "workspaces"; a.team_filter = "t_client"; open_dialog(a, "adopt", a.info) }
     "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"
+    "opProvision" | "revokeOpProvision" | "opProvisionOffKeys" | "revokeOpProvisionOffKeys" => {
+      a.page = "settings"
+      a.edit.set("Acme Robotics")
+      if page == "opProvision" || page == "revokeOpProvision" {
+        let info = [("operator_provision", "true")]
+        for entry in pairs(a.info) { info.push((entry.0, entry.1.stringify())) }
+        a.info = json(obj(info))
+      }
+      let second = a.keys[0]
+      a.keys = [
+        json(obj([("id", q("opk_2")), ("name", q(str(a.keys[1], "name"))), ("mode", q("compute")), ("pool_id", q("p_build")), ("created_by", q("operator"))])),
+        json(obj([("id", q("opk_1")), ("name", q(str(second, "name"))), ("mode", q("agent")), ("workspace_id", q("ws1")), ("created_by", q(if page == "opProvision" { "lin" } else { "operator" }))])),
+      ]
+      if page == "revokeOpProvision" || page == "revokeOpProvisionOffKeys" { open_dialog(a, "revokeOpProvision", a.info) }
+    }
     "settings" => a.edit.set("Acme Robotics")
     _ => ()
   }

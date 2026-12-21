@@ -497,9 +497,6 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
         },width=if narrow && more {192.0} else {144.0},along=view::Along::End)
       })
     }
-    ("settings", _) => if makes_keys(a) {
-      command(r,a,tr(a,"newKey"),fn(){ if !a.busy { open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))]))) } },primary=true,leading?=plus(a))
-    }
     _ => ()
   }
 }

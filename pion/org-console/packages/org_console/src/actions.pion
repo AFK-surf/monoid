@@ -15,14 +15,20 @@ fn toggle(xs : Array[String], key : String) -> Array[String] {
   out
 }
 
+let operator_revoke_path : String = "/operator-provision/revoke"
+
 fn write(a : App, method : String, path : String, body : String) -> Unit {
   write_chain(a, [(method, path, body)])
 }
 
 // Several writes in order (people put into a department one by one), the first refusal ending the chain where it stands.
 fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0) -> Unit {
-  if a.busy || !writer(a) || steps.length() == 0 { return }
+  if a.busy || steps.length() == 0 { return }
   let step = steps[0]
+  // A suspended organization can still withdraw operator access. Never extend this to a batch or another write.
+  if step.0 == "POST" && step.1 == operator_revoke_path {
+    if steps.length() != 1 || done != 0 || a.dialog != "revokeOpProvision" || !can_revoke_operator_provision(a) { return }
+  } else if !writer(a) { return }
   let args = [("method", q(step.0)), ("path", q("/v1/orgs/" + a.org + step.1))]
   if step.2 != "" { args.push(("body", step.2)) }
   ask(a, "api", args, fn(data) {
@@ -392,6 +398,7 @@ fn move_targets(a : App, id : String) -> Array[codec::Json] {
 fn allowed(a : App) -> Bool {
   if a.busy { return false }
   if a.dialog == "password" { return a.fields[0].text().trim() != "" && a.fields[1].text() != "" }
+  if a.dialog == "revokeOpProvision" { return can_revoke_operator_provision(a) }
   if !writer(a) { return false }
   let named = a.fields[0].text().trim() != ""
   match a.dialog {
@@ -559,6 +566,7 @@ fn submit(a : App) -> Unit {
       if days != "" { pairs.push(("days", days)) }
       write(a, "POST", "/provision-keys", obj(pairs))
     }
+    "revokeOpProvision" => write(a, "POST", operator_revoke_path, obj([("revoke_keys", if !bool(a.info, "operator_provision") || a.flag { "true" } else { "false" })]))
     "revoke" => write(a, "DELETE", "/provision-keys/" + id, "")
     "clientAudience" => client_patch(a, id, audience_body(a))
     "clientReset" => client_patch(a, id, "null")
