@@ -138,7 +138,7 @@ fn pool_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 
 fn node_menu(r : view::View,a : App,layer : comma_ui::Layer,s : codec::Json) -> Unit {
   let open=signals::signal(false)
-  let b=compact_icon_button(r,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},side=if a.narrow {44.0} else {28.0},disabled=fn(){a.busy})
+  let b=compact_icon_button(r,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+station_name(s)},fn(){open.set(!open.get())},side=if a.narrow {44.0} else {28.0},disabled=fn(){a.busy})
   comma_ui::menu_node(layer,b,open,fn(){
     [comma_ui::menu_item(tr(a,"stationMove"),fn(){open_dialog(a,"stationMove",s)},disabled=pool_choices(a,a.pools,str(s,"pool_id")).length()==0),
       comma_ui::menu_item(tr(a,"release"),fn(){open_dialog(a,"release",s)},danger=true,divided=true)]

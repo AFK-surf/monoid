@@ -127,6 +127,8 @@ const H = {
   },
   log: (s) => host.logs.push(s),
 };
+H.ready=Promise.resolve({backend:"webgl2"});
+H.backendKind=()=>"webgl2";
 globalThis.__mbhost = new Proxy(H, {
   get(target, name) {
     if (name in target) return target[name];
@@ -148,6 +150,7 @@ class Socket {
   message(event) { this.onmessage({data:JSON.stringify(event)}); }
   close() { this.closed=true; this.onclose(); }
 }
+const events=new EventTarget();
 const page={
   WebSocket:Socket,
   __mbhost:globalThis.__mbhost,location:{origin:"https://org.example.com",pathname:"/",search:""},history:{replaceState(){}},
@@ -174,7 +177,8 @@ const page={
     return Response.json(results[url] || {},{status:results[url]?200:404});
   }
 };
-const {host:runtime,rt}=await boot(page,wasmBytes);
+const bootPage={...page,addEventListener:events.addEventListener.bind(events)};
+const {host:runtime,rt}=await boot(bootPage,wasmBytes);
 for(const imp of WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes))) {
   assert.ok(rt.imports[imp.module]?.[imp.name],imp.name);
 }
@@ -369,6 +373,23 @@ const body={setAttribute(k,v){this[k]=v}};
 showBootError({document:{body},navigator:{language:"zh-CN"}},Error("WebGL2"));
 assert.equal(body.role,"alert");
 assert.match(body.textContent,/WebGL/);
+// A failure after entry and one that happened before the page could subscribe.
+{
+  const body={style:{},setAttribute(k,v){this[k]=v}};
+  bootPage.document={body};
+  await Promise.resolve();
+  events.dispatchEvent(new CustomEvent("invar:fatal",{detail:{reason:"webgl2-failed"}}));
+  assert.equal(body.role,"alert");
+  assert.match(body.textContent,/WebGL/);
+  assert.ok(body.style.padding && body.style.color);
+}
+for(const renderer of [undefined,{}, {backendKind:()=>"none",post:H.post},{post:H.post,ready:Promise.resolve({backend:"none",fallbackReason:"webgl2-failed"})}]){
+  const body={style:{},setAttribute(k,v){this[k]=v}};
+  await boot({...page,__mbhost:renderer,document:{body}},wasmBytes);
+  assert.equal(body.role,"alert");
+  assert.match(body.textContent,/WebGL/);
+}
+console.log("missing host, asynchronous fatal and unavailable renderer at startup passed");
 let attempts=0;
 const asked=[];
 storage.setItem("org.select_account","1");

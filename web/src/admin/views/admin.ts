@@ -723,6 +723,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     return {
       id: strOf(s, "id"),
       name: strOf(s, "name"),
+      ...(strOf(s, "managed") === "org" ? { managed: "org" as const } : {}),
       version,
       outdated: outdatedOf(version),
       state: stationState(num(s, "last_seen"), now),
@@ -765,8 +766,10 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
   const stationSeats = get(w, "station_seats");
   const rigSeats = get(w, "rig_seats");
   const plan = strOf(w, "plan");
+  const org = get(w, "org");
   return {
     id,
+    ...(isObject(org) && strOf(org, "id") ? { org: { id: strOf(org, "id"), name: strOf(org, "name") } } : {}),
     title: strOf(w, "name"),
     creator: c !== null ? { id: strOf(c, "sub"), title: strOf(c, "name") || strOf(c, "email") } : null,
     created_at: orNull(get(w, "created_at")),

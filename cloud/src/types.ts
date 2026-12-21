@@ -264,6 +264,7 @@ export interface AdminPending {
   added_at: number;
 }
 export interface AdminWorkspace {
+  org?: { id: string; name: string };
   id: string;
   name: string;
   created_at: number;

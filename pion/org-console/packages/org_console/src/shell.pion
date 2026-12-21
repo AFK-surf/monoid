@@ -8,6 +8,8 @@ import "comma_icons"
 import "ui"
 import "view"
 
+let sidebar_width : Double = 244.0
+
 fn go(a : App, page : String) -> Unit {
   if a.writing { return }
   close(a)
@@ -301,7 +303,7 @@ fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     },fn(side,_){
       // (folded away: the page's surface takes its width, the surface itself kept with its scroll and search)
       if a.nav_collapsed {side.width(0.0).rigid();return}
-      side.width(228.0).rigid().pad_xy(12.0,12.0)
+      side.width(sidebar_width).rigid().pad_xy(12.0,12.0)
       nav(side,a,layer)
     },at_once=true)
   }

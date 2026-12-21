@@ -370,3 +370,18 @@ globalStyle(`${stepper} > button:disabled`, { color: vars.subtle, opacity: "0.5"
 globalStyle(`${stepper} > button:first-child`, { borderRight: `1px solid ${vars.line}` });
 globalStyle(`${stepper} > button:last-child`, { borderLeft: `1px solid ${vars.line}` });
 export const quotaError = style({ fontSize: vars.textMeta, color: vars.red });
+
+export const dialogFootStack = style({ width: "100%", minWidth: "0", display: "grid", gap: "10px", overflowWrap: "anywhere" });
+export const dialogFootRow = style({ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px" });
+export const orgHead = style({ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "12px", overflowWrap: "anywhere" });
+globalStyle(`${orgHead} > ${growStack}`, { flexBasis: "190px" });
+export const choices = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "8px", overflowWrap: "anywhere" });
+export const choice = style({
+  display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 10px", minWidth: "0", textAlign: "start",
+  padding: "10px 12px", background: vars.canvas, color: vars.text, border: "0", borderRadius: vars.rOption, cursor: "pointer",
+  selectors: { "&:hover": { background: vars.hover } },
+});
+export const policy = style({ width: "100%" });
+globalStyle(`${policy} button`, { paddingInline: "2px", whiteSpace: "normal", lineHeight: "15px", minWidth: "0" });
+export const warning = style({ color: vars.amber, fontSize: vars.textUi, overflowWrap: "anywhere" });
+export const stationId = style({ fontFamily: "monospace", fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" });

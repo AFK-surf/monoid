@@ -15,10 +15,14 @@ fn team_row(id : String, parent : String, path : String, name : String) -> Strin
   obj([("id", q(id)), ("parent_id", if parent == "" { "null" } else { q(parent) }), ("path", q(path)), ("depth", depth.to_string()), ("name", q(name)), ("manager_sub", "null"), ("created_at", demo_now.to_string()), ("members", "0")])
 }
 
-fn space_row(id : String, name : String, team : String, members : Int, guests : Int, agent : String, pools : Array[(String, Bool)], ui~ : String = "null") -> String {
+fn demo_unclaimed() -> String {
+  list_of([station_row("st_m1", "studio-mac", "agent", "ws1", "", 120, true), station_row("st_m2", "design-lab", "agent", "ws1", "", 7200, true)])
+}
+
+fn space_row(id : String, name : String, team : String, members : Int, guests : Int, agent : String, pools : Array[(String, Bool)], ui~ : String = "null", multi~ : Bool = false) -> String {
   let ps : Array[String] = []
   for p in pools { ps.push(obj([("id", q(p.0)), ("allow_vault_inject", p.1.to_string())])) }
-  obj([("id", q(id)), ("name", q(name)), ("team_id", if team == "" { "null" } else { q(team) }), ("members", members.to_string()), ("guests", guests.to_string()), ("stations", (if agent == "" { 0 } else { 1 }).to_string()), ("rigs", "0"), ("hub_enabled", (id != "ws6").to_string()), ("allow_guests_override", if id == "ws4" { "true" } else { "null" }), ("allow_external_xshare_override", "null"), ("agent_station", if agent == "" { "null" } else { q(agent) }), ("pools", list_of(ps)), ("ui_config", ui), ("created_at", demo_now.to_string())])
+  obj([("id", q(id)), ("name", q(name)), ("team_id", if team == "" { "null" } else { q(team) }), ("members", members.to_string()), ("guests", guests.to_string()), ("stations", (if multi { 2 } else if agent == "" { 0 } else { 1 }).to_string()), ("agent_stations", if multi { list_of([q("st_a1"), q("st_a6")]) } else { "null" }), ("unclaimed_stations", if multi { demo_unclaimed() } else { "[]" }), ("rigs", "0"), ("hub_enabled", (id != "ws6").to_string()), ("allow_guests_override", if id == "ws4" { "true" } else { "null" }), ("allow_external_xshare_override", "null"), ("agent_station", if agent == "" { "null" } else { q(agent) }), ("pools", list_of(ps)), ("ui_config", ui), ("created_at", demo_now.to_string())])
 }
 
 // (what the pictures' first workspace keeps apart from an org's defaults: usage opened to two departments, three people
@@ -86,7 +90,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   a.auth_password = false
   if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
   let roles = match page { "readOnly" | "workspace_client_auditor" => "[\"auditor\"]", "teamAdmin" | "hrView" | "infraView" => "[\"admin\"]", _ => "[\"owner\"]" }
-  a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"status\":\"active\",\"roles\":" + roles + ",\"my_permissions\":" + demo_perms(page) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":9,\"rigs\":2},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":true,\"allow_byod_station\":false,\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
+  a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"status\":\"active\",\"roles\":" + roles + ",\"my_permissions\":" + demo_perms(page) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":" + (if page == "overview_grants" { "4" } else { "9" }) + ",\"rigs\":2},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":true,\"allow_byod_station\":false,\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
   for raw in [
     team_row("t_staff", "", "/t_staff/", "正式员工"),
     team_row("t_rd", "t_staff", "/t_staff/t_rd/", "研发部"),
@@ -110,13 +114,14 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
     member_row("", "riley", "pending", ["t_client"], []),
   ] { a.members.push(json(raw)) }
   for raw in [
-    space_row("ws1", "客户端研发", "t_client", 5, 1, "st_a1", [("p_build", true)], ui=demo_client_policy),
+    space_row("ws1", "客户端研发", "t_client", 5, 1, "st_a1", [("p_build", true)], ui=demo_client_policy, multi=page == "workspace_infra"),
     space_row("ws2", "基础设施运维", "t_infra", 3, 0, "st_a2", [("p_build", false), ("p_shared", false)]),
     space_row("ws3", "值班响应", "t_oncall", 1, 0, "", []),
     space_row("ws4", "外包设计协作", "t_vendor", 1, 2, "st_a3", []),
     space_row("ws5", "产品研究", "t_research", 4, 0, "st_a4", [("p_shared", false)]),
     space_row("ws6", "法务归档", "", 0, 0, "", []),
   ] { a.spaces.push(json(raw)) }
+  if page == "workspace_infra" { a.stations.push(json(station_row("st_a6", "acme-agent-mobile", "agent", "ws1", "", 60, true))) }
   a.pools = [
     json(obj([("id", q("p_build")), ("name", q("构建沙箱池")), ("description", q("容器隔离的 CI 与测试节点")), ("team_id", q("t_infra")), ("isolation_mode", q("sandboxed")), ("created_at", demo_now.to_string()), ("stations", "[\"st_c1\",\"st_c2\",\"st_c3\"]"), ("workspaces", "[{\"workspace\":\"ws1\",\"allow_vault_inject\":true,\"granted_by\":\"alex\",\"created_at\":" + demo_now.to_string() + "},{\"workspace\":\"ws2\",\"allow_vault_inject\":false,\"granted_by\":\"alex\",\"created_at\":" + demo_now.to_string() + "}]")])),
     json(obj([("id", q("p_shared")), ("name", q("共享 GPU 机")), ("description", q("")), ("team_id", "null"), ("isolation_mode", q("shared_os")), ("created_at", demo_now.to_string()), ("stations", "[\"st_c4\"]"), ("workspaces", "[{\"workspace\":\"ws2\",\"allow_vault_inject\":false,\"granted_by\":\"lin\",\"created_at\":" + demo_now.to_string() + "},{\"workspace\":\"ws5\",\"allow_vault_inject\":false,\"granted_by\":\"lin\",\"created_at\":" + demo_now.to_string() + "}]")])),
@@ -327,6 +332,31 @@ fn stage(a : App, page : String) -> Unit {
     "binding_role" => { a.page = "policies"; open_dialog(a, "bindingAdd", json(obj([("role", q("people_admin"))]))) }
     "binding_owner" => { a.page = "policies"; open_dialog(a, "bindingAdd", json(obj([("role", q("owner"))]))) }
     // (a workspace brought in from a department's roster)
+    "adopt_error" => {
+      a.page = "workspaces"
+      for i in 1..<18 {
+        let id = "studio-" + i.to_string()
+        a.mine.push(json(obj([("id", q(id)), ("name", q("Studio " + i.to_string()))])))
+      }
+      open_dialog(a, "adopt", a.info)
+      a.option = str(a.mine[0], "id")
+      a.error = tr(a, "err.station_in_other_org")
+    }
+    "unnamed_station" => {
+      stage(a, "workspace_infra")
+      a.stations = [json(station_row("st_a1", "", "agent", "ws1", "", 90, true))]
+    }
+    "overview_grants" => {
+      a.page = "overview"
+      a.stations = [a.stations[0], a.stations[5], a.stations[6], a.stations[7]]
+      a.pools = [a.pools[0]]
+      a.recent = []
+      for pair in [("org.grant.add", "infra_admin"), ("org.grant.remove", "r_compliance")] {
+        let detail = obj([("role_id", q(pair.1)), ("scope_type", q("org")), ("scope_id", q(a.org))])
+        a.recent.push(json(obj([("action", q(pair.0)), ("actor_email", q("lin@example.com")), ("target_label", q(pair.1 + ":org")), ("detail", q(detail)), ("created_at", demo_now.to_string())])))
+      }
+    }
+    "adopt_preview" => { a.page = "workspaces"; open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("guests", "[]"), ("unclaimed_stations", demo_unclaimed())]))) }
     "adopt_team" => { a.page = "workspaces"; a.team_filter = "t_client"; open_dialog(a, "adopt", a.info) }
     "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"
