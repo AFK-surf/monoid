@@ -780,7 +780,7 @@ test "core.held omits stillfail.overview.write_top when empty, reports it after 
   }
   // Window 1: no overview write -> omitted
   let w1 = run_held()
-  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.write_top"), "window 1 should omit write_top: " + w1)
+  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.write_top") && !w1.contains("stillfail.overview.write_builds"), "window 1 should omit write_top: " + w1)
   // Window 2: trigger a real overview write -> reported
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
   let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([]))])
@@ -790,10 +790,11 @@ test "core.held omits stillfail.overview.write_top when empty, reports it after 
   }
   let w2 = run_held()
   held_must(w2.contains("\"stillfail.overview.write_top\":\"W0!S:whole=1\""), "window 2 should report write_top: " + w2)
+  held_must(w2.contains("\"stillfail.overview.write_builds\":\"?=1/0/0\""), "window 2 build writes: " + w2)
   // Window 3: no new overview write -> cleared
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
   let w3 = run_held()
-  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top"), "window 3 should omit write_top after clear: " + w3)
+  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top") && !w3.contains("stillfail.overview.write_builds"), "window 3 should omit write_top after clear: " + w3)
 }
 
 test "core.fg counts fast turns by name and starts fresh at each window" {

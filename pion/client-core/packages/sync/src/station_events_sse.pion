@@ -852,9 +852,10 @@ fn StationEvents::write_overview(
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None }, join=!skip_primary)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
+  let profile_writes : Array[Int] = []
   let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
-    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, fit_shapes_clean=fit_kept.is_some(), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, fit_shapes_clean=fit_kept.is_some(), profile_writes=Some(profile_writes), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
@@ -869,6 +870,10 @@ fn StationEvents::write_overview(
         self.rd.held.note_write(b.db.id, mode + (if !self.rd.profiles_split_proven { "!S" } else { "" }) + (if n == 0 { "=" } else { "" }), moved_edits)
       } else if n > 0 {
         self.rd.held.note_write(b.db.id, "S" + mode, moved_edits)
+      }
+      if n > 0 {
+        let prof_n = if profile_writes.length() > 0 { profile_writes[0] } else { 0 }
+        self.rd.held.note_write_build(b.db.id, self.woke.station_build, prof_n, prev_profiles.is_none())
       }
       self.rd.profiles_split_proven = split >= 0
       if n == 0 {

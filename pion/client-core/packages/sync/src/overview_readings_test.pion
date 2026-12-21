@@ -672,7 +672,10 @@ test "overview readings write telemetry T4: W/W0/!S/T/= modes, >4 keys +.. trunc
     ("k3", base_codec::json_int(0)),
   ]
   // Initial whole overview before profiles_split_proven and last_page_fields -> W0!S:whole
+  core.events.note_station_build("0.1.16872")
   owf_whole(core, base_fs)
+  let cold = core.take_overview_write_builds()
+  or_must(cold == "0.1.16872=1/1/1", "cold: " + cold)
   let w0 = core.take_overview_writes()
   or_must(w0 == "W0!S:whole=1", "T4 W0!S: got " + w0)
   // Second whole overview with >4 changed keys -> W:k1+k2+k3+k4+..
@@ -687,6 +690,8 @@ test "overview readings write telemetry T4: W/W0/!S/T/= modes, >4 keys +.. trunc
     ("k3", base_codec::json_int(3)),
   ]
   owf_whole(core, many_fs)
+  let hot = core.take_overview_write_builds()
+  or_must(hot == "0.1.16872=1/0/0", "hot: " + hot)
   let w_many = core.take_overview_writes()
   or_must(w_many == "W:k1+k2+k3+k4+..=1", "T4 W >4 keys: got " + w_many)
   // Tagged overview read -> T:name
@@ -703,11 +708,13 @@ test "overview readings write telemetry T4: W/W0/!S/T/= modes, >4 keys +.. trunc
   core.events.finish_overview_read(tagged_fs, overview_tag=Some(("etag-1", "scope-1")))
   let t_res = core.take_overview_writes()
   or_must(t_res == "T:name=1", "T4 T mode: got " + t_res)
+  let _ = core.take_overview_write_builds()
   // Unchanged row write (n == 0) -> T=:whole
   match core.events.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { core.events.write_overview(b, base_codec::Json::Obj(tagged_fs), [], prev_fields=Some(tagged_fs), overview_tag=Some(("etag-2", "scope-1"))) }) {
     sql::SqlResult::Ok(n) => or_must(n == 0, "T4 = mode expected n == 0, got " + n.to_string())
     sql::SqlResult::Err(e) => panic("T4 = mode write_overview: " + e.to_string())
   }
+  or_must(core.take_overview_write_builds() == "", "unchanged row has no build writes")
   let eq_res = core.take_overview_writes()
   or_must(eq_res == "T=:whole=1", "T4 = mode: got " + eq_res)
   // Direct OverviewReadings unit checks: same, >32 bucket cap -> other, top-6 sort & tie-break, db_id switch clear
@@ -729,4 +736,25 @@ test "overview readings write telemetry T4: W/W0/!S/T/= modes, >4 keys +.. trunc
   let _ = r.of(2, OR_ST)
   or_must(r.take_writes() == "", "T4 db_id switch clears writes")
   sh.dispose()
+}
+
+test "overview readings write builds rank profile slots then writes then name within a database" {
+  let r = OverviewReadings::new()
+  r.note_write_build(1, "", 0, true)
+  or_must(r.take_write_builds() == "?=1/0/0", "unknown build")
+  or_must(r.take_write_builds() == "", "take clears")
+  for k in ["f", "e", "d", "c", "b", "a"] { r.note_write_build(1, k, 1, false) }
+  r.note_write_build(1, "f", 0, true)
+  r.note_write_build(1, "z", 2, true)
+  let top = r.take_write_builds()
+  or_must(top == "z=1/2/1,f=2/1/0,a=1/1/0,b=1/1/0,c=1/1/0,d=1/1/0", top)
+  for i in 0..<34 { r.note_write_build(1, i.to_string(), 1, true) }
+  let folded = r.take_write_builds()
+  or_must(folded == "other=2/2/2,0=1/1/1,1=1/1/1,10=1/1/1,11=1/1/1,12=1/1/1", folded)
+  r.note_write_build(1, "old", 2, true)
+  r.note_write_build(2, "new", 1, false)
+  or_must(r.take_write_builds() == "new=1/1/0", "build switch")
+  r.note_write_build(2, "old", 2, true)
+  r.note_write(3, "W", None)
+  or_must(r.take_write_builds() == "", "mode switch")
 }

@@ -181,9 +181,20 @@ fn ClientReports::first_round_ends(r : ClientReports, st : String, cut : Bool) -
       for a in open.round.attrs(cut) {
         open.span.put(a.0, a.1)
       }
+      match r.station_builds.get(st) {
+        Some(b) if b.length() > 0 => open.span.put("stillfail.station.build", base_codec::json_str(b))
+        _ => ()
+      }
       r.end_span(open.span)
     }
     None => ()
+  }
+}
+
+fn ClientReports::note_station_build(r : ClientReports, st : String, build : String) -> Unit {
+  if build.length() == 0 { return }
+  if r.station_builds.contains(st) || r.station_builds.length() < 128 {
+    r.station_builds.set(st, build)
   }
 }
 
