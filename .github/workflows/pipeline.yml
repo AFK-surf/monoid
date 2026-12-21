@@ -69,6 +69,8 @@ jobs:
       win_updater_cached: ${{ steps.win-updater-ready.outputs.ready }}
       natives_mac: ${{ steps.natives.outputs.natives_mac }}
       mac_matrix: ${{ steps.natives.outputs.mac_matrix }}
+      mac_shell_key: ${{ steps.natives.outputs.mac_shell_key }}
+      mac_ghostty_vt_key: ${{ steps.natives.outputs.mac_ghostty_vt_key }}
       natives_mac_manifests: ${{ steps.natives.outputs.natives_mac_manifests }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
       natives_mac_shell_station: ${{ steps.natives.outputs.natives_mac_shell_station }}
@@ -193,6 +195,11 @@ jobs:
             } >> "$RUNNER_TEMP/plan"
           fi
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
+          if { [ "$GITHUB_REF" = refs/heads/main ] && grep -qx 'mac_beta=true' "$RUNNER_TEMP/plan"; } || grep -qx 'release_smoke=true' "$RUNNER_TEMP/plan"; then
+            echo "MAC_DESKTOP_BUILD=true" >> "$GITHUB_ENV"
+          else
+            echo "MAC_DESKTOP_BUILD=false" >> "$GITHUB_ENV"
+          fi
           build_number=$(git rev-list --count HEAD)
           case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
@@ -260,6 +267,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Match desktop-build's condition on every event, including dispatch and branch smoke builds.
+          if [ "${MAC_DESKTOP_BUILD:-false}" = true ]; then
+            mac_shell_key=$(node scripts/native.ts key shell-apple darwin-arm64)
+            mac_ghostty_vt_key=$(node scripts/native.ts key ghostty-vt darwin-arm64)
+            [ -n "$mac_shell_key" ]
+            [ -n "$mac_ghostty_vt_key" ]
+            echo "mac_shell_key=$mac_shell_key" >> "$GITHUB_OUTPUT"
+            echo "mac_ghostty_vt_key=$mac_ghostty_vt_key" >> "$GITHUB_OUTPUT"
+          fi
           # One `native.ts missing` for every list below, split here: each call started Node, listed the release and
           # read the checkout's keys again, three to eight calls 20-40 s of plan (main 44674271258, 2026-11-20). `pick`
           # is what of $all is in the lists named (each part:target, as the BRANCH_ lists say them), in $all's order.
@@ -5460,10 +5476,22 @@ jobs:
         uses: actions/checkout@v7
         with:
           sparse-checkout: &pipeline-desktop-build-paths |
-            /.github/
+            /.github/workflows/pipeline.yml
+            /.github/actions/node/
+            /.github/actions/natives/
+            /.github/actions/pion-ui/
+            # The workflow gate checks local actions and scripts on both runner paths.
+            /.github/actions/setup-mac/
+            /.github/actions/disk-mark/
+            /.github/action-archives.sh
+            /scripts/node-here.sh
+            /scripts/release-put.sh
             /.node-version
             /package.json
-            /scripts/
+            /scripts/with-timeout.sh
+            /scripts/native.ts
+            /scripts/native-handoff.mjs
+            /scripts/download-artifact.sh
             /pion/app/
             /pion/ui/
             /pion/client-core/
@@ -5490,6 +5518,8 @@ jobs:
             /shared/
             /web/public/avatars/
             !*_test.pion
+            !/pion/app/scripts/test_*.py
+            !/pion/app/scripts/mac-dmg*.sh
             !/pion/app/e2e/
             !/pion/app/screens/
             !/pion/app/android/
@@ -5523,40 +5553,28 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - if: runner.environment != 'self-hosted'
-        uses: ./.github/actions/setup
-        with: { pnpm: 'false' }
-      - uses: ./.github/actions/natives
-        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '' }}" }
-      - name: The macOS shell's native key
-        id: native-keys
-        if: runner.environment != 'self-hosted'
-        run: |
-          set -o pipefail
-          shell_key=$(node scripts/native.ts key shell-apple darwin-arm64)
-          [ -n "$shell_key" ]
-          echo "key=natives-shell-apple-darwin-arm64-$shell_key" >> "$GITHUB_OUTPUT"
-          ghostty_vt_key=$(node scripts/native.ts key ghostty-vt darwin-arm64)
-          [ -n "$ghostty_vt_key" ]
-          echo "shell_key=$shell_key" >> "$GITHUB_OUTPUT"
-          echo "ghostty_vt_key=$ghostty_vt_key" >> "$GITHUB_OUTPUT"
       # mac-app.sh clears out/pion-ui/macos if the deployment target changes.
       - run: mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
       - id: mac-reuse
         if: runner.environment != 'self-hosted'
         timeout-minutes: 1
         env:
-          SHELL_KEY: ${{ steps.native-keys.outputs.shell_key }}
-          GHOSTTY_VT_KEY: ${{ steps.native-keys.outputs.ghostty_vt_key }}
+          SHELL_KEY: ${{ needs.plan.outputs.mac_shell_key }}
+          GHOSTTY_VT_KEY: ${{ needs.plan.outputs.mac_ghostty_vt_key }}
           STILLFAIL_NO_MAC_REUSE: ${{ vars.STILLFAIL_NO_MAC_REUSE }}
         run: python3 pion/app/scripts/ci_mac_reuse.py fetch
+      - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        uses: ./.github/actions/node
+      - if: steps.mac-reuse.outputs.hit != 'true'
+        uses: ./.github/actions/natives
+        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '' }}" }
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v6
         id: shell
         if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
-          key: ${{ steps.native-keys.outputs.key }}
+          key: natives-shell-apple-darwin-arm64-${{ needs.plan.outputs.mac_shell_key }}
       - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -5673,8 +5691,8 @@ jobs:
         env:
           INVAR_BUILD: ${{ needs.plan.outputs.build_number }}
           STILLFAIL_BUILT: ${{ steps.mac-reuse.outputs.hit == 'true' && '1' || '' }}
-          SHELL_KEY: ${{ steps.native-keys.outputs.shell_key }}
-          GHOSTTY_VT_KEY: ${{ steps.native-keys.outputs.ghostty_vt_key }}
+          SHELL_KEY: ${{ needs.plan.outputs.mac_shell_key }}
+          GHOSTTY_VT_KEY: ${{ needs.plan.outputs.mac_ghostty_vt_key }}
         run: |
           set -eu
           case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
@@ -5750,7 +5768,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
-          key: ${{ steps.native-keys.outputs.key }}
+          key: natives-shell-apple-darwin-arm64-${{ needs.plan.outputs.mac_shell_key }}
       - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
         uses: actions/cache/save@v6
         continue-on-error: true

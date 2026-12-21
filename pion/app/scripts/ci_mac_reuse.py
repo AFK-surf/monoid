@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -14,36 +15,36 @@ import urllib.request
 import zipfile
 
 import ci_mq_artifact as mq
-import ci_plan_pion_ui as plan
 
 WORKFLOW = ".github/workflows/pipeline.yml"
 BINARY = "youdid.wtf.app/Contents/MacOS/youdid.wtf"
 MANIFEST = "mac-reuse-manifest.json"
 DEST = Path("pion/app/out/pion-ui/macos/stillfail")
 LIMIT = 256 * 1024 * 1024
-# Inputs in desktop-build's checkout that the Pion test planner need not track.
-LINK_INPUTS = (
-    "client/shell/", "client/i18n/", "client/iroh-wasm/", "client/Cargo.toml", "client/Cargo.lock",
-    "libs/mesh-transport/", "vendor/", "shared/", "web/public/avatars/", "scripts/native.ts",
-    "pion/app/native/", "pion/app/macos/", "pion/app/scripts/", "pion/app/TOOLCHAIN",
-    "pion/app/pion.", "pion/ui/pion.", "pion/station/packages/sqlite_ffi/", "pion/station/pion.toml",
-    "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/plugin_registry/",
-    "pion/plugin_sdk/", "pion/client-core/", "pion/base/", "pion/rules/", "pion/sched/", "pion/wasm_vm/",
-    WORKFLOW, ".github/actions/pion-ui/", ".github/actions/natives/", ".github/actions/setup/",
-    ".node-version", "package.json",
-)
 
 
 def compatible(paths):
-    if any(p.startswith(LINK_INPUTS) for p in paths):
+    if not all(os.getenv(key, "").strip() for key in ("SHELL_KEY", "GHOSTTY_VT_KEY")):
         return False
-    if "host" in plan._input_changes(paths, {}):
-        return False
-    for path in paths:
-        mapped = plan.plan_paths([path], main=True)
-        if mapped["host"] or not (any(mapped.values()) or plan._is_main_ignored(path)):
+    try:
+        workflow = Path(WORKFLOW).read_text(encoding="utf-8")
+        blocks = re.findall(r"^          sparse-checkout: &pipeline-desktop-build-paths \|\n"
+                            r"((?:            .*\n|\n)+)", workflow, re.MULTILINE)
+        if len(blocks) != 1:
             return False
-    return True
+        rules = [line[12:] for line in blocks[0].splitlines() if line.strip()]
+        if not any(not line.startswith(("#", "!")) for line in rules):
+            return False
+        # Let Git apply the same ordered non-cone patterns to both added and deleted paths.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as patterns:
+            patterns.write("\n".join(rules) + "\n")
+            patterns.flush()
+            matches = subprocess.check_output(
+                ["git", "sparse-checkout", "check-rules", "--no-cone", "-z", "--rules-file", patterns.name],
+                input=b"".join(path.encode() + b"\0" for path in paths), timeout=5)
+            return not matches
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
 
 
 def git(*args):

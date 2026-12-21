@@ -41,7 +41,11 @@ class MacReuse(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
+        workflow = Path(mac.__file__).resolve().parents[3] / mac.WORKFLOW
         os.chdir(tmp.name)
+        subprocess.check_call(["git", "init", "-q"])
+        Path(mac.WORKFLOW).parent.mkdir(parents=True)
+        Path(mac.WORKFLOW).write_bytes(workflow.read_bytes())
         env = patch.dict(os.environ, RUNNER_TEMP=tmp.name, GITHUB_OUTPUT="output", GH_TOKEN="test",
                          GITHUB_API_URL="https://api.github.com", GITHUB_REPOSITORY=REPO,
                          SHELL_KEY="shell", GHOSTTY_VT_KEY="vt", STILLFAIL_NO_MAC_REUSE="")
@@ -93,7 +97,11 @@ class MacReuse(unittest.TestCase):
     def test_round_trip(self):
         self.inner.append((link("youdid.wtf.app/Contents/Frameworks/Squirrel.framework/Versions/Current"), "A"))
 
-        def worker(command, timeout):
+        run = subprocess.run
+
+        def worker(command, timeout, **kwargs):
+            if command[0] == "git":
+                return run(command, timeout=timeout, **kwargs)
             self.assertLessEqual(timeout, 20)
             return subprocess.CompletedProcess(command, 0 if mac.lookup(Path(command[-1])) else 1)
 
@@ -107,11 +115,35 @@ class MacReuse(unittest.TestCase):
         self.assertTrue(mac.compatible([]))
         self.assertTrue(mac.compatible(["README.md", "station/src/example.ts", "web/src/page.ts"]))
         self.assertTrue(mac.compatible(["pion/ui/packages/widgets/src/foo_test.pion"]))
-        for path in ["unknown-build-file", "pion/app/packages/stillfail_host/src/a.pion",
+        self.assertTrue(mac.compatible(["unknown-build-file", "server/a", "pion/station-main/a",
+                                        "pion/launcher/a", "test/a", "scripts/plan.sh",
+                                        "pion/app/scripts/test_a.py", "pion/app/scripts/mac-dmg.sh"]))
+        for path in ["pion/client-core/src/main.pion", "pion/app/packages/core/src/no_engine_native_test.pion",
+                     "pion/updater/packages/a/b_test.pion", "pion/app/packages/stillfail_host/src/a.pion",
                      "web/public/avatars/a.png", "client/shell/src/lib.rs", "pion/app/native/tool.m",
                      "scripts/native.ts", "pion/ui/pion.lock", mac.WORKFLOW, ".github/actions/natives/action.yml"]:
             with self.subTest(path=path):
                 self.paths = ["README.md", path]
+                self.assertFalse(mac.lookup(Path("out")))
+        self.opener.open.assert_not_called()
+
+    def test_rules(self):
+        workflow = Path(mac.WORKFLOW)
+        workflow.unlink()
+        self.assertFalse(mac.compatible([]))
+        anchor = "          sparse-checkout: &pipeline-desktop-build-paths |\n"
+        for value in ["other: true", anchor, anchor + "            # empty\n"]:
+            workflow.write_text(value)
+            self.assertFalse(mac.compatible(["server/a"]))
+        workflow.write_text(anchor + "".join("            " + rule + "\n" for rule in
+                            ["/app/", "!*.py", "/app/src/**/keep?.py"]))
+        self.assertTrue(mac.compatible(["other/app/a", "app/drop.py"]))
+        self.assertFalse(mac.compatible(["app/src/sub/keep1.py"]))
+        self.assertFalse(mac.compatible(["app/a\nb"]))
+
+    def test_missing_keys(self):
+        for key in ("SHELL_KEY", "GHOSTTY_VT_KEY"):
+            with patch.dict(os.environ, {key: ""}):
                 self.assertFalse(mac.lookup(Path("out")))
         self.opener.open.assert_not_called()
 
