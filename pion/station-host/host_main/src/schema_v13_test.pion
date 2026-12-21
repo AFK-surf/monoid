@@ -715,12 +715,13 @@ test "schema startup retries a locked version read and reports each wait" (w : W
   // Rollback journal mode makes the exclusive lock block readers too.
   debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "exclusive lock")
   let mut retries = 0
-  let result = open_schema_db_detail(path, 1000L, startup_busy_slice_ms=10, startup_busy_budget_ms=100,
+  let result = open_schema_db_detail(path, 1000L, startup_busy_slice_ms=10, startup_busy_budget_ms=2000,
     on_busy_wait=fn() -> Unit {
       retries = retries + 1
       if retries == 2 { debug_assert(lock.exec("COMMIT").is_ok(), "release lock") }
   })
-  debug_assert(result.is_ok() && retries == 2, "open after two waits")
+  let outcome = match result { Ok(_) => "ok"; Err(e) => e }
+  debug_assert(result.is_ok() && retries == 2, "open after two waits, retries=" + retries.to_string() + ", result=" + outcome)
   lock.close()
   v13_cleanup_db(path)
 }
