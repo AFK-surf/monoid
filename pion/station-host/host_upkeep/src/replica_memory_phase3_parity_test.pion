@@ -16,6 +16,7 @@ import "station_sys"
 
 fn rmp3_head(to : Int64, made : Int64, gen : String, batches : Array[String]) -> Bytes {
   let h = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CP_ORIGIN,
     workspace: "ws1",
@@ -52,7 +53,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     history: history,
     retry_gate: RetryGate::load(base, 0L),
   }
-  CopiesHandle::{
+  CopiesHandle::{keeper_views:Mutex::new(Map::new()),
     s3: s3,
     wake: Channel::new(1),
     woken: AtomicInt::new(0),

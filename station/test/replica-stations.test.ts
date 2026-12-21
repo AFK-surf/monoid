@@ -13,7 +13,7 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
-import { CHECK_BYTES, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { CHECK_BYTES, METER, PATH_LIMIT, NotDirect, LAN_ONLY, REUSE_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, peerCall } from "../src/mesh/peer.ts";
 import { Cloud } from "../src/cloud/state.ts";
@@ -25,7 +25,7 @@ import { Copies, GATHER_MS, HANDOVER_QUIET_MS, NOT_LAN_FIRST_MS, NOT_LAN_MS, PEE
 import { type Head, asHead, isHex64 } from "../src/replica/format.ts";
 import { keepers } from "../src/replica/peers.ts";
 import type { NormalizedBackupConfig } from "../src/replica/backup-config.ts";
-import { handOver, FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
+import { holdsAllLogical, handOver, FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
 import { readCopy, takeBack } from "./reference/replica-restore.ts";
 import type { Told } from "../src/replica/export.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
@@ -71,6 +71,7 @@ class Mesh {
   readonly gone = new Set<string>();
   /// Stations reached only through a relay or across the internet: a request that may go only on the local network
   /// (mesh/bus.ts `LAN_ONLY`) is not sent to them (`NotLan`), as mesh/peer.ts keeps it off such a path.
+  readonly paths = new Map<string,"lan"|"direct"|"relay">();
   readonly offLan = new Set<string>();
   /// How many requests were kept off such a path.
   offLanRefused = 0;
@@ -81,14 +82,22 @@ class Mesh {
   /// Stations asked through the station transport itself (mesh/peer.ts `peerCall`), as the test sets it up.
   readonly through = new Map<string, (ws: string | null, request: Json) => Promise<Json>>();
 
-  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
+  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { relayDailyBytes?: number; sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const bus = new PeerBus({ sleep: busOpts?.sleep ?? (async () => {}) });
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, workspaces, bus } as Node;
     bus.attach(async (to, ws, request) => {
-      if ((this.offLan.has(to) || this.offLan.has(id)) && request?.[LAN_ONLY] === true) {
+      const path = this.paths.get(to);
+      if (path && request?.[METER]) {
+        request[METER].tier = path;
+        request[METER].path = path === "relay" ? "relay" : "direct";
+        if (path !== "lan" && request[PATH_LIMIT] === "lan") throw new NotLan("not LAN");
+        if (path === "relay" && request[PATH_LIMIT] === "direct") throw new NotDirect("relayed");
+        request[METER].sent += 123;
+      }
+      if ((this.offLan.has(to) || this.offLan.has(id)) && (request?.[LAN_ONLY] === true || request?.[PATH_LIMIT] === "direct")) {
         this.offLanRefused++;
         throw new NotLan("that station is not reached directly on this station's local network");
       }
@@ -122,6 +131,7 @@ class Mesh {
       changed: () => {},
       restart: async () => null,
       ...(busOpts?.traces ? { traces: busOpts.traces } : {}),
+      relayDailyBytes: busOpts?.relayDailyBytes,
       ...(busOpts?.backup ? { backup: busOpts.backup } : {}),
     });
     (node as Json).runner = runner;
@@ -2768,7 +2778,7 @@ test("NotLan exclusion skips level warning and ends replica.level span without e
       "NotLan must not emit a place not brought level warning",
     );
     assert.ok(
-      lines.some((l) => l.level === "INFO" && l.message === "a station not reached directly on the local network: no copies go to it for now" && l.fields.place === B),
+      lines.some((l) => l.level === "INFO" && l.message === "a station not reached directly on the local network: retrying the local path later" && l.fields.place === B),
       "#foundNotLan info log is still emitted",
     );
     const levelSpans = ended.filter((s) => s.name === "replica.level");
@@ -3132,7 +3142,7 @@ test("a handover's backoff is kept per set of keepers: one flipping off and on t
   let xMode: "notLan" | "reset" = "notLan";
   const ask = c.bus.ask.bind(c.bus);
   c.bus.ask = async (s: string, req: Json) => {
-    if (s === X && req?.[LAN_ONLY] === true) {
+    if (s === X && (req?.[LAN_ONLY] === true || req?.[PATH_LIMIT] === "direct")) {
       if (xMode === "notLan") throw new NotLan("that station is not reached directly on this station's local network");
       throw new Error("stream reset");
     }
@@ -3174,5 +3184,82 @@ test("a handover's backoff is kept per set of keepers: one flipping off and on t
     assert.ok(existsSync(join(keptDir(c.data), HOME, A)), "C keeps A's copy while none holds it");
   } finally {
     hearLines(null);
+  }
+});
+
+test("an isolated station uses one relay, then stops sending there when direct returns", async () => {
+  const mesh = new Mesh();
+  const [a,b,c] = [id("a"),id("b"),id("c")];
+  mesh.rosters.set(HOME,[a,b,c]);
+  const source = mesh.add(a,[HOME],station());
+  for (const peer of [b,c]) {
+    mesh.add(peer,[HOME]);
+    mesh.paths.set(peer,"relay");
+  }
+  for (const node of mesh.nodes.values()) await node.copies.start();
+  await mesh.settle();
+  const held = holders(mesh,HOME,a);
+  assert.equal(held.length,1);
+  const direct = held[0] === b ? c : b;
+  assert.ok(existsSync(join(source.data,"replica","relay-budget.json")));
+  mesh.paths.set(direct,"direct");
+  await mesh.clock.move(NOT_LAN_FIRST_MS + 1);
+  await mesh.settle();
+  assert.ok(holders(mesh,HOME,a).includes(direct));
+  assert.deepEqual((source.copies.overview(HOME) as Json).keepers.map((k: Json) => k.path),["direct"]);
+});
+
+test("an isolated station reports quota before starting another relay stream", async () => {
+  const mesh = new Mesh();
+  const a = id("a"), b = id("b");
+  mesh.rosters.set(HOME, [a, b]);
+  const source = mesh.add(a, [HOME], station(), { relayDailyBytes: 100 });
+  mesh.add(b, [HOME]);
+  mesh.paths.set(b, "relay");
+  for (const node of mesh.nodes.values()) await node.copies.start();
+  await mesh.settle();
+  const keeper = (source.copies.overview(HOME) as Json).keepers[0];
+  assert.equal(keeper.reason, "quota");
+  assert.equal(keeper.tier, "chat");
+  assert.equal(keeper.path, "relay");
+  assert.deepEqual(holders(mesh, HOME, a), []);
+});
+
+test("light and legacy keepers omit originals and history and cannot authorize deleting the complete copy", async () => {
+  const [small, large, preview, history] = [id("1"), id("2"), id("3"), id("4")];
+  const head: Head = {
+    v: 1, origin: id("a"), workspace: HOME, name: "a", dataDir: "", gen: "lz5x0-0123abcd",
+    to: 4, made: 40, chats: 1, messages: 1, bytes: 10, runs: [{ run: "r1", from: 1 }],
+    batches: ["0000000001-0000000004-00000000.ndjson.zst"],
+    files: { [small]: 262144, [large]: 262145 }, lightFiles: { [small]: 262144, [preview]: 32 },
+    transcriptFiles: { [history]: 123 },
+  };
+  for (const invalid of [{ bad: 1 }, { [preview]: -1 }, { [preview]: 1.5 }, { [preview]: 2 ** 53 }])
+    assert.equal(asHead({ ...head, lightFiles: invalid }), null);
+  const held = (h: Head, files: string[]) => ({ gens: [{ gen: h.gen, head: h, batches: h.batches }], files });
+  for (const modern of [true, false]) {
+    const sent: string[] = [];
+    const heads: Head[] = [];
+    const place: Place = {
+      takesLight: () => modern,
+      held: async () => nothingHeld(),
+      put: async (_ws, _origin, _gen, kind, _name, bytes) => {
+        if (kind === "head") heads.push(JSON.parse(Buffer.from(bytes).toString()));
+      },
+      putFile: async (_ws, _origin, hash) => { sent.push(hash); },
+      drop: async () => assert.fail("no cleanup during downgrade"),
+    };
+    const own = { head, batch: async () => Buffer.from("b"), sources: async (hs: string[]) => new Map(hs.map(h => [h, "/src/" + h])) };
+    await level(place, HOME, own, null, { tier: "chat", includeTranscripts: true });
+    assert.deepEqual(sent, modern ? [small, preview] : [small]);
+    assert.equal(heads.length, 1);
+    const wire = heads[0]!;
+    assert.deepEqual(wire.lightFiles, modern ? head.lightFiles : undefined);
+    assert.equal(wire.transcriptFiles, undefined);
+    assert.equal(wire.transcriptManifest, undefined);
+    assert.equal(await holdsAllLogical(held(head, [small, large, preview, history]), held(wire, sent)), false);
+    sent.length = 0;
+    await level(place, HOME, own, null, { tier: "full", includeAttachments: false, includeTranscripts: true });
+    assert.deepEqual(sent, modern ? [small, preview, history] : [small, history]);
   }
 });

@@ -141,6 +141,7 @@ test "backup_config: view redacts brokerToken and encryptionKey and omits broker
     1,
   ))
   let cfg = NormalizedBackupConfig::{
+    include_attachments: true, include_transcripts: false,
     mode: "auto",
     stations: [],
     accept_others: true,
@@ -365,6 +366,7 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   let brk = bb_ok(normalize_s3_target(bb_broker_json(), 0))
   let brk_other_domain = bb_ok(normalize_s3_target(bb_broker_json(domain="org-beta.prod"), 0))
   let s3t = NormalizedS3Target::{
+    include_attachments: true,
     id: "s3a",
     name: "BYO",
     kind: "s3",
@@ -429,6 +431,7 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   assert(s3_known_fingerprint(brk) != s3_known_fingerprint(brk_rot))
 
   let cfg_a = NormalizedBackupConfig::{
+    include_attachments: true, include_transcripts: false,
     mode: "auto", stations: [], accept_others: true, s3: [brk], upload_mbps: 8.0, evict_archived_after_days: 7,
   }
   let cfg_b = NormalizedBackupConfig::{ ..cfg_a, s3: [brk_other_domain] }
@@ -436,4 +439,11 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   assert(targets_moved(cfg_a, cfg_b) == ["brk1"])
   assert(targets_moved(cfg_a, cfg_s3) == ["brk1"])
   assert(targets_moved(cfg_a, cfg_a).length() == 0)
+}
+
+test "station content policy defaults and overrides" {
+  let def = read_backup_config(base_codec::json_null())
+  debug_assert(def.include_attachments && !def.include_transcripts, "defaults")
+  let cfg = read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([("includeAttachments",base_codec::json_bool(false)),("includeTranscripts",base_codec::json_bool(true))]))]))
+  debug_assert(!cfg.include_attachments && cfg.include_transcripts, "overrides")
 }

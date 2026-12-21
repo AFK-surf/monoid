@@ -436,12 +436,15 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
 }
 
 fn live_publish(
-  level : S3Level, data : String, head : station_replica::Head,
+  level : S3Level, data : String, source_head : station_replica::Head,
   open_catalog : () -> Result[Catalog,String],
   sources : (Array[String]) -> Result[Map[String,String],String],
   published : (Int64) -> Unit, retire : Bool, seen : (String) -> Unit,
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
 ) -> Result[Int,String] {
+  let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
+  let originals = level.client.target.include_attachments
+  let light = head.light()
   let gen = head.gen
   let ws = head.workspace
   let tf = if level.client.target.include_transcripts { own_transcripts(data,head)?.unwrap_or(Map::new()) } else { Map::new() }
@@ -505,6 +508,10 @@ fn live_publish(
         let meta : Map[String,station_replica::FileMeta] = Map::new()
         let need : Array[String] = []
         for hash in head.files.keys() {
+          if !originals && !light.contains(hash) && !tf.contains(hash) {
+            match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] => meta.set(hash,m); _ => () }
+            continue
+          }
           match previous.get(hash) {
             Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m)
             _ => need.push(hash)
@@ -607,7 +614,7 @@ fn live_publish(
         let transcripts : Map[String,Int64] = Map::new()
         for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash,tf[hash]) } }
         let wire = station_replica::Head::{..head,transcript_files:Some(transcripts),transcript_manifest:None,partial:head.partial || partial}
-        let retire_older = retire && !wire.partial && missing == 0
+        let retire_older = retire && originals && !wire.partial && missing == 0
         let logs = view.publish_logs(level,data,wire,heads,base,retire_older)?
         view.publish(heads,wire,meta,retire_older,logs=logs)?
         Ok(Some(LivePass::{cat:cat,heads:heads,missing:missing,partial:partial,single:single,wire_partial:wire.partial}))

@@ -46,6 +46,7 @@ pub struct ExportAsk {
 // The copies' thread as others reach it: what they tell it is kept aside (`said`, the answers of stations asked in
 // `replies`) and it is woken by one message at a time (`woken`), so a sender never waits on it, however slow a keeper.
 pub struct CopiesHandle {
+  keeper_views : Mutex[Map[String,String]]
   s3 : S3Backup
   wake : Channel[Bool]
   woken : AtomicInt
@@ -181,12 +182,13 @@ struct Copies {
   // Which stations said they take heads as patches (`heads`, copies.ts `#peerPatch`).
   peer_patch : Map[String, Bool]
   // Which stations said they take heads naming their transcripts by manifest (`heads`, copies.ts `#peerManifest`).
+  paths : Map[String,String]
+  peer_light : Map[String,Bool]
   peer_manifest : Map[String, Bool]
   clock_ms : Option[AtomicInt]
   // What each keeper was sent and answered, said a minute at a time (copies_sent.pion).
   sent : SentMinutes
-  // The stations found not reached directly on the local network (host_mesh `NOT_LAN_WHY`), till when each is left out
-  // of the places for copies (copies.ts `#notLan`): copies go only direct on the local network.
+  // Next LAN probe for each remote keeper. Lightweight copies can continue during backoff.
   not_lan : Map[String,Int64]
   // How many times running each was found so (`NOT_LAN_FIRST_MS` doubled as many times).
   not_lan_tries : Map[String,Int]
@@ -211,7 +213,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let refresh = LiveRefresh::{said:said,wake:wake,woken:woken}
   let traces : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(COPIES_TRACES_MOST)
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane),traces=Some(traces))
-  let h = CopiesHandle::{s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces}
+  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit {
     let mut trimmed_idle = true
@@ -242,7 +244,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
     }
   })
   spawn(s,fn() -> Unit {
-    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
     c.run(w)
   })
   let _ = plane.serve(["replica."],base_codec::json_obj([("copies",base_codec::json_int(1))]),h.peers,0L,spooled=["replica.put"],spool_dir="replicas/.spool")
@@ -401,6 +403,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     if self.hand_at >= 0L && self.hand_at <= now { self.hand_at = -1L; self.run_hand_over(w) }
     self.fire_due_keeping(w)
     self.say_sent(w)
+    self.publish_keepers()
   }
   self.say_sent(w, all=true)
   let _ = self.handle.chats.emit_telemetry_if_due(self.now_ms(w), window_ms=telemetry_ms, force=true)
@@ -564,7 +567,8 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
 fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
   self.hand_backoff.clear()
   self.hand_backoff_sets.clear()
-  for target in self.backup.s3 { if target.include_transcripts { self.want_transcripts = true } }
+  for key in self.keeping.keys() { self.keeping[key].known = None }
+  if self.wants_transcripts() { self.want_transcripts = true }
   self.gather(now)
 }
 
@@ -729,16 +733,25 @@ fn Copies::targets(self : Copies, ws : String) -> Array[String] {
   let out : Array[String] = []
   if self.here == "" { return out }
   let roster = self.of.get(ws).unwrap_or([])
-  if self.backup.mode == "manual" {
-    for s in self.backup.stations { if s != self.here && station_common::str_array_contains(roster,s) && !self.not_lan.contains(s) { out.push(s) } }
-    return out
-  }
+  let manual = self.backup.mode == "manual"
+  let order = if manual { self.backup.stations } else { station_replica::ranked(ws,self.here,roster) }
   let mut reached = 0
-  for s in station_replica::ranked(ws,self.here,roster) {
-    if self.accepts.get(s) == Some(false) || self.not_lan.contains(s) { continue }
-    out.push(s)
-    match self.keeping.get(ws + "\n" + s) { Some(k) if k.error is Some(_) && !k.answers => (); _ => reached += 1 }
-    if reached >= station_replica::replica_copies { break }
+  let mut relays = 0
+  for tier in ["lan","direct","relay"] {
+    if tier == "relay" && reached > 0 { break }
+    for s in order {
+      if manual && (s == self.here || !station_common::str_array_contains(roster,s)) { continue }
+      if !manual && self.accepts.get(s) == Some(false) { continue }
+      if self.not_lan.contains(s) && !self.paths.contains(s) { continue }
+      if self.paths.get(s).unwrap_or("lan") != tier { continue }
+      out.push(s)
+      if tier == "relay" {
+        relays += 1
+        if relays >= RELAY_COPIES { return out }
+      }
+      match self.keeping.get(ws + "\n" + s) { Some(k) if k.error is Some(_) && !k.answers => (); _ => reached += 1 }
+      if !manual && reached >= station_replica::replica_copies { return out }
+    }
   }
   out
 }
@@ -767,7 +780,7 @@ fn Copies::lan_went(self : Copies, peer : String) -> Unit {
 
 // What `ask` answered `peer`, a station it did not go to for not being on the local network noted so.
 fn Copies::lan_noted(self : Copies, peer : String, got : Result[host_mesh::PeerAnswer, Failed], now : Int64) -> Result[host_mesh::PeerAnswer, Failed] {
-  match got { Err(f) if f.why == host_mesh::NOT_LAN_WHY => self.found_not_lan(peer, now); _ => () }
+  match got { Err(f) if f.why == host_mesh::NOT_LAN_WHY || f.why == host_mesh::NOT_DIRECT_WHY => self.found_not_lan(peer, now); _ => () }
   got
 }
 
@@ -779,9 +792,37 @@ fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
   let spaces : Array[String] = []
   for s in over {
     let _ = self.not_lan.remove(s)
+    let _ = self.paths.remove(s)
     for ws in self.workspaces {
+      if let Some(k) = self.keeping.get(ws+"\n"+s) { k.known = None; k.again_at = -1L }
       if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
     }
   }
   spaces
+}
+
+let RELAY_COPIES : Int = 1
+
+// Cross the actor boundary with immutable JSON, never with the mutable keeping map.
+fn Copies::publish_keepers(self : Copies) -> Unit {
+  let latest : Map[String,String] = Map::new()
+  for ws in self.workspaces {
+    let rows : Array[base_codec::Json] = []
+    for peer in self.targets(ws) {
+      let path = self.paths.get(peer).unwrap_or("unknown")
+      let k = self.keeping.get(ws+"\n"+peer)
+      let reason = match k { Some(v) if v.reason != "" => base_codec::json_str(v.reason); _ => base_codec::json_null() }
+      let error = match k { Some(v) => match v.error { Some(e) => base_codec::json_str(e); _ => base_codec::json_null() }; _ => base_codec::json_null() }
+      let at = match k { Some(v) if v.at >= 0L => base_codec::json_int64(v.at); _ => base_codec::json_null() }
+      let to = match k { Some(v) => v.to; _ => 0L }
+      rows.push(base_codec::json_obj([("station",base_codec::json_str(peer)),("path",base_codec::json_str(path)),("tier",base_codec::json_str(if path=="lan" { "full" } else { "chat" })),("to",base_codec::json_int64(to)),("reason",reason),("error",error),("at",at)]))
+    }
+    latest.set(ws,base_codec::json_stringify(base_codec::json_arr(rows)))
+  }
+  self.handle.keeper_views.with_lock(fn(m) { m.clear(); for ws in latest.keys() { m.set(ws,latest[ws]) } })
+}
+
+pub fn CopiesHandle::keepers(self : CopiesHandle, ws : String) -> base_codec::Json {
+  let raw = self.keeper_views.with_lock(fn(m) { m.get(ws).unwrap_or("[]") })
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
 }

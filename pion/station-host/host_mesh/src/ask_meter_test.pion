@@ -215,3 +215,11 @@ test "an ask's meter for shutdown uses a ready connection and rejects expired, s
   meter_done(p,late,"{\"id\":34}","",1102L,PP_SECS)
   debug_assert(queue.try_recv() is Ok(Some(_)) && pp_active_call_for_token(p,7L) == 0L && force.sent() == 0L, "a forced stop releases a late open without sending")
 }
+
+test "limits apply to the opening path" {
+  let local = AskMeter::new(path_limit="lan")
+  let direct = AskMeter::new(path_limit="direct")
+  debug_assert(!local.allows("direct") && !local.allows("relay") && local.allows("lan"), "LAN only")
+  debug_assert(!direct.allows("unknown") && !direct.allows("relay") && direct.allows("direct") && direct.allows("lan"), "no relay")
+  debug_assert(AskMeter::new(path_limit="any").allows("relay"), "relay fallback")
+}

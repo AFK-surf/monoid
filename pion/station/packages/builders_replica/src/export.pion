@@ -133,6 +133,7 @@ struct Out {
   mut spool_err : Option[String]
   ws_idx : Int
   files : Array[(String, Double)]
+  light : Array[(String,js_json::JValue)]
   file_at : Map[String, Int]
   mut gone : Bool
   // What this pass said that a whole fold would let go of but need not at once (`COMPACT_AFTER_MS`): a chat evicted to
@@ -1640,7 +1641,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], light: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
       Ok(HeadCheck::Fresh) => {
         match self.seen_head.get(ws) {
@@ -1658,7 +1659,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], light: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
     }
   }
@@ -1705,7 +1706,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Some(_) => ()
         None => out_keys.push(ws)
       }
-      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
+      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], light: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
     }
   }
   let entries_meta = match self.meta("entries") {
@@ -3513,6 +3514,26 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             }
           }
           say(ws, jval_obj([("file", jval_str(hash)), ("size", jval_num(size)), ("path", jval_str(path))]))
+          let out = outs[ws]
+          let mut preview = false
+          for ext in thumb_exts(path) {
+            let id = thumb_id(path)
+            let full = self.files.join([self.data_dir,"thumbs",id + "." + ext])
+            let cached = if ext == "poster.jpg" && self.files.lstat(full).is_none() {
+              self.files.join([self.data_dir,"thumbs",id.slice(0,16) + "." + ext])
+            } else { full }
+            if self.files.safe_place(self.data_dir,cached) is Err(_) { continue }
+            match self.hashed(cached,again)? {
+              Some((h,sz)) => {
+                out.light.push((h,jval_num(sz)))
+                say(ws,jval_obj([("thumb",jval_str(h)),("size",jval_num(sz)),("path",jval_str(path)),("ext",jval_str(ext))]))
+                preview = true
+                break
+              }
+              None => ()
+            }
+          }
+          if !preview && small_original(path,size) { out.light.push((hash,jval_num(size))) }
         }
         None => ()
       }
@@ -4147,6 +4168,10 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   next = jval_set(next, "batches", strs_jval(all_batches))
   next = jval_set(next, "runs", jval_arr(kept))
   next = jval_set(next, "files", files_obj)
+  if out.light.length() > 0 {
+    let light = out.light
+    next = jval_set(next,"lightFiles",jval_set_all(jval_get(head,"lightFiles").unwrap_or(jval_obj([])),light))
+  }
   // With `compact_heads` a head does not carry its `transcriptFiles` in memory: a `null` holds their place and the
   // snapshot (`Out::tf`) what they are, made a manifest that `head.json` names (`compact_head`, `disk_head`); chunks
   // that do not sort by their buckets (`TfSnap::odd`) are carried, and written out.
@@ -4734,6 +4759,11 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
           Err(e) => return Err(e)
         }
         next = jval_set(next, "files", jval_obj(files_arr))
+        let pairs : Array[(String,js_json::JValue)] = []
+        folded.each_light(fn(h,sz) { pairs.push((h,jval_num(sz))) })?
+        if pairs.length() > 0 || jval_get(next,"lightFiles").is_some() {
+          next = jval_set(next,"lightFiles",jval_set_all(jval_obj([]),pairs))
+        }
         let (chats, messages) = match folded.counts() {
           Ok(p) => p
           Err(e) => return Err(e)
@@ -8674,4 +8704,21 @@ fn older_head_refs(files : Files, path : String, manifests_dir : String) -> Opti
     }
   }
   Some((refs, true))
+}
+
+let LIGHTWEIGHT_ATTACHMENT_MAX_BYTES : Double = 262144.0
+
+fn thumb_id(path : String) -> String { transcript_io::sha256_bytes_hex(path.to_bytes()).slice(0,32) }
+
+fn thumb_exts(path : String) -> Array[String] {
+  let name = str_to_ascii_lower(path)
+  for ext in [".png",".jpg",".jpeg",".webp"] { if name.ends_with(ext) { return ["jpg","png"] } }
+  for ext in [".3gp",".3g2",".mp4",".m4v",".mov",".webm",".ogv",".mkv",".avi"] {
+    if name.ends_with(ext) { return ["poster.jpg"] }
+  }
+  []
+}
+
+fn small_original(path : String, size : Double) -> Bool {
+  size <= LIGHTWEIGHT_ATTACHMENT_MAX_BYTES && thumb_exts(path).length() != 1
 }

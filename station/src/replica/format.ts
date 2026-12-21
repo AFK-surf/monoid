@@ -50,6 +50,7 @@ export type Head = {
   to: number;
   batches: string[];
   files: Record<string, number>;
+  lightFiles?: Record<string, number>;
   transcriptFiles?: Record<string, number>;
   /// Content-addressed 2-level 256-bucket transcript manifest root hash (64-char lowercase hex SHA-256).
   transcriptManifest?: string;
@@ -95,6 +96,9 @@ export function asHead(v: unknown): Head | null {
   if (typeof h.origin !== "string" || typeof h.workspace !== "string" || typeof h.gen !== "string" || !GEN.test(h.gen)) return null;
   if (!Number.isSafeInteger(h.to) || !Array.isArray(h.batches) || h.batches.some((b) => typeof b !== "string" || !BATCH.test(b))) return null;
   if (h.files === null || typeof h.files !== "object" || Array.isArray(h.files) || !allHex64Keys(h.files)) return null;
+  if (h.lightFiles !== undefined && (!h.lightFiles || typeof h.lightFiles !== "object" || Array.isArray(h.lightFiles) ||
+    Object.entries(h.lightFiles).some(([k, size]) => !isHex64(k) || !Number.isSafeInteger(size) || size < 0 ||
+      (Object.hasOwn(h.files, k) && h.files[k] !== size)))) return null;
   if (h.transcriptFiles !== undefined && (h.transcriptFiles === null || typeof h.transcriptFiles !== "object" || Array.isArray(h.transcriptFiles) || !allHex64Keys(h.transcriptFiles))) return null;
   if (h.transcriptManifest !== undefined && (typeof h.transcriptManifest !== "string" || !isHex64(h.transcriptManifest))) return null;
   if (h.fileMeta !== undefined && (!h.fileMeta || typeof h.fileMeta !== "object" || Array.isArray(h.fileMeta)

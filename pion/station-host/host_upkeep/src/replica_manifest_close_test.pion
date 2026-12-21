@@ -165,6 +165,7 @@ test "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cl
   let files_map : Map[String, Int64] = Map::new()
   files_map.set(att_keep, 8L)
   let dual_head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "n", data_dir: "/d", made: 2000L, to: 2L,
     batches: [batch], files: files_map, transcript_files: Some(tf_inline), transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: 2, bytes: 20L, runs: [],
@@ -298,6 +299,7 @@ test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles
   f1.set(att1, 5L)
   f1.set(att2, 6L)
   let head1 = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "n", data_dir: "/d", made: 1000L, to: 1L,
     batches: [batch1], files: f1, transcript_files: None, transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: 1, bytes: 10L, runs: [],
@@ -336,6 +338,7 @@ test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles
   let f2 : Map[String, Int64] = Map::new()
   f2.set(att1, 5L)
   let head2 = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "n", data_dir: "/d", made: 2000L, to: 2L,
     batches: [batch1, batch2], files: f2, transcript_files: None, transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: 2, bytes: 20L, runs: [],
@@ -360,6 +363,7 @@ test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles
   let enc2 = match station_replica::encode_transcript_manifest(tf_map2) { Ok(e) => e; Err(e) => panic("encode2: " + e) }
   debug_assert(enc2.root_hash != enc.root_hash, "distinct manifest root hash")
   let head3 = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "n", data_dir: "/d", made: 3000L, to: 3L,
     batches: [batch1, batch2], files: f2, transcript_files: None, transcript_manifest: Some(enc2.root_hash),
     partial: false, chats: 1, messages: 3, bytes: 20L, runs: [],

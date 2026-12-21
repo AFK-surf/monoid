@@ -803,12 +803,14 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
 
   // PUT /copies/settings: create new S3 target without encryptionKey -> auto-generated & returned once
   const put1 = await call("PUT", "/copies/settings", {
+    includeAttachments: false, includeTranscripts: true,
     mode: "manual",
     stations: [B],
     acceptOthers: false,
     s3: [
       {
         name: "My R2",
+        includeAttachments: false,
         endpoint: s3.endpoint,
         bucket: s3.bucket,
         prefix: "/custom-prefix/",
@@ -838,6 +840,11 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   const get1 = await call("GET", "/copies/settings", undefined);
   assert.equal(get1.status, 200);
   const get1Text = get1.body.toString("utf8");
+  const settings = JSON.parse(get1Text);
+  assert.equal(settings.includeAttachments, false);
+  assert.equal(settings.includeTranscripts, true);
+  assert.equal(settings.s3[0].includeAttachments, false);
+  assert.equal((await call("PUT", "/copies/settings", { includeAttachments: 1 })).status, 400);
   assert.ok(!get1Text.includes(s3.secretAccessKey));
   assert.ok(!get1Text.includes(genKey));
 
@@ -2198,4 +2205,41 @@ test("replica.level of an S3 place says its reason and error type alone, never i
     const said = JSON.stringify(s.attributes);
     for (const secret of [id, HOME, target.bucket, target.endpoint, target.name]) assert.ok(!said.includes(secret), `replica.level says nothing of its place: ${said}`);
   }
+});
+
+test("keeper content settings persist across partial edits and reject non-booleans", () => {
+  const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true });
+  const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }));
+  assert.equal(next.includeAttachments, false);
+  assert.equal(next.includeTranscripts, true);
+  for (const key of ["includeAttachments", "includeTranscripts"]) {
+    assert.throws(() => applyBackupUpdate({}, { [key]: 1 }), /boolean/);
+  }
+});
+
+test("live S3 with originals disabled keeps small attachments and leaves the large object local", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeAttachments: false });
+  const { data, store, origin, copies } = shutdownCopies(t, [target]);
+  const key = "chat:light";
+  const thread = chat(store, data, key, null, 1);
+  const attachments = [attach(data, key, "small.txt", "tiny"), attach(data, key, "large.bin", "x".repeat(262145))];
+  store.insertMessage({ thread, ts: "files", authorKind: "person", author: "lin@example.com", text: "files", attachments });
+  await copies.start();
+  await copies.settle();
+  const client = new S3Place(target).client;
+  const view = new LiveView(client, HOME, origin, await Catalog.open(client, HOME, origin, null));
+  const snapshot = [...(await view.all()).values()][0]!;
+  const head = snapshot.head;
+  const missing = Object.keys(head.files).find(h => !head.lightFiles?.[h])!;
+  await assert.rejects(view.read(snapshot, null, missing), /Missing S3 attachment/);
+  for (const hash of Object.keys(head.lightFiles!)) {
+    const parts = [];
+    for await (const part of await view.read(snapshot, null, hash)) parts.push(part);
+    assert.equal(Buffer.concat(parts).toString(), "tiny");
+  }
+  assert.equal(Object.keys(head.lightFiles ?? {}).length, 1);
+  assert.deepEqual(Object.keys(head.fileMeta ?? {}), Object.keys(head.lightFiles!));
+  await copies.close();
 });

@@ -281,8 +281,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if q.stage is Path {
     if q.connection >= 0L && d.error == "" && q.deadline > now {
       let said = decoded(d.json)
-      if station_mesh::paths_on_lan(said) {
-        match q.meter { Some(m) => m.path.store(1); None => () }
+      let allowed = match q.meter { Some(m) => m.admit(station_mesh::path_tier(said)); None => false }
+      if allowed {
         self.write_head(q)
       } else if !q.close_ask() && now < q.path_until {
         // (held among the exchanges under an id of its own, never issued: a cancel, a deadline or a stop finds it)
@@ -291,9 +291,9 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         q.call_id = self.serial
         self.net.active.set(q.call_id, q)
       } else if q.close_ask() || station_mesh::paths_chosen(said) {
-        self.said.push("mesh: a copy not sent to " + q.peer + ": its connection goes by " + station_mesh::chosen_path_said(said) + ", not direct on the local network")
+        self.said.push("mesh: a copy not sent to " + q.peer + ": its connection goes by " + station_mesh::chosen_path_said(said) + ", required " + q.path_limit())
         let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
-        self.end_unreached(q, NOT_LAN_WHY, now)
+        self.end_unreached(q, if q.path_limit() == "direct" { NOT_DIRECT_WHY } else { NOT_LAN_WHY }, now)
       } else {
         let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
         let why = "the other station could not open stream before write: its connection has no path"
@@ -341,7 +341,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       q.stream=handle
       if q.pooled { self.pool_note_heard(q.connection, now) }
       // (one that goes only on the local network: its connection's path asked before anything is written)
-      if q.lan_only() {
+      if q.path_limit() != "" {
         q.path_until = now + LAN_WAIT_MS
         self.ask_path(q, now, secs)
         return true

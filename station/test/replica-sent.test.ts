@@ -106,3 +106,25 @@ test("only a backup's puts, drops, holdings and listings are counted", () => {
   assert.equal(sentKind({ method: "replica.list" }), "list");
   for (const method of ["replica.hello", "replica.get", "replica.chat"]) assert.equal(sentKind({ method }), null);
 });
+
+import { RelayBudget, RelayQuota } from "../src/replica/sent.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("relay budget serializes streams, charges failed writes and survives restart for 24 hours", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "relay-budget-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let now = 100;
+  const open = () => new RelayBudget(dir, () => now, 10);
+  const budget = open();
+  const meter: Meter = { sent: 11, recv: 0, path: "relay", tier: "relay" };
+  const first = budget.run(meter, async () => { throw new Error("interrupted"); });
+  const second = budget.run(meter, async () => assert.fail("over quota"));
+  await assert.rejects(first, /interrupted/);
+  await assert.rejects(second, RelayQuota);
+  now += 86_399_999;
+  await assert.rejects(open().run(meter, async () => 0), RelayQuota);
+  now++;
+  assert.equal(await open().run(meter, async () => 1), 1);
+});

@@ -266,6 +266,7 @@ export const routes = ({
             secretAccessKey: typeof b.secretAccessKey === "string" && b.secretAccessKey !== "" ? b.secretAccessKey : prev?.secretAccessKey,
             // encryptionKey is not needed to test S3 connectivity; use a valid dummy 64-hex if absent.
             encryptionKey: typeof b.encryptionKey === "string" && b.encryptionKey !== "" ? b.encryptionKey : (prev?.encryptionKey ?? "0".repeat(64)),
+            includeAttachments: b.includeAttachments ?? prev?.includeAttachments,
             includeTranscripts: b.includeTranscripts ?? prev?.includeTranscripts,
           },
           0,

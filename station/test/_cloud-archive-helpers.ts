@@ -12,7 +12,7 @@ import { archive, expireArchived, transcriptCopy } from "../src/sessions/lifecyc
 import { Bucket, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
 import { Rig, message, settle, testClock } from "./hub-fakes.ts";
 
-export type Opts = { s3?: boolean; includeTranscripts?: boolean; days?: number; prefix?: string; encryptionKey?: string };
+export type Opts = { s3?: boolean; includeAttachments?: boolean; includeTranscripts?: boolean; days?: number; prefix?: string; encryptionKey?: string };
 
 /// A rig whose hub keeps archived sessions cold, with a cloud archive over a bucket in memory. `cloudOf` makes another
 /// over the same store (another station's origin, the ones it took the place of, another bucket name).
@@ -25,7 +25,7 @@ export function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"])
   const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; diskLow?: () => boolean; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number } } = {}) => {
     const backup = () => readBackupConfig(o.s3 === false
       ? { backup: { evictArchivedAfterDays: o.days } }
-      : targetConfig({ includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix, encryptionKey: o.encryptionKey }));
+      : targetConfig({ includeAttachments: o.includeAttachments, includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix, encryptionKey: o.encryptionKey }));
     const origin = c.origin ?? ORIGIN;
     const formerly = c.formerly ?? [];
     r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), origin, formerly, "ws");

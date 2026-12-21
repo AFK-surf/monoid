@@ -256,6 +256,7 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
     }
   }
   for hash in head.files.keys() { bring_file(hash)? }
+  for hash in head.light().keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
   for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
   match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }
   // (still no chat of its own as it is about to be put in)

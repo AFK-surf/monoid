@@ -43,6 +43,11 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
     for g in heads.keys() {
       if g != gen && gen_made(g) >= gen_made(gen) { return Ok(false) }
       if heads[g].legacy { legacy = true }
+      if !target.include_attachments {
+        let old = heads[g].head
+        let light = old.light()
+        for h in old.files.keys() { if light.get(h) != old.files.get(h) { return Ok(false) } }
+      }
       if !target.include_transcripts && heads[g].chunks.length() > 0 { return Ok(false) }
     }
     match heads.get(gen) {

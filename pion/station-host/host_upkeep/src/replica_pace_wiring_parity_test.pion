@@ -102,6 +102,7 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
   let stop = host_runtime::CancelToken::new()
   let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
   let head = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: "st-a",
     workspace: "ws1",
@@ -121,6 +122,7 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     runs: [],
   }
   let target = station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: "t1",
     name: "test-s3",
     kind: "s3",

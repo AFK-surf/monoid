@@ -126,7 +126,10 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     signal?: AbortSignal): Promise<Levelled> {
   const receipt = known && known.gen === own.head.gen ? receipts.get(known) : undefined;
   if (known) receipts.delete(known);
-  const { head } = own;
+  // All attachment records stay in the immutable log. Keep their index for
+  // restore and preserve previously stored originals when uploads are disabled.
+  const head = own.head.lightFiles ? { ...own.head, files: { ...own.head.files, ...own.head.lightFiles } } : own.head;
+  const originals = client.target.includeAttachments !== false;
   const { workspace: ws, origin, gen } = head;
   if (new Set(head.batches).size !== head.batches.length || head.batches.some(b => !BATCH.test(b))) {
     throw new Error("Invalid S3 copy batches");
@@ -183,6 +186,11 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     for (const hash of held) inventory.present.add(hash);
     const meta: Record<string, FileMeta> = {};
     const need = files.filter((hash) => {
+      if (!originals && !Object.hasOwn(head.lightFiles ?? {},hash) && !Object.hasOwn(tf,hash)) {
+        const stored = current?.fileMeta?.[hash];
+        if (stored && stored.origSize === head.files[hash]) meta[hash] = stored;
+        return false;
+      }
       const m = current?.fileMeta?.[hash];
       if (!m || m.origSize !== head.files[hash] || !inventory.present.has(m.storedSha256)) return true;
       meta[hash] = m;
@@ -252,7 +260,7 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     for (const hash in tf) if (inventory.present.has(hash) || meta[hash]) transcriptFiles[hash] = tf[hash]!;
     const { transcriptManifest: _, ...rest } = head;
     const wire: Head = { ...rest, fileMeta: meta, transcriptFiles, ...(partial ? { partial: true } : {}) };
-    await publish(view, heads, own, wire, retire && !partial && !missing && !head.partial, !!base);
+    await publish(view, heads, own, wire, retire && originals && !partial && !missing && !head.partial, !!base);
     return { behind: false, cat, heads, missing, partial, single };
   }
 }

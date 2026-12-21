@@ -55,7 +55,7 @@ test "Live restores a v1 transcript with one GET per chunk and retires the old o
   }
   let cat = live_ok(Catalog::open(client,ws,origin,Some(access)))
   let writer = live_ok(LiveView::new(client,ws,origin,cat))
-  let next = station_replica::Head::{v:1,origin:origin,workspace:ws,gen:"abd-01234567",made:124L,to:3L,name:"source",data_dir:"/example",
+  let next = station_replica::Head::{light_files: None, v:1,origin:origin,workspace:ws,gen:"abd-01234567",made:124L,to:3L,name:"source",data_dir:"/example",
     batches:[],files:Map::new(),transcript_files:None,transcript_manifest:None,partial:false,chats:0,messages:0,bytes:0L,runs:h.head.runs}
   live_ok(writer.publish(live_ok(writer.all_heads()),next,Map::new(),true))
   for f in fields { debug_assert(!bucket.objects.contains(f.0),"old objects gone") }

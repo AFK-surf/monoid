@@ -218,7 +218,7 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   let msgs = handle.said.with_lock(fn(s_lock) {
     let msgs : Array[String] = []
@@ -486,7 +486,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // Initially targets are [primary0, primary1] (primary0 has not sent replica.hello).
@@ -606,6 +606,7 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   for k in enc.leaves.keys() { leaf_hash = k; leaf_bytes = enc.leaves[k].bytes }
 
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "alpha", data_dir: base,
     made: 1L, to: 1L, batches: [], files: Map::new(), transcript_files: None,
     transcript_manifest: Some(root_hash), partial: false, chats: 1, messages: 1, bytes: 20L, runs: [],
@@ -652,6 +653,7 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let key_bytes = base_codec::hex_decode(key_hex).unwrap_or(Bytes::new(0))
   let target = station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: "t1", name: "t1", kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "b", broker_domain: "", broker_token: "", region: "us-east-1",
     prefix: "p/", access_key_id: "ak", secret_access_key: "sk", encryption_key: key_hex,
     force_path_style: true, include_transcripts: true,

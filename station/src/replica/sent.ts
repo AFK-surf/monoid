@@ -12,6 +12,8 @@
 // its next request is counted, or at a deadline set only while some minute has something (none otherwise), and
 // whatever is left as the station stops. Mirrored by Pion `host_upkeep` `copies_sent.pion`, field for field.
 
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type Bytes, METER, type Meter, bytesOf, withBytes } from "../mesh/bus.ts";
 
 export type SentKind = "put:batch" | "put:file" | "put:head" | "put:head-patch" | "put:head-on" | "held" | "list" | "drop";
@@ -177,4 +179,58 @@ export async function countedAsk(
     },
   };
   return withBytes(got, counted);
+}
+
+export const RELAY_DAILY_BYTES = 32 * 1024 * 1024;
+const DAY = 86_400_000;
+export class RelayQuota extends Error {
+  readonly retryAt: number;
+  constructor(retryAt: number) { super("relay backup quota reached"); this.retryAt = retryAt; }
+}
+
+/// Serialize admission and settlement across workspaces. Charge completed writes
+/// even on failure. The last stream can cross the limit. QUIC may migrate later.
+export class RelayBudget {
+  #tail = Promise.resolve();
+  #blocked = false;
+  readonly #file: string;
+  readonly #now: () => number;
+  readonly #limit: number;
+  constructor(data: string, now: () => number, limit = RELAY_DAILY_BYTES) {
+    this.#file = join(data, "replica", "relay-budget.json");
+    this.#now = now;
+    this.#limit = limit;
+  }
+
+  run<T>(meter: Meter, send: () => Promise<T>): Promise<T> {
+    const next = this.#tail.then(async () => {
+      const now = this.#now();
+      const raw = await readFile(this.#file, "utf8").catch((e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOENT") return "[]";
+        throw e;
+      });
+      const rows: [number,number][] = JSON.parse(raw);
+      if (this.#blocked || !Array.isArray(rows) || rows.some(r => !Array.isArray(r) || r.length !== 2 ||
+        r.some(v => !Number.isSafeInteger(v) || v < 0))) throw new Error("cannot verify relay budget");
+      const live = rows.filter(([at]) => at > now - DAY);
+      if (live.reduce((sum, [,n]) => sum + n, 0) >= this.#limit) throw new RelayQuota((live[0]?.[0] ?? now) + DAY);
+      try {
+        return await send();
+      } finally {
+        if (meter.sent > 0 && meter.tier !== "lan" && meter.tier !== "direct") {
+          this.#blocked = true;
+          const last = live.at(-1);
+          const at = this.#now();
+          if (last && last[0] === at) last[1] += meter.sent;
+          else live.push([at, meter.sent]);
+          await mkdir(join(this.#file, ".."), { recursive: true });
+          await writeFile(this.#file + ".tmp", JSON.stringify(live), { mode: 0o600 });
+          await rename(this.#file + ".tmp", this.#file);
+          this.#blocked = false;
+        }
+      }
+    });
+    this.#tail = next.then(() => {}, () => {});
+    return next;
+  }
 }

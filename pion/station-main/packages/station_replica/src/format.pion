@@ -23,6 +23,7 @@ pub struct Head {
   pub to : Int64
   pub batches : Array[String]
   pub files : Map[String, Int64]
+  pub light_files : Option[Map[String, Int64]]
   pub transcript_files : Option[Map[String, Int64]]
   pub transcript_manifest : Option[String]
   pub partial : Bool
@@ -323,6 +324,16 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     parse_file_map(f)?
     None => return None
   }
+  let light_files = match base_codec::json_get(v, "lightFiles") {
+    None => None
+    Some(v) => {
+      let m = parse_file_map(v)?
+      for k in m.keys() {
+        if m[k] > 9007199254740991L || (files.contains(k) && files[k] != m[k]) { return None }
+      }
+      Some(m)
+    }
+  }
   let transcript_files = match base_codec::json_get(v, "transcriptFiles") {
     None => None
     Some(tf) =>
@@ -365,6 +376,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
   let bytes = station_common::json_int64_field(v, "bytes").unwrap_or(0.to_int64())
   Some(
     Head::{
+      light_files: light_files,
       v: ver,
       origin: origin,
       workspace: workspace,
@@ -425,6 +437,7 @@ pub fn head_to_json(h : Head) -> base_codec::Json {
     ("batches", base_codec::json_arr(batches_j)),
     ("files", file_map_to_json(h.files)),
   ]
+  match h.light_files { Some(m) => fields.push(("lightFiles", file_map_to_json(m))); None => () }
   match h.transcript_files {
     Some(tf) => fields.push(("transcriptFiles", file_map_to_json(tf)))
     None => ()
@@ -500,6 +513,10 @@ pub fn write_head_fields(sb : StringBuilder, h : Head) -> Unit {
   }
   sb.write_string("],\"files\":")
   write_file_map(sb, h.files)
+  match h.light_files {
+    Some(m) => { sb.write_string(",\"lightFiles\":"); write_file_map(sb,m) }
+    None => ()
+  }
   match h.transcript_files {
     Some(tf) => {
       sb.write_string(",\"transcriptFiles\":")
@@ -542,4 +559,18 @@ pub fn head_to_bytes(h : Head) -> Bytes {
   write_head_fields(sb, h)
   sb.write_string("}")
   sb.to_bytes()
+}
+
+pub fn Head::light(self : Head) -> Map[String,Int64] {
+  self.light_files.unwrap_or(Map::new())
+}
+
+pub fn Head::attachments(self : Head, originals : Bool) -> Map[String,Int64] {
+  let light = self.light()
+  if !originals { return light }
+  if light.length() == 0 { return self.files }
+  let all : Map[String,Int64] = Map::new()
+  for h in self.files.keys() { all.set(h,self.files[h]) }
+  for h in light.keys() { all.set(h,light[h]) }
+  all
 }

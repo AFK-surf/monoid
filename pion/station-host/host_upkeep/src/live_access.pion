@@ -203,7 +203,7 @@ fn live_sync_with(
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
     })?
-    if watermark > 0L && !head.partial && missing == 0 {
+    if target.include_attachments && watermark > 0L && !head.partial && missing == 0 {
       match station_store::clear_retire_old_gens(db,ws,target.id,watermark) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
     Ok(missing)

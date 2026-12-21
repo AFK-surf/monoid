@@ -693,7 +693,14 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
       Err(e) => return Some(Some(said(500, e.message)))
     }
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
-    let poster_dir = match poster_upload_dir(owner.data, key, wd, base) {
+    let source = poster_upload_dir(owner.data,key,wd,base)
+    if source.is_none() && !host_upkeep::cloud_away(owner.data,[key]) {
+      if let Some(file) = restored_preview(db,owner.data,key,wd,base,true) {
+        let job = Job::SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:SessionFileKind::Whole,thumb:"restored",thumbs_dir:"",ask:FileAsk::Member(ask)})
+        return if pool.submit(job) { Some(None) } else { Some(Some(said(503,"the station is busy; try again shortly"))) }
+      }
+    }
+    let poster_dir = match source {
       Some(dir) => dir
       None => match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
         (Some((h_ws, cands)), Some(plane)) => {
