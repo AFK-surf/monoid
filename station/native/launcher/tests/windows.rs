@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
-//! The launcher run as Windows' scheduled task runs it (stillfail-station-w, its child stillfail-station), with the
+//! The no-Node tests run the launcher directly with a Rust stand-in for the Pion station.
+//! The Node tests cover the launcher run as Windows' scheduled task runs it (stillfail-station-w, its child stillfail-station), with the
 //! stand-in for the station's Node side (fixtures/main.js) on a real Node ($STILLFAIL_NODE, else `node` on PATH): an
 //! update whose release has another launcher, handed over to it (run_windows.rs `renew`) as the installer does it
 //! (install-windows.ts: the release moved aside, the new one put in its place, `handover` asked on the launcher's
@@ -10,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -52,12 +54,17 @@ fn release(app: &Path, extra: &[u8]) {
 
 impl Station {
     fn new(name: &str) -> Station {
+        let station = Self::empty(name);
+        release(&station.app, b"");
+        station
+    }
+
+    fn empty(name: &str) -> Station {
         let dir = std::env::temp_dir().join(format!("launcher-win-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (data, app) = (dir.join("data"), dir.join("app"));
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("config.json"), r#"{"http":{"port":0}}"#).unwrap();
-        release(&app, b"");
         Station { dir, data, app, wrapper: None }
     }
 
@@ -97,8 +104,12 @@ impl Station {
 
     /// `{"op": op}` on the launcher's own pipe (the installer's way).
     fn ask(&self, pid: u64, op: &str) {
-        let mut pipe = std::fs::OpenOptions::new().write(true).open(format!(r"\\.\pipe\stillfail-launcher-{pid}")).unwrap();
-        writeln!(pipe, "{{\"op\":\"{op}\"}}").unwrap();
+        Self::request(pid, op).unwrap();
+    }
+
+    fn request(pid: u64, op: &str) -> std::io::Result<()> {
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(format!(r"\\.\pipe\stillfail-launcher-{pid}"))?;
+        writeln!(pipe, "{{\"op\":\"{op}\"}}")
     }
 
     /// The launcher's own ports (`--launcher-ports` as Node was given them): the MCP endpoint's, the loopback port's.
@@ -113,7 +124,16 @@ impl Station {
 impl Drop for Station {
     fn drop(&mut self) {
         if let Some(mut wrapper) = self.wrapper.take() {
+            // Give the launcher a chance to reap the station even if an assertion failed.
+            if matches!(wrapper.try_wait(), Ok(None)) && Self::request(wrapper.id().into(), "stop").is_ok() {
+                let start = Instant::now();
+                self.until("launcher cleanup", |_| {
+                    !matches!(wrapper.try_wait(), Ok(None)) || start.elapsed() >= Duration::from_secs(5)
+                });
+            }
+            // Closing the launcher also releases its pipe. The stand-in exits on EOF.
             let _ = wrapper.kill();
+            let _ = wrapper.wait();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -220,4 +240,197 @@ fn under_a_task_s_process_that_does_not_follow_a_launcher_hands_over_as_before()
     assert_eq!(said["pid"].as_u64(), Some(first), "the same launcher: {said}");
     assert!(said.get("renewedFrom").is_none(), "{said}");
     station.ask(first, "stop");
+}
+
+const BREAKER: &str = "run/engine-circuit-breaker.json";
+const PION: &str = "station/stillfail-station-pion.exe";
+
+// Like the shipped station, the same executable reports the BUILD beside its station directory.
+// A saved slot must be able to run without the original release.
+const STAND_IN: &str = r##"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+
+fn arg(name: &str) -> PathBuf {
+    env::args_os().skip_while(|v| v != name).nth(1).unwrap().into()
+}
+
+fn main() -> io::Result<()> {
+    let root = env::current_exe()?;
+    let text = fs::read_to_string(root.parent().unwrap().parent().unwrap().join("BUILD"))?;
+    let build = text.trim();
+    if env::args().nth(1).as_deref() == Some("--version") {
+        println!("stillfail-station-pion 0.1.{build} roles:whole commands:status");
+        return Ok(());
+    }
+    let data = arg("--data");
+    writeln!(OpenOptions::new().create(true).append(true).open(data.join("starts"))?, "{build}")?;
+    if data.join(format!("crash-{build}")).exists() {
+        std::process::exit(1);
+    }
+    let mut pipe = OpenOptions::new().read(true).write(true).open(arg("--launcher-pipe"))?;
+    writeln!(pipe, r#"{{"ready":true,"version":"0.1.{build}"}}"#)?;
+    pipe.flush()?;
+    writeln!(pipe, r#"{{"serving":"admin","port":1}}"#)?;
+    pipe.flush()?;
+    writeln!(pipe, r#"{{"serving":"mcp","port":2}}"#)?;
+    pipe.flush()?;
+    for line in BufReader::new(pipe).lines() {
+        let line = line?;
+        if line.contains(r#""stop""#) || line.contains(r#""handover""#) {
+            break;
+        }
+        if line.contains(r#""drain""#) {
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+"##;
+
+fn stand_in(dir: &Path) -> &'static [u8] {
+    // The first test owns the compiler output. Keep the bytes after its directory goes away.
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let exe = EXE.get_or_init(|| {
+            let src = dir.join("station.rs");
+            let exe = dir.join("stillfail-station-pion.exe");
+            std::fs::write(&src, STAND_IN).unwrap();
+            assert!(Command::new("rustc").arg("--edition=2021").arg(src).arg("-o").arg(&exe).status().unwrap().success());
+            exe
+        });
+        std::fs::read(exe).unwrap()
+    })
+}
+
+impl Station {
+    fn pion_release(&self, build: u32) {
+        std::fs::create_dir_all(self.app.join("station")).unwrap();
+        std::fs::create_dir_all(self.app.join(IN_APP)).unwrap();
+        std::fs::copy(launcher(), self.app.join(IN_APP).join("stillfail-station.exe")).unwrap();
+        std::fs::write(self.app.join("BUILD"), format!("{build}\n")).unwrap();
+        std::fs::write(self.app.join("VERSION"), format!("0.1.{build}")).unwrap();
+        let mut image = stand_in(&self.dir).to_vec();
+        // Windows identifies a release by file size and write time. Make the size distinct too.
+        if build == 16818 {
+            image.push(0);
+        }
+        std::fs::write(self.app.join(PION), image).unwrap();
+        assert!(!self.app.join("node/node.exe").exists() && !self.app.join("station/main.js").exists());
+    }
+
+    fn start_pion(&mut self) -> u64 {
+        let child = Command::new(self.app.join(IN_APP).join("stillfail-station.exe"))
+            .args(["run", "--app"]).arg(&self.app).arg("--data").arg(&self.data).args(["--port", "0"])
+            .env_remove("STILLFAIL_NODE")
+            .env_remove("STILLFAIL_CONFIG")
+            .env_remove("STILLFAIL_STATION_ENGINE")
+            .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
+            .env_remove("STILLFAIL_STATION_PION")
+            .env_remove("STILLFAIL_LAUNCHER_FOLLOWED")
+            .env_remove("STILLFAIL_DATA")
+            .env("STILLFAIL_NO_RESCUE", "1")
+            .env("STILLFAIL_LAUNCHER_TIMES", "backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000")
+            .stdin(Stdio::null())
+            .stderr(std::fs::OpenOptions::new().create(true).append(true).open(self.data.join("stillfail.log")).unwrap())
+            .spawn().unwrap();
+        let pid = child.id();
+        self.wrapper = Some(child);
+        u64::from(pid)
+    }
+
+    fn stop_pion(&mut self) {
+        let pid = u64::from(self.wrapper.as_ref().unwrap().id());
+        self.ask(pid, "stop");
+        self.until("launcher stopped", |_| !alive(pid));
+        let status = self.wrapper.as_mut().unwrap().wait().unwrap();
+        self.wrapper = None;
+        assert!(status.success(), "{}", self.file("stillfail.log"));
+    }
+
+    fn json(&self, path: &str) -> Value {
+        serde_json::from_str(&self.file(path)).unwrap_or_default()
+    }
+
+    fn event(&self, kind: &str) -> Option<Value> {
+        self.file("run/launcher-events.jsonl").lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|e| e["kind"] == kind)
+    }
+
+    fn serving(&self, pid: u64, version: &str) -> bool {
+        self.said().is_some_and(|j| j["pid"] == pid && j["version"] == version && j["startedAt"].as_u64().unwrap_or_default() > 0)
+    }
+
+    fn save_pion(&self, pid: u64, version: &str) {
+        self.until("Pion serving and saved", |s| s.serving(pid, version) && s.json("run/pion-last-good/meta.json")["version"] == version);
+    }
+
+    fn upgraded(name: &str) -> Station {
+        let mut s = Station::empty(name);
+        s.pion_release(16817);
+        let pid = s.start_pion();
+        s.save_pion(pid, "0.1.16817");
+        assert_eq!(s.file("run/pion-last-good/BUILD").trim(), "16817");
+        s.stop_pion();
+        // The saved executable can be a hard link. Replace the release without writing through it.
+        std::fs::rename(&s.app, s.dir.join("old")).unwrap();
+        s.pion_release(16818);
+        s
+    }
+}
+
+#[test]
+fn windows_default_pion_dual_slot_fallback_without_node() {
+    let mut s = Station::upgraded("dual-slot");
+    let pid = s.start_pion();
+    s.save_pion(pid, "0.1.16818");
+    assert_eq!(s.file("run/pion-last-good-prev/BUILD").trim(), "16817");
+    std::fs::write(s.data.join("crash-16818"), "1").unwrap();
+    s.ask(pid, "drain");
+    s.until("previous slot serving", |s| s.serving(pid, "0.1.16817"));
+    let record = s.json(BREAKER);
+    assert_eq!(record["fallbackEngine"], "pion-prev");
+    assert_eq!(record["pionVersion"], "0.1.16818");
+    assert_eq!(record["crashes"].as_array().unwrap().len(), 3);
+    assert_eq!(s.file("starts"), "16817\n16818\n16818\n16818\n16817\n");
+    s.stop_pion();
+}
+
+#[test]
+fn windows_no_node_same_version_transient_recovery() {
+    // Only the Pion launcher has the self-heal loop. The Rust launcher runs in a separate CI job.
+    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
+        eprintln!("self-heal requires the Pion launcher");
+        return;
+    }
+    let mut s = Station::upgraded("self-heal");
+    for build in [16817, 16818] {
+        std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
+    }
+    let pid = s.start_pion();
+    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    let breaker = s.file(BREAKER);
+    assert_eq!(s.json(BREAKER)["fallbackEngine"], "none");
+    assert_eq!(s.said().unwrap()["pid"], pid);
+    assert!(s.file("starts").starts_with("16817\n16818\n16818\n16818\n16817\n16817\n16817\n"));
+    s.until("first retry failed", |s| s.event("engine_self_heal_retry_failed").is_some());
+    let failure = s.event("engine_self_heal_retry_failed").unwrap();
+    assert_eq!(failure["delayMs"], 1000);
+    assert_eq!(failure["pionVersion"], "0.1.16818");
+    assert_eq!(s.file(BREAKER), breaker);
+    assert!(s.wrapper.as_mut().unwrap().try_wait().unwrap().is_none());
+
+    std::fs::remove_file(s.data.join("crash-16818")).unwrap();
+    s.until("same release stable", |s| {
+        s.serving(pid, "0.1.16818") && s.event("engine_self_heal_recovered").is_some_and(|e| e["pionVersion"] == "0.1.16818")
+    });
+    let trials: Vec<_> = s.file("run/launcher-events.jsonl").lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|e| e["kind"] == "engine_self_heal_retrying" && e["pionVersion"] == "0.1.16818")
+        .map(|e| e["at"].as_u64().unwrap()).collect();
+    assert!(trials.len() >= 2 && trials[1] >= trials[0] + failure["delayMs"].as_u64().unwrap() - 1, "{trials:?}");
+    assert!(!s.data.join(BREAKER).try_exists().unwrap());
+    s.stop_pion();
 }
