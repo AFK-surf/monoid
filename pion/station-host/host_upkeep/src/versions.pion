@@ -97,16 +97,7 @@ pub fn version_in(text : String) -> Option[String] {
 
 // Where a command is on PATH (an executable file), as the shell finds it.
 fn on_path(w : World, command : String) -> Option[String] {
-  let path = env_get(w, "PATH").unwrap_or("")
-  for dir in path.split(":") {
-    if dir.length() == 0 { continue }
-    let candidate = dir + "/" + command
-    match station_sys::stat_raw_err(candidate) {
-      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(candidate) => return Some(candidate)
-      _ => ()
-    }
-  }
-  None
+  resolve_program_on_path_for_os(env_of(w, "PATH").unwrap_or(""), command, station_sys::os_name())
 }
 
 // The version an SDK npm keeps in the station's own prefix says of itself (cursor.ts / copilot.ts `sdkVersionSoon`).

@@ -117,6 +117,18 @@ fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] =
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
 
+fn prepend_login_path_for(is_win : Bool, env_map : Map[String, String], shims : String) -> Unit {
+  let mut path = env_map.get("PATH").unwrap_or("")
+  if is_win {
+    for k in env_map.keys() {
+      if k == "PATH" || station_common::ascii_lower(k) != "path" { continue }
+      if path == "" { path = env_map[k] }
+      let _ = env_map.remove(k)
+    }
+  }
+  env_map.set("PATH", login_path_for(if is_win { "win32" } else { "posix" }, path, shims, None))
+}
+
 // A login's command started for `starter` (`peer`: an agent of another station), its process spawned.
 fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[String]], starter : station_devices::LoginStarter, peer : Option[LoginPeer], paste_on_open : Bool = false) -> Result[station_devices::LoginView,String] {
   let now = (self.now_fn)()
@@ -142,6 +154,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
     if k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" || k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "STILLFAIL_MESH_NATIVE" || k == "STILLFAIL_RUNNER" || k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM" || k == "COLUMNS" || k == "LINES" || k.starts_with("SSH_") { continue }
     env_map.set(k, v)
   }
+  if home == "" { home = station_sys::env_homedir() }
   let (leading_env, cmd_words) = station_devices::split_leading_env(view.command, home)
   if cmd_words.length() == 0 {
     let msg = login_i18n(self.data, "station.machineLogin.badCommand", [])
@@ -152,8 +165,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
     return Ok(ended)
   }
   for pair in leading_env { env_map.set(pair.0, pair.1) }
-  let cur_path = env_map.get("PATH").unwrap_or("")
-  env_map.set("PATH", if cur_path != "" { shims + ":" + cur_path } else { shims })
+  prepend_login_path_for(station_sys::os_name() == "win32", env_map, shims)
   for pair in [("TERM","xterm-256color"),("COLUMNS","1000"),("LINES","40"),("BROWSER",shims + "/browser"),("GH_BROWSER",shims + "/browser"),("STILLFAIL_LOGIN_OPENED",opened)] { env_map.set(pair.0, pair.1) }
   let env : Array[(String,String)] = []
   for k in env_map.keys() { env.push((k, env_map[k])) }

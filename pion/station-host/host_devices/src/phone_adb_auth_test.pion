@@ -1,0 +1,14 @@
+test "ADB OpenSSL lookup searches quoted Windows directories and skips POSIX defaults" {
+  let exe = "D:\\Program Files\\bin\\openssl.exe"
+  let exists = fn(path : String) -> Bool { path == exe || path == "/usr/bin/openssl" }
+  let path = Some("C:\\tools;\"D:\\Program Files\\bin\"")
+  debug_assert(find_openssl_bin_for("win32", path, exists) == Some(exe), "quoted second entry")
+  debug_assert(find_openssl_bin_for("win32", None, exists).is_none(), "missing PATH")
+  debug_assert(find_openssl_bin_for("win32", Some("C:\\tools"), exists).is_none(), "no POSIX fallback")
+}
+
+test "ADB OpenSSL lookup searches POSIX PATH before fixed locations" {
+  let exists = fn(path : String) -> Bool { path == "/tools/openssl" || path == "/opt/homebrew/bin/openssl" }
+  debug_assert(find_openssl_bin_for("linux", Some("/bin:/tools"), exists) == Some("/tools/openssl"), "second entry")
+  debug_assert(find_openssl_bin_for("darwin", None, exists) == Some("/opt/homebrew/bin/openssl"), "fixed fallback")
+}
