@@ -20,8 +20,8 @@ export const start = (to: string) => begin(to, name());
 export const SIGN_IN: Illustration = { src: "/illus-sign-in.svg", width: 360, height: 200 };
 
 /** A sign-in page: its picture, what is happening, what to do next and its buttons. */
-export function Page({ title, lead, children }: { title: string; lead?: string | undefined; children?: preact.ComponentChildren }) {
-  return <StandPage illustration={SIGN_IN} title={title} lead={lead} actions={children} />;
+export function Page({ title, lead, children, illustration = SIGN_IN }: { title: string; lead?: string | undefined; children?: preact.ComponentChildren; illustration?: Illustration }) {
+  return <StandPage illustration={illustration} title={title} lead={lead} actions={children} />;
 }
 
 /** /login: on to still.fail cloud's sign-in at once; should that fail, a way to try again. */
