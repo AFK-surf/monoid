@@ -1815,3 +1815,38 @@ test "大屏 远程's band under a mouse, in either look: its filter's key in th
     sf::set_comma_look(false)
   }
 }
+
+///|
+test "大屏 远程's band under a mouse at 1.3x, 1.5x and 2x, in either look: its filter's key in the column 新建文件夹 and 清理 stand in, as 全部 is chosen too" {
+  for scale in [1.3, 1.5, 2.0] {
+    for comma in [false, true] {
+      sf::set_comma_look(comma)
+      let (t, _) = fdesk("place-remote-20")
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      let look = (if comma { "Comma" } else { "default" }) + " \{scale}x"
+      let col = fkey_mid(t, "新建文件夹")
+      match fkey(t, "关闭本地未固定标签（不结束远端进程）") {
+        Some(k) => {
+          let trash = k.rect.0 + k.rect.2 / 2.0
+          if trash - col >= 0.5 || col - trash >= 0.5 { panic(look + ": 新建文件夹 \{col} and 清理 \{trash} in one column") }
+        }
+        Option::None => ()
+      }
+      for all in [false, true] {
+        sfbase::remote_show_all("ws1", all)
+        t.run_for(ui::move_most_ms)
+        let k = match collections::arr_find_first(t.all(.Button), fn(b) { b.label.starts_with("筛选远程：") && !b.hidden }) {
+          Some(k) => k
+          Option::None => panic(look + ": the filter shown")
+        }
+        let mid = k.rect.0 + k.rect.2 / 2.0
+        if mid - col >= 0.5 || col - mid >= 0.5 { panic(look + " (全部 \{all}): the filter at \{mid} (\{k.rect.2} across), the column at \{col}") }
+        if t.corner_faults() != [] { panic(look + ": corners: " + t.corner_faults().join("; ")) }
+      }
+      sfbase::remote_show_all("ws1", false)
+      t.set_font_scale(1.0)
+      sf::set_comma_look(false)
+    }
+  }
+}
