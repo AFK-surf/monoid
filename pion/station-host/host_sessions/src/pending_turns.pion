@@ -443,7 +443,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       acknowledge(db, owner, key, r, at_ms)?
-      let _ = owner.failed_input.remove(key)
+      clear_failed_input(owner, key)
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
@@ -1095,16 +1095,17 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       cancel_waiting(owner, key)
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
       if thawing.is_some() { consume_restore_error(key) }
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key)) }) {
+      let failure = [TurnFailKind::Other]
+      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w)) {
+          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
             return pending_failover_started(e, keyarg)
           }
           owner.borrow.release_slot(key)
           owner.borrow.sync_local_active(owner)
-          owner.failed_input.set(key, newest)
-          if let Err(failure) = finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+          fail_input(owner, key, newest)
+          if let Err(failure) = finish(w, e, db, key, turn, Some(err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
             let _ = pending_failover_started(e, keyarg)
             return Err(failure)
           }

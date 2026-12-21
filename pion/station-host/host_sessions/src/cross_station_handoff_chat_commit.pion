@@ -190,7 +190,7 @@ fn handle_native_chat_handoff_prepared(
           }
           if outcome.reason == "auth" {
             match parked {
-              Some(p) => match p.run.pending { Some(pend) => owner.failed_input.set(outcome.key, pend.newest); None => () }
+              Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
               None => ()
             }
           }

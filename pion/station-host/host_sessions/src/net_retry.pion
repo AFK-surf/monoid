@@ -110,7 +110,7 @@ fn net_failed(
       let held = match run.pending { Some(p) => p.newest; None => "" }
       NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, tries + 1) })
       NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(sk, NetRedeliver::{ key: key, runtime: runtime, due_mono_ms: now_mono_ms + net_seconds(secs) * 1000L }) })
-      if held != "" { owner.failed_input.set(key, held) }
+      if held != "" { fail_input(owner, key, held) }
       net_tell(w_opt, db, owner, key, run.turn, now_ms)
       engine.app.gen().counters.now = now_ms.to_double()
       // (waiting, so its notice offers 取消 as a turn's does, never a 重试 refused while the start is held)
@@ -278,7 +278,7 @@ fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
     }
     for rk in gone { let _ = m.remove(rk) }
   })
-  for key in due { let _ = owner.failed_input.remove(key) }
+  for key in due { clear_failed_input(owner, key) }
   due
 }
 

@@ -368,7 +368,9 @@ fn handle_open_failure_failover(
   now_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
+  fail_kind~ : TurnFailKind = TurnFailKind::Other,
 ) -> Bool {
+  if fail_kind is TurnFailKind::RuntimeMissing(_) { return false }
   let prof_id = text_column(row, "profile")
   let tried : Array[String] = []
   for t in prior_tried { tried.push(t) }

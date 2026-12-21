@@ -828,12 +828,7 @@ fn AccountRunner::assign(self : AccountRunner, owner : TurnOwner, key : String, 
 fn codex_drain_if_changed_in(accounts : Map[String, AccountRunner], profile : String, digest : String) -> Bool {
   match accounts.get(profile) {
     Some(a) if a.digest != "" && a.digest != digest => {
-      a.draining.store(1)
-      a.box.stop()
-      let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
-      let drain_key = codex_drain_key(profile, drain_id)
-      accounts.set(drain_key, a)
-      let _ = accounts.remove(profile)
+      drain_codex_account(accounts, profile, a)
       true
     }
     _ => false
@@ -877,4 +872,13 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
   })
   Ok(())
+}
+
+fn drain_codex_account(accounts : Map[String, AccountRunner], profile : String, a : AccountRunner) -> Unit {
+  a.draining.store(1)
+  a.box.stop()
+  let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
+  let drain_key = codex_drain_key(profile, drain_id)
+  accounts.set(drain_key, a)
+  let _ = accounts.remove(profile)
 }

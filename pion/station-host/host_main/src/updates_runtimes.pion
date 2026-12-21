@@ -683,7 +683,12 @@ fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, f
   match why { Some(_) => host_upkeep::station_log_warn(w, "updates", if removal { "the runtime not uninstalled" } else { "the runtime not updated" }, [("runtime", base_codec::json_str(kind))]); None => () }
   r.failed = why
   r.updating = None
+  let was_installed = match self.items.get(kind) { Some(old) => old.installed; None => false }
   self.items.set(kind, r)
+  if why.is_none() {
+    let installed = !removal && r.installed
+    self.door.note_runtime_changed(kind, installed, installed && was_installed)
+  }
   self.changed(w)
   // (the station's own update waited for this one)
   self.auto_update(w, s, "a newer release out, waited for a runtime")

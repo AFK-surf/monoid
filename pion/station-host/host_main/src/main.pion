@@ -708,6 +708,21 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let release_said = start_updates(w,owners,data,app,updates,plane,token,moves.logins)
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave(w, "updates_changes") })
+    let runtime_logins = moves.logins
+    spawn(owners, fn() -> Unit {
+      tracker.enter("updates_runtime_changed")
+      while true {
+        match updates.next_runtime_changed() {
+          None => break
+          Some((kind, installed, replaced)) => {
+            if !sessions.send(host_sessions::Request::RuntimeChanged(kind, installed, replaced)) { break }
+            host_sessions::wake()
+            let _ = runtime_logins.refresh_now(w)
+          }
+        }
+      }
+      tracker.leave(w, "updates_runtime_changed")
+    })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       tracker.enter("exports_forward")

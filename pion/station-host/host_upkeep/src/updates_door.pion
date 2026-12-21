@@ -119,6 +119,7 @@ fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
 /// What a page asks of the updates (api/routes/updates.ts): each answered with the lines as they are after it, or
 /// refused with a status and words already said in the asker's language.
 pub enum UpdatesAsk {
+  RuntimeMissing(String)
   CheckNow(String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutChannel(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutAuto(Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
@@ -153,6 +154,7 @@ pub struct UpdatesDoor {
   // The overview told it changed: once a burst, the forwarder clearing it (`changed`).
   told : AtomicInt
   changes : Channel[Bool]
+  runtime_changed : host_runtime::BoundedChan[(String, Bool, Bool)]
 }
 
 pub fn UpdatesDoor::new() -> UpdatesDoor {
@@ -166,7 +168,7 @@ pub fn UpdatesDoor::new() -> UpdatesDoor {
   let wake_bell = host_runtime::WakeBell::new()
   let hold_listener = host_runtime::on_update_holds_cleared(wake_bell)
   let config_listener = on_config_written(wake_bell)
-  UpdatesDoor::{ input: input, slots: slots, wake_bell: wake_bell, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, told: AtomicInt::new(0), changes: Channel::new(1) }
+  UpdatesDoor::{ input: input, slots: slots, wake_bell: wake_bell, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, told: AtomicInt::new(0), changes: Channel::new(1), runtime_changed: host_runtime::BoundedChan::new(64) }
 }
 
 /// Whether any automatic-update hold (vault command or active CLI login) is currently held.
@@ -256,6 +258,7 @@ pub fn UpdatesDoor::stop(self : UpdatesDoor) -> Unit {
   self.input.close()
   self.wake_bell.bell.close()
   self.changes.close()
+  self.runtime_changed.close()
 }
 
 /// The next ask, else `Woken` once for each time its wake was rung (`Ok(None)` once stopped, `Err` when `ms` went by
@@ -294,4 +297,22 @@ pub fn UpdatesDoor::recv(self : UpdatesDoor, ms : Int64) -> Result[Option[Update
     }
   }
   Err(())
+}
+
+// A missing command is a hint. The sessions actor never waits for a probe or a queue slot.
+pub fn UpdatesDoor::runtime_missing(self : UpdatesDoor, kind : String) -> Unit {
+  if self.stopped.load() != 0 || kind == "" || kind == "acp" || kind == "mar" || kind == "station" { return }
+  if let Ok(Some(_)) = self.slots.try_recv() {
+    let msg = UpdatesAsk::RuntimeMissing(kind)
+    if self.input.send(move msg) { let _ = self.wake_bell.bell.try_send(true) }
+    else { let _ = self.slots.send(0) }
+  }
+}
+
+pub fn UpdatesDoor::note_runtime_changed(self : UpdatesDoor, kind : String, installed : Bool, replaced : Bool) -> Unit {
+  let _ = self.runtime_changed.try_send((kind, installed, replaced))
+}
+
+pub fn UpdatesDoor::next_runtime_changed(self : UpdatesDoor) -> Option[(String, Bool, Bool)] {
+  self.runtime_changed.recv()
 }
