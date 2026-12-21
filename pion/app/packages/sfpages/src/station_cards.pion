@@ -133,6 +133,12 @@ fn software_row_failed_get(station : String, id : String) -> String {
 }
 
 ///|
+fn software_row_failed_clear_station(station : String) -> Unit {
+  let prefix = station + "\u{00}"
+  software_row_failed.retain(fn(k, _v) { !k.starts_with(prefix) }, loc="src/sfpages/station_cards.pion@stillfail")
+}
+
+///|
 fn software_error_text(e : codec::Json) -> String {
   match settings::error_text(e) {
     "" => match e {
@@ -158,7 +164,11 @@ fn software_call(core : settings::Core, station : String, name : String, params 
   software_failed.remove(station, loc="src/sfpages/station_cards.pion@stillfail")
   match row_id {
     Some(id) if id != "" => software_row_failed.remove(software_row_key(station, id), loc="src/sfpages/station_cards.pion@stillfail")
-    _ => ()
+    _ => if name == "software.check" || name == "software.updateAll" {
+      software_row_failed_clear_station(station)
+    } else {
+      software_row_failed.remove(software_row_key(station, "station"), loc="src/sfpages/station_cards.pion@stillfail")
+    }
   }
   let p = [("station", settings::str(station))]
   p.extend(params)

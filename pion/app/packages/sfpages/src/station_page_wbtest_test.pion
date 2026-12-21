@@ -4015,6 +4015,147 @@ test "FB-153: software.check failure stays in footer with toast, user_cancelled 
 }
 
 ///|
+test "software_call without row_id clears stale per-row errors for the target station only" {
+  // (a) Station and sibling Codex row errors on ws1/st1 are cleared when bottom "检查更新" (software.check) succeeds; ws1/st2 stays.
+  let t1 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      if name == "software.check" {
+        done(Ok(codec::Json::Null))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t1.run_for(ui::move_most_ms)
+  t1.draw()
+  software_row_failed.put(software_row_key("ws1/st1", "codex"), "Codex 残留错误")
+  software_row_failed.put(software_row_key("ws1/st2", "station"), "其他站超时")
+  t1.click(.Button, label="更新")
+  t1.draw()
+  if !(t1.find("连接超时") is Some(_)) { panic("expected stale Station row error before check") }
+  if software_row_failed_get("ws1/st1", "station") != "连接超时" { panic("expected software_row_failed populated for ws1/st1 station") }
+  t1.click(.Button, label="检查更新")
+  t1.draw()
+  if t1.find("连接超时") is Some(_) { panic("software.check Ok must clear stale inline Station row error") }
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("software.check Ok must clear software_row_failed for ws1/st1 station") }
+  if software_row_failed_get("ws1/st1", "codex") != "" { panic("software.check Ok must clear software_row_failed for ws1/st1 codex") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("software.check on ws1/st1 must not clear ws1/st2 row error") }
+
+  // (b) When software.check also fails, stale inline row error is cleared and error shows only once in footer (checkFailedWhy).
+  let t2 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      if name == "software.check" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.draw()
+  t2.click(.Button, label="更新")
+  t2.draw()
+  if !(t2.find("连接超时") is Some(_)) { panic("expected stale inline error before failing check") }
+  t2.click(.Button, label="检查更新")
+  t2.draw()
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("failing software.check must still clear stale software_row_failed") }
+  let check_msg = sf::t("web-main.versions.checkFailedWhy", args=[("error", "连接超时")])
+  let w2 = t2.words()
+  let timeout_hits = collections::arr_filter(w2, fn(x) { x.0.contains("连接超时") })
+  if timeout_hits.length() != 1 { panic("failing software.check must show error once in footer, got \{timeout_hits.length()} hits") }
+  if timeout_hits[0].0 != check_msg { panic("expected footer checkFailedWhy message, got: " + timeout_hits[0].0) }
+  let last_row_y = match collections::arr_search_by(w2, fn(x) { x.0 == "Codex" }) {
+    Some(i) => w2[i].2
+    Option::None => panic("Codex missing in failing check test")
+  }
+  if !(timeout_hits[0].2 > last_row_y) { panic("checkFailedWhy must render in footer below rows") }
+
+  // (c) station_update_call and station_auto_call (row_id=None) clear only ("ws1/st1", "station"),
+  // preserving sibling ("ws1/st1", "codex") and ("ws1/st2", "station"), and recording failures in software_failed.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings")
+  let fail_msg : signals::Ref[String] = signals::ref_new("")
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" || name == "software.auto" {
+      if fail_msg.v != "" {
+        done(Err(settings::obj([("code", settings::str("failed")), ("message", settings::str(fail_msg.v))])))
+      } else {
+        done(Ok(codec::Json::Null))
+      }
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时")
+  software_row_failed.put(software_row_key("ws1/st1", "codex"), "Codex 独立报错")
+  software_row_failed.put(software_row_key("ws1/st2", "station"), "其他站超时")
+  station_update_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_update_call Ok must clear ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_update_call Ok must preserve ws1/st1 codex error") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("station_update_call Ok must not clear ws1/st2 row error") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时2")
+  station_auto_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_auto_call Ok must clear ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_auto_call Ok must preserve ws1/st1 codex error") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("station_auto_call Ok must not clear ws1/st2 row error") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时3")
+  fail_msg.v = "弹窗更新失败"
+  station_update_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_update_call Err must clear stale ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_update_call Err must preserve ws1/st1 codex error") }
+  if software_failed.get("ws1/st1").unwrap_or("") != "弹窗更新失败" { panic("station_update_call Err must record failure in software_failed") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时4")
+  fail_msg.v = "弹窗自动更新失败"
+  station_auto_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_auto_call Err must clear stale ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_auto_call Err must preserve ws1/st1 codex error") }
+  if software_failed.get("ws1/st1").unwrap_or("") != "弹窗自动更新失败" { panic("station_auto_call Err must record failure in software_failed") }
+
+  // (d) In-flight row call failing after a concurrent software.check Ok still records its real new error.
+  let pending_codex : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(None)
+  let src_conc = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      pending_codex.v = Some(done)
+      return
+    }
+    if name == "software.check" {
+      done(Ok(codec::Json::Null))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core_conc = sfbase::settings_core(src_conc, rig_workspace)
+  software_call(core_conc, "ws1/st1", "software.update", [("id", settings::str("codex"))], row_id="codex")
+  software_call(core_conc, "ws1/st1", "software.check", [])
+  match pending_codex.v {
+    Some(done) => done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("并发安装失败"))])))
+    Option::None => panic("expected pending codex callback")
+  }
+  if software_row_failed_get("ws1/st1", "codex") != "并发安装失败" { panic("deferred codex failure after software.check must be recorded") }
+}
+
+///|
 test "expanded station variables fit inside the settings card in both looks" {
   let prior = sf::comma_look_now()
   for comma in [false, true] {
