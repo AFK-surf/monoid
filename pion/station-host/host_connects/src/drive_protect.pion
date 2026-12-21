@@ -17,7 +17,7 @@ fn protected_dirs_in_data(data : String, agent_home : String) -> Array[String] {
 }
 
 fn protected_dirs(w : World, data : String) -> Array[String] {
-  let ah = env_get(w, "STILLFAIL_AGENT_HOME").unwrap_or("").trim()
+  let ah = connects_env_get(w, "STILLFAIL_AGENT_HOME").unwrap_or("").trim()
   protected_dirs_in_data(data, ah)
 }
 

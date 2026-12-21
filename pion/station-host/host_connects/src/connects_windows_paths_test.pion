@@ -1,0 +1,34 @@
+test "Drive uses the Windows profile or the system drive, and HOME on POSIX" {
+  let absolute = fn(p : String) -> Bool { p.starts_with("C:/") }
+  debug_assert(drive_home_for(true, Some(" C:\\Users\\小林 "), Some("D:"), None, absolute) == "C:/Users/小林", "profile")
+  debug_assert(drive_home_for(true, Some("relative"), Some(" D: "), Some("/home"), absolute) == "D:/", "relative profile")
+  debug_assert(drive_home_for(true, Some(""), Some("E:\\"), None, absolute) == "E:/", "backslash")
+  debug_assert(drive_home_for(true, None, Some("F:/"), None, absolute) == "F:/", "slash")
+  debug_assert(drive_home_for(true, None, Some(" "), None, absolute) == "C:/", "blank drive")
+  debug_assert(drive_home_for(true, None, None, None, absolute) == "C:/", "missing drive")
+  debug_assert(drive_home_for(false, Some("C:/Users"), None, Some(" /home/lin "), absolute) == "/home/lin", "POSIX home")
+  debug_assert(drive_home_for(false, None, None, Some(" "), absolute) == "/", "blank home")
+  debug_assert(drive_home_for(false, None, None, None, absolute) == "/", "missing home")
+}
+
+test "Farview finds agent.exe next to the legacy host" {
+  debug_assert(farview_legacy_agent_path("D:\\工具\\host.exe") == "D:\\工具\\agent.exe", "Windows")
+  debug_assert(farview_legacy_agent_path("D:/fv\\bin\\host.exe") == "D:/fv\\bin\\agent.exe", "last backslash")
+  debug_assert(farview_legacy_agent_path("D:\\fv/bin/host.exe") == "D:\\fv/bin/agent.exe", "last slash")
+  debug_assert(farview_legacy_agent_path("/bin/host.exe") == "/bin/agent.exe", "POSIX")
+  debug_assert(farview_legacy_agent_path("host.exe") == "agent.exe", "bare host")
+}
+
+test "Drive ZIP keeps relative spelling and checks the root boundary" {
+  debug_assert(zip_rel_under_root_for("c:\\docs/子\\A.TxT", "C:/Docs", true).unwrap_or("") == "子/A.TxT", "mixed separators")
+  debug_assert(zip_rel_under_root_for("c:\\A", "C:/", true).unwrap_or("") == "A", "drive slash")
+  debug_assert(zip_rel_under_root_for("C:/A", "C:\\", true).unwrap_or("") == "A", "drive backslash")
+  debug_assert(zip_rel_under_root_for("C:/Docs/A", "C:\\Docs\\", true).unwrap_or("") == "A", "trailing separator")
+  debug_assert(zip_rel_under_root_for("\\\\Server\\Share\\Dir\\A", "//server/share", true).unwrap_or("") == "Dir/A", "UNC")
+  debug_assert(zip_rel_under_root_for("C:\\Docs2\\a.txt", "C:\\Docs", true).is_none(), "sibling")
+  debug_assert(zip_rel_under_root_for("c:/docs", "C:\\Docs", true).is_none(), "equal")
+  debug_assert(zip_rel_under_root_for("C:/Docs/", "C:/Docs", true).is_none(), "empty relative path")
+  debug_assert(zip_rel_under_root_for("C:/Docs/A", "", true).is_none(), "empty root")
+  debug_assert(zip_rel_under_root_for("/docs/A", "/Docs", false).is_none(), "POSIX case")
+  debug_assert(zip_rel_under_root_for("/Docs/A", "/Docs", false).unwrap_or("") == "A", "POSIX match")
+}

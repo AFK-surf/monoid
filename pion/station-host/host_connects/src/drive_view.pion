@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
+import "station_sys"
 
 extern "C" fn hc_win_drive_mask() -> Int
 
@@ -10,14 +11,37 @@ extern "C" fn hc_win_drive_mask() -> Int
 // The home's own folders offered as places to start from, as they are named on disk (drive.ts `PLACES`).
 let DRIVE_PLACES : Array[String] = ["Desktop", "Documents", "Downloads", "Movies", "Videos", "Music", "Pictures"]
 
+// Windows getenv can lose characters outside the current code page.
+fn connects_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
+fn drive_home_for(
+  is_win : Bool,
+  user_profile : Option[String],
+  system_drive : Option[String],
+  home : Option[String],
+  is_abs : (String) -> Bool,
+) -> String {
+  if is_win {
+    let profile = user_profile.unwrap_or("").trim().replace("\\", "/")
+    if is_abs(profile) { return profile }
+    let drive = system_drive.unwrap_or("").trim().replace("\\", "/")
+    if drive == "" { return "C:/" }
+    return if drive.ends_with("/") { drive } else { drive + "/" }
+  }
+  match home { Some(h) if h.trim() != "" => h.trim(); _ => "/" }
+}
+
 // The machine's home, where the folder picker starts.
 fn drive_home(w : World) -> String {
-  if hc_is_windows() == 1 {
-    let home = env_get(w, "USERPROFILE").unwrap_or("").trim().replace("\\", "/")
-    if drive_absolute(home) { return home }
-    return env_get(w, "SystemDrive").unwrap_or("C:") + "/"
-  }
-  match env_get(w, "HOME") { Some(h) if h.trim() != "" => h.trim(); _ => "/" }
+  drive_home_for(
+    hc_is_windows() == 1,
+    connects_env_get(w, "USERPROFILE"),
+    connects_env_get(w, "SystemDrive"),
+    connects_env_get(w, "HOME"),
+    drive_absolute,
+  )
 }
 
 // The words of who asks (`stillfail-lang`), else the station's.

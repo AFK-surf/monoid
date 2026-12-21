@@ -161,7 +161,7 @@ fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (Str
 }
 
 fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
-  chrome_binary_for(station_sys::os_name(),config,fn(k : String) -> Option[String] { env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) })
+  chrome_binary_for(station_sys::os_name(),config,fn(k : String) -> Option[String] { connects_env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) })
 }
 
 fn parse_headless_env(raw : String) -> Option[Bool] {
@@ -181,7 +181,7 @@ fn chrome_headless_for(config : base_codec::Json, get_env : (String) -> Option[S
 }
 
 fn chrome_headless(w : World, config : base_codec::Json) -> Bool {
-  chrome_headless_for(config,fn(k : String) -> Option[String] { env_get(w,k) })
+  chrome_headless_for(config,fn(k : String) -> Option[String] { connects_env_get(w,k) })
 }
 
 fn chrome_port_file(raw : String) -> Option[(Int,String)] {
