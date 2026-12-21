@@ -1240,6 +1240,27 @@ pub fn Session::line_with(
     }
     None => ()
   }
+  if self.flavor == "agy" &&
+  self.turn.busy &&
+  !self.turn.aborting &&
+  self.turn.steering.length() > 0 &&
+  live_wire::field(m, "error") is None {
+    match self.turn.steering.pop() {
+      Some(next_owner) => {
+        self.turn.owner = Some(next_owner)
+        self.live.background_open()
+        events.push(
+          live_wire::obj([
+            ("type", live_wire::jstr("answered")),
+            ("id", live_wire::jstr_u16(answered)),
+            ("answer", message),
+          ]),
+        )
+        return Said::{ events: events, node: false }
+      }
+      None => ()
+    }
+  }
   self.end_with(answered, message, events, fmt_num)
   Said::{ events: events, node: false }
 }

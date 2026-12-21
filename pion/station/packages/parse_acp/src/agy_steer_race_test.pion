@@ -1,0 +1,94 @@
+// Regression tests for Antigravity CLI out-of-order prompt answers during concurrent promptTakeover steers.
+
+import "js_json"
+import "live_wire"
+
+fn asr_fmt_num(d : Double) -> String {
+  if d == 0.0 {
+    "0"
+  } else if js_json::is_safe_integer(d) {
+    d.to_int64().to_string()
+  } else {
+    d.to_string()
+  }
+}
+
+fn asr_j(s : String) -> js_json::JValue {
+  match js_json::parse(s) {
+    Ok(v) => v
+    Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+fn asr_has_turn_ended(events : Array[js_json::JValue]) -> Bool {
+  for ev in events {
+    if live_wire::is_str(ev.get("type"), "turnEnded") {
+      return true
+    }
+  }
+  false
+}
+
+test "parse_acp: agy out-of-order steer end_turn promotes remaining in-flight prompt and keeps turn open" {
+  let s = Session::new("agy", true)
+  s.opened(resumed=false)
+  let _ = s.prompted(js_json::utf16_units("prompt:p0"), js_json::utf16_units("initial"))
+  let _ = s.injected(js_json::utf16_units("steer:s1"), true, js_json::utf16_units("first steer"))
+  let _ = s.injected(js_json::utf16_units("steer:s2"), true, js_json::utf16_units("second steer"))
+
+  // steer:s2 returns end_turn first while prompt:p0 and steer:s1 remain unanswered.
+  let said_s2 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:s2\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!said_s2.node, "agy out-of-order reply handled by parse_acp")
+  debug_assert(!asr_has_turn_ended(said_s2.events), "must not emit turnEnded while steer:s1 is unanswered")
+  debug_assert(said_s2.events.length() == 1 && live_wire::is_str(said_s2.events[0].get("type"), "answered") && said_s2.events[0].get("outcome") is None, "emits answered without outcome")
+  debug_assert(s.turn.busy, "turn stays busy after out-of-order steer:s2")
+  debug_assert(s.turn.owner == Some(js_json::utf16_units("steer:s1")), "most recent remaining prompt promoted to owner")
+
+  // prompt:p0 replies next: removed from steering, turn still busy on steer:s1.
+  let said_p0 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p0\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1001.0 },
+    asr_fmt_num,
+  )
+  debug_assert(!asr_has_turn_ended(said_p0.events) && s.turn.busy && s.turn.steering.length() == 0, "prompt:p0 drains steering without ending turn")
+  debug_assert(s.turn.owner == Some(js_json::utf16_units("steer:s1")), "steer:s1 remains owner")
+
+  // steer:s1 finishes last: emits turnEnded completed.
+  let said_s1 = s.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:s1\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    fn() -> Double { 1002.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_s1.events) && !s.turn.busy && s.turn.owner is None, "turn finishes cleanly when steer:s1 answers")
+}
+
+test "parse_acp: agy error reply and aborting turn still end immediately with steering present" {
+  // Error reply ends turn immediately.
+  let s_err = Session::new("agy", true)
+  s_err.opened(resumed=false)
+  let _ = s_err.prompted(js_json::utf16_units("prompt:e0"), js_json::utf16_units("init"))
+  let _ = s_err.injected(js_json::utf16_units("steer:e1"), true, js_json::utf16_units("steer"))
+  let said_err = s_err.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:e1\",\"error\":{\"code\":-32603,\"message\":\"boom\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_err.events) && !s_err.turn.busy, "JSON-RPC error ends turn immediately")
+
+  // Aborting turn ends immediately even when steering is non-empty.
+  let s_abort = Session::new("agy", true)
+  s_abort.opened(resumed=false)
+  let _ = s_abort.prompted(js_json::utf16_units("prompt:a0"), js_json::utf16_units("init"))
+  let _ = s_abort.injected(js_json::utf16_units("steer:a1"), true, js_json::utf16_units("steer"))
+  s_abort.turn.aborting = true
+  let said_abort = s_abort.line_with(
+    asr_j("{\"jsonrpc\":\"2.0\",\"id\":\"steer:a1\",\"result\":{\"stopReason\":\"cancelled\"}}"),
+    fn() -> Double { 1000.0 },
+    asr_fmt_num,
+  )
+  debug_assert(asr_has_turn_ended(said_abort.events) && !s_abort.turn.busy, "aborting turn ends immediately")
+}

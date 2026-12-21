@@ -338,6 +338,7 @@ let deaf = false;
 const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
 let loadReplayCount = 0;
+let pendingSuperseded = [];
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
 const dir = args[args.indexOf('--gemini-dir') + 1];
 const logFileAt = args.indexOf('--log-file');
@@ -466,6 +467,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'tool_call', toolCallId: 'fg2', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'echo fg' } });
   } else if (m.method === 'test/finish-fg') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'fg2', status: 'completed', content: [] });
+  } else if (m.method === 'test/ack-superseded') {
+    if (pendingSuperseded.length > 0) {
+      const sid = pendingSuperseded.shift();
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
+    }
+  } else if (m.method === 'test/finish-held') {
+    if (held) {
+      const sid = held;
+      held = null;
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 1700, inputTokens: 1200, outputTokens: 300, thoughtTokens: 100, cachedReadTokens: 200 } });
+    }
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
@@ -476,6 +488,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text = p.prompt[0].text;
     const prev = held;
     held = m.id;
+    if (prev && text === 'steer-slow-ack') {
+      pendingSuperseded.push(prev);
+      update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'steer-slow-ack-seen' } });
+      continue;
+    }
+    if (prev && text === 'steer-ooo') {
+      held = prev;
+      reply(m.id, { stopReason: 'end_turn' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'from-prev-after-ooo' } });
+      continue;
+    }
     if (prev) {
       reply(prev, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
       update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });

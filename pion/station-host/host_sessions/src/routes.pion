@@ -198,7 +198,7 @@ pub enum Request {
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
   AccountClosed(String,Int)
   Written(String,String)
-  Background(String,String)
+  WarmBackground(String,String,Bool)
   Read(String,String)
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.

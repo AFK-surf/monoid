@@ -937,6 +937,19 @@ export class AcpReference {
       return { events, node: false };
     }
     if (this.turn.owner !== null && id !== this.turn.owner) return { events, node: false };
+    if (
+      this.flavor === "agy" &&
+      this.turn.busy &&
+      !this.turn.aborting &&
+      this.turn.steering.length > 0 &&
+      message?.error === undefined
+    ) {
+      const nextOwner = this.turn.steering.pop()!;
+      this.turn.owner = nextOwner;
+      this.live.backgroundOpen();
+      events.push({ type: "answered", id, answer: message });
+      return { events, node: false };
+    }
     this.end(id, message, events);
     return { events, node: false };
   }

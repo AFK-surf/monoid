@@ -103,6 +103,7 @@ test "handover publication: Claude leaves a running turn and its partial result 
     Err("agent stopped")
   }
   let agent = WarmAgent::{ idle: None,
+    bg: None,
     turn: fn(t : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] {
       publication_stream(t.input, AgentIo::{ ..io, read: read })
     },

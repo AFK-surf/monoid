@@ -1434,6 +1434,68 @@ test("steering mid-turn injects a prompt, completes once on the steered prompt, 
   await s.dispose();
 });
 
+test("back-to-back agy steers serialize until the superseded prompt answers, and out-of-order end_turn keeps the turn open", async () => {
+  const waiter = () => {
+    const subs: Array<(e: any) => boolean> = [];
+    const seen = (pred: (e: any) => boolean) => {
+      let ok!: () => void;
+      const p = new Promise<void>((resolve) => { ok = resolve; });
+      subs.push((e) => {
+        if (!pred(e)) return false;
+        ok();
+        return true;
+      });
+      return p;
+    };
+    const push = (list: any[], e: any) => {
+      list.push(e);
+      for (let i = subs.length - 1; i >= 0; i--) {
+        if (subs[i]!(e)) subs.splice(i, 1);
+      }
+    };
+    return { seen, push };
+  };
+
+  // 1. Serialization: steer-2 waits until prompt-0 answers before sending session/prompt.
+  const first = setup();
+  const w1 = waiter();
+  const firstStarted = w1.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+  const slowAckSeen = w1.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+  const firstEnded = w1.seen((e) => e.type === "turnEnded");
+  const s1 = await first.driver.open({ ...first.options, model: "gemini-3.1-pro" }, (e) => w1.push(first.events, e));
+  await s1.prompt("hold");
+  await firstStarted;
+  assert.equal(await s1.steer("steer-slow-ack"), true);
+  assert.equal(await s1.steer("steer-second"), true);
+  await slowAckSeen;
+  // While the initial prompt has not answered, only one steer prompt may be written.
+  assert.equal(rpc(first.dump).filter((c) => c.method === "session/prompt").length, 2);
+  // Ack the superseded initial prompt -> queued steer-second flushes and finishes the turn once.
+  s1.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+  await firstEnded;
+  const prompts1 = rpc(first.dump).filter((c) => c.method === "session/prompt");
+  assert.deepEqual(prompts1.map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack", "steer-second"]);
+  assert.deepEqual(ended(first.events)[0], { type: "turnEnded", outcome: { kind: "completed" } });
+  await s1.dispose();
+
+  // 2. Out-of-order safety: steer-ooo answers end_turn before the held prompt finishes; turn stays open until held prompt answers.
+  const second = setup();
+  const w2 = waiter();
+  const secondStarted = w2.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+  const afterOoo = w2.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "from-prev-after-ooo");
+  const secondEnded = w2.seen((e) => e.type === "turnEnded");
+  const s2 = await second.driver.open({ ...second.options, model: "gemini-3.1-pro" }, (e) => w2.push(second.events, e));
+  await s2.prompt("hold");
+  await secondStarted;
+  assert.equal(await s2.steer("steer-ooo"), true);
+  await afterOoo;
+  assert.equal(ended(second.events).length, 0, "out-of-order steer end_turn must not end turn while previous prompt is still running");
+  s2.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-held" }));
+  await secondEnded;
+  assert.deepEqual(ended(second.events)[0], { type: "turnEnded", outcome: { kind: "completed" } });
+  await s2.dispose();
+});
+
 test("models are read without a turn, the station's tools or a transcript", async () => {
   const { options, driver, dump } = setup();
   assert.deepEqual(await driver.models(options.profile), ["gemini-3.5-flash", "gemini-3.1-pro"]);

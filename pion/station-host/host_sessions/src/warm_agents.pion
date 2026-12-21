@@ -50,8 +50,15 @@ fn warm_runner_id(runtime : String, key : String) -> Option[String] {
 // whether the process may be left to the next station (not while a turn is opening it: its prompt not written, no next
 // process could follow that turn), and the process let go (`left`: left running for the next station, nothing of it
 // ended; what is said of it then, Node's agent snapshot, "" for none).
+struct WarmBackgroundWatch {
+  state_fd : Int
+  holding : () -> Bool
+  poll : () -> Bool
+}
+
 struct WarmAgent {
   idle : Option[ClaudeIdle]
+  bg : Option[WarmBackgroundWatch]
   turn : (WarmTurn, Array[TurnFailKind]) -> Result[Unit,String]
   leavable : () -> Bool
   close : (Bool) -> String
@@ -87,7 +94,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       if taken {
         let peers = "STILLFAIL_PEER_HTTP"
         p.take(said,input.resume,input.mcp_url,env_value(env,peers) == spec.env_var(peers).unwrap_or(""),borrowed=borrowed)
-        if spec.runtime is Agy { state.tracker.session_id = p.session }
+        if spec.runtime is Agy { state.tracker.session_id = p.session; state.sync(clock_now_ms(w)) }
         if spec.runtime is Acp {
           if p.generic_id == "" || p.session == "" { return Err("ACP runner has no matching session identity") }
           if !(said is Obj(_)) { take_generic_transcript(p.kept,p.generic_id,p.session)? }
@@ -108,7 +115,13 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         p.sign_in_until = until
         p.sign_in_opened_at = opened
       }
+      let bg = if spec.runtime is Agy && state.fd >= 0 {
+        Some(WarmBackgroundWatch::{ state_fd: state.fd, holding: fn() -> Bool { state.tracker.holding }, poll: fn() -> Bool { state.poll(clock_now_ms(w)) } })
+      } else {
+        None
+      }
       Ok(WarmAgent::{ idle: None,
+        bg: bg,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
           let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open,fail_kind=fk)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
@@ -125,6 +138,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     Dsh => {
       let p = BridgeProcess::new(io,taken)
       Ok(WarmAgent::{ idle: None,
+        bg: None,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input,fail_kind=fk) },
         leavable: fn() -> Bool { p.opened && !p.opening },
         close: fn(_ : Bool) -> String { "" },
@@ -142,6 +156,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         p.session = if named != "" { named } else { first.input.resume }
       }
       Ok(WarmAgent::{ idle: None,
+        bg: None,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { bridge_exchange(p,spec,t.prompt,stop,t.input,fail_kind=fk) },
         leavable: fn() -> Bool { p.opened && !p.opening },
         close: fn(left : Bool) -> String { if left { p.snapshot(spec.runtime,runner,first.input.mcp_url,first.input.model,first.input.effort) } else { "" } },
@@ -163,6 +178,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, credential, io }),
+    bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,scanner,io.consumed,fail_kind=fk) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },

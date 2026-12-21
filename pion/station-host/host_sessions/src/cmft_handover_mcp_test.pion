@@ -424,7 +424,7 @@ test "a turn's idle draft its connect could not take is sent once it can, never 
 fn reopen_followed_slot(owner : TurnOwner, key : String, id : String, stamp : String) -> WarmRunner {
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let slot_box = match made { Ok(b) => b; Err(e) => panic(e) }
-  let slot = WarmRunner::{ id: id, stamp: stamp, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false, lease: None }
+  let slot = WarmRunner::{ id: id, stamp: stamp, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: None }
   owner.warm.set(key, slot)
   slot
 }

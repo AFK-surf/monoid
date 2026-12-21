@@ -103,12 +103,12 @@ test "retire_withdrawn_profiles cancels active and warm sessions, stops Codex ho
   let warm_stop = host_runtime::CancelToken::new()
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let wbox = match wbox_r { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("s-warm", WarmRunner::{ id: "claude-warm", stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, no_local_tools: false, lease: None })
+  owner.warm.set("s-warm", WarmRunner::{ id: "claude-warm", stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false, lease: None })
 
   let other_warm_stop = host_runtime::CancelToken::new()
   let obox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let obox = match obox_r { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("s-other-ws", WarmRunner::{ id: "claude-other", stamp: "st2", signature: "sig", box: obox, stop: other_warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, no_local_tools: false, lease: None })
+  owner.warm.set("s-other-ws", WarmRunner::{ id: "claude-other", stamp: "st2", signature: "sig", box: obox, stop: other_warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false, lease: None })
 
   let codex_stop = host_runtime::CancelToken::new()
   let cbox_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)

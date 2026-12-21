@@ -673,7 +673,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut closed1 = 0
   let mut left1 = 0
   let mut box_stopped1 = 0
-  let agent1 = WarmAgent::{ idle: None,
+  let agent1 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran1 = ran1 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap" } else { "" } },
@@ -723,7 +723,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran3 = 0
   let mut closed3 = 0
   let mut left3 = 0
-  let agent3 = WarmAgent::{ idle: None,
+  let agent3 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran3 = ran3 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-3" } else { "" } },
@@ -760,7 +760,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran4 = 0
   let mut closed4 = 0
   let mut left4 = 0
-  let agent4 = WarmAgent::{ idle: None,
+  let agent4 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran4 = ran4 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-4" } else { "" } },
@@ -800,7 +800,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut closed5 = 0
   let mut left5 = 0
   let mut stopped_box5 = 0
-  let agent5 = WarmAgent::{ idle: None,
+  let agent5 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran5 = ran5 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-5" } else { "" } },
@@ -838,7 +838,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran6 = 0
   let mut closed6 = 0
   let mut left6 = 0
-  let agent6 = WarmAgent::{ idle: None,
+  let agent6 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran6 = ran6 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-6" } else { "" } },
