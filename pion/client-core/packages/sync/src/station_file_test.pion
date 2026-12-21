@@ -816,3 +816,26 @@ test "station.file: an oversized thumbnail is kept in drive_kept and answered he
   sx_must(second == "{\"id\":2,\"ok\":{\"type\":\"image/png\",\"held\":true}}" && sf_has(sb, big_thumb), "second answer held: " + second)
   sx_must(st.seen.length() == 1, "station not asked again for oversized thumb")
 }
+
+test "station.file: restored previews carry thumbOnly through whole and part responses, including a 280 KiB image" {
+  for whole in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let _ = sf_ask(core, 1, sf_params(if whole { ",\"keep\":true,\"size\":900000,\"preview\":true" } else { ",\"keep\":true,\"size\":286720,\"preview\":true,\"previewOnly\":true" }))
+    let _ = rt.run_ready()
+    sx_must(st.seen[0].contains("/parts?") && st.seen[0].ends_with("&thumb=2"), "asked preview part")
+    if whole {
+      st.reply(404, [], "{\"error\":\"no route GET /sessions/x/parts\"}".to_bytes())
+      let _ = rt.run_ready()
+      sx_must(st.seen[1].ends_with("/files?name=shot.png&thumb=2"), "asked whole preview")
+    }
+    let pv = dl_bytes(5L, 3000L)
+    st.reply(200, [("content-type", "image/jpeg"), ("stillfail-total", "3000"), ("stillfail-preview", "3"), ("stillfail-thumb-only", "1")], pv)
+    let _ = rt.run_ready()
+    let (a, b) = sf_last(sf_said(core, 1))
+    sx_must(a.contains("\"thumbOnly\":true") && a.contains("\"preview\":true") && sf_has(b, pv), a)
+    sx_must(kept.kept_bytes(preview_kept_id(DL_ST, "chat:c-1", SF_NAME)) == 0L, "never cache as an ordinary preview")
+  }
+}

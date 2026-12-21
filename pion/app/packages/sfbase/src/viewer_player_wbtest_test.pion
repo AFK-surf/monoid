@@ -22,3 +22,41 @@ test "chat video metadata never offers the uploaded file's internal path" {
   if t.find(path) is Some(_) { panic("metadata exposed the upload path") }
   viewer.let_go()
 }
+
+test "a missing 280 KiB original falls back once and the thumbnail stays usable in a tab" {
+  bounds_run()
+  for available in [true, false] {
+    let a = Attachment::{ ..bounds_attachment("shot.png"), size: 286720.0 }
+    let viewer = new_viewer("st", "k", a, None, .NoSteps)
+    let calls : Array[codec::Json] = []
+    let error = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404"))]))
+    let src = Source::{ ..made_source(), read_going: fn(op, p, _, finish) {
+      calls.push(p)
+      if op != "station.file" || calls.length() > 2 { panic("unexpected retry") }
+      if calls.length() == 1 { finish(Err(error)); return }
+      if available {
+        finish(Ok((codec::Json::Object(collections::ordered_map_from_array([("thumbOnly", codec::Json::True), ("preview", codec::Json::True)])), bounds_bytes(20))))
+      } else { finish(Err(codec::Json::Null)) }
+    } }
+    let responses : Array[Bool] = []
+    viewer.read_whole(src, fn(r) {
+      match r {
+        Ok(b) => { viewer.bytes.set(Some(b)); responses.push(true) }
+        Err(e) => { if e != error { panic("lost original error") }; responses.push(false) }
+      }
+    })
+    if calls.length() != 2 || responses != [available] { panic("fallback") }
+    guard calls[0] is codec::Json::Object(first) && calls[1] is codec::Json::Object(second) else { panic("params") }
+    if first.get("preview") is Some(_) || second.get("preview") != Some(codec::Json::True) || second.get("previewOnly") != Some(codec::Json::True) { panic("preview flags") }
+    if available {
+      let tab = new_viewer("st", "k", a, None, .NoSteps)
+      viewer.zoomed_in.set(true)
+      viewer.whole_failed.set(true)
+      if !viewer.thumb_only.get() || viewer.whole_offered() || viewer.whole_due() || viewer.whole_here() is None { panic("thumbnail actions") }
+      viewer.hand_to(tab)
+      if !tab.thumb_only.get() || tab.whole_here() is None { panic("lost thumbnail in tab") }
+      tab.let_go()
+    }
+    viewer.let_go()
+  }
+}

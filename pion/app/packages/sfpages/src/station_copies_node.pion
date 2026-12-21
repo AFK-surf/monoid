@@ -47,7 +47,18 @@ fn station_copies_node(b : view::View, core : settings::Core, address : String, 
 /// Shared status line or restorable offers rows inside a `@sf.group_node`.
 fn copies_offers_or_line_node(g : view::View, core : settings::Core, address : String, copies : () -> Option[codec::Json], on_restored? : () -> Unit) -> Unit {
   let offers = fn() { settings::items(copies(), "offers") }
-  g.show(fn() { offers().length() == 0 }, fn(r) { said_row_node(r, fn() { settings::text(copies(), "line") }) }, loc="src/sfpages/station_copies_node.pion@stillfail")
+  g.show(fn() { offers().length() == 0 }, fn(r) {
+    let line = fn() { settings::text(copies(), "line") }
+    if sf::look_node(r) is .Narrow {
+      // The standard phone row title is a single line. Keep every destination and the sync time visible.
+      r.box(fn(b) {
+        b.padding(.Is((sf::text_in, sf::text_in, sf::text_in, sf::text_in)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+        sf::words_node(b, line, fn() { sf::pg_row_title.then(ui::text_style(wrap=true)) }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    } else {
+      said_row_node(r, line)
+    }
+  }, loc="src/sfpages/station_copies_node.pion@stillfail")
   g.each(offers, fn(x) { settings::text(Some(x), "station") + "/" + settings::text(Some(x), "gen") }, fn(row, x) {
     let can = fn() { settings::flag(copies(), "canRestore") && !settings::flag(Some(x.get()), "busy") }
     let from_s3 = fn() { settings::text(Some(x.get()), "fromS3") != "" }
@@ -258,13 +269,18 @@ fn copies_s3_note(sv : Option[codec::Json]) -> String {
   } else {
     ""
   }
-  if line1 != "" && line2 != "" {
+  let detail = if line1 != "" && line2 != "" {
     line1 + "\n" + line2
   } else if line1 != "" {
     line1
   } else {
     line2
   }
+  let attachments = copies_s3_option(sv, "includeAttachments") is codec::Json::True
+  let transcripts = copies_s3_option(sv, "includeTranscripts") is codec::Json::True
+  if attachments && transcripts { return detail }
+  let note = if attachments { sf::t("web-pages.backup.noHistory") } else if transcripts { sf::t("web-pages.backup.noOriginals") } else { sf::t("web-pages.backup.chatsOnly") }
+  if detail == "" { note } else { detail + "\n" + note }
 }
 
 ///|
@@ -429,7 +445,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let skipped_ = skipped; let targets_ = sent; ()
     backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped_, targets_, 0, s3_target)
   }
-  let apply_s3_upsert = fn(all_targets : Array[(String, String, String, Option[codec::Json])], entry : codec::Json, is_edit : Bool, edit_key : String, target_name : String, shut : () -> Unit) -> Unit {
+  let apply_s3_upsert = fn(all_targets : Array[(String, String, String, Option[codec::Json])], entry : codec::Json, original : Option[codec::Json], edit_key : String, target_name : String, shut : () -> Unit) -> Unit {
+    let is_edit = original is Some(_)
     let has_creds = settings::text(Some(entry), "accessKeyId") != "" && settings::text(Some(entry), "secretAccessKey") != ""
     let has_enc_key = settings::text(Some(entry), "encryptionKey") != ""
     // Only fan out an edited target to stations that do not yet have it when both credentials and encryptionKey are
@@ -483,7 +500,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let fail_count = signals::ref_new(0)
     let first_err = signals::ref_new("")
     let applying_ = applying; let core_ = core; let edit_key_ = edit_key; let fail_count_ = fail_count; let first_err_ = first_err; let generated_captured_ = generated_captured; let generated_pairs_ = generated_pairs; let is_edit_ = is_edit; let ok_count_ = ok_count; let skipped_ = skipped; let targets_ = targets; let wire_entry_ = wire_entry; ()
-    backup_node_run_step_2(applying_, core_, edit_key_, fail_count_, first_err_, generated_captured_, generated_pairs_, is_edit_, ok_count_, skipped_, targets_, wire_entry_, 0, target_name)
+    backup_node_run_step_2(applying_, core_, edit_key_, fail_count_, first_err_, generated_captured_, generated_pairs_, is_edit_, ok_count_, skipped_, targets_, wire_entry_, 0, target_name, original)
   }
   let open_batch_dialog = fn() {
     let snap = signals::untracked(online_targets)
@@ -496,6 +513,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let batch_peers : signals::Signal[Array[String]] = signals::signal([])
     let batch_upload : signals::Signal[String] = signals::signal("keep")
     let batch_evict : signals::Signal[String] = signals::signal("keep")
+    let tiered = collections::arr_iter(snap).any(fn(t) { copies_tiered(t.3) })
+    let originals = signals::signal("keep")
+    let history = signals::signal("keep")
     let batch_accept : signals::Signal[String] = signals::signal("keep")
     let manual_covers_all = fn(peers : Array[String]) -> Bool {
       if peers.is_empty() {
@@ -513,7 +533,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       let peers = batch_peers.get()
       let mode_ready = m == "auto" || m == "off" || (m == "manual" && manual_covers_all(peers))
       let mode_blocked = m == "manual" && !manual_covers_all(peers)
-      !applying.get() && !mode_blocked && (mode_ready || batch_upload.get() != "keep" || batch_evict.get() != "keep" || batch_accept.get() != "keep")
+      !applying.get() && !mode_blocked && (mode_ready || originals.get() != "keep" || history.get() != "keep" || batch_upload.get() != "keep" || batch_evict.get() != "keep" || batch_accept.get() != "keep")
     }
     let desc = if snap.length() <= 3 {
       let names = collections::arr_map(snap, fn(t) { t.2 }).join(" · ")
@@ -564,6 +584,13 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
             }, disabled=fn() { declined() && !batch_peers.get().contains(sid) }, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        if tiered {
+          let choices = fn() { [("keep", sf::t("web-pages.backup.batch.keep")), ("on", sf::t("web-pages.backup.batch.on")), ("off", sf::t("web-pages.backup.batch.off"))] }
+          sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
+          sf::card_select_node(g, fn() { sf::t("web-pages.backup.originals") }, fn() { originals.get() }, choices, fn(x) { originals.set(x) }, note=fn() { sf::t("web-pages.backup.originalsNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
+          sf::card_select_node(g, fn() { sf::t("web-pages.backup.history") }, fn() { history.get() }, choices, fn(x) { history.set(x) }, note=fn() { sf::t("web-pages.backup.historyNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        }
         if show_upload {
           sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
           sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.uploadLabel") }, fn() { batch_upload.get() }, fn() {
@@ -596,6 +623,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
         let peers = batch_peers.untracked()
         let up = batch_upload.untracked()
         let ev = batch_evict.untracked()
+        let attachments = originals.untracked()
+        let transcripts = history.untracked()
         let acc = batch_accept.untracked()
         let up_val = if up == "keep" { None } else { copies_upload_chosen(up, copies_upload_default) }
         let ev_val = if ev == "keep" { None } else { copies_evict_chosen(ev, copies_evict_default) }
@@ -624,6 +653,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
           match ev_val {
             Some(n) if copies_evict_of(bk) is Some(_) => params.push(("evictArchivedAfterDays", codec::Json::Number(n, Option::None)))
             _ => ()
+          }
+          if copies_tiered(bk) {
+            if attachments != "keep" { params.push(("includeAttachments", copies_bool(attachments == "on"))) }
+            if transcripts != "keep" { params.push(("includeTranscripts", copies_bool(transcripts == "on"))) }
           }
           match acc {
             "on" => params.push(("acceptOthers", codec::Json::True))
@@ -680,7 +713,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 Some((a, _, _, _)) => a
                 Option::None => ""
               }
-              copies_s3_form_dialog(core, test_addr, Option::None, Option::None, on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, false, "", "", shut) }))
+              copies_s3_form_dialog(core, test_addr, Option::None, Option::None, on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, None, "", "", shut) }))
             }, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, fn(sec) {
@@ -699,7 +732,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                       let cur = signals::untracked(fn() { x.get() })
                       let snap_targets = signals::untracked(online_targets)
-                      copies_s3_form_dialog(core, cur.2, Option::None, Some(cur.0), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, true, item_key, settings::text(Some(cur.0), "name"), shut) }))
+                      copies_s3_form_dialog(core, cur.2, Option::None, Some(cur.0), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, Some(cur.0), item_key, settings::text(Some(cur.0), "name"), shut) }))
                     }, tone=.Ghost, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
                     |> ignore
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Delete") }, fn() {
@@ -1165,6 +1198,15 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
           sf::switch_row_node(g, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, fn() { settings::flag(backup(), "acceptOthers") }, fn(now) {
             settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("acceptOthers", (if now { codec::Json::True } else { codec::Json::False }))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
           }, note=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+          g.show(fn() { ui_mode() != "off" && copies_tiered(backup()) }, fn(u) {
+            let change = fn(key : String, now : Bool) {
+              settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), (key, copies_bool(now))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+            }
+            if narrow_card { sf::card_rule_node(u, loc="src/sfpages/station_copies_node.pion@stillfail") }
+            sf::switch_row_node(u, fn() { sf::t("web-pages.backup.originals") }, fn() { copies_s3_option(backup(), "includeAttachments") is codec::Json::True }, fn(x) { change("includeAttachments", x) }, note=fn() { sf::t("web-pages.backup.originalsNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+            if narrow_card { sf::card_rule_node(u, loc="src/sfpages/station_copies_node.pion@stillfail") }
+            sf::switch_row_node(u, fn() { sf::t("web-pages.backup.history") }, fn() { settings::flag(backup(), "includeTranscripts") }, fn(x) { change("includeTranscripts", x) }, note=fn() { sf::t("web-pages.backup.historyNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { copies_upload_of(backup()) is Some(_) }, fn(u) {
             if narrow_card {
               sf::card_rule_node(u, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1288,7 +1330,15 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
 }
 
 ///|
-/// Old targets can omit these options. Both default to true when a station reads its config.
+fn copies_tiered(b : Option[codec::Json]) -> Bool {
+  settings::field(b, "includeAttachments") is Some(_) || settings::field(b, "includeTranscripts") is Some(_)
+}
+
+fn copies_bool(value : Bool) -> codec::Json {
+  if value { codec::Json::True } else { codec::Json::False }
+}
+
+/// Old targets can omit these options. All default to true when a station reads its config.
 fn copies_s3_option(target : Option[codec::Json], key : String) -> codec::Json {
   if settings::field(target, key) is Some(codec::Json::False) { codec::Json::False } else { codec::Json::True }
 }
@@ -1296,7 +1346,7 @@ fn copies_s3_option(target : Option[codec::Json], key : String) -> codec::Json {
 ///|
 /// Existing S3 target encoded back for `copies.setSettings` (omitting secrets so the station keeps them).
 fn copies_s3_wire_item(item : Option[codec::Json]) -> codec::Json {
-  settings::obj([("id", settings::str(settings::text(item, "id"))), ("name", settings::str(settings::text(item, "name"))), ("endpoint", settings::str(settings::text(item, "endpoint"))), ("region", settings::str(settings::text(item, "region"))), ("bucket", settings::str(settings::text(item, "bucket"))), ("prefix", settings::str(settings::text(item, "prefix"))), ("forcePathStyle", copies_s3_option(item, "forcePathStyle")), ("includeTranscripts", copies_s3_option(item, "includeTranscripts"))])
+  settings::obj([("id", settings::str(settings::text(item, "id"))), ("name", settings::str(settings::text(item, "name"))), ("endpoint", settings::str(settings::text(item, "endpoint"))), ("region", settings::str(settings::text(item, "region"))), ("bucket", settings::str(settings::text(item, "bucket"))), ("prefix", settings::str(settings::text(item, "prefix"))), ("forcePathStyle", copies_s3_option(item, "forcePathStyle")), ("includeAttachments", copies_s3_option(item, "includeAttachments")), ("includeTranscripts", copies_s3_option(item, "includeTranscripts"))])
 }
 
 ///|
@@ -1311,7 +1361,7 @@ fn copies_s3_settings_fields(address : String, backup : Option[codec::Json], s3 
 /// Unified-draft S3 target encoded for `copies.setSettings`, keeping any entered secrets for batch apply.
 fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
   let v = Some(item)
-  let out : Array[(String, codec::Json)] = [("name", settings::str(settings::text(v, "name"))), ("endpoint", settings::str(settings::text(v, "endpoint"))), ("region", settings::str(if settings::text(v, "region") != "" { settings::text(v, "region") } else { "auto" })), ("bucket", settings::str(settings::text(v, "bucket"))), ("prefix", settings::str(settings::text(v, "prefix"))), ("forcePathStyle", copies_s3_option(v, "forcePathStyle")), ("includeTranscripts", copies_s3_option(v, "includeTranscripts"))]
+  let out : Array[(String, codec::Json)] = [("name", settings::str(settings::text(v, "name"))), ("endpoint", settings::str(settings::text(v, "endpoint"))), ("region", settings::str(if settings::text(v, "region") != "" { settings::text(v, "region") } else { "auto" })), ("bucket", settings::str(settings::text(v, "bucket"))), ("prefix", settings::str(settings::text(v, "prefix"))), ("forcePathStyle", copies_s3_option(v, "forcePathStyle")), ("includeAttachments", copies_s3_option(v, "includeAttachments")), ("includeTranscripts", copies_s3_option(v, "includeTranscripts"))]
   let id = settings::text(v, "id")
   if id != "" && !id.starts_with("s3-draft-") {
     out.push(("id", settings::str(id)))
@@ -1342,7 +1392,8 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
   let is_edit = editing is Some(codec::Json::Object(_))
   let edit_id = settings::text(editing, "id")
   let force_path_style = copies_s3_option(editing, "forcePathStyle")
-  let include_transcripts = copies_s3_option(editing, "includeTranscripts")
+  let include_attachments = signals::signal(copies_s3_option(editing, "includeAttachments") is codec::Json::True)
+  let include_transcripts = signals::signal(copies_s3_option(editing, "includeTranscripts") is codec::Json::True)
   let f_name = ui::Field::new(text=if is_edit { settings::text(editing, "name") } else { "" })
   let f_endpoint = ui::Field::new(text=if is_edit { settings::text(editing, "endpoint") } else { "" })
   let f_bucket = ui::Field::new(text=if is_edit { settings::text(editing, "bucket") } else { "" })
@@ -1411,6 +1462,15 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       |> ignore
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
     |> ignore
+    sf::group_node(v, fn(g) {
+      let locked = fn() { testing.get() || saving() }
+      sf::switch_row_node(g, fn() { sf::t("web-pages.backup.originals") }, fn() { include_attachments.get() }, fn(x) { include_attachments.set(x); test_res.set(None) }, disabled=locked, loc="src/sfpages/station_copies_node.pion@stillfail")
+      if sf::look_node(g) is .Narrow { sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail") }
+      sf::switch_row_node(g, fn() { sf::t("web-pages.backup.history") }, fn() { include_transcripts.get() }, fn(x) { include_transcripts.set(x); test_res.set(None) }, disabled=locked, loc="src/sfpages/station_copies_node.pion@stillfail")
+    }, loc="src/sfpages/station_copies_node.pion@stillfail")
+    v.show(fn() { !include_attachments.get() || !include_transcripts.get() }, fn(note) {
+      sf::panel_note_node(note, fn() { sf::t("web-pages.backup.archivePaused") }, loc="src/sfpages/station_copies_node.pion@stillfail")
+    }, loc="src/sfpages/station_copies_node.pion@stillfail")
     sf::field_node(v, fn() { sf::t("web-pages.stations.copies.s3FieldAccessKey") }, hint=fn() { if is_edit { sf::t("web-pages.stations.copies.s3FieldSecretKeep") } else { "" } }, fn(f) {
       sf::input_node(f, f_access, label=sf::t("web-pages.stations.copies.s3FieldAccessKey")) |> ignore
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1439,7 +1499,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       }
       testing.set(true)
       test_res.set(Option::None)
-      let p : Array[(String, codec::Json)] = [("station", settings::str(address)), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(f_region.text().trim())), ("bucket", settings::str(f_bucket.text().trim())), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", force_path_style), ("includeTranscripts", include_transcripts)]
+      let p : Array[(String, codec::Json)] = [("station", settings::str(address)), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(f_region.text().trim())), ("bucket", settings::str(f_bucket.text().trim())), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", force_path_style), ("includeAttachments", copies_bool(include_attachments.untracked())), ("includeTranscripts", copies_bool(include_transcripts.untracked()))]
       if is_edit && edit_id != "" && !edit_id.starts_with("s3-draft-") {
         p.push(("id", settings::str(edit_id)))
       }
@@ -1481,7 +1541,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       let name_val = f_name.text().trim()
       let bucket_val = f_bucket.text().trim()
       let region_val = f_region.text().trim()
-      let entry : Array[(String, codec::Json)] = [("name", settings::str(if name_val != "" { name_val } else { bucket_val })), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(if region_val != "" { region_val } else { "auto" })), ("bucket", settings::str(bucket_val)), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", force_path_style), ("includeTranscripts", include_transcripts)]
+      let entry : Array[(String, codec::Json)] = [("name", settings::str(if name_val != "" { name_val } else { bucket_val })), ("endpoint", settings::str(f_endpoint.text().trim())), ("region", settings::str(if region_val != "" { region_val } else { "auto" })), ("bucket", settings::str(bucket_val)), ("prefix", settings::str(f_prefix.text().trim())), ("forcePathStyle", force_path_style), ("includeAttachments", copies_bool(include_attachments.untracked())), ("includeTranscripts", copies_bool(include_transcripts.untracked()))]
       if is_edit && edit_id != "" {
         entry.push(("id", settings::str(edit_id)))
       }
@@ -1706,7 +1766,7 @@ fn backup_node_run_step(applying : signals::Signal[Bool], build_params : (String
   })
 }
 
-fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Core, edit_key : String, fail_count : signals::Ref[Int], first_err : signals::Ref[String], generated_captured : signals::Ref[Bool], generated_pairs : Array[(String, String)], is_edit : Bool, ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, Option[codec::Json])], wire_entry : signals::Ref[codec::Json], idx : Int, target_name : String) -> Unit {
+fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Core, edit_key : String, fail_count : signals::Ref[Int], first_err : signals::Ref[String], generated_captured : signals::Ref[Bool], generated_pairs : Array[(String, String)], is_edit : Bool, ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, Option[codec::Json])], wire_entry : signals::Ref[codec::Json], idx : Int, target_name : String, original : Option[codec::Json]) -> Unit {
   if idx >= targets.length() {
     applying.set(false)
     if fail_count.v > 0 {
@@ -1735,7 +1795,12 @@ fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Cor
         codec::Json::Object(fields) => {
           let copy = fields.copy()
           copy.set("forcePathStyle", copies_s3_option(Some(existing), "forcePathStyle"))
-          copy.set("includeTranscripts", copies_s3_option(Some(existing), "includeTranscripts"))
+          // Preserve each station’s choices when the shared form left that option alone.
+          for key in ["includeAttachments", "includeTranscripts"] {
+            if copies_s3_option(Some(wire_entry.v), key) == copies_s3_option(original, key) {
+              copy.set(key, copies_s3_option(Some(existing), key))
+            }
+          }
           codec::Json::Object(copy)
         }
         item => item
@@ -1788,6 +1853,6 @@ fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Cor
         }
       }
     }
-    backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, idx + 1, target_name)
+    backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, idx + 1, target_name, original)
   })
 }
