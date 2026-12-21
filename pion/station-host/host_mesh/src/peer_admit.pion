@@ -275,6 +275,67 @@ fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : Str
   false
 }
 
+/// An admitted non-org tasks-only rig of `ws` on a full station (never an org oneway compute node).
+fn normal_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() { return false }
+  let (rigs, _) = rigs_info_of(store, ws, secs)
+  for r in rigs { if r.id == id && r.managed.is_none() { return true } }
+  false
+}
+
+/// Admitted sibling rigs of a normal (non-oneway) tasks-only rig in `ws`.
+fn rig_self_rigs_info(store : station_cloud::CloudStore, m : station_cloud::Membership, self_id : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+  let admitted : Array[station_cloud::Rig] = []
+  let waiting : Array[station_cloud::Rig] = []
+  if m.rig.is_none() || m.is_oneway() || !workspace_admitted(store, m, secs) { return (admitted, waiting) }
+  match m.rigs {
+    Some(rs) => {
+      let eff_lock = store.locked(secs.to_double(), ws=if m.home { None } else { Some(m.workspace) })
+      let kept = match eff_lock {
+        Some(_) => read_persisted_rig_adds_for_ws(store, m.workspace)
+        None => Ok(Map::new())
+      }
+      for r in rs {
+        if r.id == "" || r.id == self_id || r.managed.is_some() { continue }
+        let is_admitted = match eff_lock {
+          None => true
+          Some(eff) => match eff.state {
+            Some(ls) => rig_holds_cached(store, m.workspace, r.id, r.owner, ls, eff.word, secs, match kept { Ok(km) => km.get(r.id); Err(_) => None })
+            None => false
+          }
+        }
+        if is_admitted { admitted.push(r) } else { waiting.push(r) }
+      }
+    }
+    None => ()
+  }
+  (admitted, waiting)
+}
+
+/// On a normal (non-oneway) tasks-only rig, admits full stations and admitted non-org rigs in `ws`.
+fn rig_self_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() { return false }
+  let self_id = match store.state { Some(s) => s.station; None => return false }
+  if id == "" || id == self_id { return false }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws || m.rig.is_none() || m.is_oneway() { continue }
+    if !workspace_admitted(store, m, secs) { return false }
+    if eligible_in_membership(m, id).is_some() { return true }
+    let (admitted, _) = rig_self_rigs_info(store, m, self_id, secs)
+    for r in admitted { if r.id == id { return true } }
+    return false
+  }
+  false
+}
+
+/// Bidirectional TCP and HTTP/WS admission on `stillfail/http/1` for full stations and admitted non-org rigs.
+/// Never admits org oneway compute nodes (those remain inbound-TCP-only via `org_oneway_forward_peer`).
+fn peer_http_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64) -> Bool {
+  eligible(store, ws, peer, secs).is_some() ||
+  normal_rig_peer(store, ws, peer, secs) ||
+  rig_self_forward_peer(store, ws, peer, secs)
+}
+
 fn accepts_rig_notification(store : station_cloud::CloudStore, ws : String, peer : String, method : String, secs : Int64) -> Bool {
   if !is_rig_outbound_notify(method) || !store.peers_current || store.removed() { return false }
   let (rigs, _) = rigs_info_of(store, ws, secs)

@@ -564,6 +564,9 @@ pub enum MemberDuplexKind {
   PreviewSocket
   // Another station's web request or WebSocket on `stillfail/http/1` (peer-http.ts `answer`), for a service here.
   PeerHttp
+  // Another station's non-device TCP port forward or HTTP/WS request targeting a non-oneway rig workspace,
+  // gated in host_main by `devices.check_rig_station(ws, peer)` before dialing loopback or serving HTTP/WS.
+  PeerRigForward
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
@@ -646,7 +649,7 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
       }
       Ok(())
     }
-    MemberDuplexKind::PeerRig | MemberDuplexKind::PeerHttp => Err((404, "not found"))
+    MemberDuplexKind::PeerRig | MemberDuplexKind::PeerHttp | MemberDuplexKind::PeerRigForward => Err((404, "not found"))
     MemberDuplexKind::Phone => {
       if viewer.read_only() {
         return Err((403, "read-only members cannot lend or use phones"))
