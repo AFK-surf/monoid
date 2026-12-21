@@ -399,7 +399,17 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);
   assert.match(desktopBuild, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+hand_sha256: \$\{\{ steps\.hand\.outputs\.sha256 \}\}/);
   assert.match(desktopBuild, /if: runner\.environment == 'self-hosted'\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+fetch-depth: '0'/);
-  assert.match(desktopBuild, /if: runner\.environment != 'self-hosted'\n\s+id: checkout\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+sparse-checkout: &pipeline-desktop-build-paths \|/);
+  assert.match(desktopBuild, /if: runner\.environment != 'self-hosted'\n\s+id: checkout\n\s+uses: actions\/checkout@v7\n\s+with:\n\s+sparse-checkout: &pipeline-desktop-build-reuse-paths \|/);
+  assert.match(desktopBuild, /sparse-checkout: \*pipeline-desktop-build-reuse-paths/);
+  const expand = stepOf(desktopBuild, /- name: Expand sparse checkout for Mac build/);
+  assert.match(expand, /if: runner\.environment != 'self-hosted' && steps\.mac-reuse\.outputs\.hit != 'true'\n +timeout-minutes: 1/);
+  assert.match(expand, /SPARSE_PATHS: &pipeline-desktop-build-paths \|/);
+  assert.match(expand, /bash scripts\/git-sparse-expand\.sh set --no-cone "\$\{patterns\[@\]\}"/);
+  assert.ok(desktopBuild.indexOf("id: mac-reuse") < desktopBuild.indexOf(expand));
+  assert.ok(desktopBuild.indexOf(expand) < desktopBuild.indexOf("uses: ./.github/actions/node"));
+  const bundle = stepOf(desktopBuild, /- name: Bundle the beta Mac app for signing/);
+  assert.match(bundle, /STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 .*\\\n +bash .*mac-app\.sh build/);
+  assert.match(bundle, /nm "\$exe"[\s\S]*_pion_rc_inc[\s\S]*moonbitlang\$core/);
   assert.match(desktopBuild, /uses: \.\/\.github\/actions\/setup-mac/);
   assert.match(desktopBuild, /STILLFAIL_HAND_SHA256_OUT="\$RUNNER_TEMP\/hand\.sha256" sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/mac-unsigned"/);
 

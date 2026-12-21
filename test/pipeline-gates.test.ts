@@ -1908,6 +1908,8 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
         }
       }
+      const sparseDirs = (paths: string) => paths.trim().split(/\s*\n\s*/)
+        .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
       function check(step: Step) {
         if (step.uses?.startsWith("actions/checkout@")) {
           // stable.yml checks out its CI actions beside a full checkout of the release revision.
@@ -1952,11 +1954,15 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             portableX64 = true;
             paths = String(pathsFor("linux-x64"));
           }
-          dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
-            .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
+          dirs = typeof paths !== "string" ? [] : sparseDirs(paths);
           const target = job === "natives-build-wasm" ? "wasm32" : job === "natives-build-android" ? "android-arm64"
             : job === "natives-build" ? "linux-arm64" : "linux-x64";
           cone = coneFor(target);
+          if (workflow === ".github/workflows/pipeline.yml" && job === "desktop-build" && typeof paths === "string") {
+            assert.equal(cone, false);
+            selectedFiles = selected(paths);
+            for (const next of steps) if (!next.if?.includes("steps.mac-reuse.outputs.hit != 'true'")) checkHashes(next, selectedFiles);
+          }
           seen.clear();
           if (mainCheckout) {
             assert.equal(mode, false, job);
@@ -2159,6 +2165,13 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           if (/^\s*#/.test(line)) continue;
           // Directly or through scripts/git-sparse-expand.sh (which retries the lazy blob fetch).
           if (/\b(?:sparse-checkout|git-sparse-expand\.sh) disable\b/.test(line)) { dirs = []; break; }
+          if (/scripts\/git-sparse-expand\.sh set\b/.test(line) && step.env?.SPARSE_PATHS) {
+            visit("scripts/git-sparse-expand.sh");
+            dirs = sparseDirs(step.env.SPARSE_PATHS);
+            assert.ok(dirs.length);
+            selectedFiles = selected(step.env.SPARSE_PATHS);
+            seen.clear();
+          }
           // A sparse checkout widened in place (`git sparse-checkout add /a/ /b`): the steps after it read those too.
           const added = line.match(/\b(?:sparse-checkout|git-sparse-expand\.sh) add\s+(.+)$/)?.[1];
           if (added) {
@@ -2357,6 +2370,7 @@ test("a sparse checkout widened over the network retries its lazy blob fetch", (
       assert.fail(`${name}:${i + 1}: use bash scripts/git-sparse-expand.sh instead: ${line.trim()}`);
     }
   }
+  assert.ok(wrapped.includes("pipeline.yml set"));
   assert.ok(wrapped.includes("pion-station-main.yml add"));
   assert.ok(wrapped.filter((op) => op === "pion-station.yml set").length >= 2);
 });

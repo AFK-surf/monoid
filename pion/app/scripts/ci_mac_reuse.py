@@ -28,7 +28,7 @@ def compatible(paths):
         return False
     try:
         workflow = Path(WORKFLOW).read_text(encoding="utf-8")
-        blocks = re.findall(r"^          sparse-checkout: &pipeline-desktop-build-paths \|\n"
+        blocks = re.findall(r"^          SPARSE_PATHS: &pipeline-desktop-build-paths \|\n"
                             r"((?:            .*\n|\n)+)", workflow, re.MULTILINE)
         if len(blocks) != 1:
             return False
@@ -134,7 +134,7 @@ def lookup(output):
         return mq._gh_json(api, base + path, token, deadline)
 
     commits = git("rev-list", "--first-parent", "--max-count=16", "HEAD").splitlines()
-    runs = get("/workflows/pipeline.yml/runs?branch=main&event=push&status=success&per_page=100")
+    runs = get("/workflows/pipeline.yml/runs?branch=main&event=push&status=success&per_page=30")
     by_sha = {}
     for run in runs["workflow_runs"]:
         if trusted(run, repo):
