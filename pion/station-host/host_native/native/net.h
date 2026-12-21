@@ -60,6 +60,8 @@ char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len);
 // The CA certificates the environment names (SSL_CERT_FILE, else NODE_EXTRA_CA_CERTS), read whole into `*out` (NULL:
 // none named). 0 when one is named but cannot be read or is empty: a request then fails rather than trust less.
 int hn_env_ca(char **out);
+// The caller frees the PEM. NULL with length 0 means unset, -1 means unreadable.
+char *host_env_ca_pem(int *out_len);
 
 // One HTTP request through the shell. Redirects are followed here (at most 5, http and https alone, Authorization and
 // Cookie dropped for another host) so a cloud entry's race also holds for the URL a redirect names.

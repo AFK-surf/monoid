@@ -162,6 +162,12 @@ const invitersOf = (raw: unknown, teams: string[], addedBy: string | undefined):
 /** Where a binding holds: the org, a team's subtree or a workspace; `path` the team's whose managers manage it (null:
  * the org's alone). */
 type Scope = { type: ScopeType; id: string; path: string | null; label: string };
+
+function grantLabel(role: RoleDef, scope: Scope): string {
+  const name = role.name || role.id;
+  return scope.type === "team" && scope.label ? `${name} (${scope.label})` : name;
+}
+
 /** What a control-plane binding gives, as read for `#mayBind`. */
 /** How one is let into a workspace: its role, until when that role holds (null: for good), by which bindings. */
 /** How one is let into a workspace: until when as its admin and until when at all (undefined: not; null: for good),
@@ -1535,7 +1541,7 @@ export class DirectoryOrgs {
         this.#audit(id, sub, intervene ? "access.intervene" : "access.grant", { kind: "workspace", id: scope.id, label: scope.label },
           { ...detail, rule: binding, role: WORKSPACE_ROLES[role.id], ...(entered.length > 0 && !intervene ? { self_included: true } : {}) });
       } else {
-        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: `${role.id}:${scope.type}` }, detail);
+        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: grantLabel(role, scope) }, detail);
       }
     });
     this.#announce(moved);
@@ -1563,7 +1569,8 @@ export class DirectoryOrgs {
       fail(404, kind === "grant" ? "grant_not_found" : kind === "access" ? "access_not_found" : "binding_not_found");
     }
     const scope = this.#scopeOfKept(id, b!);
-    this.#mayBind(c, this.#roleOfKept(id, b!), scope, b!.principal_type, undefined);
+    const role = this.#roleOfKept(id, b!);
+    this.#mayBind(c, role, scope, b!.principal_type, undefined);
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM org_role_bindings WHERE id = ?", binding);
@@ -1573,7 +1580,7 @@ export class DirectoryOrgs {
         this.#audit(id, sub, "access.revoke", { kind: "workspace", id: b!.scope_id, label: scope.label }, { ...detail, rule: binding, role: WORKSPACE_ROLES[b!.role_id] });
       } else {
         this.#keepAnOwner(id);
-        this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: binding, label: `${b!.role_id}:${b!.scope_type}` }, detail);
+        this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: binding, label: grantLabel(role, scope) }, detail);
       }
     });
     this.#announce(moved);
@@ -2005,7 +2012,7 @@ export class DirectoryOrgs {
    * told. When the next one ends (null: none does).
    */
   sweepExpiredBindings(now: number): number | null {
-    const ended = this.#db.rows("SELECT * FROM org_role_bindings WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now);
+    const ended = this.#db.rows("SELECT * FROM org_role_bindings WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now) as Held[];
     if (ended.length > 0) {
       let moved: Moved[] = [];
       this.#db.ctx.storage.transactionSync(() => {
@@ -2015,7 +2022,9 @@ export class DirectoryOrgs {
             this.#audit(r.org as string, "system", "access.expired", { kind: "workspace", id: r.scope_id as string, label: r.scope_id as string },
               { rule: r.id, binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role: WORKSPACE_ROLES[r.role_id as string], role_id: r.role_id, expires_at: r.expires_at });
           } else {
-            this.#audit(r.org as string, "system", "binding.expired", { kind: "grant", id: r.id as string, label: `${r.role_id as string}:${r.scope_type as string}` },
+            const org = r.org as string;
+            const label = grantLabel(this.#roleOfKept(org, r), this.#scopeOfKept(org, r));
+            this.#audit(org, "system", "binding.expired", { kind: "grant", id: r.id as string, label },
               { binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role_id: r.role_id, scope_type: r.scope_type, scope_id: r.scope_id, expires_at: r.expires_at });
           }
         }
