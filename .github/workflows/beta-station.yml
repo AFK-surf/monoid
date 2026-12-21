@@ -393,12 +393,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: darwin-linux-x64
-            platforms: "darwin-arm64 linux-x64"
-          - name: linux-win-arm64
-            platforms: "linux-arm64 win32-arm64"
-          - name: win32-x64
-            platforms: "win32-x64"
+          - name: darwin-arm64
+            platforms: "darwin-arm64"
+          - name: linux-x64-win32-arm64
+            platforms: "linux-x64 win32-arm64"
+          - name: linux-arm64-win32-x64
+            platforms: "linux-arm64 win32-x64"
     env:
       PART: station-${{ matrix.name }}
       PLATFORMS: ${{ matrix.platforms }}
@@ -421,8 +421,6 @@ jobs:
             /shared/delta.ts
             /.node-version
             /.github/actions/node/
-            /pion/app/android/delta/
-            /pion/app/android/jzlib/
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
@@ -465,8 +463,10 @@ jobs:
             [win32-arm64]="$STATION_WIN32_ARM64_SHA256"
           )
           pids=()
+          extensions=()
           for p in "${platforms[@]}"; do
             case "$p" in win32-*) ext=zip ;; *) ext=tar.gz ;; esac
+            extensions+=("$ext")
             dir="$RUNNER_TEMP/other"
             if [[ "$p" == darwin-arm64 ]]; then dir="$RUNNER_TEMP/mac"; fi
             (
@@ -476,9 +476,21 @@ jobs:
             pids+=("$!")
           done
           platform_args=()
+          archives=()
+          mkdir -p "$RUNNER_TEMP/archives/station/archive/beta"
           for i in "${!pids[@]}"; do
             if wait "${pids[i]}"; then
               p=${platforms[i]}
+              ext=${extensions[i]}
+              pkg="$RUNNER_TEMP/release/beta/stillfail-station-$p.$ext"
+              digest=$(sha256sum "$pkg")
+              if [[ ${digest%% *} != "${hashes[$p]}" ]]; then
+                echo "::warning::deltas-station: wrong archive hash for $p"
+                continue
+              fi
+              key="station/archive/beta/${BUILD_NUMBER}-${hashes[$p]}-$p.$ext"
+              ln "$pkg" "$RUNNER_TEMP/archives/$key" || cp "$pkg" "$RUNNER_TEMP/archives/$key"
+              archives+=("$key")
               platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")
             else
               echo "::warning::deltas-station: could not download ${platforms[i]}"
@@ -489,10 +501,19 @@ jobs:
             echo "::warning::deltas-station: no packages or too little time left"
             exit 0
           fi
-          (unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --station-build "$BUILD_NUMBER" --channel beta --deadline "$delta_budget" "${platform_args[@]}")
+          # Upload verified archives while the unprivileged worker makes the deltas.
+          bash scripts/with-timeout.sh "@$deadline_end" sh scripts/release-put.sh --files "$RUNNER_TEMP/archives" &
+          archive_put_pid=$!
+          delta_status=0
+          (unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --station-build "$BUILD_NUMBER" --channel beta --deadline "$delta_budget" "${platform_args[@]}") || delta_status=$?
+          # --files takes the files it put. Keep the worker's copies for a retry on failure.
+          if wait "$archive_put_pid"; then
+            for key in "${archives[@]}"; do rm -f "$RUNNER_TEMP/deltas/$key"; done
+          fi
+          if (( delta_status )); then exit "$delta_status"; fi
           bash scripts/with-timeout.sh "@$deadline_end" sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
       - uses: actions/upload-artifact@v7
-        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
+        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", compression-level: 0, if-no-files-found: ignore, retention-days: 1 }
 
   changelog-build:
     needs: [plan]

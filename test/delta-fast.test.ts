@@ -109,6 +109,19 @@ function checkRecords(what: string, old: Buffer, made: Buffer) {
   assert.deepEqual(records(c), records(js), what);
 }
 
+test("delta-fast matches shifted blocks and every mismatch byte around word boundaries", { skip }, () => {
+  const old = random(prng(731), 4096);
+  for (const n of [7, 8, 9, 63, 64, 65, 127, 128, 129]) {
+    const made = Buffer.concat([Buffer.from([1]), old.subarray(0, n)]);
+    checkRecords(`shifted ${n}`, old, made);
+  }
+  for (let i = 0; i < 8; i++) {
+    const made = Buffer.from(old);
+    made[16 + i] = made[16 + i]! ^ 0xff;
+    checkRecords(`mismatch ${i}`, old, made);
+  }
+});
+
 test("delta-fast sorts short suffixes and the gaps outside matching blocks", { skip }, () => {
   const rand = prng(134);
   assert.equal(delta.BLOCK, 64);

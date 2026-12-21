@@ -4,6 +4,7 @@
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -2644,7 +2645,7 @@ test("beta-station plans and waits for natives from the sparse checkout", () => 
   }
 });
 
-test("each station shard downloads only delta inputs and shares one worker pool and upload", () => {
+test("each station shard downloads only delta inputs and shares one worker pool", () => {
   const block = jobBlock(betaStation, "deltas-station");
   assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
   assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
@@ -2667,8 +2668,69 @@ test("each station shard downloads only delta inputs and shares one worker pool 
   assert.ok(block.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
   assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
   assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
-  assert.equal(block.match(/release-put\.sh --files/g)?.length, 1);
+  assert.equal(block.match(/release-put\.sh --files/g)?.length, 2);
+  assert.deepEqual([...block.matchAll(/- name: (\S+)\n +platforms: "([^"]+)"/g)].map(m => m.slice(1)), [
+    ["darwin-arm64", "darwin-arm64"],
+    ["linux-x64-win32-arm64", "linux-x64 win32-arm64"],
+    ["linux-arm64-win32-x64", "linux-arm64 win32-x64"],
+  ]);
+  assert.doesNotMatch(block, /pion\/app\/android/);
+  assert.match(block, /compression-level: 0/);
 });
+
+for (const mode of ["success", "retry", "wrong hash"]) {
+  test(`station delta archive upload: ${mode}`, { skip: process.platform !== "linux" }, t => {
+    const dir = mkdtempSync(join(tmpdir(), "delta-upload-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "scripts"));
+    const digest = createHash("sha256").update("package").digest("hex");
+    const key = `station/archive/beta/42-${digest}-darwin-arm64.tar.gz`;
+    const fragment = "station-beta.deltas.darwin-arm64.json";
+    const script = (name: string, body: string) => writeFileSync(join(dir, "scripts", name), body);
+    script("with-timeout.sh", 'shift; exec "$@"');
+    script("release-put.sh", `set -eu
+test "$CLOUDFLARE_API_TOKEN" = fixture
+case "$1" in
+  --unhand) test "$3" = mac; mkdir -p "$2/beta" ;;
+  --unstage) printf package > "$2/beta/$STILLFAIL_UNSTAGE_MATCH" ;;
+  --files)
+    cd "$2"
+    echo "$2" >> "$RUNNER_TEMP/calls"
+    if [ "$2" = "$RUNNER_TEMP/archives" ]; then
+      test "$(cat "${key}")" = package
+      if [ "$MODE" = retry ]; then exit 1; fi
+    fi
+    for file in station/archive/beta/*; do
+      [ -f "$file" ] || continue
+      echo "$file" >> "$RUNNER_TEMP/uploaded"
+      rm "$file"
+    done ;;
+  *) exit 2 ;;
+esac`);
+    script("release-deltas.ts", `import { mkdirSync, writeFileSync } from "node:fs";
+if ("CLOUDFLARE_API_TOKEN" in process.env) process.exit(1);
+mkdirSync("deltas/station/archive/beta", { recursive: true });
+writeFileSync("deltas/${key}", "package");
+writeFileSync("deltas/${key}.delta", "delta");
+writeFileSync("deltas/${fragment}", "{}");`);
+    const steps = docs[".github/workflows/beta-station.yml"]!.jobs!["deltas-station"]!.steps!;
+    const run = steps.find(s => s.run?.includes("release-deltas.ts"))!.run!;
+    execFileSync("bash", ["-ec", run], { cwd: dir, env: {
+      PATH: process.env.PATH, RUNNER_TEMP: dir, BUILD_NUMBER: "42", MODE: mode,
+      MAC_HAND: "mac", MAC_DIGEST: "digest", PLATFORMS: "darwin-arm64",
+      STATION_MAC_SHA256: mode === "wrong hash" ? "0".repeat(64) : digest, CLOUDFLARE_API_TOKEN: "fixture",
+    } });
+    if (mode === "wrong hash") {
+      assert.ok(!existsSync(join(dir, "calls")));
+      assert.deepEqual(readdirSync(join(dir, "deltas")), []);
+      return;
+    }
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), `${dir}/archives\n${dir}/deltas\n`);
+    assert.deepEqual(readFileSync(join(dir, "uploaded"), "utf8").trim().split("\n").sort(), [key, key + ".delta"]);
+    assert.equal(readFileSync(join(dir, "deltas", fragment), "utf8"), "{}");
+    assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
+  });
+}
 
 test("preview publishes each successful Windows build only on main pushes", () => {
   const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
