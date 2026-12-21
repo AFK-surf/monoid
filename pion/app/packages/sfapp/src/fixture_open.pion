@@ -357,12 +357,10 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
 pub fn open_fixture_mode(mode : String) -> Unit {
-  if mode.contains("stations-folders") {
+  if mode == "place-stations-folders-40" {
+    sfbase::station_folder_fold("team", "sf0", true)
     sfbase::station_folder_fold("team", "sf1", true)
-    if mode == "place-stations-folders-40" {
-      sfbase::station_folder_fold("team", "sf0", true)
-      sfbase::station_folder_fold("team", "sf2", true)
-    }
+    sfbase::station_folder_fold("team", "sf2", true)
   }
   settings::register_fixture_reset()
   sfdesk::register_settings_fixture()
@@ -904,9 +902,6 @@ pub fn open_mode(mode : String) -> Unit {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Hub)
-  } else if mode == "place-station-folder-detail" {
-    sfbase::app.nav.replace(.Place("stations"))
-    sfbase::app.nav.push(.Setting(.StationFolder("team/sf0")))
   } else if mode.starts_with("place-stations-folders") {
     sfbase::app.nav.replace(.Place("stations"))
     sfdesk::place_pick_station("ws1", "ws1/st1")

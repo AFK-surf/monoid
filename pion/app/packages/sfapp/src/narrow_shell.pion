@@ -921,10 +921,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made_at("stations", place, fn(p, core, here, frame, _stint, _acts, serial) {
       sfpages::stations_list_node(p, core, here, src=src, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.shows(serial) })
     })
-    .Setting(.StationFolder(fk)) =>
-    made("station-folder/" + fk, fn(p, core, here, frame, _stint, _acts) {
-      sfpages::station_folder_page_node(p, src, core, here, fk, on_back=core.pop, frame=frame)
-    })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, frame, _stint, acts) {
       sfpages::stations_overview_node(p, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })

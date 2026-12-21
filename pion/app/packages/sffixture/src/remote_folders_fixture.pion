@@ -67,12 +67,12 @@ pub fn fix_records_seed(mode : String) -> Unit {
       add(3, "st1", "A")
     } else {
       add(0, "st1", "A")
-      add(1, "st2", "B")
       if mode == "newchat-stations-folders" {
+        add(1, "st2", "B")
         for i in 3..<10 { add(i % 3, "st" + i.to_string(), "V" + i.to_string() + "V") }
       } else {
         add(0, "aa11", "B")
-        add(2, "st1", "A")
+        add(2, "st2", "A")
       }
     }
     return

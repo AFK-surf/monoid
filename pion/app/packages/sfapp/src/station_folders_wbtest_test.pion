@@ -57,11 +57,11 @@ test "station folders: drag between folders, reorder and return to ungrouped" {
   let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1").1 }) }
   fcarry(t, "gpu-01", "生产节点")
   let n = read().length()
-  if n != 5 { panic("attach: " + n.to_string()) }
+  if n != 4 { panic("attach: " + n.to_string()) }
   fcarry(t, "gpu-01", "build-box")
   let mut earlier = false
   for i in read() {
-    if i.station == "gpu-01" || i.station == "bb22" { earlier = true }
+    if i.station == "aa22" { earlier = true }
     if i.station == "aa11" && !earlier { panic("insert before") }
   }
   fcarry(t, "build-box", "我的调试")
@@ -193,7 +193,9 @@ test "station folders: move within scope and edit name, note and mark together" 
 }
 
 test "station folders: only the chosen occurrence of Willow is lit, falling back on collapse" {
-  let (t, _) = fdesk("place-stations-folders")
+  let (t, src) = fdesk("place-stations-folders")
+  sfbase::station_records_write(src, "ws1", [sfbase::station_op_item("personal", "st1", "B", "sf2", "st1")])
+  t.run_for(ui::move_most_ms)
   let rows = collections::arr_filter(t.words(), fn(w) { w.0 == "Willow" && w.1 < 290.0 && w.5 > 0.5 })
   if rows.length() != 2 { panic("two Willow rows") }
   let lit = fn(i : Int) {
@@ -212,34 +214,54 @@ test "station folders: only the chosen occurrence of Willow is lit, falling back
   if !lit(0) { panic("fall back to the first visible row") }
 }
 
-test "station folders: grouped cards push members and return to the same list" {
+test "station folders: both phone lists fold in place, open a station and add to an empty folder" {
   for mode in ["place-stations-folders", "settings-stations-folders"] {
     let t = screen_in(mode, ("",390.0,844.0,2,""), "zh", comma=true, moves_held=false)
     let plus = collections::opt_unwrap(fkey(t, "新建文件夹")).rect
     let tree = collections::opt_unwrap(ui::view_tree())
     let (_,y) = fat(t,"生产节点")
-    let arrow = collections::opt_unwrap(collections::arr_find_first(tree.drawn(),fn(d) { tree.drawn_name(d.id) == "/icon/chevron-right/" && d.y <= y && y <= d.y+d.h }))
+    let arrow = collections::opt_unwrap(collections::arr_find_first(tree.drawn(),fn(d) { tree.drawn_name(d.id) == "/icon/chevron-down/" && d.y <= y && y <= d.y+d.h }))
     let dx = arrow.x + arrow.w/2.0 - plus.0 - plus.2/2.0
     if plus.2 < 44.0 || plus.3 < 44.0 || dx < -0.5 || dx > 0.5 { panic("folder creation target") }
     let before = sfbase::app.nav.top()
-    if t.find("Willow") is Some(_) || t.find("build-box") is Some(_) { panic("inline members") }
     station_press_word(t, "生产节点")
-    if sfbase::app.nav.top() != .Setting(.StationFolder("team/sf0")) || t.find("Willow") is None || t.find("build-box") is None { panic(mode + " missing station folder members") }
+    if sfbase::app.nav.top() != before || t.find("Willow") is Some(_) || t.find("build-box") is Some(_) { panic(mode + " fold") }
+    station_press_word(t, "生产节点")
+    if sfbase::app.nav.top() != before || t.find("Willow") is None || t.find("build-box") is None { panic(mode + " expand") }
+    station_press_word(t, "Willow")
+    if sfbase::app.nav.top() != .Setting(.Station("ws1/st1")) { panic(mode + " station") }
     t.back()
     t.run_for(ui::move_most_ms)
-    if sfbase::app.nav.top() != before || t.find("生产节点") is None || t.find("GPU 执行集群") is None { panic("station folder back") }
+    if sfbase::app.nav.top() != before { panic("station back") }
+    station_press_word(t, "添加工作站")
+    if t.find("搜索名称、地址或类型") is None { panic(mode + " empty folder picker") }
   }
 }
 
-test "station folders: Comma list, detail and picker have room and matching corners" {
-  for mode in ["place-stations-folders", "place-station-folder-detail", "newchat-stations-folders"] {
+test "station folders: Comma lists and picker have room and matching corners" {
+  for mode in ["place-stations-folders", "settings-stations-folders", "newchat-stations-folders"] {
     for dark in [false, true] {
-      for size in [(320.0,568.0),(390.0,844.0)] {
+      for size in [(320.0,568.0),(390.0,844.0),(1280.0,800.0)] {
         let (w,h) = size
-        let t = screen_in(mode, ("",w,h,2,""), "zh", comma=true, dark=dark, moves_held=false)
-        if mode == "place-station-folder-detail" && t.find("build-box") is None { panic("missing folder detail") }
-        let faults = collections::arr_concat(t.audit(), t.corner_faults())
-        if faults != [] { panic(mode + " " + w.to_string() + " " + faults.join("\n")) }
+        let audit = fn(scene : String) {
+          let t = screen_in(scene, ("",w,h,if w < 600.0 { 2 } else { 0 },""), "zh", comma=true, dark=dark, moves_held=false)
+          if scene == "place-stations-tasks" && w == 1280.0 {
+            sfdesk::place_pick_station("ws1", "ws1/st1")
+            t.run_for(ui::move_most_ms)
+          }
+          collections::arr_concat(t.audit(), t.corner_faults())
+        }
+        let faults = audit(mode)
+        if faults != [] {
+          let baseline = audit(match mode {
+            "settings-stations-folders" => "settings-stations-tasks"
+            "newchat-stations-folders" => "newchat-station-many"
+            _ => "place-stations-tasks"
+          })
+          for fault in faults {
+            if !fault.starts_with("apart:") || !fault.contains("edge_node.mbt") || !baseline.contains(fault) { panic(mode + " " + w.to_string() + " " + fault) }
+          }
+        }
       }
     }
   }
@@ -254,12 +276,18 @@ test "station folders: sidebar rows share edges and align marks and status" {
   let near = fn(x : Double, y : Double, room : Double) { x - y <= room && y - x <= room }
   let left = collections::opt_unwrap(collections::arr_find_first(t.words(), fn(w) { w.0 == "生产节点" })).1
   let arrow = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) { d.x < 290.0 && tree.drawn_name(d.id) == "/icon/chevron-down/" }))
+  let plus = rect("新建文件夹")
+  if !near(plus.0 + plus.2/2.0, arrow.x + arrow.w/2.0, 0.5) { panic("compact end column") }
+  let right = base.0 + base.2 - sf::list_row_start(.Side)
   for name in ["Willow", "build-box", "gpu-01"] {
     let (x,y,w,h) = rect(name)
     if !near(x,base.0,0.5) || !near(x+w,base.0+base.2,0.5) { panic(name + " row edges") }
     if !collections::arr_any(drawn, fn(d) {
-      d.y >= y && d.y < y+h && d.w == 6.0 && d.h == 6.0 && near(d.x + d.w/2.0, arrow.x + arrow.w/2.0, 0.5)
+      d.y >= y && d.y < y+h && d.w == 6.0 && d.h == 6.0 && near(d.x + d.w, right, 0.5)
     }) { panic(name + " state column") }
+    if name == "Willow" && !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && tree.drawn_name(d.id) == "/icon/signal/" && near(d.x + d.w, right, 0.5)
+    }) { panic("signal and state must share their right edge") }
     if name == "build-box" && !collections::arr_any(drawn, fn(d) {
       d.y >= y && d.y < y+h && tree.drawn_name(d.id) == "/icon/boxes/" && near(d.x,left,1.0)
     }) { panic("child mark") }

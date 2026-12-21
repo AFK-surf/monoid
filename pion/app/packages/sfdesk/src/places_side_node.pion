@@ -128,7 +128,6 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // (worked out once as the list changes, told on only as it comes out otherwise)
     let chosen = signals::computed(fn(_) {
       match place_route(src, w, "stations") {
-        Some(.StationFolder(_)) => Option::None
         Some(.StationsOverview) => Some("ov")
         Some(.Hub) => Some("hb")
         Some(.Scheduling) => Some("sc")
@@ -166,7 +165,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == 11 || shape == 12 {
-        line.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line.then(ui::style(mt=.S2)) }) }) |> ignore
+        sfpages::station_rule_node(line, list_at)
         sfpages::station_section_node(line, src, w.id, list_at, tips, shape == 12)
         return
       }
@@ -185,9 +184,6 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           let group = fn() { current().unwrap_or(first) }
           let folder = fn() { group().folder }
           if shape == 13 {
-            sf::style_node(slot, fn() {
-              if sfbase::station_folder_folded(folder().realm, folder().id) { ui::style(pb=.S0) } else { sf::list_more(list_at) }
-            })
             sfpages::station_folder_heading_node(slot, src, fn() { w.id }, list_at, tips, folder, fn() { group().members.length() }, fn() { group().online })
           } else {
             sfpages::station_folder_empty_node(slot, src, w.id, folder, list_at)
@@ -266,10 +262,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             } else {
               sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
             }
-          }, end=fn(e) { if shape >= 20 { sfpages::station_side_end_node(e, list_at) }; sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data, nested=child) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data, nested=child) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 2 {
           // those that only run tasks: whose each is and how it is, in the figures' place
-          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { if shape >= 20 { sfpages::station_side_end_node(e, list_at) }; sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else {
           // the workspace's devices (attached to a station, or a person's phone), each opening its panel
           sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {
@@ -286,7 +282,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       if child || shape >= 15 {
         line.switch_by(key, fn(slot, _k) {
-          if child { sf::style_node(slot, fn() { ui::style(pb=sf::room_of(if more() { 0.0 } else { sfpages::folder_end_room(list_at, true) })) }) }
+          if child { sf::style_node(slot, fn() { ui::style(pb=sf::room_of(if more() { 0.0 } else { sfpages::folder_kid_foot_now() })) }) }
           sfpages::station_drag_row(slot, src, w.id, fn() { sfbase::remote_bare_station(address()) }, fn() { settings::text(data(), "name") }, signals::untracked(origin), made_as == 2)
           draw(slot)
         })

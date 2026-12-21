@@ -638,21 +638,8 @@ pub fn station_drag_row(line : view::View, src : sfbase::Source, ws : String, id
   }
 }
 
-fn station_section_box(h : view::View, at : sf::ListAt, words : () -> String, keys : (view::View, Double) -> Unit) -> Unit {
-  let touch = remote_key_finger()
-  let size = rsection_key(at)
-  sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(sf::list_end_column_in(size, at)) }, loc="src/sfpages/station_folders_node.pion@stillfail")
-  sf::words_node(h, words, fn() { folder_loose_words }, loc="src/sfpages/station_folders_node.pion@stillfail")
-  .shrink(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail")
-  .min_width(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail")
-  |> ignore
-  h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-  h.box(fn(acts) {
-    // (a finger's keys side by side, a finger's room each, neither reaching into the other's)
-    acts.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").gap(.Is(if touch { 0.0 } else { 2.0 }), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(if touch { size } else { folder_acts_h })), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-    keys(acts, size)
-  }, loc="src/sfpages/station_folders_node.pion@stillfail")
-  |> ignore
+pub fn station_rule_node(line : view::View, at : sf::ListAt) -> Unit {
+  arc_rule_node(line, at)
 }
 
 pub fn station_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, loose : Bool) -> Unit {
@@ -660,9 +647,9 @@ pub fn station_section_node(line : view::View, src : sfbase::Source, ws : String
     if loose {
       let over = sdrop_node(h, RTarget::{ node: h, key: "loose", kind: "loose", realm: "", folder: "", before: "", src, ws: fn() { ws }, win: ui::reactive_window_id() })
       h.ground(.By(fn() { if over() { sf::theme().p.selected } else { 0L } })) |> ignore
-      station_section_box(h, at, fn() { sf::t("web-pages.stations.folders.ungrouped") }, fn(_, _) { })
+      rsection_node(h, at, fn() { sf::t("web-pages.stations.folders.ungrouped") }, fn(_, _) { })
     } else {
-      station_section_box(h, at, fn() { sf::t("web-main.folders.view_folders") }, fn(acts, size) {
+      rsection_node(h, at, fn() { sf::t("web-main.folders.view_folders") }, fn(acts, size) {
         sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { station_folder_sheet(src, ws) }, tips=tips, size=size, icon_size=rsection_icon()) |> ignore
       })
     }
@@ -670,16 +657,18 @@ pub fn station_section_node(line : view::View, src : sfbase::Source, ws : String
 }
 
 pub fn station_folder_empty_node(line : view::View, src : sfbase::Source, ws : String, f : () -> core_bus::TypedStationFolder, at : sf::ListAt) -> Unit {
-  let label = fn() { sf::t(if at == .Whole { "web-pages.stations.folders.tap" } else { "web-pages.stations.folders.empty" }) }
-  let add = fn() { station_folder_pick_sheet(src, ws, signals::untracked(f)) }
-  if at == .Whole {
-    sf::group_node(line, fn(g) { sf::link_row_node(g, label, add) })
-  } else {
-    sf::action_box_node(line, label, fn(_) { add() }, fn(b) {
-      sf::style_node(b, fn() { folder_none_side.then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_row_in))) })
-      sf::words_node(b, label, fn() { folder_count_quiet }) |> ignore
-    }) |> ignore
-  }
+  let touch = remote_key_finger()
+  let label = fn() { sf::t(if at == .Whole { "web-pages.stations.folders.add" } else { "web-pages.stations.folders.empty" }) }
+  sf::action_box_node(line, label, fn(_) { station_folder_pick_sheet(src, ws, signals::untracked(f)) }, fn(b) {
+    sf::style_node(b, fn() {
+      sf::list_row_in(at).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_row_in), pb=sf::room_of(if at == .Whole { folder_kid_foot_whole } else { folder_kid_foot })))
+    })
+    if at == .Whole {
+      b.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(if touch { remote_key_reach() } else { folder_head_least }))) |> ignore
+      sf::icon_node(b, "plus", if touch { 16.0 } else { 14.0 }, .By(fn() { sf::theme().p.muted })) |> ignore
+    }
+    sf::words_node(b, label, fn() { if at == .Whole { ui::text_style(size=.Body, color=.Muted) } else { folder_empty_words.then(ui::text_style(color=.Muted)) } }) |> ignore
+  }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
 }
 
 pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedStationFolder, count : () -> Int, online : () -> Int) -> Unit {
@@ -690,6 +679,9 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
   // (its end column's width: a key's under a mouse, its chevron's under a finger; its last mark's middle in the rows')
   let end_w = if touch { 14.0 } else { folder_act_btn }
   line.box(fn(slot) {
+    if at != .Whole {
+      sf::style_node(slot, fn() { if folded() { ui::style(mb=.S0) } else { compact_row_apart } })
+    }
     let over = sdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::reactive_window_id() })
     let offers = fn() { !touch && (sf::lit_in_node(slot) || slot.focus_within()) }
     let btn = sf::action_box_node(slot, fn() { f().name + " " + online().to_string() + "/" + count().to_string() }, fn(_) {
@@ -699,7 +691,7 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       sf::style_node(row, fn() {
         (if at == .Whole && touch { folder_head_whole } else { folder_head_side })
         .then(sf::list_row_in(at))
-        .then(sf::list_end_column_in(end_w, at))
+        .then(rend_in(row, end_w, at))
         .then(if at != .Whole || !touch { compact_side_corners() } else { ui::style() })
       }, loc="src/sfpages/station_folders_node.pion@stillfail")
       row
