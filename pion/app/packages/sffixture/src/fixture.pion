@@ -3181,6 +3181,54 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        "station.switchableChats" => {
+          let row = fn(key : String, title : String, stuck : Bool, reason : String, auto : Bool, running : Bool, can : Bool) -> codec::Json {
+            codec::Json::Object(collections::ordered_map_from_array([
+              ("key", codec::Json::String(key)),
+              ("title", codec::Json::String(title)),
+              ("stuck", if stuck { codec::Json::True } else { codec::Json::False }),
+              ("stuckReason", codec::Json::String(reason)),
+              ("stationAuto", if auto { codec::Json::True } else { codec::Json::False }),
+              ("running", if running { codec::Json::True } else { codec::Json::False }),
+              ("canSwitch", if can { codec::Json::True } else { codec::Json::False }),
+              ("cannotReason", codec::Json::String("")),
+            ]))
+          }
+          let items = codec::Json::Array([
+            row("s-c1", "整理发布清单", true, "limit", false, false, true),
+            row("s-c2", "排查构建超时问题", true, "rate_limit", false, false, true),
+            row("s-c3", "同步多端设计规范", false, "", false, false, true),
+            row("s-c4", "回归测试结果汇总", false, "", true, false, true),
+            row("s-c5", "正在执行打包任务", false, "", false, true, false),
+          ])
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("items", items),
+            ("lockedCount", codec::Json::Number(4.0, Option::None)),
+            ("stuckCount", codec::Json::Number(2.0, Option::None)),
+          ]))))
+        }
+        "session.handoff" => {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+        }
+        "session.unlockAuto" => {
+          let n = settings::items(Some(params), "keys").length()
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("ok", codec::Json::True),
+            ("unlocked", codec::Json::Number(n.to_double(), Option::None)),
+            ("skipped", codec::Json::Number(0.0, Option::None)),
+          ]))))
+        }
+        "session.handoffBatch" => {
+          let keys = settings::items(Some(params), "keys")
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("ok", codec::Json::True),
+            ("queued", codec::Json::Array(keys)),
+            ("skipped", codec::Json::Array([])),
+          ]))))
+        }
+        "chat.dismissSwitchStation" => {
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         "chat.archive" => {
           let session = settings::text(Some(params), "session")
           f.archived.set(utf16::clamped_view(session, start=2), true)

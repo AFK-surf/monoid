@@ -716,6 +716,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           owner.failover.handoff_sweep_next_mono = 0L
           let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
         }
+        // timer: backoff retry for queued batch native chat handoffs after connect pool full
+        if owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono > 0L && now_mono >= owner.failover.handoff_batch_retry_next_mono {
+          owner.failover.handoff_batch_retry_next_mono = 0L
+          drain_handoff_batch(Some(w), db, owner)
+        }
         // timer: expire abandoned external account leases so local and borrowed concurrency slots reclaim automatically
         if owner.failover.account_leases.leases.length() > 0 && owner.failover.account_leases.sweep(now_tick, owner.borrow.share) {
           owner.borrow.sync_local_active(owner)
@@ -889,6 +894,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let hub_act_wait2 = hub_actions_delay_ms(owner.data, clock_now_ms(w))
         if hub_act_wait2 >= 0L && (wait_ms < 0L || hub_act_wait2 < wait_ms) { wait_ms = hub_act_wait2 }
+        if owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono > 0L {
+          let batch_left = owner.failover.handoff_batch_retry_next_mono - owner.mono_ms()
+          let batch_wait = if batch_left > 0L { batch_left } else { 0L }
+          if wait_ms < 0L || batch_wait < wait_ms { wait_ms = batch_wait }
+        }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
@@ -1202,7 +1212,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
               Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
-              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend)
+              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))

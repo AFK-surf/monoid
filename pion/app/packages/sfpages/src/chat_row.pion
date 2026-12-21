@@ -273,7 +273,7 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
 /// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
 /// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
-fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, inline_row? : String, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit) -> Array[Option[sf::MenuItem]] {
+fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, inline_row? : String, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit, station_auto? : Option[Bool]) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let archived = match archived { Some(v) => v, None => fn() { } }
   let along = match along { Some(v) => v, None => .Start }
@@ -513,6 +513,32 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     share_items(src, r, item.thread, may_share=item.may_share, may_publish=item.may_publish, slack_url=item.slack_url, slack_app=item.slack_app, feishu_url=item.feishu_url, comma_url=item.comma_url, comma_app=item.comma_app)
   })
   items.extend(share_menu(shared, share_from, along=along))
+  let resolved_station_auto : Option[Bool] = match station_auto {
+    Some(x) => x
+    Option::None => Option::None
+  }
+  if !src.read_only && item.station != "" && item.session != "" && resolved_station_auto == Some(false) {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.switchStation.menuUnlock"), icon="refresh", fn() {
+      let params = settings::obj([
+        ("station", settings::str(item.station)),
+        ("keys", codec::Json::Array([settings::str(item.session)])),
+      ])
+      (src.call)("session.unlockAuto", params, fn(res) {
+        match res {
+          Ok(res_val) => if settings::number(Some(res_val), "unlocked").to_int() > 0 {
+            sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+          }
+          Err(e) => {
+            ui::haptic(.Reject)
+            sfbase::toast_later(sfbase::error_words(e))
+          }
+        }
+      })
+    })))
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.switchStation.menuSwitch"), icon="move", further=true, fn() {
+      open_chat_switch_station_pick(src, item, from=share_from())
+    })))
+  }
   if item.may_move {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
   }
@@ -910,7 +936,16 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
         Some(th) => Some(th)
         Option::None => item.thread
       }
-      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+      let station_auto : Option[Bool] = match view_now {
+        Some(v) =>
+        if v.agents.length() == 1 {
+          v.agents[0].station_auto
+        } else {
+          Option::None
+        }
+        Option::None => Option::None
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on, station_auto=station_auto)
     }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
