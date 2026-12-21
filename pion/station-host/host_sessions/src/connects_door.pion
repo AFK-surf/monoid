@@ -711,6 +711,6 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
-  let none = host_mesh::Viewer::{ managed_by_org: false,sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
+  let none = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
   MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

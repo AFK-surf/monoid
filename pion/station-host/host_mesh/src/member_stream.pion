@@ -361,13 +361,38 @@ fn Plane::stream_cut(self : Plane, token : Int64, st : MemberStream) -> Unit {
   self.stream_gone(token)
 }
 
+// Send the transition after Asked on the same queue. The sessions actor may still be
+// reading the first event baseline, before the plane has registered a stream.
+fn Plane::agent_promoted(self : Plane, token : Int64) -> Unit {
+  if let Some((queue, wake)) = self.members.sink {
+    if queue.put(MemberNote::AgentPromoted(token)) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+  }
+}
+
+fn Plane::set_member_viewer(self : Plane, door : Door, viewer : Viewer) -> Unit {
+  let promoted = match door.viewer {
+    Some(old) => !old.managed_by_org && viewer.managed_by_org && viewer.org_mode == "agent"
+    None => false
+  }
+  door.viewer = Some(viewer)
+  self.streams_held(door, promoted=promoted)
+}
+
 // A door's member as they are now: what was told as it goes to whom they were before (another workspace, role or
 // person, or let go of) ends with nothing more of it sent.
-fn Plane::streams_held(self : Plane, door : Door) -> Unit {
+fn Plane::streams_held(self : Plane, door : Door, promoted : Bool = false) -> Unit {
   let key = match door.viewer { Some(v) => viewer_key(v); None => "" }
   for token in self.members.streams.keys() {
     let st = match self.members.streams.get(token) { Some(s) => s; None => continue }
-    if st.conn == door.conn && st.key != key { self.stream_cut(token, st) }
+    if st.conn != door.conn { continue }
+    if st.key != key { self.stream_cut(token, st) }
+    else if promoted { self.agent_promoted(token) }
+  }
+  if promoted {
+    for token in self.members.asked.keys() {
+      let ask = self.members.asked[token]
+      if ask.conn == door.conn && ask.key == key { self.agent_promoted(token) }
+    }
   }
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }

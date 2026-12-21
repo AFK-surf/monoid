@@ -76,7 +76,7 @@ test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) 
     with_lock: None,
   }
   let store = station_cloud::CloudStore::open("/nonexistent-oldest-test", fs)
-  let viewer = Viewer::{ managed_by_org: false,
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "a@example.com",
     name: "A",
@@ -134,7 +134,7 @@ test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) 
 test "MemberAsk::detached_once keeps only keyed OnceBook writes and strips headers/body" {
   let book = OnceBook::new()
   let inbox = PlaneInbox::new()
-  let viewer = Viewer::{ managed_by_org: false,
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "a@example.com",
     name: "A",

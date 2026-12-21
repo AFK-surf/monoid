@@ -58,9 +58,9 @@ test "ProfileLogins workspace isolation and open_browser checks" (w : World) {
   debug_assert(!profile_login_same_workspace(local_p, "ws1"), "empty-workspace local login rejected on member route")
   pl.pending.set("l1", p)
   pl.pending.set("l_local", local_p)
-  let ws1_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let ws2_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
-  let ro_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
+  let ws1_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ws2_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let ro_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
   debug_assert(pl.overview_json(viewer=Some(ws1_v)).length() == 1, "ws1 sees only its own fresh login (not local-admin)")
   debug_assert(pl.overview_json(viewer=Some(ws2_v)).length() == 0, "ws2 sees zero ws1 logins")
   debug_assert(pl.overview_json(viewer=Some(ro_v)).length() == 0, "read-only viewer sees zero fresh logins")

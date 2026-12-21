@@ -15,7 +15,7 @@ fn pm_station_to() -> String {
 }
 
 fn pm_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false,
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "sub-owner",
     email: "owner@example.com",
     name: "",

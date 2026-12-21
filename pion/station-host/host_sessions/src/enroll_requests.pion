@@ -824,7 +824,7 @@ fn enroll_validate_decision(
   if viewer.read_only() {
     return Err((403, "station.refused.enroll.viewersCannot", "workspace viewers cannot approve or deny station enrollment"))
   }
-  if row.mode == "full" && !viewer.manages() {
+  if row.mode == "full" && !viewer.manages_station() {
     return Err((403, "station.refused.enroll.managersOnly", "only workspace owners and admins can approve or deny full station enrollment"))
   }
   if row.person != "" && station_common::ascii_lower(viewer.email) != station_common::ascii_lower(row.person) {

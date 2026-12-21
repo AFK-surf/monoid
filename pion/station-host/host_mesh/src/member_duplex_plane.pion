@@ -271,7 +271,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
       return
     }
   }
-  let _ = match door.viewer {
+  let viewer = match door.viewer {
     Some(v) if viewer_key(v) == req.viewer_key => v
     _ => {
       let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
@@ -319,7 +319,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
     closed: false,
   }
   self.members.duplex.set(token, d)
-  if !req.reply.send(Ok((token, in_box, plane_done))) {
+  if !req.reply.send(Ok((token, in_box, plane_done, viewer))) {
     self.duplex_cut(token, d)
     in_box.release(w)
     return
@@ -581,7 +581,7 @@ fn Plane::peer_duplex_open(
     closed: false,
   }
   self.members.duplex.set(token, d)
-  let peer_viewer = Viewer::{ managed_by_org: false,
+  let peer_viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "",
     email: "",
     name: "",

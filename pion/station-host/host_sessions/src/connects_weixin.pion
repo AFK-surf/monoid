@@ -249,7 +249,7 @@ fn weixin_begin(
         ("email", base_codec::json_str(v.email)),
         ("name", base_codec::json_str(v.name)),
         ("role", base_codec::json_str(v.role)),
-        ("managedByOrg", base_codec::json_bool(v.managed_by_org)),
+        ("managedByOrg", base_codec::json_bool(v.managed_by_org)), ("orgMode", base_codec::json_str(v.org_mode)),
         ("workspace", base_codec::json_str(v.workspace)),
         ("device", base_codec::json_str(v.device)),
         ("home", base_codec::json_bool(v.home)),

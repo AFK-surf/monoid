@@ -46,16 +46,15 @@ pub struct ReverseBiReq {
   conn : Int64
   viewer_key : String
   cancel : host_runtime::CancelToken
-  reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool]), String]]
+  reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]]
 }
 
 pub struct ReverseBiOpener {
   conn : Int64
-  viewer : Viewer
   viewer_key : String
   inbox : PlaneInbox
   reverse_reqs : Option[Channel[ReverseBiReq]]
-  mock_open : Option[Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])]]
+  mock_open : Option[(Viewer, Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])])]
 }
 
 pub fn ReverseBiOpener::from_mock(
@@ -64,11 +63,10 @@ pub fn ReverseBiOpener::from_mock(
 ) -> ReverseBiOpener {
   ReverseBiOpener::{
     conn: -1L,
-    viewer: viewer,
     viewer_key: viewer_key(viewer),
     inbox: PlaneInbox::new(),
     reverse_reqs: None,
-    mock_open: Some(ch),
+    mock_open: Some((viewer, ch)),
   }
 }
 
@@ -81,7 +79,7 @@ pub fn ReverseBiOpener::open(
     return Err("reverse tunnel cancelled")
   }
   match self.mock_open {
-    Some(ch) => {
+    Some((viewer, ch)) => {
       let mreply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]] = Channel::new(1)
       if !ch.send((cancel, mreply)) {
         return Err("phone reverse transport closed")
@@ -96,7 +94,7 @@ pub fn ReverseBiOpener::open(
           Ok(Some(Ok((token, in_box, plane_done, inbox)))) => {
             return Ok(MemberDuplexOpen::{
               kind: MemberDuplexKind::Phone,
-              viewer: self.viewer,
+              viewer,
               viewer_key: self.viewer_key,
               conn: self.conn,
               method: "POST",
@@ -128,7 +126,7 @@ pub fn ReverseBiOpener::open(
     Some(v) => v
     None => return Err("reverse bi-stream not available on this stream")
   }
-  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool]), String]] = Channel::new(1)
+  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
   if !q.send(ReverseBiReq::{
     conn: self.conn,
     viewer_key: self.viewer_key,
@@ -154,10 +152,10 @@ pub fn ReverseBiOpener::open(
     }
     let step = if rem_ms > 50L { 50L } else { rem_ms }
     match reply.recv_timeout(step) {
-      Ok(Some(Ok((token, in_box, plane_done)))) => {
+      Ok(Some(Ok((token, in_box, plane_done, viewer)))) => {
         return Ok(MemberDuplexOpen::{
           kind: MemberDuplexKind::Phone,
-          viewer: self.viewer,
+          viewer,
           viewer_key: self.viewer_key,
           conn: self.conn,
           method: "POST",
@@ -208,7 +206,6 @@ pub struct MemberDuplexOpen {
 pub fn MemberDuplexOpen::reverse_opener(self : MemberDuplexOpen) -> ReverseBiOpener {
   ReverseBiOpener::{
     conn: self.conn,
-    viewer: self.viewer,
     viewer_key: self.viewer_key,
     inbox: self.inbox,
     reverse_reqs: self.reverse_reqs,

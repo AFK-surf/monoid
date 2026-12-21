@@ -132,8 +132,8 @@ test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle 
   dt_link_opened(db, "root", "tombstone-child", led=Some(1))
   dt_link_opened(db, "root", "other-ws-child", led=Some(1))
 
-  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
 
   let rep = subchats_route(db, owner, Some(home_viewer), "{\"keys\":[\"root\"]}")
   debug_assert(rep.status == 200, "preview 200: " + rep.body)
@@ -203,7 +203,7 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   dt_link_opened(db, "root", "sub-held", led=Some(1))
   debug_assert(owner.rooms.start_restore("sub-held"), "hold sub-held")
 
-  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
   let sub_json : Array[base_codec::Json] = []
   for k in sub_keys { sub_json.push(deletable_item_json(k, "", "root", 1000L)) }
   sub_json.push(deletable_item_json("leaf-moved", "", "mid-moved", 1000L))
@@ -317,7 +317,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   let _ = dt_insert_session(db, dir, "child")
   dt_link_opened(db, "root", "child", led=Some(1))
 
-  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
   let full_pool = WaitPool::new(1, 0)
   let ch : Channel[host_http::Reply] = Channel::new(1)
   let busy = delete_cascade_start_at(None, 4000L, db, jobs, owner, None, None, None, Some(home_viewer), "{\"root\":\"root\",\"subchats\":[\"child\"]}", CascadeWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(full_pool))
@@ -334,7 +334,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   debug_assert(unseen_path(db, home_viewer, "POST", "/sessions/delete", fn() -> String { "moved" }).is_none(), "delete exempt from unseen_path")
 
   // Real route invocation with cross-workspace isolation.
-  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
   let ch_other : Channel[host_http::Reply] = Channel::new(1)
   let r_other = delete_cascade_start_at(None, 4001L, db, jobs, owner, None, None, None, Some(other_viewer), "{\"root\":\"root\",\"subchats\":[\"child\"]}", CascadeWaiter::Local(host_http::Pending::waiting(ch_other)), waits=None)
   match r_other {
@@ -428,7 +428,7 @@ test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let jobs = abp_jobs(dir)
   let owner = wt_test_owner(dir)
-  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
 
   // 1. keepRoot: true deletes local subchat anchored to root while keeping root (skipped empty).
   let _ = dt_insert_session(db, dir, "kr-root", ws=Some("ws-home"))

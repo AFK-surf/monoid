@@ -44,7 +44,7 @@ fn rows_made_with(raw : base_codec::Json) -> String {
 }
 
 struct EventClient {
-  ask : host_mesh::MemberAsk
+  mut ask : host_mesh::MemberAsk
   lang : String
   noping : Bool
   running : Bool
@@ -177,6 +177,22 @@ fn query_params(path : String, name : String) -> Array[String] {
 
 fn http_decode(s : String) -> String { http::url_decode(s.replace("+"," ")) }
 
+// Keep the token, subscriptions and replay cursor. Only the plane can promote an admitted stream.
+fn MemberEvents::agent_promoted(self : MemberEvents, token : Int64) -> Unit {
+  let promote = fn(ask : host_mesh::MemberAsk) -> host_mesh::MemberAsk {
+    let viewer = host_mesh::Viewer::{ ..ask.viewer, managed_by_org: true, org_mode: "agent" }
+    host_mesh::MemberAsk::{ ..ask, viewer }
+  }
+  if let Some(client) = self.clients.get(token) {
+    client.ask = promote(client.ask)
+    return
+  }
+  let pending = self.shared.pending_opens
+  for i in 0..<pending.length() {
+    if pending[i].token() == token { pending[i] = promote(pending[i]); return }
+  }
+}
+
 // A member's stream opened (events.ts `open`): when the shared baseline is not yet ready, defers the open until
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
 fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
@@ -238,7 +254,7 @@ fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
     Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => field(c,"workspace"); Err(_) => "" }
     Err(_) => ""
   }
-  host_mesh::Viewer::{ managed_by_org: false,sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
 }
 
 fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Option[String], out : host_runtime::Mailbox[String], had_shared~ : Bool = true) -> Int64 {
@@ -472,7 +488,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
 
 // A device can have overlapping connections whose credentials gave different roles.
 fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String {
-  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role + (if viewer.managed_by_org { "\u{0}org" } else { "" })
+  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role + (if viewer.managed_by_org { "\u{0}org:" + viewer.org_mode } else { "" })
 }
 
 // Whether any stream follows what the station tells (accounts/index.ts `following`).

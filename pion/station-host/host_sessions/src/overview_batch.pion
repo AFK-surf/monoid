@@ -9,7 +9,7 @@ fn member_overview_projection(viewer : host_mesh::Viewer, lang : String) -> Stri
   base_codec::json_stringify(base_codec::json_arr([
     base_codec::json_str(viewer.sub), base_codec::json_str(viewer.email),
     base_codec::json_str(viewer.name), base_codec::json_str(viewer.workspace),
-    base_codec::json_str(viewer.role), base_codec::json_bool(viewer.managed_by_org), base_codec::json_bool(viewer.home), base_codec::json_str(lang),
+    base_codec::json_str(viewer.role), base_codec::json_bool(viewer.managed_by_org), base_codec::json_str(viewer.org_mode), base_codec::json_bool(viewer.home), base_codec::json_str(lang),
   ]))
 }
 

@@ -54,7 +54,7 @@ test "a vault's events reach its members alone, as the store says them now (secr
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
   let alice = viewer_of("w1", true, "member")
-  let bob = host_mesh::Viewer::{ managed_by_org: false, sub: "bob", email: "bob@example.com", name: "Bob", role: "member", workspace: "w1", device: "d2", home: true, lock_base: None, lock_proof: None }
+  let bob = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "bob", email: "bob@example.com", name: "Bob", role: "member", workspace: "w1", device: "d2", home: true, lock_base: None, lock_proof: None }
   let other_ws = viewer_of("w2", false, "member")
   let vault_to = fn(vid : String) -> base_codec::Json { to([("workspace", base_codec::json_str("w1")), ("vault", base_codec::json_str(vid))]) }
   debug_assert(!ev.in_vault(alice, "v1") && !ev.reaches(alice, "zh", vault_to("v1")), "no vaults table: fails closed")

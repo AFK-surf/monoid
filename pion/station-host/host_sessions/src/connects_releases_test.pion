@@ -184,8 +184,8 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
   }
   debug_assert(tid_a > 0L && tid_b > 0L && tid_a != tid_b, "ws A and ws B MUST get separate threads")
 
-  let viewer_a = host_mesh::Viewer::{ managed_by_org: false, sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
-  let viewer_b = host_mesh::Viewer::{ managed_by_org: false, sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
+  let viewer_a = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
+  let viewer_b = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
   debug_assert(thread_in_workspace(db, viewer_a, tid_a.to_string()), "ws A sees its own thread")
   debug_assert(!thread_in_workspace(db, viewer_a, tid_b.to_string()), "ws A MUST NOT see ws B thread")
   debug_assert(thread_in_workspace(db, viewer_b, tid_b.to_string()), "ws B sees its own thread")

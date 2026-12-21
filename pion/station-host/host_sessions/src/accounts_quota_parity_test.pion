@@ -191,8 +191,8 @@ test "parity(accounts-routes): borrowed pause preservation and manager-only fiel
   debug_assert(still_off_s.contains("\"enabled\":false") && still_off_s.contains("\"hostOff\":true"), "host-disabled copy stays disabled on local resume")
 
   // 2. `validate_profile_manager_fields` refuses non-manager edits to enabled/workspaces/withheld/share.
-  let member = host_mesh::Viewer::{ managed_by_org: false, sub: "u-m", email: "m@example.com", name: "M", role: "member", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let owner = host_mesh::Viewer::{ managed_by_org: false, sub: "u-o", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
+  let member = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u-m", email: "m@example.com", name: "M", role: "member", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let owner = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u-o", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
   let cases : Array[(String, base_codec::Json)] = [
     ("enabled", base_codec::json_bool(false)),
     ("workspaces", base_codec::json_arr([base_codec::json_str("ws-1")])),
