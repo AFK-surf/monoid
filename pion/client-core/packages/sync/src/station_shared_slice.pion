@@ -24,7 +24,14 @@ fn shared_delta_needs_slice(raw_rows : Option[(String, Array[RawSharedRow])], ch
   false
 }
 
-// A Hub read may finish on the first P2P link only while no fresh admission is required.
+pub fn format_shared_read_fence(shared_epoch : Int64, transport_epoch : Int64, account_epoch : Int64, cred_epoch : Int64, auth_gen : Int, link : Int, admitted : Int64) -> String {
+  shared_epoch.to_string() + ":" + transport_epoch.to_string() + ":" + account_epoch.to_string() + ":" +
+  cred_epoch.to_string() + ":" + auth_gen.to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+}
+
+// 0:0 means Hub or no link. A positive uid with admission 0 names an unadmitted link.
+// Only a read started at 0:0 can cross to a positive uid, with all five epochs
+// unchanged and no pending auth confirmation.
 pub fn shared_read_fence_compatible(start_fence : String, cur_fence : String, pending_auth_confirm : Bool) -> Bool {
   if start_fence == cur_fence { return true }
   if pending_auth_confirm || start_fence == "" || cur_fence == "" { return false }
@@ -170,13 +177,20 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
     slices.set(ev.station, s.touched)
   }
   let gen = ev.woke.shared_slice_gen
+  // (a slice cut off by this one settles what waited on it, once this one is live: they look again, at this one)
+  let old_settled = match self.live_slice {
+    Some((_, was, settled)) if was != gen => Some(settled)
+    _ => None
+  }
+  self.live_slice = Some((s, gen, effect::Deferred::new()))
+  if let Some(settled) = old_settled { let _ = settled.succeed(()) }
   if !s.yield_before_first { return self.shared_slice_k(s, gen, 0) }
   // Let app messages run after a marks handoff or a large response scan.
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, 0)
-      effect::Exit::Interrupted => ev.abort_shared_slice(s, gen, effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => ev.abort_shared_slice(s, gen, effect::Exit::Failed(e))
+      effect::Exit::Interrupted => self.abort_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => self.abort_slice(s, gen, effect::Exit::Failed(e))
     }
   })
 }
@@ -190,12 +204,57 @@ fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice,
   (s.done)(ex)
 }
 
+/// A slice of this scheduler's cut short: said as `abort_shared_slice` says it, then the reads waiting behind it run.
+fn SyncScheduler::abort_slice(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
+  self.events.abort_shared_slice(s, gen, ex)
+  self.slice_settled(gen)
+}
+
+/// The slice `gen` ended (its last savepoint or cut short, its `done` said): the shared list reads that waited for it
+/// (`after_live_slice_k`) go on, each in its own fiber, in the order they came.
+fn SyncScheduler::slice_settled(self : SyncScheduler, gen : Int64) -> Unit {
+  match self.live_slice {
+    Some((_, g, settled)) if g == gen => {
+      self.live_slice = None
+      let _ = settled.succeed(())
+    }
+    _ => ()
+  }
+}
+
+/// A shared list read (`fetch_snapshot_k`) begun while a slice of a read before it still commits: where that slice
+/// still stands under what this read would read under (`shared_slice_error`: the same transport, credential,
+/// authorization, admission, fence, viewer, marks known and no lost commit), the read waits for its last savepoint and
+/// then runs (`run`), a check after it (a `304` or a delta of what the slice left), rather than cutting off the
+/// multi-MB answer already read. Where it does not stand, the read runs now and cuts it off (`do_fetch_io`), as before.
+/// The read's fiber interrupted as it waits is answered `Interrupted` (`done`) and runs nothing; a stream stopped
+/// meanwhile asks nothing of the station; a compatible slice that took the place of the one waited for is waited for
+/// in turn. What `run` reads under is for it to look at again.
+fn SyncScheduler::after_live_slice_k(self : SyncScheduler, done : (effect::Exit[base_codec::Json]) -> Unit, run : () -> Unit) -> Unit {
+  if self.events.stopped {
+    done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+    return
+  }
+  match self.live_slice {
+    Some((s, gen, settled)) if gen == self.events.woke.shared_slice_gen && self.events.woke.shared_slice_touched is Some(_) && self.shared_slice_error(s).is_none() =>
+    settled.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        // (looked at again: a stopped stream answered, a compatible slice that took its place waited for too)
+        effect::Exit::Succeeded(_) => self.after_live_slice_k(done, run)
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+      }
+    })
+    _ => run()
+  }
+}
+
 fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
   let ev = self.events
   if start > 0 || s.yield_before_first {
     let error = if gen != ev.woke.shared_slice_gen { Some("shared_read_epoch_changed") } else { self.shared_slice_error(s) }
     if let Some(msg) = error {
-      ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
+      self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
       return
     }
   }
@@ -203,7 +262,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     match ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.shared_listing_prep_in_burst(b, s.rows, s.viewer, s.gone, listing) }) {
       sql::SqlResult::Err(e) => {
         ev.burst_rolled_back()
-        ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+        self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
         return
       }
       sql::SqlResult::Ok(_) => ev.burst_committed()
@@ -237,7 +296,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
         match parse_raw_shared_row(ev.rd.hot_chats.texts, raw, span) {
           Some(row) => { rows.push(row); slice_bytes += span.end - span.start }
           None => {
-            ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom("malformed_chats_snapshot")))
+            self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom("malformed_chats_snapshot")))
             return
           }
         }
@@ -320,7 +379,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     sql::SqlResult::Err(e) => {
       ev.burst_rolled_back()
       ev.rows_told_clear()
-      ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+      self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
       return
     }
     sql::SqlResult::Ok(n) => {
@@ -348,6 +407,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     if !s.marks_handoff { self.completed_order.push("snapshot") }
     self.notify_resource_confirmed("chats:" + self.station, s.cap_gen, s.link, s.admitted, s.account)
     (s.done)(effect::Exit::Succeeded(s.count))
+    self.slice_settled(gen)
     return
   }
   // Cache observers must see this exact write interval before a different
@@ -356,8 +416,8 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, end)
-      effect::Exit::Interrupted => ev.abort_shared_slice(s, gen, effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => ev.abort_shared_slice(s, gen, effect::Exit::Failed(e))
+      effect::Exit::Interrupted => self.abort_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => self.abort_slice(s, gen, effect::Exit::Failed(e))
     }
   })
 }

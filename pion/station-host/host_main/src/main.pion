@@ -224,7 +224,7 @@ fn run_main(w : World) -> Int {
       }
       let _ = host_local_mode()
       let env = collect_full_env()
-      let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), station_sys::env_homedir_of(station_sys::os_name(), env.get("HOME"), env.get("USERPROFILE")), sep="/")
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) {
         return error(w, "cannot create run directory")
@@ -234,7 +234,7 @@ fn run_main(w : World) -> Int {
         Err(msg) => return error(w, msg)
       }
       let ver = version(w, args)
-      let home = env.get("HOME").unwrap_or("")
+      let home = station_sys::env_homedir_of(station_sys::os_name(), env.get("HOME"), env.get("USERPROFILE"))
       let reported_err = AtomicInt::new(0)
       match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
@@ -318,7 +318,7 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
       mcp = tcp_listen(w, "127.0.0.1", 0)
     } else {
       // Standalone station (no launcher): match station/src/sessions/agents.ts:1227-1246.
-      let home_dir = env_get(w, "HOME").unwrap_or("")
+      let home_dir = station_sys::env_homedir()
       let mcp_ports = standalone_mcp_ports(data, home_dir)?
       for cand in mcp_ports {
         let fd = tcp_listen(w, "127.0.0.1", cand)
@@ -708,6 +708,21 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let release_said = start_updates(w,owners,data,app,updates,plane,token,moves.logins)
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave(w, "updates_changes") })
+    let runtime_logins = moves.logins
+    spawn(owners, fn() -> Unit {
+      tracker.enter("updates_runtime_changed")
+      while true {
+        match updates.next_runtime_changed() {
+          None => break
+          Some((kind, installed, replaced)) => {
+            if !sessions.send(host_sessions::Request::RuntimeChanged(kind, installed, replaced)) { break }
+            host_sessions::wake()
+            let _ = runtime_logins.refresh_now(w)
+          }
+        }
+      }
+      tracker.leave(w, "updates_runtime_changed")
+    })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       tracker.enter("exports_forward")

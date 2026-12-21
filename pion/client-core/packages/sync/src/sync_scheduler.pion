@@ -43,6 +43,9 @@ pub struct SyncScheduler {
   mut lock_reader : Option[((LockFetchOutcome) -> Unit) -> Unit]
   /// Bounded in-memory conditional GET ETag/304 cache shared with `ClientCore`.
   mut etag_cache : Option[GetEtagCache]
+  /// The shared slice this scheduler is committing (`start_shared_slice`), its generation, and what settles as it ends
+  /// (its last savepoint or cut short), which shared list reads asked meanwhile wait on (`after_live_slice_k`).
+  mut live_slice : Option[(SharedDeltaSlice, Int64, effect::Deferred[Unit])]
 }
 
 pub fn SyncScheduler::new(
@@ -85,6 +88,7 @@ pub fn SyncScheduler::new(
     on_resource_confirmed: None,
     lock_reader: None,
     etag_cache: None,
+    live_slice: None,
   }
 }
 
@@ -591,9 +595,8 @@ pub fn SyncScheduler::fetch_lock_k(
 /// and triggers targeted refresh callbacks for affected `(station, id)` / `thread` keys.
 fn SyncScheduler::shared_read_fence(self : SyncScheduler) -> String {
   let (link, admitted) = self.serving_link_identity()
-  self.events.shared_epoch.to_string() + ":" + self.transport_epoch.to_string() + ":" +
-  self.current_account_epoch().to_string() + ":" + self.current_cred_epoch().to_string() + ":" +
-  self.current_auth_gen().to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+  format_shared_read_fence(self.events.shared_epoch, self.transport_epoch, self.current_account_epoch(),
+    self.current_cred_epoch(), self.current_auth_gen().to_int(), link, admitted)
 }
 
 fn SyncScheduler::is_pending_auth_confirm(self : SyncScheduler) -> Bool {
@@ -973,7 +976,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
         }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
+          // (a stream stopped meanwhile, a list read waiting on a slice among it: nothing asked of the station)
+          if self.transport_epoch != enqueue_epoch || self.events.stopped {
             fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
             return
           }
@@ -1393,8 +1397,26 @@ pub fn SyncScheduler::fetch_snapshot_k(
           guarded_read_k(
             tracker,
             self.workspace,
-            fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-              do_fetch_io(io_done)
+            fn(cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+              self.after_live_slice_k(io_done, fn() -> Unit {
+                // (what was read under, looked at again after the wait: nothing asked under an authorization gone)
+                if self.transport_epoch != enqueue_epoch || self.events.stopped {
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+                  return
+                }
+                if self.current_cred_epoch() != enqueue_cred_epoch {
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                  return
+                }
+                if !cap.is_valid(tracker) {
+                  if self.transport_epoch == enqueue_epoch {
+                    self.pending_refresh.set(key, true)
+                  }
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
+                  return
+                }
+                do_fetch_io(io_done)
+              })
             },
             fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] {
               Ok((cap.auth_gen.to_int64(), j))
@@ -1412,13 +1434,16 @@ pub fn SyncScheduler::fetch_snapshot_k(
               }
             }),
           )
-          None => do_fetch_io(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-            match ex {
-              effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
+          None => {
+            let io_done = fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
+              }
             }
-          })
+            self.after_live_slice_k(io_done, fn() -> Unit { do_fetch_io(io_done) })
+          }
         }
       }
       cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })

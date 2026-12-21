@@ -12,6 +12,7 @@ fn hdt_head(to : Int64, run : String) -> station_replica::Head {
   let files : Map[String, Int64] = Map::new()
   for i in 0..<(800 + to.to_int()) { files.set(crypto::sha256_hex(("file " + i.to_string()).to_bytes()), 1000L + i.to_int64()) }
   station_replica::Head::{
+    light_files: None,
     v: 1, origin: CP_ORIGIN, workspace: "ws1", gen: "1-00000001", name: "alpha", data_dir: "/d", made: 1000L + to, to: to,
     batches: ["0000000001-" + "0000000000".slice(0, 10 - to.to_string().length()) + to.to_string() + "-aaaaaaaa.ndjson.zst"], files: files,
     transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: to.to_int(), bytes: 100L,

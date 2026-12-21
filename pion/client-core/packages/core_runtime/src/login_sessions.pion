@@ -436,7 +436,7 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession, wanted : Option[Strin
     // An account whose database is not open yet (deferred to after the first chats, or its slot opening in a turn of
     // its own) is never opened here, by a foreground request neither: it is unverified, the request going to the owner
     // `device/choice` keeps or waiting for its slot (`route_workspace`), so no message of the app's opens a database.
-    if (sess.pool.first_chats.is_some() || slot_dev(sess).slots.opening.contains(a.sub)) && sess.pool.slot(a.sub).is_none() {
+    if (sess.core.push_only || sess.pool.first_chats.is_some() || slot_dev(sess).slots.opening.contains(a.sub)) && sess.pool.slot(a.sub).is_none() {
       saw_earlier_unverified = true
       has_unverified = true
       continue

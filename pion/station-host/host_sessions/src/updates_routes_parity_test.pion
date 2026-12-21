@@ -5,7 +5,10 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
+import "sql_db"
 import "station_ops"
+import "station_store"
+import "station_sys"
 
 fn ur_viewer(role : String) -> host_mesh::Viewer {
   host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
@@ -128,15 +131,99 @@ test "parity(updates-routes): manager-only 403 before 404 unavailable, invalid J
   debug_assert(plain.body == "{\"error\":\"cloud transport closed\"}", "uncoded refusal: " + plain.body)
 }
 
-test "agent workspace managers cannot restart or update the station" (w : World) {
+fn check_station_refusal(result : Option[host_http::Reply], key : String, message : String) -> Unit {
+  let r = match result { Some(v) => v; None => panic("expected a refusal") }
+  let body = match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.status == 403 && field(body, "error") == message, r.body)
+  if key == "" { debug_assert(base_codec::json_get(body, "errorCode") is None, r.body) }
+  else { debug_assert(field(prop(body, "errorCode"), "key") == key, r.body) }
+}
+
+test "station operations explain organization control and keep ordinary member errors" (w : World) {
+  station_sys::set_world(w)
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   for role in ["admin", "owner"] {
     let local = ur_ask(role, "POST", "/updates/check", "{}")
     let agent = host_mesh::Viewer::{ ..local.viewer, managed_by_org: true, org_mode: "agent" }
     let ask = host_mesh::MemberAsk::{ ..local, viewer: agent }
     debug_assert(agent.manages() && !agent.manages_station(), "workspace only")
-    debug_assert(match updates_check_gate(ask, true, words) { Some(r) => r.status == 403; None => false }, "update denied")
-    debug_assert(member_station_restart(w, -1, ask).status == 403, "restart denied")
+    let key = "station.refused.org.managedStation"
+    let it = "this station is managed by an organization; manage it in the organization console"
+    check_station_refusal(updates_check_gate(ask, true, words), key, "this station is managed by an organization; manage updates in the organization console")
+    check_station_refusal(Some(member_station_restart(w, -1, ask)), key, it)
+    check_station_refusal(cloud_origin_refusal(agent, words), key, "this station is managed by an organization; manage its cloud origin in the organization console")
+    check_station_refusal(move_station_refusal(w, "", ask, "/move"), key, it)
+    let get = host_mesh::MemberAsk::{ ..ask, method: "GET" }
+    check_station_refusal(move_station_refusal(w, "", get, "/retire/preview"), key, it)
+    debug_assert(move_station_refusal(w, "", get, "/moved") is None, "read access")
     debug_assert(member_station_restart(w, -1, local).status == 409, "local manager reaches launcher")
   }
+  let member = ur_ask("member", "POST", "/updates/check", "{}")
+  let data = scratch("move-refusal")
+  check_station_refusal(updates_check_gate(member, true, words), "", words.tr("station.admin.updatesManagersOnly", []))
+  check_station_refusal(Some(member_station_restart(w, -1, member)), "", "only the home workspace's owners and admins can restart this station")
+  check_station_refusal(cloud_origin_refusal(member.viewer, words), "", words.tr("station.cloudOrigin.managersOnly", []))
+  check_station_refusal(move_station_refusal(w, data, member, "/retire"), "station.refused.retire.managersOnly", "only the workspace's owners and admins retire a station")
+  check_station_refusal(move_station_refusal(w, data, member, "/move"), "", host_upkeep::config_lang(w, data).tr("station.move.managersOnly", []))
+}
+
+test "elevation and congestion changes require station management" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("machine-settings")
+  let owner = wt_test_owner(data)
+  // Stage the request in a pool without workers so no UAC prompt runs.
+  let pool = WaitPool::new(1, 1)
+  let release = data + "/mesh/target/release"
+  debug_assert(station_sys::mkdir_p(release), "release")
+  debug_assert(station_sys::write_file_atomic(release + "/stillfail-station-w.exe", "fixture".to_bytes()), "runner")
+  let elev = host_upkeep::ElevationDoor::new(data, data)
+  elev.apply_probe(0L, false, true)
+  let admin = ur_viewer("admin")
+  let agent = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  for viewer in [agent, ur_viewer("member"), admin] {
+    let ask = host_mesh::MemberAsk::new(viewer, "PUT", "/elevation", "{}", "{\"on\":true}", 1L, host_mesh::PlaneInbox::new())
+    let net = host_mesh::MemberAsk::new(viewer, "PUT", "/network/settings", "{}", "{\"congestion\":\"cubic\"}", 2L, host_mesh::PlaneInbox::new())
+    let elevation = put_elevation(w, owner, pool, elev, ask, fn() { () })
+    let network = network_settings(w, owner, None, settings_ask(net))
+    if viewer.managed_by_org {
+      let key = "station.refused.org.managedStation"
+      let msg = "this station is managed by an organization; manage it in the organization console"
+      check_station_refusal(Some(elevation), key, msg)
+      check_station_refusal(Some(network), key, msg)
+    } else if viewer.role == "member" {
+      let words = member_words(w, data, ask.headers)
+      check_station_refusal(Some(elevation), "", words.tr("station.elevation.managersOnly", []))
+      check_station_refusal(Some(network), "", words.tr("station.network.managersOnly", []))
+    } else {
+      debug_assert(elevation.status == 200, elevation.body)
+      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\"}", network.body)
+    }
+  }
+  pool.stop()
+}
+
+test "overview separates elevation control from workspace editing" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "overview-elevation")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  debug_assert(session_counts_worker_step(db) is Ok(true), "empty session index")
+  let owner = wt_test_owner(data)
+  let elev = host_upkeep::ElevationDoor::new(data, data)
+  let read = fn(v : host_mesh::Viewer) -> base_codec::Json {
+    match build_overview_fields(w, db, data, Some(v.workspace), None, owner, viewer=Some(v), elevation=Some(elev)) {
+      Ready(j) => j
+      NotReady => panic("session counts")
+      Err(e) => panic(e)
+    }
+  }
+  let admin = ur_viewer("admin")
+  let agent = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  let managed = read(agent)
+  debug_assert(prop(prop(managed, "elevation"), "manage") is Bool(false), "organization controls elevation")
+  debug_assert(prop(prop(managed, "autoChats"), "canEdit") is Bool(true), "workspace admin can edit auto chats")
+  debug_assert(prop(prop(read(admin), "elevation"), "manage") is Bool(true), "local admin controls elevation")
+  debug_assert(prop(prop(read(ur_viewer("member")), "elevation"), "manage") is Bool(false), "member cannot control elevation")
+  db.close()
+  lw_rm(data)
 }

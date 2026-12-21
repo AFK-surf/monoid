@@ -162,6 +162,12 @@ const invitersOf = (raw: unknown, teams: string[], addedBy: string | undefined):
 /** Where a binding holds: the org, a team's subtree or a workspace; `path` the team's whose managers manage it (null:
  * the org's alone). */
 type Scope = { type: ScopeType; id: string; path: string | null; label: string };
+
+function grantLabel(role: RoleDef, scope: Scope): string {
+  const name = role.name || role.id;
+  return scope.type === "team" && scope.label ? `${name} (${scope.label})` : name;
+}
+
 /** What a control-plane binding gives, as read for `#mayBind`. */
 /** How one is let into a workspace: its role, until when that role holds (null: for good), by which bindings. */
 /** How one is let into a workspace: until when as its admin and until when at all (undefined: not; null: for good),
@@ -1535,7 +1541,7 @@ export class DirectoryOrgs {
         this.#audit(id, sub, intervene ? "access.intervene" : "access.grant", { kind: "workspace", id: scope.id, label: scope.label },
           { ...detail, rule: binding, role: WORKSPACE_ROLES[role.id], ...(entered.length > 0 && !intervene ? { self_included: true } : {}) });
       } else {
-        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: `${role.id}:${scope.type}` }, detail);
+        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: grantLabel(role, scope) }, detail);
       }
     });
     this.#announce(moved);
@@ -1563,7 +1569,8 @@ export class DirectoryOrgs {
       fail(404, kind === "grant" ? "grant_not_found" : kind === "access" ? "access_not_found" : "binding_not_found");
     }
     const scope = this.#scopeOfKept(id, b!);
-    this.#mayBind(c, this.#roleOfKept(id, b!), scope, b!.principal_type, undefined);
+    const role = this.#roleOfKept(id, b!);
+    this.#mayBind(c, role, scope, b!.principal_type, undefined);
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM org_role_bindings WHERE id = ?", binding);
@@ -1573,7 +1580,7 @@ export class DirectoryOrgs {
         this.#audit(id, sub, "access.revoke", { kind: "workspace", id: b!.scope_id, label: scope.label }, { ...detail, rule: binding, role: WORKSPACE_ROLES[b!.role_id] });
       } else {
         this.#keepAnOwner(id);
-        this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: binding, label: `${b!.role_id}:${b!.scope_type}` }, detail);
+        this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: binding, label: grantLabel(role, scope) }, detail);
       }
     });
     this.#announce(moved);
@@ -1879,9 +1886,17 @@ export class DirectoryOrgs {
    * as admins, its owner among them: as ever, no break-glass of theirs), the others stay
    * as guests where the org lets guests in (`workspace_has_external_members` where it lets none). One in safe mode is
    * unlocked first (the org's workspaces trust the cloud, a lock's do not); one of another org stays there. `dry_run`
-   * says what it would bring (guests and unclaimed stations) and changes nothing.
+   * lists guests, stations and dependencies on BYOD without changing the workspace.
    */
-  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{ workspace: string; adopted: boolean; unclaimed_stations?: { id: string; name: string }[]; guests: { sub: string | null; email: string; role: Role }[] }> {
+  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{
+    workspace: string;
+    workspace_name: string;
+    adopted: boolean;
+    guests: { sub: string | null; email: string; role: Role }[];
+    unclaimed_stations?: { id: string; name: string }[];
+    shared_stations?: { id: string; name: string }[];
+    byod_required?: { provision_keys: number; rigs: number; unclaimable_stations: number; managed_stations: number } | null;
+  }> {
     const c = operator ? null : this.#writer(sub, id);
     const row = this.#org(id);
     const rowActor = operator ? orgActor(id) : sub;
@@ -1893,13 +1908,14 @@ export class DirectoryOrgs {
       const caller = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws, sub) ?? fail(404, "workspace_not_found");
       if (caller.role !== "owner") fail(403, "workspace_owner_required");
     }
-    for (const key of ["preserve_ui_config", "claim_stations", "dry_run"]) {
+    for (const key of ["preserve_ui_config", "claim_stations", "dry_run", "allow_without_byod"]) {
       if (input[key] !== undefined && typeof input[key] !== "boolean") fail(400, "invalid_request");
     }
     const w = this.#db.one("SELECT id, name, org, ui_config FROM workspaces WHERE id = ?", ws) ?? fail(404, "workspace_not_found");
     if (w.org === id) fail(409, "already_in_org");
     if (w.org !== null) fail(409, "workspace_in_other_org");
     if (this.#host.locked(ws)) fail(409, "locked_workspace_must_unlock_first");
+    const now = nowSeconds();
     this.#db.lowerEmails();
     const people = new Set(this.#db.rows("SELECT sub FROM org_members WHERE org = ? AND status = 'active'", id).map((r) => r.sub as string));
     const members = this.#db.rows("SELECT m.sub, COALESCE(u.email_lower, '') AS email, m.role FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.added_at", ws)
@@ -1907,15 +1923,18 @@ export class DirectoryOrgs {
     const guests: { sub: string | null; email: string; role: Role }[] = members.filter((m) => !people.has(m.sub));
     const known = new Set(this.#db.rows(`SELECT u.email_lower AS e FROM org_members om JOIN users u ON u.sub = om.sub WHERE om.org = ? UNION SELECT email FROM org_invited WHERE org = ?`, id, id).map((r) => r.e as string));
     for (const g of guests) known.add(g.email);
-    for (const person of this.#db.rows(`SELECT email, role FROM added WHERE workspace = ? UNION SELECT email, role FROM invitations WHERE workspace = ? AND email IS NOT NULL AND expires_at > ?`, ws, ws, nowSeconds())) {
+    for (const person of this.#db.rows(`SELECT email, role FROM added WHERE workspace = ? UNION SELECT email, role FROM invitations WHERE workspace = ? AND email IS NOT NULL AND expires_at > ?`, ws, ws, now)) {
       const email = (person.email as string).toLowerCase();
       if (known.has(email)) continue;
       known.add(email);
       guests.push({ sub: null, email, role: person.role as Role });
     }
     if (this.#db.one("SELECT 1 FROM station_members m JOIN org_stations o ON o.station = m.station WHERE m.workspace = ? AND o.org != ?", ws, id)) fail(409, "station_in_other_org");
-    // (a station of it serving another workspace too would run agents for both: it serves one alone first)
-    if (this.#db.one("SELECT 1 AS x FROM station_members m1 JOIN station_members m2 ON m2.station = m1.station AND m2.workspace != m1.workspace WHERE m1.workspace = ? AND m1.rig IS NULL AND m1.access IS NOT 'oneway' LIMIT 1", ws)) fail(409, "agent_station_single_workspace");
+    const sharedStations = this.#db.rows(`SELECT m1.station AS id, m1.name FROM station_members m1
+      WHERE m1.workspace = ? AND m1.rig IS NULL AND m1.access IS NOT 'oneway'
+        AND EXISTS (SELECT 1 FROM station_members m2 WHERE m2.station = m1.station AND m2.workspace != m1.workspace)
+      ORDER BY m1.enrolled_at, m1.station`, ws) as { id: string; name: string }[];
+    if (!input.dry_run && sharedStations.length > 0) fail(409, "agent_station_single_workspace");
     const stations = this.#db.one(`SELECT COUNT(*) AS n FROM (SELECT station FROM org_stations WHERE org = ?
       UNION SELECT m.station FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE (w.org = ? OR w.id = ?) AND m.rig IS NULL)`, id, id, ws)!.n as number;
     if (stations > (row.max_stations as number)) fail(429, "too_many_stations");
@@ -1924,11 +1943,25 @@ export class DirectoryOrgs {
     if ((this.#db.one("SELECT COUNT(*) AS n FROM workspaces WHERE org = ?", id)!.n as number) >= (row.max_workspaces as number)) fail(429, "org_workspaces_full");
     const seats = this.#db.rows("SELECT u.email_lower AS e FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? UNION SELECT email FROM added WHERE workspace = ?", ws, ws).map((r) => r.e as string);
     if (orgSeats(this.#db, id, seats) > (row.max_seats as number)) fail(429, "org_seats_full");
-    const candidates = input.dry_run || input.claim_stations ? this.#wholeStations(id, null, ws).filter((r) => r.org === null && r.claimable === 1) : [];
-    if (input.dry_run === true) return { workspace: ws, adopted: false, guests,
-      unclaimed_stations: candidates.map((r) => ({ id: r.station as string, name: r.name as string })) };
+    const allWhole = this.#wholeStations(id, null, ws);
+    const candidates = allWhole.filter((r) => r.org === null && r.claimable === 1);
+    let byodRequired = null;
+    if (row.allow_byod_station !== 1) {
+      // Count working workspace keys and every managed station, even one still waiting for enrollment.
+      const provision_keys = this.#db.activeProvisionKeyCount(ws, now);
+      const managed_stations = this.#db.one("SELECT COUNT(*) AS n FROM managed_stations WHERE workspace = ?", ws)!.n as number;
+      const unclaimable_stations = allWhole.filter((r) => r.org === null && r.claimable !== 1).length;
+      if (provision_keys + rigs + unclaimable_stations + managed_stations > 0) {
+        byodRequired = { provision_keys, rigs, unclaimable_stations, managed_stations };
+      }
+    }
+    if (input.dry_run === true) return {
+      workspace: ws, workspace_name: w.name as string, adopted: false, guests,
+      unclaimed_stations: candidates.map((r) => ({ id: r.station as string, name: r.name as string })),
+      shared_stations: sharedStations, byod_required: byodRequired,
+    };
     if (guests.length > 0 && row.guests_policy === "deny") fail(409, "workspace_has_external_members");
-    const now = nowSeconds();
+    if (byodRequired && input.allow_without_byod !== true) fail(409, "org_byod_required");
     let moved: Moved[] = [];
     const lowered: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
@@ -1963,7 +1996,7 @@ export class DirectoryOrgs {
     this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces", "stations", "members", "access", "bindings");
     await this.#host.delivered();
-    return { workspace: ws, adopted: true, guests };
+    return { workspace: ws, workspace_name: w.name as string, adopted: true, guests };
   }
 
   // ── who is let into its workspaces (`/access`, as consoles from before RFD v4 read it) ──
@@ -2005,7 +2038,7 @@ export class DirectoryOrgs {
    * told. When the next one ends (null: none does).
    */
   sweepExpiredBindings(now: number): number | null {
-    const ended = this.#db.rows("SELECT * FROM org_role_bindings WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now);
+    const ended = this.#db.rows("SELECT * FROM org_role_bindings WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now) as Held[];
     if (ended.length > 0) {
       let moved: Moved[] = [];
       this.#db.ctx.storage.transactionSync(() => {
@@ -2015,7 +2048,9 @@ export class DirectoryOrgs {
             this.#audit(r.org as string, "system", "access.expired", { kind: "workspace", id: r.scope_id as string, label: r.scope_id as string },
               { rule: r.id, binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role: WORKSPACE_ROLES[r.role_id as string], role_id: r.role_id, expires_at: r.expires_at });
           } else {
-            this.#audit(r.org as string, "system", "binding.expired", { kind: "grant", id: r.id as string, label: `${r.role_id as string}:${r.scope_type as string}` },
+            const org = r.org as string;
+            const label = grantLabel(this.#roleOfKept(org, r), this.#scopeOfKept(org, r));
+            this.#audit(org, "system", "binding.expired", { kind: "grant", id: r.id as string, label },
               { binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role_id: r.role_id, scope_type: r.scope_type, scope_id: r.scope_id, expires_at: r.expires_at });
           }
         }

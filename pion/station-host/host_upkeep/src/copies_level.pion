@@ -155,7 +155,7 @@ fn strs_json(xs : Array[String]) -> base_codec::Json {
 
 // What this station takes of heads beside whole ones (peers.ts `REPLICA_HEADS`): a head as a patch of the one it holds;
 // a head naming its transcripts by manifest, its root and leaves held, the chunks skipped (copies_place.pion `kept_put`).
-fn replica_heads() -> Array[String] { ["patch", "manifest"] }
+fn replica_heads() -> Array[String] { ["patch", "manifest", "light"] }
 
 let REPLICA_COMPRESS_MIN_BYTES : Int = 1024
 let REPLICA_ZSTD_PIECE : Int = 65536
@@ -271,10 +271,12 @@ fn place_held_with(
   origin : String,
   on_zstd~ : (Bool) -> Unit = fn(_) { () },
   on_patch~ : (Bool) -> Unit = fn(_) { () },
+  on_light~ : (Bool) -> Unit = fn(_) { () },
   on_manifest~ : (Bool) -> Unit = fn(_) { () },
 ) -> Result[station_replica::Held, Failed] {
   let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true)),("acceptEncoding",base_codec::json_str("zstd"))]), None)?
   on_patch(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "patch"))
+  on_light(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "light"))
   on_manifest(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "manifest"))
   let raw_bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
   let enc = jstr(got.json(), "encoding")
@@ -424,6 +426,7 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
       None => { unverified = true; unverified_gens.set(g.gen,true) }
       Some(h) => {
         add_all(others, h.files)
+        add_all(others, h.light())
         match h.transcript_files { Some(tf) => add_all(others, tf); None => () }
         // (a manifest's parts, read from the place: all of them kept; one that cannot be read keeps every file there)
         match h.transcript_manifest {
@@ -576,7 +579,7 @@ fn put_head_known(
 fn level_place_with(
   data : String,
   ws : String,
-  own : station_replica::Head,
+  original : station_replica::Head,
   known : Option[Known],
   sources : (Array[String]) -> Result[Map[String,String], String],
   progress : (Known, Int) -> Unit,
@@ -588,22 +591,28 @@ fn level_place_with(
   peer_patch~ : Bool = false,
   on_patch~ : (Bool) -> Unit = fn(_) { () },
   peer_manifest~ : Bool = false,
+  on_light~ : (Bool) -> Unit = fn(_) { () },
   on_manifest~ : (Bool) -> Unit = fn(_) { () },
+  peer_light~ : Bool = false,
+  chat~ : Bool = false,
+  include_attachments~ : Bool = true,
   include_transcripts~ : Bool = true,
   allow_encoding_fallback~ : Bool = true,
 ) -> Result[Levelled, Failed] {
+  let own = original
   let origin = own.origin
   let mut use_zstd = peer_zstd && allow_encoding_fallback
   let set_zstd = fn(z : Bool) -> Unit { use_zstd = z && allow_encoding_fallback; on_zstd(z) }
   let mut use_patch = peer_patch
   let set_patch = fn(p : Bool) -> Unit { use_patch = p; on_patch(p) }
+  let mut light = peer_light
   let mut use_manifest = peer_manifest
   let set_manifest = fn(m : Bool) -> Unit { use_manifest = m; on_manifest(m) }
   let mut initial : Option[station_replica::Head] = None
   let k = match known {
     Some(k) if k.gen == own.gen => k
     _ => {
-      let held = place_held_with(ask, ws, origin, on_zstd=set_zstd, on_patch=set_patch, on_manifest=set_manifest)?
+      let held = place_held_with(ask, ws, origin, on_zstd=set_zstd, on_patch=set_patch, on_manifest=set_manifest, on_light=fn(v) { light = v; on_light(v) })?
       if behind(own, held) { return Ok(Behind) }
       let (k, h) = known_from(own, held, fn(m : String) -> Result[(Map[String,Int64], Array[String]), String] { place_manifest_with(ask, ws, origin, m) })
       initial = h
@@ -611,6 +620,13 @@ fn level_place_with(
     }
   }
   let fail = fn(why : String) -> Failed { Failed::{refused: false, why:why,unreached:false} }
+  let projected = if light { original } else { station_replica::Head::{..original,light_files:None} }
+  let own = if chat { station_replica::Head::{..projected,transcript_files:None,transcript_manifest:None,partial:true} } else { projected }
+  let originals = !chat && include_attachments
+  let selected = own.attachments(originals)
+  if !originals && !light {
+    for h in own.files.keys() { if own.files[h] <= 262144L { selected.set(h,own.files[h]) } }
+  }
   let mut uploaded = 0
   progress(k, 0)
   for b in own.batches {
@@ -664,15 +680,14 @@ fn level_place_with(
   }
   if !by_manifest { need_tf()? }
   let all_tf = tf.unwrap_or(Map::new())
-  // (the transcripts this place is to hold: none for a keeper station, which holds the chats alone, places.ts `ownTf`;
-  // the head it is put still names them all, so a copy at the same head never conflicts)
+  // Only targets with history enabled take transcript chunks.
   let own_tf : Map[String,Int64] = if include_transcripts { all_tf } else { Map::new() }
   // (the chats' own files first, then the transcripts: a transcript a file also names is the chat's)
   let lacking_chat : Array[String] = []
   let lacking_tr : Array[String] = []
   let mut wanted = 0
-  for h in own.files.keys() { wanted += 1; if !k.files.contains(h) { lacking_chat.push(h) } }
-  for h in own_tf.keys() { if own.files.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
+  for h in selected.keys() { wanted += 1; if !k.files.contains(h) { lacking_chat.push(h) } }
+  for h in own_tf.keys() { if selected.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
   // (transcript chunks come from the export's bounded chunk cache, which keeps those asked for until the next ask: asked
   // for `CHUNK_SOURCE_BATCH` at a time, as live_publish.pion, never all at once, places.ts `level`)
   let local_chat : Array[String] = []
@@ -806,6 +821,7 @@ fn level_place_with(
             k.to = own.to
             k.made = own.made
             add_all(k.kept, t.files)
+            add_all(k.kept, t.light())
             // (without transcripts, those this station's head names are not kept for the target's: they go)
             for x in ttf.keys() { if include_transcripts || !all_tf.contains(x) { k.kept.set(x, true) } }
           }
@@ -840,9 +856,10 @@ fn level_place_with(
   let old_batches : Array[String] = []
   for b in k.batches.keys() { if !station_common::str_array_contains(own.batches, b) { old_batches.push(b) } }
   let old_files : Array[String] = []
-  if !k.unverified && k.files.length() > wanted - missing {
+  if !k.unverified && k.files.length() > (if originals { wanted - missing } else { 0 }) {
+    let declared_light = original.light()
     for f in k.files.keys() {
-      if !own.files.contains(f) && !own_tf.contains(f) && !named.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
+      if !original.files.contains(f) && !declared_light.contains(f) && !own_tf.contains(f) && !named.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
     }
   }
   let mut at = 0
@@ -851,7 +868,7 @@ fn level_place_with(
     let page : Array[String] = []
     for i in at..<end { page.push(old_files[i]) }
     let fields = [("gen",base_codec::json_str(own.gen)),("batches",strs_json(old_batches)),("files",strs_json(page))]
-    // (the transcripts the current generation names go too: a keeper holds the chats alone, places.ts `dropOpts`)
+    // (the transcripts the current generation names go too: this target omits history, places.ts `dropOpts`)
     if !include_transcripts { fields.push(("allowCurrentGenTranscripts",base_codec::json_bool(true))) }
     let _ = ask(req("replica.drop", ws, origin, fields), None)?
     for b in old_batches { let _ = k.batches.remove(b) }

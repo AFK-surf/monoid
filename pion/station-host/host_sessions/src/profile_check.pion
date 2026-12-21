@@ -227,6 +227,14 @@ fn status_signed_out(runtime : String, stdout : String, stderr : String) -> Bool
   }
 }
 
+fn machine_home_dir_of(os : String, home_env : Option[String], userprofile_env : Option[String]) -> String {
+  station_sys::env_homedir_of(os, home_env, userprofile_env)
+}
+
+fn machine_home_dir(_w : World) -> String {
+  station_sys::env_homedir()
+}
+
 fn run_status_cmd(
   w : World,
   stop : host_runtime::CancelToken,
@@ -234,6 +242,7 @@ fn run_status_cmd(
   env_set : Map[String, String],
   env_unset : Array[String],
   cwd : String,
+  stdin_str~ : String = "",
   stop_when~ : Option[(String, String) -> Bool] = None,
   deadline_ms~ : Int64 = 20000L,
 ) -> Option[(Int, String, String)] {
@@ -243,6 +252,7 @@ fn run_status_cmd(
   }
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
   let child = match proc::child_spawn(w, run_argv, options) { Ok(c) => c; Err(_) => return None }
+  if stdin_str != "" { let _ = proc::child_write_stdin_str(w, child, stdin_str) }
   proc::child_close_stdin(w, child)
   let ended : Array[Bool] = [false]
   let deadline = clock_monotonic_us() / 1000L + deadline_ms
@@ -745,14 +755,14 @@ fn check_profile_checked(
     match runtime {
       "claude" => {
         if is_machine {
-          let mhome = env_get(w, "HOME").unwrap_or("")
+          let mhome = machine_home_dir(w)
           return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
         }
         return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
       }
       "codex" => {
         let codex_dir = if is_machine {
-          match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
+          match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => machine_home_dir(w) + "/.codex" }
         } else { home }
         let env_set : Map[String, String] = Map::new()
         env_set.set("CODEX_HOME", codex_dir)

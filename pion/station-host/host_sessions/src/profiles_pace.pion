@@ -1060,7 +1060,7 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
 // launch.pion `codex_home_ready`); that failing is said in the log, the profile kept.
 fn adopt_machine_profile(w : World, data : String, id : String, runtime : String, name : String, body : base_codec::Json) -> Result[String, (Int, String)] {
   let codex_src = if runtime == "codex" {
-    let user_home = env_get(w, "HOME").unwrap_or(".")
+    let user_home = match machine_home_dir(w) { "" => "."; h => h }
     let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
     codex_home + "/auth.json"
   } else {

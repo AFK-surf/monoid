@@ -506,6 +506,8 @@ pub fn StationMesh::wake(
   if self.closed {
     return false
   }
+  // A short wake invalidates old deadlines without declaring the network lost.
+  if target.length() == 0 { self.leaf.wake_gen += 1 }
   if network {
     self.rtt_hint_ms = 0
     self.leaf.note_rtt_hint(0)

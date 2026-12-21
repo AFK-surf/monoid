@@ -1958,14 +1958,24 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
             CloseHandle(probe);
             if (wr == WAIT_OBJECT_0) return -3;
         }
-        wchar_t line[96];
-        swprintf(line, 96, L"taskkill /T /F /PID %d", (int)pid);
+        wchar_t app[MAX_PATH], line[96];
+        const wchar_t suffix[] = L"\\taskkill.exe";
+        const wchar_t *app_name = NULL;
+        UINT n = GetSystemDirectoryW(app, MAX_PATH);
+        if (n > 0 && n <= MAX_PATH - sizeof(suffix) / sizeof(*suffix)) {
+            wmemcpy(app + n, suffix, sizeof(suffix) / sizeof(*suffix));
+            DWORD attrs = GetFileAttributesW(app);
+            if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                app_name = app;
+            }
+        }
+        swprintf(line, 96, L"taskkill.exe /T /F /PID %d", (int)pid);
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
-        if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        if (!CreateProcessW(app_name, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             return -1;
         }
         // Never block the event loop with WaitForSingleObject(30000); closing handles lets taskkill
@@ -1974,11 +1984,25 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
         CloseHandle(pi.hProcess);
         return 0;
     }
-    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-    if (h == NULL) return -1;
+    int has_sync = 1;
+    HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (h == NULL) {
+        DWORD err = GetLastError();
+        if (err == ERROR_INVALID_PARAMETER) return -3;
+        if (err != ERROR_ACCESS_DENIED) return -1;
+        has_sync = 0;
+        h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+        if (h == NULL) return GetLastError() == ERROR_INVALID_PARAMETER ? -3 : -1;
+    }
+    if (has_sync && WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {
+        CloseHandle(h);
+        return -3;
+    }
     BOOL ok = TerminateProcess(h, 1);
+    int32_t rc = ok ? 0 : -1;
+    if (!ok && has_sync && WaitForSingleObject(h, 0) == WAIT_OBJECT_0) rc = -3;
     CloseHandle(h);
-    return ok ? 0 : -1;
+    return rc;
 }
 
 int64_t sts_proc_start_time_ms(int32_t pid) {
@@ -2462,6 +2486,23 @@ void *sts_disk_of(const char *path, int64_t *out_len) {
     wchar_t *w = utf8_to_wide(path);
     ULARGE_INTEGER avail, total, free_b;
     int ok = (w != NULL && GetDiskFreeSpaceExW(w, &avail, &total, &free_b)) ? 1 : 0;
+    // GetDiskFreeSpaceExW needs a directory. Only use the parent if the file exists.
+    if (!ok && w != NULL) {
+        DWORD attrs = GetFileAttributesW(w);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            DWORD need = GetFullPathNameW(w, 0, NULL, NULL);
+            wchar_t *full = need > 0 ? malloc(sizeof(wchar_t) * (size_t)need) : NULL;
+            if (full != NULL) {
+                wchar_t *file_part = NULL;
+                DWORD got = GetFullPathNameW(w, need, full, &file_part);
+                if (got > 0 && got < need && file_part != NULL && file_part > full) {
+                    *file_part = L'\0';
+                    ok = GetDiskFreeSpaceExW(full, &avail, &total, &free_b);
+                }
+                free(full);
+            }
+        }
+    }
     free(w);
     if (!ok) {
         if (out_len != NULL) *out_len = 0;
@@ -5505,6 +5546,108 @@ int32_t sts_exec_replace(
 #endif
 }
 
+#ifdef _WIN32
+static void trim_junction_target(wchar_t *path, size_t prefix) {
+    size_t len = wcslen(path);
+    while (len > prefix + 1 && path[len - 1] == L'\\' &&
+           !(len == prefix + 3 && path[prefix + 1] == L':')) {
+        path[--len] = L'\0';
+    }
+}
+
+static int32_t create_junction(wchar_t *target, const wchar_t *link) {
+    int32_t rc = -1;
+    wchar_t *full = NULL;
+    uint8_t *buf = NULL;
+    const wchar_t *nt = L"\\??\\";
+    const wchar_t *ext = L"\\\\?\\";
+    int native = wcsncmp(target, nt, 4) == 0;
+    if (!native && wcsncmp(target, ext, 4) != 0) {
+        DWORD need = GetFullPathNameW(target, 0, NULL, NULL);
+        if (!need) return -1;
+        full = malloc((size_t)need * sizeof(*full));
+        if (!full) return -1;
+        DWORD got = GetFullPathNameW(target, need, full, NULL);
+        if (!got || got >= need) goto done;
+        target = full;
+    }
+
+    const wchar_t *sub_prefix = nt, *sub_body = target;
+    const wchar_t *print_prefix = L"", *print_body = target;
+    if (native || wcsncmp(target, ext, 4) == 0) {
+        trim_junction_target(target, 4);
+        if (!target[4]) goto done;
+        if (native) sub_prefix = L"";
+        else sub_body += 4;
+        print_body += 4;
+        if (wcsncmp(print_body, L"UNC\\", 4) == 0) {
+            print_prefix = L"\\\\";
+            print_body += 4;
+        }
+    } else {
+        trim_junction_target(target, 0);
+        if (wcsncmp(target, L"\\\\", 2) == 0) {
+            sub_prefix = L"\\??\\UNC\\";
+            sub_body += 2;
+        }
+    }
+    size_t sub_prefix_chars = wcslen(sub_prefix), sub_body_chars = wcslen(sub_body);
+    size_t print_prefix_chars = wcslen(print_prefix), print_body_chars = wcslen(print_body);
+    size_t sub_chars = sub_prefix_chars + sub_body_chars;
+    size_t print_chars = print_prefix_chars + print_body_chars;
+    if (!sub_body_chars || sub_chars > 8192 || print_chars > 8192) goto done;
+    size_t sub_bytes = sub_chars * sizeof(wchar_t);
+    size_t print_bytes = print_chars * sizeof(wchar_t);
+    size_t data_len = 8 + sub_bytes + sizeof(wchar_t) + print_bytes + sizeof(wchar_t);
+    size_t total_len = 8 + data_len;
+    if (total_len > 16384u) goto done; // MAXIMUM_REPARSE_DATA_BUFFER_SIZE
+    buf = calloc(1, total_len);
+    if (!buf) goto done;
+    uint32_t tag = 0xA0000003u; // IO_REPARSE_TAG_MOUNT_POINT
+    uint16_t dlen = (uint16_t)data_len;
+    uint16_t sub_off = 0;
+    uint16_t sub_len = (uint16_t)sub_bytes;
+    uint16_t prt_off = (uint16_t)(sub_bytes + sizeof(wchar_t));
+    uint16_t prt_len = (uint16_t)print_bytes;
+    memcpy(buf + 0, &tag, 4);
+    memcpy(buf + 4, &dlen, 2);
+    memcpy(buf + 8, &sub_off, 2);
+    memcpy(buf + 10, &sub_len, 2);
+    memcpy(buf + 12, &prt_off, 2);
+    memcpy(buf + 14, &prt_len, 2);
+    wchar_t *p = (wchar_t *)(buf + 16);
+    wmemcpy(p, sub_prefix, sub_prefix_chars);
+    wmemcpy(p + sub_prefix_chars, sub_body, sub_body_chars + 1);
+    p += sub_chars + 1;
+    wmemcpy(p, print_prefix, print_prefix_chars);
+    wmemcpy(p + print_prefix_chars, print_body, print_body_chars + 1);
+
+    if (!CreateDirectoryW(link, NULL)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) rc = -7;
+        else if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) rc = -2;
+        else if (err == ERROR_ACCESS_DENIED) rc = -3;
+        goto done;
+    }
+    HANDLE h = CreateFileW(link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD returned = 0;
+    if (h != INVALID_HANDLE_VALUE &&
+        DeviceIoControl(h, 0x000900A4u /* FSCTL_SET_REPARSE_POINT */, buf,
+                        (DWORD)total_len, NULL, 0, &returned, NULL)) {
+        rc = 0;
+    } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+        rc = -3;
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (rc != 0) RemoveDirectoryW(link);
+done:
+    free(buf);
+    free(full);
+    return rc;
+}
+#endif
+
 int32_t sts_symlink_err(const char *target, const char *link_path, int32_t kind) {
     if (!target || !link_path || !target[0] || !link_path[0]) return -1;
 #ifdef _WIN32
@@ -5515,79 +5658,12 @@ int32_t sts_symlink_err(const char *target, const char *link_path, int32_t kind)
         free(wlink);
         return -1;
     }
+    for (wchar_t *q = wtarget; *q != L'\0'; q++) {
+        if (*q == L'/') *q = L'\\';
+    }
     int32_t rc = 0;
     if (kind == 2) {
-        if (!CreateDirectoryW(wlink, NULL)) {
-            DWORD err = GetLastError();
-            if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) rc = -7;
-            else if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) rc = -2;
-            else if (err == ERROR_ACCESS_DENIED) rc = -3;
-            else rc = -1;
-        } else {
-            HANDLE h = CreateFileW(
-                wlink,
-                GENERIC_WRITE,
-                0,
-                NULL,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                NULL);
-            if (h == INVALID_HANDLE_VALUE) {
-                DWORD err = GetLastError();
-                RemoveDirectoryW(wlink);
-                rc = (err == ERROR_ACCESS_DENIED) ? -3 : -1;
-            } else {
-                size_t tlen = wcslen(wtarget);
-                const wchar_t *prefix = L"\\??\\";
-                int has_prefix = (tlen >= 4 && wcsncmp(wtarget, prefix, 4) == 0);
-                size_t sub_chars = has_prefix ? tlen : (4 + tlen);
-                size_t print_chars = tlen;
-                size_t sub_bytes = sub_chars * sizeof(wchar_t);
-                size_t print_bytes = print_chars * sizeof(wchar_t);
-                size_t data_len = 8 + sub_bytes + sizeof(wchar_t) + print_bytes + sizeof(wchar_t);
-                size_t total_len = 8 + data_len;
-                uint8_t *buf = (uint8_t *)calloc(1, total_len);
-                if (!buf) {
-                    CloseHandle(h);
-                    RemoveDirectoryW(wlink);
-                    rc = -1;
-                } else {
-                    uint32_t tag = 0xA0000003u; // IO_REPARSE_TAG_MOUNT_POINT
-                    uint16_t dlen = (uint16_t)data_len;
-                    uint16_t sub_off = 0;
-                    uint16_t sub_len = (uint16_t)sub_bytes;
-                    uint16_t prt_off = (uint16_t)(sub_bytes + sizeof(wchar_t));
-                    uint16_t prt_len = (uint16_t)print_bytes;
-                    memcpy(buf + 0, &tag, 4);
-                    memcpy(buf + 4, &dlen, 2);
-                    memcpy(buf + 8, &sub_off, 2);
-                    memcpy(buf + 10, &sub_len, 2);
-                    memcpy(buf + 12, &prt_off, 2);
-                    memcpy(buf + 14, &prt_len, 2);
-                    wchar_t *p = (wchar_t *)(buf + 16);
-                    if (!has_prefix) {
-                        memcpy(p, prefix, 4 * sizeof(wchar_t));
-                        memcpy(p + 4, wtarget, tlen * sizeof(wchar_t));
-                    } else {
-                        memcpy(p, wtarget, tlen * sizeof(wchar_t));
-                    }
-                    p[sub_chars] = L'\0';
-                    memcpy(p + sub_chars + 1, wtarget, tlen * sizeof(wchar_t));
-                    p[sub_chars + 1 + print_chars] = L'\0';
-                    DWORD returned = 0;
-                    if (!DeviceIoControl(h, 0x000900A4u /* FSCTL_SET_REPARSE_POINT */, buf, (DWORD)total_len, NULL, 0, &returned, NULL)) {
-                        DWORD err = GetLastError();
-                        CloseHandle(h);
-                        RemoveDirectoryW(wlink);
-                        rc = (err == ERROR_ACCESS_DENIED) ? -3 : -1;
-                    } else {
-                        CloseHandle(h);
-                        rc = 0;
-                    }
-                    free(buf);
-                }
-            }
-        }
+        rc = create_junction(wtarget, wlink);
     } else {
         DWORD flags = (kind == 1 ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) | 0x2u /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */;
         if (!CreateSymbolicLinkW(wlink, wtarget, flags)) {

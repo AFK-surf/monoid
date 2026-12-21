@@ -82,7 +82,7 @@ struct MssRun {
 }
 
 /// A core whose station's list or delta is staged behind pending marks.
-fn mss_open(rt : effect::Runtime, name : String, c : MssCase, empty_marks : Bool = false, begin_heard : Bool = false, refetch : Bool = false) -> MssRun {
+fn mss_open(rt : effect::Runtime, name : String, c : MssCase, empty_marks : Bool = false, begin_heard : Bool = false, refetch : Bool = false, peer : Bool = false) -> MssRun {
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, name)
   let ev = core.events
@@ -119,6 +119,7 @@ fn mss_open(rt : effect::Runtime, name : String, c : MssCase, empty_marks : Bool
   }
   let auth = AuthGenTracker::new()
   let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  if peer { sy.set_serving_link_getter(fn() -> (Int, Int64) { (1, 5L) }) }
   sy.set_cred_epoch_getter(fn() -> Int64 { 1L })
   sy.set_account_epoch_getter(fn() -> Int64 { 1L })
   sy.set_auth_tracker(auth)

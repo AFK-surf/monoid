@@ -1,6 +1,7 @@
 import "host_runtime"
 import "net"
 import "proc"
+import "station_sys"
 
 pub let ADB_CMD_STLS : Int = 0x534c5453 // "STLS"
 pub let ADB_AUTH_TOKEN : Int = 1
@@ -46,10 +47,8 @@ pub fn find_adb_private_keys(w : World) -> Array[String] {
     Some(h) if h.trim() != "" => push_unique_file(out, h.trim() + "/adbkey")
     _ => ()
   }
-  match env_get(w, "HOME") {
-    Some(h) if h.trim() != "" => push_unique_file(out, h.trim() + "/.android/adbkey")
-    _ => ()
-  }
+  let h = station_sys::env_homedir().trim()
+  if h != "" { push_unique_file(out, h + "/.android/adbkey") }
   match env_get(w, "ADB_VENDOR_KEYS") {
     Some(vk) => {
       for part in vk.split(":") {

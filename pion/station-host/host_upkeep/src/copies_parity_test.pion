@@ -14,6 +14,7 @@ let CP_BATCH2 : String = "0000000006-0000000010-9eb39636.ndjson.zst"
 
 fn cp_head_json(to : Int64, batches : Array[String], files : Map[String, Int64]) -> Bytes {
   let h = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CP_ORIGIN,
     workspace: "ws1",

@@ -91,6 +91,21 @@ fn detail_object(x : codec::Json) -> codec::Json {
   }
 }
 
+fn audit_actor(a : App, x : codec::Json) -> String {
+  let email = str(x, "actor_email")
+  if email != "" { email } else if str(x, "actor_sub") == "operator" { tr(a, "actor.operator") } else { "" }
+}
+
+fn event_target(a : App,x : codec::Json) -> String {
+  let action=str(x,"action")
+  if action=="org.grant.add" || action=="org.grant.remove" || action=="binding.expired" {
+    let detail=detail_object(x)
+    let role=str(detail,"role_id")
+    if role!="" {return role_name(a,role)+" · "+scope_words(a,detail)}
+  }
+  str(x,"target_label")
+}
+
 fn event_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
   comma_ui::scroll_area_node(content,fn(p){
     p.pad(20.0).gap(20.0)
@@ -108,8 +123,8 @@ fn event_body(p : view::View,a : App,x : codec::Json) -> Unit {
   })
   p.box(fn(props){
     props.rigid().gap(10.0)
-    prop(props,tr(a,"actor"),str(x,"actor_email"))
-    prop(props,tr(a,"target"),str(x,"target_label"))
+    prop(props,tr(a,"actor"),audit_actor(a,x))
+    prop(props,tr(a,"target"),event_target(a,x))
     props.box(fn(row){
       row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
       row.box(fn(b){b.width(104.0).rigid().margin((0.0,2.0,0.0,0.0));text(b,tr(a,"eventCode"),c.text_tertiary,role=small_type)})

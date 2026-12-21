@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team", "adopt_preview"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -457,7 +457,7 @@ test "access rules: a team or a member, for always or a while; an intervention l
   if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings/a_3" { panic("rule removal") }
 }
 
-test "a workspace's one agent station is handed over, never shared" {
+test "a workspace swaps the station it names" {
   let sent : Array[String] = []
   let a = owner_app(sent)
   let s = sample("workspace_infra", false)
@@ -1126,8 +1126,8 @@ test "every page's column begins at the top bar's left edge" {
     stage(a, spec.0)
     let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
     t.frame(ms=250.0)
-    // (the sidebar 228pt, the surface beside it, the top bar's title 28pt in from that)
-    let edge = 228.0 + page_inset
+    // (the sidebar, the surface beside it, the top bar's title 28pt in from that)
+    let edge = sidebar_width + page_inset
     let x = match t.drawn_of(tr(a, spec.1)) { Some(p) => p.0, None => panic("missing " + spec.0) }
     if (x - edge).abs() > 0.5 { panic(spec.0 + " starts at " + x.to_string()) }
     t.dispose()
@@ -1582,11 +1582,11 @@ test "the navigation folds away from the top bar, giving its width to the page, 
   if !a.nav_collapsed { panic("not folded") }
   if t.query(view::Role::Button, label=tr(a, "workspaces")).is_some() { panic("sidebar still shown") }
   let after = match t.drawn_of(tr(a, "allMembers")) { Some(p) => p.0, None => panic("no roster column folded") }
-  // (228pt of sidebar given back, less the 8pt the surface now keeps from the window's left edge)
-  if (before - after - 220.0).abs() > 0.5 { panic("column moved " + before.to_string() + " -> " + after.to_string()) }
+  let shift = sidebar_width - 8.0
+  if (before - after - shift).abs() > 0.5 { panic("column moved " + before.to_string() + " -> " + after.to_string()) }
   // (the fold stays where it was, unfolding it a second click in place)
   let (gx, _, _, _) = t.get(view::Role::Button, label=tr(a, "expandSidebar")).rect
-  if (gx - (fx - 220.0)).abs() > 0.5 { panic("fold moved " + fx.to_string() + " -> " + gx.to_string()) }
+  if (gx - (fx - shift)).abs() > 0.5 { panic("fold moved " + fx.to_string() + " -> " + gx.to_string()) }
   t.assert_ui_craft(label="nav folded")
   go(a, "workspaces")
   t.frame(ms=100.0)
@@ -3232,8 +3232,11 @@ test "what is chosen is always heavier than what is under the pointer: the sideb
     // (the tree: 研发部 chosen, 产品研究 under it; the roster: Chen Wei's drawer open, Alex Rivera under it)
     let (tcx, tcy) = centre(t.get(view::Role::Button, label="研发部").rect)
     let (thx, thy) = centre(t.get(view::Role::Button, label="产品研究").rect)
-    let (rcx, rcy) = centre(t.get(view::Role::Button, label="Chen Wei").rect)
-    let (rhx, rhy) = centre(t.get(view::Role::Button, label="Alex Rivera").rect)
+    // Sample the name column. The row center can fall on an opaque department badge.
+    let (rx, ry, rw, rh) = t.get(view::Role::Button, label="Chen Wei").rect
+    let (rcx, rcy) = (rx + rw / 4.0, ry + rh / 2.0)
+    let (ax, ay, aw, ah) = t.get(view::Role::Button, label="Alex Rivera").rect
+    let (rhx, rhy) = (ax + aw / 4.0, ay + ah / 2.0)
     for trio in [("sidebar", (cx, cy), (hx, hy), side), ("tree", (tcx, tcy), (thx, thy), surface), ("rows", (rcx, rcy), (rhx, rhy), surface)] {
       let (name, on, over, under) = trio
       t.move_to(over.0, over.1)
@@ -3481,4 +3484,399 @@ test "a dialog held to its page says a refusal at its foot, and keeps its title 
     if said() < before { panic(page + ": the title or action changed as it closed: " + said().to_string()) }
     t.dispose()
   }
+}
+
+test "the workspace lists all its agents and marks only its primary" {
+  let words = page_words("workspace_infra")
+  if says(words, "·") || !has(words, "st_m1") || !has(words, word("zh", "col.ver") + " 1.0.4") { panic(words.join("|")) }
+  let mut primary = 0
+  for w in words { if w == word("zh", "primaryAgent") { primary += 1 } }
+  if primary != 1 || !says(words, "acme-agent-client") || !says(words, "acme-agent-mobile") { panic(words.join("|")) }
+  for key in ["agentAdd", "enrollAgent", "claimAll"] { if !says(words, word("zh", key)) { panic(key) } }
+  let single = json(obj([("agent_station", q("only"))]))
+  if agent_ids(single).join(",") != "only" || agent_ids(json("{}")).length() != 0 { panic("legacy agent") }
+  let a = sample("workspace_infra", false)
+  let choices = agent_space_choices(a, "")
+  if choices.length() != a.spaces.length() || choices[0].0 != "ws1" { panic("workspace with agents hidden") }
+}
+
+test "adding omits replace and a swap targets the selected secondary station" {
+  for add in [true, false] {
+    let sent : Array[String] = []
+    let a = owner_app(sent)
+    let ws = sample("workspace_infra", false).spaces[0]
+    if add { open_dialog(a, "agentAdd", ws) } else { pick_replacement(a, ws, "st_a6") }
+    if allowed(a) { panic("no free station chosen") }
+    a.option = "st_a5"
+    submit(a)
+    let req = last(sent)
+    let body = get(req, "body")
+    if str(req, "method") != "PATCH" || str(req, "path") != "/v1/orgs/org_demo/stations/st_a5" || str(body, "workspace") != "ws1" { panic(req.stringify()) }
+    if add && body.stringify().contains("replace") || !add && str(body, "replace") != "st_a6" { panic(body.stringify()) }
+  }
+}
+
+test "claim one station or all stations shown for this workspace" {
+  for all in [false, true] {
+    let sent : Array[String] = []
+    let a = sample("workspace_infra", false, send=fn(s) { sent.push(s) })
+    stage(a, "workspace_infra")
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let label = tr(a, if all { "claimAll" } else { "claim" })
+    match t.find_last(label) { Some(at) => t.tap(at.0, at.1), None => panic(label) }
+    t.dispose()
+    let req = last(sent)
+    let body = get(req, "body")
+    let expected = if all { "st_m1,st_m2" } else { "st_m2" }
+    if str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/stations/claim" || str(body, "workspace") != "ws1" || words_of(body, "stations").join(",") != expected { panic(req.stringify()) }
+  }
+}
+
+test "adoption falls back to a matching workspace name or the translated label" {
+  let a = sample("workspaces", false)
+  a.mine = [json("{\"id\":\"ws_mine\",\"name\":\"Local Studio\"}")]
+  for entry in [("ws_mine", "Local Studio"), ("ws_other", tr(a, "workspace"))] {
+    open_dialog(a, "adoptConfirm", json(obj([("workspace", q(entry.0))])))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+    t.frame(ms=250.0)
+    if !t.find(entry.1).is_some() { panic(entry.1) }
+    t.dispose()
+  }
+}
+
+test "adoption shows the preview name and up to five guest identities at large text sizes" {
+  let guests = "[{\"email\":\"partner@example.org\",\"sub\":\"ignored\"},{},{\"email\":\"\",\"sub\":\"guest-2\"},{\"sub\":\"g3\"},{\"sub\":\"g4\"},{\"sub\":\"g5\"},{\"sub\":\"g6\"}]"
+  for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+    let a = sample("workspaces", false)
+    a.lang = lang
+    a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"deny\"}")
+    open_dialog(a, "adoptConfirm", json(obj([("workspace", q(str(a.mine[0], "id"))), ("workspace_name", q("Acme Studio")), ("guests", guests)])))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=320.0, h=844.0)
+    t.set_font_scale(1.3)
+    t.frame(ms=250.0)
+    for word in ["Acme Studio", tr(a, "adoptGuests").replace("{n}", "7"), "partner@example.org, guest-2, g3, g4, g5, …"] {
+      if !t.find(word).is_some() { panic(lang + " missing " + word) }
+    }
+    t.assert_ui_craft(label="adoption with guests " + lang)
+    t.dispose()
+  }
+}
+
+test "adoption previews unmanaged stations and only claims them by request" {
+  let words = page_words("adopt_preview")
+  if !says(words, word("zh", "unclaimedCount").replace("{n}", "2")) || !says(words, "studio-mac") || !says(words, "design-lab") { panic(words.join("|")) }
+  for change in [false, true] {
+    let sent : Array[String] = []
+    let a = owner_app(sent)
+    open_dialog(a, "adopt", a.info)
+    a.option = "ws_studio"
+    a.reach = "t_client"
+    submit(a)
+    let preview = get(last(sent), "body")
+    if str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/adopt" || get(preview, "dry_run") != codec::Json::True || get(preview, "preserve_ui_config") != codec::Json::True || get(preview, "claim_stations") != codec::Json::False { panic(preview.stringify()) }
+    ok(a, obj([("workspace", q("ws_studio")), ("unclaimed_stations", demo_unclaimed())]))
+    if a.dialog != "adoptConfirm" || !a.preserve_ui_config || a.claim_stations || allowed(a) || rows(a.item, "unclaimed_stations").length() != 2 { panic("preview defaults") }
+    if change { a.preserve_ui_config = false; a.claim_stations = true }
+    a.checked = true
+    submit(a)
+    let body = get(last(sent), "body")
+    if body.stringify().contains("dry_run") || str(body, "team_id") != "t_client" || str(body, "workspace") != "ws_studio" || str(body, "preserve_ui_config") != (!change).to_string() || str(body, "claim_stations") != change.to_string() { panic(body.stringify()) }
+  }
+}
+
+test "station management and import fit small screens with larger text" {
+  for page in ["workspace_infra", "adopt_preview"] {
+    for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+      let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang=lang) }, w=320.0, h=844.0)
+      t.set_font_scale(1.3)
+      t.frame(ms=250.0)
+      t.assert_ui_craft(label=page + " " + lang)
+      t.dispose()
+    }
+  }
+}
+
+test "unmanaged stations use the id as a missing name and omit null and empty versions" {
+  let a = sample("workspace_infra", false)
+  stage(a, "workspace_infra")
+  let unnamed = obj([("id", q("st_unnamed")), ("name", q("")), ("version", "null")])
+  let named = obj([("id", q("st_named")), ("name", q("Studio")), ("version", q(""))])
+  a.spaces = [json(obj([("id", q("ws1")), ("name", q("Workspace")), ("unclaimed_stations", list_of([unnamed, named]))]))]
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let seen = tr(a, "col.activity") + " —"
+  let words : Array[String] = []
+  for r in t.text_runs() { words.push(r.text) }
+  if !has(words, "st_unnamed") || !has(words, seen) || !has(words, "Studio") || !has(words, "st_named") || says(words, "·") || says(words, tr(a, "col.ver")) { panic(words.join("|")) }
+  t.dispose()
+}
+
+test "claim conflicts explain what to do and both import and claim appear in the audit filter" {
+  let a = app(fn(_) { () })
+  for code in ["org.member.import", "org.station.claim"] {
+    if !has(audit_actions, code) { panic(code) }
+  }
+  for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
+    a.lang = lang
+    for code in ["station_already_managed", "station_owner_not_in_org"] {
+      let message = refusal(a, "409", code)
+      if message == "" || message == "err." + code || message == tr(a, "conflict") || message != tr(a, "err." + code) { panic(lang + " " + code) }
+    }
+    for key in ["action.org.member.import", "action.org.station.claim"] {
+      if tr(a, key) == "" || tr(a, key) == key { panic(lang + " " + key) }
+    }
+  }
+}
+
+test "an import with no unmanaged stations omits the count and claim option" {
+  let a = sample("adopt_preview", false)
+  a.page = "workspaces"
+  open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("unclaimed_stations", "[]")])))
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "preserveUi")).is_some() || t.find(tr(a, "unclaimedCount").replace("{n}", "0")).is_some() || t.find(tr(a, "claimOnAdopt")).is_some() || t.find(tr(a, "claimHint")).is_some() { panic("empty import preview") }
+  t.dispose()
+}
+
+test "an adoption refusal stays inside the panel above its footer without scrolling" {
+  for size in [(1440.0, 900.0), (390.0, 844.0), (320.0, 568.0)] {
+    let a = sample("adopt_error", false)
+    a.lang = "zh"
+    stage(a, "adopt_error")
+    let error = a.error
+    a.error = ""
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=size.0, h=size.1)
+    t.frame(ms=300.0)
+    a.error = error
+    draw(a)
+    t.frame(ms=300.0)
+    let mut panel = (0.0, 0.0, size.0, size.1)
+    for s in t.semantics() {
+      if s.role == view::Role::Dialog && s.rect.2 < panel.2 { panel = s.rect }
+    }
+    let footer = t.get(view::Role::Button, label=tr(a, "cancel")).rect
+    let mut found = false
+    for d in t.drawn() {
+      if d.ground != comma_ui::alpha(page_colors().fg_warning_primary, 0.10) { continue }
+      found = true
+      if panel.2 == size.0 || d.x < panel.0 || d.y < panel.1 || d.x + d.w > panel.0 + panel.2 || d.y + d.h > panel.1 + panel.3 || d.x < 0.0 || d.y < 0.0 || d.x + d.w > size.0 || d.y + d.h > size.1 || d.y + d.h > footer.1 { panic("refusal outside panel at " + size.0.to_string()) }
+    }
+    if !found { panic("missing banner at " + size.0.to_string()) }
+    if runs_of(t, error).length() == 0 { panic("missing refusal text at " + size.0.to_string()) }
+    match t.find("Studio 17") {
+      Some(at) => if at.1 < footer.1 { panic("no overflow at " + size.0.to_string()) }
+      None => ()
+    }
+    t.dispose()
+  }
+}
+
+test "unnamed stations have visible ids and named actions in the inventory and workspace" {
+  for page in ["workspace_infra", "workspaces", "agents", "pool_detail"] {
+    for width in [1440.0, 390.0] {
+      let a = sample(page, false)
+      stage(a, page)
+      let node = page == "pool_detail"
+      let id = if node { "st_c1" } else { "st_a1" }
+      a.stations = [json(if node { station_row(id, "", "compute", "", "p_build", 10, true) } else { station_row(id, "", "agent", "ws1", "", 10, true) })]
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=900.0)
+      t.frame(ms=250.0)
+      if !t.find(id).is_some() { panic(page + " no station " + width.to_string()) }
+      if page == "agents" && !t.query(view::Role::Button, label=id).is_some() { panic("unnamed inventory row") }
+      if page != "workspaces" && !(page == "agents" && a.narrow) && !t.query(view::Role::Button, label=tr(a, "actions") + " " + id).is_some() { panic(page + " unnamed action " + width.to_string()) }
+      t.dispose()
+    }
+  }
+}
+
+test "station choices and confirmations show an unnamed station once and shorten only long preview ids" {
+  let a = sample("overview", false)
+  let s = json(station_row("agent_test", "", "agent", "", "", 10, true))
+  if station_choices(a, [s])[0].1 != "agent_test" { panic("unnamed choice") }
+  for key in ["stationWorkspace", "stationMove", "agentRelease", "release", "agentAdd"] {
+    a.stations = [s]
+    open_dialog(a, key, if key == "agentAdd" { a.spaces[0] } else { s })
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let mut count = 0
+    for r in t.text_runs() { if r.text == "agent_test" { count += 1 } }
+    if count != 1 { panic(key + " station id count " + count.to_string()) }
+    t.dispose()
+  }
+  let long = "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+  let short = "1234567890abcdef"
+  let pending = list_of([obj([("id", q(long)), ("name", q(""))]), obj([("id", q(short))])])
+  open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_test")), ("unclaimed_stations", pending)])))
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let words : Array[String] = []
+  for r in t.text_runs() { words.push(r.text) }
+  if !says(words, "3a3a3a3a...3a3a") || !says(words, short) || says(words, long) { panic("station summary") }
+  t.dispose()
+}
+
+test "English quota notes count pools and agent stations separately" {
+  let a = sample("overview", false)
+  a.lang = "en"
+  let one = a.stations[0]
+  let pool = a.pools[0]
+  for spec in [(0, 1, "0 agent stations, 1 pool"), (1, 1, "1 agent station, 1 pool"), (1, 0, "1 agent station, 0 pools"), (2, 2, "2 agent stations, 2 pools")] {
+    a.stations = []
+    a.pools = []
+    for i in 0..<spec.0 { a.stations.push(one) }
+    for i in 0..<spec.1 { a.pools.push(pool) }
+    if quota_note(a, "stations") != spec.2 { panic(quota_note(a, "stations")) }
+  }
+  if quota_note(a, "rigs") != "Controlled by security policies" { panic("rig policy") }
+}
+
+test "grant targets resolve roles and scopes for old and new event details" {
+  let a = sample("overview", false)
+  let id = "r_01ABCD"
+  a.roles.push(json(role_row(id, "Operations", "control", ["team"], ["infra.manage"], "", own=true)))
+  for lang in ["en", "zh", "ja", "ko", "zh-TW"] {
+    a.lang = lang
+    for action in ["org.grant.add", "org.grant.remove", "binding.expired"] {
+      for role in [id, "infra_admin"] {
+        let detail = obj([("role_id", q(role)), ("scope_type", q(if role == id { "team" } else { "org" })), ("scope_id", q("t_client"))])
+        let expected = if role == id { "Operations · " + lineage_of(a, "t_client") } else { tr(a, "rbac.role.infra_admin") + " · " + tr(a, "wholeOrg") }
+        for raw in [detail, q(detail)] {
+          let event = json(obj([("action", q(action)), ("kind", q("grant")), ("target_label", q(role + ":org")), ("detail", raw)]))
+          if value_of(a, event, "target") != expected { panic(event_target(a, event)) }
+        }
+      }
+      if event_target(a, json(obj([("action", q(action)), ("target_label", q("Legacy"))]))) != "Legacy" { panic("legacy grant") }
+    }
+  }
+}
+
+test "the Japanese infrastructure label fits next to its sidebar count" {
+  let a = sample("overview", false)
+  a.lang = "ja"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let label = tr(a, "infra")
+  let box = t.get(view::Role::Button, label=label).rect
+  let mut end = 0.0
+  let mut start = sidebar_width
+  for r in t.text_runs() {
+    if r.top < box.1 || r.bottom > box.1 + box.3 || r.x0 >= sidebar_width { continue }
+    if r.text == label { end = r.x1 }
+    if r.text == nav_count(a, "infra") { start = r.x0 }
+  }
+  if end == 0.0 || end >= start || start >= sidebar_width { panic("sidebar title or count clipped") }
+  t.dispose()
+}
+
+test "a direct audit visit reads names before showing custom grants" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.page = "audit"
+  load_page(a)
+  ok(a, a.info.stringify())
+  if str(last(sent), "path") != "/v1/orgs/org_demo/roles" { panic(last(sent).stringify()) }
+  ok(a, obj([("roles", list_of([role_row("r_01OPS", "Operations", "control", ["team"], ["infra.manage"], "", own=true)]))]))
+  if str(last(sent), "path") != "/v1/orgs/org_demo/teams" { panic(last(sent).stringify()) }
+  ok(a, obj([("teams", list_of([team_row("t_ops", "", "/t_ops/", "Field")]))]))
+  if str(last(sent), "path") != "/v1/orgs/org_demo/audit" { panic(last(sent).stringify()) }
+  let detail = obj([("role_id", q("r_01OPS")), ("scope_type", q("team")), ("scope_id", q("t_ops"))])
+  let grant = obj([("action", q("org.grant.add")), ("target_label", q("r_01OPS:team")), ("detail", q(detail))])
+  ok(a, obj([("events", list_of([grant]))]))
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find("Operations · Field").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
+  t.dispose()
+}
+
+test "enabling personal devices refreshes the preview and keeps the import choices" {
+  let sent : Array[String] = []
+  let a = sample("adopt_byod", false, send=fn(s) { sent.push(s) })
+  stage(a, "adopt_byod")
+  a.reach = "t_client"
+  a.preserve_ui_config = false
+  a.claim_stations = true
+  a.checked = true
+  if !adopt_blocked(a) || allowed(a) || byod_notice(a).contains(tr(a, "byod.managed_stations").replace("{n}", "0")) { panic("blocked preview") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.find(tr(a, "confirm")).is_some() { panic("premature confirmation") }
+  match t.find_last(tr(a, "enableByod")) { Some(at) => t.tap(at.0, at.1), None => panic("missing settings action") }
+  let patch = last(sent)
+  if str(patch, "method") != "PATCH" || str(patch, "path") != "/v1/orgs/" + a.org || str(get(patch, "body"), "allow_byod_station") != "true" { panic(patch.stringify()) }
+  ok(a, "{}")
+  let req = last(sent)
+  let body = get(req, "body")
+  if str(a.info, "allow_byod_station") != "true" || !writer(a) || str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/workspaces/adopt" { panic(req.stringify()) }
+  if str(body, "workspace") != "ws_studio" || str(body, "dry_run") != "true" || str(body, "team_id") != "t_client" || str(body, "claim_stations") != "true" || str(body, "preserve_ui_config") != "false" { panic(body.stringify()) }
+  ok(a, obj([("workspace", q("ws_studio")), ("byod_required", "null"), ("shared_stations", "[]"), ("unclaimed_stations", demo_unclaimed())]))
+  t.frame(ms=300.0)
+  if !t.find(tr(a, "confirm")).is_some() || a.checked || a.reach != "t_client" || !a.claim_stations || a.preserve_ui_config { panic("refreshed preview") }
+  a.checked = true
+  if !allowed(a) { panic("import still blocked") }
+  t.dispose()
+}
+
+test "personal device settings require permission and refusals stay in the preview" {
+  let sent : Array[String] = []
+  let a = sample("adopt_byod", false, send=fn(s) { sent.push(s) })
+  stage(a, "adopt_byod")
+  let info = a.info
+  a.lang = "zh"
+  a.info = json("{\"my_permissions\":{\"owner\":false,\"org\":[\"workspaces.manage\"]}}")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !writer(a) || has_org_perm(a, "org.settings.write") { panic("wrong permissions: " + a.info.stringify()) }
+  // The warning also contains the button label in Chinese. Check the actual control.
+  if t.query(view::Role::Button, label=tr(a, "enableByod")).is_some() { panic("unexpected settings button") }
+  let runs : Array[String] = []
+  for r in t.text_runs() { runs.push(r.text) }
+  if !runs.join("").contains(tr(a, "byodAdmin")) { panic("missing administrator hint: " + runs.join("|")) }
+  if t.find(tr(a, "confirm")).is_some() { panic("premature confirmation: " + runs.join("|")) }
+  let before = sent.length()
+  enable_byod(a)
+  if a.busy || sent.length() != before { panic("unauthorized settings write") }
+  t.dispose()
+  a.info = info
+  for refresh in [false, true] {
+    enable_byod(a)
+    if refresh { ok(a, "{}") }
+    receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
+    if a.dialog != "adoptConfirm" || a.error != tr(a, "err.org_byod_required") || !adopt_blocked(a) || a.busy { panic("lost preview refusal") }
+  }
+  enable_byod(a)
+  if str(last(sent), "method") != "POST" { panic("repeated settings write") }
+}
+
+test "shared stations block import and show names or shortened ids" {
+  let a = sample("workspaces", false)
+  let id = "0123456789abcdefabcd"
+  let shared = list_of([obj([("name", q("studio-mac"))]), obj([("id", q(id)), ("name", q(""))])])
+  open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("shared_stations", shared)])))
+  a.checked = true
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let runs : Array[String] = []
+  for r in t.text_runs() { runs.push(r.text) }
+  if allowed(a) || t.find(tr(a, "confirm")).is_some() || !says(runs, "studio-mac") || !says(runs, short_id(id)) { panic("shared stations") }
+  t.dispose()
+}
+
+test "the audit list and drawer identify platform operators without an email" {
+  let a = sample("audit_operator", false)
+  stage(a, "audit_operator")
+  for pair in [("zh", "平台运营"), ("zh-TW", "平台營運"), ("en", "Platform operator"), ("ja", "プラットフォーム運営"), ("ko", "플랫폼 운영")] {
+    a.lang = pair.0
+    if value_of(a, a.events[0], "actor") != pair.1 { panic(pair.0) }
+  }
+  a.lang = "zh"
+  let label = tr(a, "actor.operator")
+  if audit_actor(a, json("{\"actor_sub\":\"operator\",\"actor_email\":\"lin@example.com\"}")) != "lin@example.com" || audit_actor(a, json("{}")) != "" { panic("actor fallback") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(label).is_some() { panic("audit actor") }
+  inspect(a, a.events[0])
+  t.frame(ms=300.0)
+  let _ = in_drawer(t, label)
+  t.dispose()
 }

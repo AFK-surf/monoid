@@ -1032,6 +1032,7 @@ fn bpw_broker_target(
   prefix : String = "stillfail-backup",
 ) -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: id,
     name: "Cloud Broker",
     kind: "broker",
@@ -1056,6 +1057,7 @@ fn bpw_s3_target(
   prefix : String = "stillfail-backup",
 ) -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: id,
     name: "BYO S3",
     kind: "s3",
@@ -1075,6 +1077,7 @@ fn bpw_s3_target(
 
 fn bpw_backup_cfg(targets : Array[station_replica::NormalizedS3Target], days : Int = 7) -> station_replica::NormalizedBackupConfig {
   station_replica::NormalizedBackupConfig::{
+    include_attachments: true, include_transcripts: false,
     mode: "auto",
     stations: [],
     accept_others: true,
@@ -1228,6 +1231,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
 
     // Fail-closed guards when sink=None or legacy v1 (w=None) is called with a Broker target.
     let head = station_replica::Head::{
+      light_files: None,
       v: 1,
       origin: CA_ORIGIN,
       workspace: "ws",
@@ -1350,6 +1354,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
     let broker_ep = broker.endpoint()
     let rig = CaRig::new()
     let target = station_replica::NormalizedS3Target::{
+      include_attachments: true,
       id: "brk-live",
       name: "Cloud Broker",
       kind: "broker",
@@ -1443,6 +1448,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
     let tf_map : Map[String, Int64] = Map::new()
     tf_map.set(chunk_hash, chunk_bytes.length().to_int64())
     let head1 = station_replica::Head::{
+      light_files: None,
       v: 1,
       origin: origin_a,
       workspace: ws,
@@ -2032,6 +2038,7 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
     let broker_ep = broker.endpoint()
     let rig = CaRig::new()
     let target = station_replica::NormalizedS3Target::{
+      include_attachments: true,
       id: "brk-large",
       name: "Cloud Broker Large",
       kind: "broker",
@@ -2106,6 +2113,7 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
     files_map.set(hash20, size20.to_int64())
     files_map.set(hash16, size16.to_int64())
     let head = station_replica::Head::{
+      light_files: None,
       v: 1,
       origin: origin,
       workspace: ws,

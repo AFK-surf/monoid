@@ -334,7 +334,7 @@ fn resolve_session_place(w : World, data : String, names : Map[String, String], 
     Err(e) => { db.close(); return Err(said(500, e.message)) }
   }
   let place_env = base_codec::json_obj([
-    ("home", base_codec::json_str(env_get(w, "HOME").unwrap_or(""))),
+    ("home", base_codec::json_str(station_sys::env_homedir())),
     ("homedir", base_codec::json_str(station_sys::homedir())),
     ("mac", base_codec::json_bool(station_sys::os_name() == "darwin")),
   ])
@@ -693,7 +693,14 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
       Err(e) => return Some(Some(said(500, e.message)))
     }
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
-    let poster_dir = match poster_upload_dir(owner.data, key, wd, base) {
+    let source = poster_upload_dir(owner.data,key,wd,base)
+    if source.is_none() && !host_upkeep::cloud_away(owner.data,[key]) {
+      if let Some(file) = restored_preview(db,owner.data,key,wd,base,true) {
+        let job = Job::SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:SessionFileKind::Whole,thumb:"restored",thumbs_dir:"",ask:FileAsk::Member(ask)})
+        return if pool.submit(job) { Some(None) } else { Some(Some(said(503,"the station is busy; try again shortly"))) }
+      }
+    }
+    let poster_dir = match source {
       Some(dir) => dir
       None => match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
         (Some((h_ws, cands)), Some(plane)) => {

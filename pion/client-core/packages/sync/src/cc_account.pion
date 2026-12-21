@@ -489,7 +489,7 @@ pub fn ClientCore::rebind_default_station(
       }
       None => {
         let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
-        next_events.woke.reports = Some(self.client_reports)
+        next_events.set_reports(self.client_reports)
         next_events.kept_docs = self.station_searches
         next_events.handoff.wants_queue = self.station_wants
         if !self.membership.is_unauthenticated() && prev_email.length() > 0 {

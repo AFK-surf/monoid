@@ -291,6 +291,8 @@ pub struct ClientCore {
   drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
   mut live : Bool
+  /// A silent push may read its own station before any live stream starts.
+  pub mut push_only : Bool
   pub router : protocol::Slice1Router
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
@@ -622,7 +624,7 @@ pub fn ClientCore::new(
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let station_searches = StationSearches::new(on_frame_wake)
   events.kept_docs = station_searches
-  events.woke.reports = Some(reports)
+  events.set_reports(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   let workspace_marks = views::MarksMemo::new()
   local_outbox.on_outbox_db_changed = Some(fn(st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
@@ -807,6 +809,7 @@ pub fn ClientCore::new(
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
+    push_only: false,
     router: router,
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),

@@ -2778,6 +2778,27 @@ test("opening a store builds notice and unpriced indexes through row 64 and skip
   }
 });
 
+test("opening a store builds sessions_archived_key through row 64 and skips it at 65", () => {
+  for (const count of [64, 65]) {
+    const path = join(tempdir(), "bounded-archived-key-" + count + ".db");
+    const seed = open(path);
+    seed.db.exec("DROP INDEX sessions_archived_key");
+    const ins = seed.db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at) VALUES (?, 'c', 'thread', 'claude', 'cc', '/w', ?, ?, ?, ?)");
+    for (let i = 1; i <= count; i++) {
+      ins.run(`s-${i}`, `t-${i}`, i, i, i === count ? i : null);
+    }
+    seed.close();
+
+    const store = open(path);
+    try {
+      const has = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_archived_key'").get() !== undefined;
+      assert.equal(has, count === 64, `count=${count}`);
+    } finally {
+      store.close();
+    }
+  }
+});
+
 test("unpriced pages seek past 64 examined summaries even when none match", (t) => {
   const path = join(tempdir(), "usage-pages.db");
   const seed = open(path);

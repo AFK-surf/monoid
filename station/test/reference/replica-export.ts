@@ -401,7 +401,7 @@ CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NO
 CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_hash ON files (hash);
-CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
@@ -487,7 +487,11 @@ const parseMetaNum = (v: string, fallback: number): number => {
 /// A workspace's generation as it is being written: its head and what this pass adds to it, as record lines (`bytes`
 /// of them), the files they name, whether one deletes a session or a thread (folded whole at once), and how many said
 /// what a whole fold would let go of but need not at once (`deferred`: `COMPACT_AFTER_MS`).
-type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
+// Mirror drive/thumbs and drive/posters without loading media generation in the 24 MiB reference worker.
+const idOf = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
+const image = (path: string) => /\.(png|jpg|jpeg|webp)$/i.test(path);
+const video = (path: string) => /\.(mp4|m4v|3gp|3g2|mov|webm|ogv|mkv|avi)$/i.test(path);
+type Out = { light: Record<string, number>; head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
 
 export type ExporterOptions = {
   /// stillfail.db, read only.
@@ -652,7 +656,7 @@ export class Exporter {
 
   /// Everything exported is forgotten: the next pass writes it all again, in new generations.
   #forget(): void {
-    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
+    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM pending_thumbs; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
     this.#known = false;
     this.#transcriptsPending = false;
     this.#forgetSweep();
@@ -713,6 +717,7 @@ export class Exporter {
     // (what was written of this workspace before belongs to another generation)
     this.#state.prepare("DELETE FROM digests WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM threads WHERE ws = ?").run(ws);
+    this.#state.prepare("DELETE FROM pending_thumbs WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM sent WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM entering WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM replaying WHERE ws = ?").run(ws);
@@ -782,7 +787,7 @@ export class Exporter {
   }
 
   #hasWsProgress(ws: string): boolean {
-    for (const t of ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]) {
+    for (const t of ["digests", "threads", "pending_thumbs", "sent", "entering", "replaying", "transcript_files"]) {
       if (this.#state.prepare(`SELECT 1 FROM ${t} WHERE ws = ? LIMIT 1`).get(ws) !== undefined) return true;
     }
     return false;
@@ -838,7 +843,7 @@ export class Exporter {
       }
       this.#seenHead.set(ws, { gen, to: curTo });
       const head: Head = check.kind === "use" ? check.head : freshHead(ws, gen);
-      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
+      outs.set(ws, { head, lines: [], bytes: 0, files: {}, light: {}, gone: false, deferred: 0, messages: 0 });
     }
     if (rebuildLegacy) {
       const oldAfter = Number(this.#meta("after") ?? 0);
@@ -856,7 +861,7 @@ export class Exporter {
       for (const ws of names.keys()) {
         const gen = this.#genOf(ws);
         this.#seenHead.set(ws, { gen, to: -1 });
-        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
+        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, light: {}, gone: false, deferred: 0, messages: 0 });
       }
     }
     if (this.#meta("entries") === null) {
@@ -1293,6 +1298,26 @@ export class Exporter {
     } finally {
       this.#db.exec("COMMIT");
     }
+    const previewOf = (ws: string, path: string, again: boolean) => {
+      const light = outs.get(ws)!.light;
+      for (const ext of image(path) ? ["jpg", "png"] : video(path) ? ["poster.jpg"] : []) {
+        const id = idOf(path);
+        const cached = (key: string) => this.#hashed(join(this.#o.dataDir, "thumbs", key + "." + ext), again);
+        const thumb = cached(id) ?? (video(path) ? cached(id.slice(0, 16)) : null);
+        if (!thumb) continue;
+        light[thumb.hash] = thumb.size;
+        say(ws, { thumb: thumb.hash, size: thumb.size, path, ext });
+        return true;
+      }
+      return false;
+    };
+    const forget = this.#state.prepare("DELETE FROM pending_thumbs WHERE ws=? AND path=?");
+    for (const ws of outs.keys()) {
+      for (const row of this.#state.prepare("SELECT path FROM pending_thumbs WHERE ws=?").all(ws)) {
+        const path = String(row.path);
+        if (previewOf(ws, path, false) || !existsSync(path)) forget.run(ws, path);
+      }
+    }
     // A fold can drop a file that this generation sent before the chat left.
     for (const [ws, paths] of filesSaid) {
       const sent = this.#state.prepare("SELECT 1 FROM sent WHERE ws = ? AND path = ?");
@@ -1303,6 +1328,13 @@ export class Exporter {
         if (f === null) continue;
         this.#state.prepare("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)").run(ws, path);
         say(ws, { file: f.hash, size: f.size, path });
+        const light = outs.get(ws)!.light;
+        const preview = previewOf(ws, path, again);
+        if (image(path) || video(path)) {
+          if (preview) forget.run(ws, path);
+          else this.#state.prepare("INSERT OR IGNORE INTO pending_thumbs VALUES (?, ?)").run(ws, path);
+        }
+        if (!preview && !video(path) && f.size <= 256 * 1024) light[f.hash] = f.size;
       }
     }
     let sweepCompleted = false;
@@ -1536,6 +1568,7 @@ export class Exporter {
     }
     const next: Head = {
       ...head, made, to: n, batches: [...head.batches, ...names], runs: runs.slice(-RUNS_KEPT), files: { ...head.files, ...out.files },
+      ...(Object.keys(out.light).length ? { lightFiles: { ...head.lightFiles, ...out.light } } : {}),
       chats: (this.#state.prepare("SELECT COUNT(*) AS n FROM threads WHERE ws = ?").get(ws) as { n: number }).n,
       messages: head.messages + out.messages,
     };
@@ -1601,7 +1634,14 @@ export class Exporter {
           names.push(name);
         }
         const files: Record<string, number> = {};
-        if (whole) for (const f of folded.namedFiles()) files[f.hash] = f.size;
+        const lightFiles: Record<string, number> = {};
+        if (whole) for (const f of folded.namedFiles()) {
+          files[f.hash] = f.size;
+          const thumb = folded.thumb(f.path);
+          if (thumb) lightFiles[thumb.hash] = thumb.size;
+          else if (!video(f.path) && f.size <= 256 * 1024) lightFiles[f.hash] = f.size;
+        }
+        if (whole && (h.lightFiles || Object.keys(lightFiles).length)) h = { ...h, lightFiles };
         const counts = whole ? folded.counts() : { chats: h.chats, messages: h.messages };
         h = { ...h, batches: [...bs.slice(0, bs.length - take.length), ...names], files: whole ? files : h.files, ...counts };
         writeWhole(headFile(dir), JSON.stringify(this.#diskHead(h), null, 1));

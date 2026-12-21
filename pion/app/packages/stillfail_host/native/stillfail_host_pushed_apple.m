@@ -33,6 +33,8 @@ typedef void (*stillfail_core_message_fn)(const char *json, size_t len, const ui
 /* `pion/client-core/packages/core_abi/native/core_api.h`, as `core_pion.c` answers it. */
 extern void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, stillfail_core_message_fn on_message,
                           void *ctx);
+extern void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, stillfail_core_message_fn on_message,
+                          void *ctx);
 extern void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void mb_core_stop(void);
 extern int mb_core_stop_if_idle(void);
@@ -174,12 +176,12 @@ static void pushed_stop_now_locked(void) {
 
 // (under g_alone_lock, none running) `core_start_now`: one that could not start, or said `fatal` before it returned,
 // stopped at once, so the next starts for real.
-static void pushed_start_now_locked(const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message,
+static void pushed_start_now_locked(int push_only, const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message,
                                     void *ctx) {
   pushed_set_app(on_message, ctx);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
   mb_core_register_watch(stillfail_core_watch_start);
-  mb_core_start(dir, origin, beta, pushed_core_said, NULL);
+  (push_only ? mb_core_start_push_only : mb_core_start)(dir, origin, beta, pushed_core_said, NULL);
   g_running = 1;
   if (atomic_load_explicit(&g_dead, memory_order_acquire)) pushed_stop_now_locked();
 }
@@ -204,7 +206,7 @@ void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origi
       return;
     }
   }
-  if (!g_running) pushed_start_now_locked(data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
+  if (!g_running) pushed_start_now_locked(0, data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
   pthread_mutex_unlock(&g_alone_lock);
 }
 
@@ -225,7 +227,7 @@ static int pushed_start_alone_locked(const char *data_dir, const char *cloud_ori
     g_alone = 0;
   }
   if (!g_running) {
-    pushed_start_now_locked(data_dir, cloud_origin, beta, NULL, NULL);
+    pushed_start_now_locked(1, data_dir, cloud_origin, beta, NULL, NULL);
     g_alone = g_running;
   }
   return g_running && !atomic_load_explicit(&g_dead, memory_order_acquire);

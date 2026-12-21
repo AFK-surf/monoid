@@ -177,7 +177,7 @@ fn s3_collect_head_tags(level : S3Level, h : station_replica::Head, out : Map[St
   let pin = fn(hash : String) -> Unit {
     cas.set(station_replica::cas_key(level.client.target.prefix,level.key,h.workspace,h.origin,hash),true)
   }
-  for hash in h.files.keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) }
+  for hash in h.attachments(true).keys() { out.set(station_replica::s3_file_tag(level.key, hash), true) }
   match h.transcript_files {
     Some(tf) => { for hash in tf.keys() { pin(hash); out.set(station_replica::s3_file_tag(level.key, hash), true) } }
     None => ()
@@ -353,11 +353,13 @@ fn s3_file_bytes(path : String, hash : String) -> Result[Option[Bytes], S3Failur
 }
 
 fn level_s3(
-  level : S3Level, data : String, head : station_replica::Head, known : S3Holding,
+  level : S3Level, data : String, input : station_replica::Head, known : S3Holding,
   sources : (Array[String]) -> Result[Map[String,String], String],
   published : (Int64) -> Unit,
   retire_older_gens : Bool = false,
 ) -> Result[Int, S3Failure] {
+  let head = station_replica::Head::{..input,files:input.attachments(true)}
+  let selected = input.attachments(level.client.target.include_attachments)
   // A restarted host can be running from an older local copy. Keep the head that S3 already holds.
   match known.head {
     Some(h) if h.to > head.to || (h.to == head.to && h.made > head.made) =>
@@ -383,7 +385,7 @@ fn level_s3(
   let lacking_transcripts : Array[(String, String)] = []
   let held_transcripts : Map[String, Bool] = Map::new()
   let needed : Array[String] = []
-  for hash in head.files.keys() {
+  for hash in selected.keys() {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
     let tag = station_replica::s3_file_tag(level.key, hash)
     if !known.files.contains(tag) {
@@ -393,7 +395,7 @@ fn level_s3(
   }
   for hash in chunks.keys() {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
-    if head.files.contains(hash) { continue }
+    if selected.contains(hash) { continue }
     let tag = station_replica::s3_file_tag(level.key, hash)
     if known.files.contains(tag) { held_transcripts.set(hash, true) }
     else { lacking_transcripts.push((hash, tag)); needed.push(hash) }

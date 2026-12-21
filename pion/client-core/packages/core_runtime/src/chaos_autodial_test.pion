@@ -170,6 +170,8 @@ fn ca_run(seed : Int, total_wholes : Array[Int]) -> Option[String] {
     }
   }
   total_wholes[0] += wholes[0]
+  // The final convergence check runs in the foreground, including after a last hidden step.
+  send(h, sess, "{\"id\":90001,\"call\":\"client.focus\",\"params\":{\"visible\":true}}")
   // the lists read once more and every ask of them answered with the same, every wait run out: what is linked by the
   // list is what is listed
   let finals : Map[String, Array[String]] = Map::new()

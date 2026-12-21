@@ -506,3 +506,20 @@ test "S3 deletion shutdown clears retirement only after a complete input head wi
   db.close()
   ca_cleanup(rig.root)
 }
+
+test "S3 clears retirement after a privacy deletion even with originals disabled" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let archive = rig.cloud(include_attachments=false)
+  let target = (archive.cfg.backup)().s3[0]
+  let ws = "ws"
+  let head = station_replica::Head::{ ..test_head(2L,[],Map::new()), workspace:ws, origin:CA_ORIGIN, chats:0, messages:0 }
+  let _ = live_ok(archive.catalog(rig.db,target,ws,CA_ORIGIN))
+  debug_assert(station_store::mark_retire_old_gens_in_tx(rig.db,ws,2L).is_ok(), "seed watermark")
+  let pending = fn() { live_ok(catalog_sql(station_store::retire_old_gens_needed(rig.db,ws,target.id))) }
+  debug_assert(pending()>0L && !target.include_attachments,"retirement pending")
+  let stamp = live_ok(live_stamp(rig.db,ws,target,CA_ORIGIN,archive.cfg.backup))
+  debug_assert(s3_close_publish_ok(s3_close_publish_ledger_head(rig,archive,head,stamp)) == 0 && pending()==0L,"retired")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

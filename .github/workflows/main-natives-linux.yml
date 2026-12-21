@@ -172,6 +172,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       readers_matrix: ${{ steps.plan.outputs.readers_matrix }}
+      readers_now_matrix: ${{ steps.plan.outputs.readers_now_matrix }}
       missing_mac_list: ${{ steps.plan.outputs.missing_mac_list }}
       missing_mac_reader_list: ${{ steps.plan.outputs.missing_mac_reader_list }}
       missing_mac_shell_station_list: ${{ steps.plan.outputs.missing_mac_shell_station_list }}
@@ -194,6 +195,7 @@ jobs:
           emit_empty() {
             echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
             echo 'readers_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo 'readers_now_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_list=' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_reader_list=' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_shell_station_list=' >> "$GITHUB_OUTPUT"
@@ -228,14 +230,22 @@ jobs:
             [ "$GITHUB_EVENT_NAME" = schedule ] && max_attempts=1
             attempt=1
             while [ "$attempt" -le "$max_attempts" ]; do
-              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-                --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
-              read -r run_id run_status run_conclusion <<< "$run_info"
-              if [ -n "${run_id:-}" ]; then
-                if [ "${run_status:-}" = completed ]; then
-                  echo "same-SHA pipeline run $run_id already completed (${run_conclusion:-unknown}); publishing directly"
-                  break
-                fi
+              runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" 2>/dev/null || true)"
+              read -r other_active run_id run_status run_conclusion <<< "$(jq -r --arg sha "$GITHUB_SHA" '
+                [.workflow_runs[]? | select(.head_sha != $sha and (.status == "in_progress" or .status == "waiting"))] as $active |
+                [.workflow_runs[]? | select(.head_sha == $sha)][0] |
+                "\($active | length) \(.id // "") \(.status // "") \(.conclusion // "")"
+              ' <<< "$runs" 2>/dev/null || true)"
+              if [ -z "$run_id" ]; then
+                run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+                  --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
+                read -r run_id run_status run_conclusion <<< "$run_info"
+              fi
+              if [ "$run_status" = completed ]; then
+                echo "same-SHA pipeline run $run_id already completed (${run_conclusion:-unknown}); publishing directly"
+                break
+              fi
+              if [ -n "$run_id" ] && [ "$run_status" != queued ]; then
                 plan_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" \
                   --jq '[.jobs[]? | select(.name == "plan") | "\(.status) \(.conclusion // "")"][0] // empty' 2>/dev/null || true)"
                 case "$plan_state" in
@@ -246,9 +256,13 @@ jobs:
                 esac
                 echo "attempt $attempt: same-SHA pipeline run $run_id still blocked (run=${run_status:-none}, plan=${plan_state:-none})"
               else
-                echo "attempt $attempt: same-SHA pipeline run not visible yet"
+                echo "attempt $attempt: same-SHA pipeline run ${run_id:-not visible} (${run_status:-none})"
               fi
-              [ "$attempt" -lt "$max_attempts" ] && sleep 5
+              if [ "${other_active:-0}" -gt 0 ]; then
+                echo "another main pipeline holds the lock; publishing directly on attempt $attempt"
+                break
+              fi
+              [ "$attempt" -lt "$max_attempts" ] && sleep 2
               attempt=$((attempt + 1))
             done
           fi
@@ -258,6 +272,7 @@ jobs:
 
           entries=()
           reader_entries=()
+          reader_now_entries=()
           if [ -n "$all_linux" ]; then
             for target in $(printf '%s\n' "$all_linux" | cut -d: -f2 | sort -u); do
               target_parts="$(printf '%s\n' "$all_linux" | awk -F: -v target="$target" '$2 == target')"
@@ -287,17 +302,25 @@ jobs:
                   '{parts: $parts, target: $target, slot: "other", family: "other", lockfile: "station/native/*/Cargo.lock", label: $label}')")
               fi
               if [ "${#reader_parts[@]}" -gt 0 ]; then
-                reader_entries+=("$(jq -cn --arg target "$target" --arg parts "${reader_parts[*]}" --arg label "$target · readers" --arg cas_slot "natives-$target" \
-                  '{target: $target, parts: $parts, label: $label, cas_slot: $cas_slot}')")
+                reader="$(jq -cn --arg target "$target" --arg parts "${reader_parts[*]}" --arg label "$target · readers" --arg cas_slot "natives-$target" \
+                  '{target: $target, parts: $parts, label: $label, cas_slot: $cas_slot}')"
+                if grep -Fxq "shell-station:$target" <<< "$target_parts"; then
+                  reader_entries+=("$reader")
+                else
+                  reader_now_entries+=("$reader")
+                fi
               fi
             done
           fi
 
           matrix="$(printf '%s\n' "${entries[@]+"${entries[@]}"}" | jq -cs '{include: .}')"
           readers_matrix="$(printf '%s\n' "${reader_entries[@]+"${reader_entries[@]}"}" | jq -cs '{include: .}')"
+          readers_now_matrix="$(printf '%s\n' "${reader_now_entries[@]+"${reader_now_entries[@]}"}" | jq -cs '{include: .}')"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "readers_matrix=$readers_matrix" >> "$GITHUB_OUTPUT"
+          echo "readers_now_matrix=$readers_now_matrix" >> "$GITHUB_OUTPUT"
           echo "planned stage-1 matrix: $matrix"
+          echo "planned stage-1 readers matrix: $readers_now_matrix"
           echo "planned stage-2 readers matrix: $readers_matrix"
 
           missing_mac="$(printf '%s\n' "$all_mac" | grep -vE '^pion-reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' | xargs || true)"
@@ -465,7 +488,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.readers_matrix) }}
-    steps:
+    steps: &publish-reader-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -537,6 +560,20 @@ jobs:
           if printf '%s\n' "${parts[@]}" | grep -qx 'station-pion:linux-arm64'; then
             file "$(node scripts/native.ts file station-pion linux-arm64)" | grep -E 'ELF 64-bit.*ARM aarch64'
           fi
+
+  publish-readers-now:
+    name: publish (${{ matrix.label }})
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.readers_now_matrix != '{"include":[]}' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.readers_now_matrix) }}
+    steps: *publish-reader-steps
 
   publish-mac:
     name: publish (mac · ${{ matrix.label }})

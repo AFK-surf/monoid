@@ -810,3 +810,59 @@ test "stream_bytes station.file under handshake accepts conn+authGen progress/ok
     panic("unstamped terminal ok must fail auth_stale under handshake, got " + done2.v)
   }
 }
+
+///|
+test "Client::on_topic_delivered fires on genuine deliveries only and survives reset" {
+  let (c, _) = auth_client()
+  let events : Array[String] = []
+  let unsub = c.on_topic_delivered(fn(name, v, has_err) {
+    events.push(name + ":" + (v is Some(_)).to_string() + ":" + has_err.to_string())
+  })
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"scopes\":{\"wsA\":1}}}") { panic("handshake") }
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("wsA"))])
+  let s = c.subscribe("chats", params=params)
+  // waiting and stale authGen frames must not fire
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"waiting\":true,\"conn\":1,\"authGen\":1}") { panic("waiting") }
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":0},\"conn\":1,\"authGen\":0}") { panic("stale") }
+  if events.length() != 0 {
+    panic("expected 0 events on waiting/stale, got " + events.join(","))
+  }
+  // value
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":1},\"conn\":1,\"authGen\":1}") { panic("value") }
+  // delta
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"delta\":[{\"path\":[\"n\"],\"set\":2}],\"conn\":1,\"authGen\":1}") { panic("delta") }
+  // auth boundary (invalidate_scope) must not fire
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"wsA\",\"authGen\":2}}") { panic("boundary") }
+  if events != ["chats:true:false", "chats:true:false"] {
+    panic("unexpected events after value/delta/boundary: " + events.join(","))
+  }
+  // error delivery fires with value=None, has_err=true
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"error\":{\"message\":\"boom\"},\"conn\":1,\"authGen\":2}") { panic("error") }
+  if events != ["chats:true:false", "chats:true:false", "chats:false:true"] {
+    panic("unexpected events after error: " + events.join(","))
+  }
+  // ending sub late frame must not fire; settling keep lets re-sub receive same
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":3},\"conn\":1,\"authGen\":2}") { panic("re-value") }
+  c.unsubscribe(s)
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":4},\"conn\":1,\"authGen\":2}") { panic("ending value") }
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"v\":\"v1\",\"conn\":1,\"authGen\":2}") { panic("ending keep v") }
+  let s2 = c.subscribe("chats", params=params)
+  if !c.receive("{\"id\":" + s2.id.to_string() + ",\"same\":true,\"conn\":1,\"authGen\":2}") { panic("same") }
+  if events != ["chats:true:false", "chats:true:false", "chats:false:true", "chats:true:false", "chats:true:false"] {
+    panic("unexpected events after ending/same: " + events.join(","))
+  }
+  // Listener survives Client::reset()
+  c.reset()
+  if !c.receive("{\"auth\":{\"conn\":2,\"global\":1,\"scopes\":{\"wsA\":1}}}") { panic("handshake 2") }
+  let s3 = c.subscribe("chats", params=params)
+  if !c.receive("{\"id\":" + s3.id.to_string() + ",\"value\":{\"n\":9},\"conn\":2,\"authGen\":1}") { panic("value after reset") }
+  if events.length() != 6 {
+    panic("expected listener to survive reset, got " + events.length().to_string())
+  }
+  // Deregistration stops further callbacks
+  unsub()
+  if !c.receive("{\"id\":" + s3.id.to_string() + ",\"value\":{\"n\":10},\"conn\":2,\"authGen\":1}") { panic("value after unsub") }
+  if events.length() != 6 {
+    panic("expected unsub to stop events, got " + events.length().to_string())
+  }
+}

@@ -15,13 +15,21 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
   } else {
     match fail_kind {
       TurnFailKind::Auth => "station.failure.auth"
+      TurnFailKind::Refused => "station.failure.refused"
+      TurnFailKind::Blocked => "station.failure.blocked"
+      TurnFailKind::Denied => "station.failure.denied"
       TurnFailKind::RateLimit => "station.failure.rateLimit"
       TurnFailKind::Overloaded => "station.failure.overloaded"
+      TurnFailKind::Network => "station.failure.network"
+      TurnFailKind::Context => "station.failure.context"
+      TurnFailKind::Exited => "station.failure.other"
       TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
+      TurnFailKind::RuntimeMissing(_) => return failed_turn_notice_payload(msg, words=Some(words), kind=fail_kind)
       TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
         "auth" => "station.failure.auth"
         "refused" => "station.failure.refused"
         "blocked" => "station.failure.blocked"
+        "denied" => "station.failure.denied"
         "rate_limit" => "station.failure.rateLimit"
         "overloaded" => "station.failure.overloaded"
         "network" => "station.failure.network"
@@ -59,7 +67,7 @@ fn finish_compaction(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, 
 fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
-  let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
+  let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
@@ -67,7 +75,15 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   match error {
     Some(msg) => {
       let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
-      let (text, coded) = failed_turn_notice_payload(msg, words=said_in, kind=fail_kind)
+      let mut turn_profile = text_column(row, "profile")
+      if turn_profile == "" {
+        match db.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+          Ok(Some(sr)) => turn_profile = text_column(sr, "profile")
+          _ => ()
+        }
+      }
+      let profile_opt : Option[String] = if turn_profile != "" { Some(turn_profile) } else { None }
+      let (text, coded) = failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
       let _ = post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data)
     }
     None => ()

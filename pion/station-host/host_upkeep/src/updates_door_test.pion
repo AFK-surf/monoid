@@ -1,0 +1,18 @@
+test "runtime missing: the sessions actor never waits for the updates actor" {
+  let d = UpdatesDoor::new()
+  for kind in ["", "acp", "mar", "station"] { d.runtime_missing(kind) }
+  debug_assert(d.recv(0L).is_err(), "ignored")
+  for _ in 0..<65 { d.runtime_missing("claude") }
+  for _ in 0..<64 {
+    match d.recv(0L) {
+      Ok(Some(RuntimeMissing(rt))) => debug_assert(rt == "claude", "runtime")
+      _ => panic("missing request")
+    }
+  }
+  debug_assert(d.recv(0L).is_err(), "full queue drops the extra hint")
+  d.note_runtime_changed("claude", true, false)
+  d.stop()
+  d.runtime_missing("claude")
+  debug_assert(d.next_runtime_changed() == Some(("claude", true, false)), "queued callback")
+  debug_assert(d.next_runtime_changed().is_none(), "closed")
+}

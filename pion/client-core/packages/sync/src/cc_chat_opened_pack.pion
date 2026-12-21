@@ -132,11 +132,11 @@ fn OpenedPackPending::advance_over_chat_writes(
 fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Unit { let _ = self.flush_limit(db, 0, ws_ok~) }
 
 // One list written at most (those that no longer stand let go of without counting): whether any are still held.
-fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool { self.flush_limit(db, 1, ws_ok~) }
+fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Bool { self.flush_limit(db, 1, ws_ok~, in_soon~) }
 
 // A list kept whose edges are all written (`pack_edges_len` of those asked) writes only the edges that moved: those
 // repaired (`pack_dirty`) and those asked since. Asked ones are only ever added to an entry, never taken out.
-fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool {
+fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Bool {
   let mut left = limit
   for k in self.pending.keys() {
     if limit > 0 && left <= 0 { break }
@@ -165,7 +165,8 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let prefix : Array[base_codec::Json] = []
     for sig in entry.raw_prefix {
       let row = [short_id(sig.0), pack_text(sig.1), base_codec::json_str(sig.2)]
-      if sig.3 { row.push(base_codec::json_int(1)) }
+      let flags = (if sig.3 { 1 } else { 0 }) | (if sig.4 { 2 } else { 0 })
+      if flags > 0 { row.push(base_codec::json_int(flags)) }
       prefix.push(base_codec::json_arr(row))
     }
     let asked : Array[base_codec::Json] = []
@@ -178,14 +179,15 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
       let tk = st + "\u{1}" + req
       asked.push(address_id(st))
       let fact = entry.dep_targets.get(tk)
-      let archived = match fact { Some(Some(h)) => h.archived; _ => false }
+      let target_archived = match fact { Some(Some(h)) => Some(h.archived); _ => None }
+      let archived = match target_archived { Some(b) => b; None => false }
       targets.push(match fact {
         Some(Some(h)) if h.id != req => base_codec::json_arr([base_codec::json_str(h.id), base_codec::json_int(if archived { 1 } else { 0 })])
         Some(Some(_)) => base_codec::json_int(if archived { 2 } else { 1 })
         _ => base_codec::json_int(0)
       })
       let item = entry.items_by_idx[idx]
-      items.push(encode(idx, archived, item).unwrap_or(item))
+      items.push(encode(idx, target_archived, item).unwrap_or(item))
       if !seen.contains(tk) && (!delta || idx >= entry.pack_edges_len || entry.pack_dirty.contains(tk) || stale.contains(tk)) {
         seen.set(tk, true)
         // A newer named row cannot vouch for the item captured before its write.
@@ -197,7 +199,7 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let fields = [p.key[0], p.key[1], p.key[2], p.key[3]]
     fields.push(base_codec::json_str(p.signature))
     for a in [[base_codec::json_arr(short), base_codec::json_arr(prefix)], [base_codec::json_arr(addresses), base_codec::json_arr(asked)], targets, items, ranks] { fields.push(base_codec::json_str(pack_array(a))) }
-    match store::opened_pack_put(db, fields, pack_array(edges), full_edges=!delta) {
+    match store::opened_pack_put(db, fields, pack_array(edges), full_edges=!delta, in_soon~) {
       sql::SqlResult::Ok(_) => {
         entry.pack_persisted = true
         entry.pack_edges_len = entry.asked.length()
@@ -224,9 +226,9 @@ fn pack_index(dict : Array[base_codec::Json]) -> (String) -> base_codec::Json {
 }
 
 // Both directions use op_item's ordered fields. Keep any other shape verbatim.
-fn pack_items(entry : OpenedKeptEntry, key : Array[base_codec::Json], encode : Bool) -> (Int, Bool, base_codec::Json) -> Option[base_codec::Json] {
-  let meta : Array[(String, Bool)] = []
-  for sig in entry.raw_prefix { if sig.1.is_some() { meta.push((sig.2, sig.3)) } }
+fn pack_items(entry : OpenedKeptEntry, key : Array[base_codec::Json], encode : Bool) -> (Int, Option[Bool], base_codec::Json) -> Option[base_codec::Json] {
+  let meta : Array[(String, Bool, Bool)] = []
+  for sig in entry.raw_prefix { if sig.1.is_some() { meta.push((sig.2, sig.3, sig.4)) } }
   let cache : Map[String, (base_codec::Json, Array[(String, base_codec::Json)])] = Map::new()
   let lang = match key[2] { base_codec::Json::Str(s) => s; _ => "" }
   let note = base_codec::json_str(i18n::tr(lang, "core-views.search.archived"))
@@ -239,11 +241,12 @@ fn pack_items(entry : OpenedKeptEntry, key : Array[base_codec::Json], encode : B
     match p.icon { Some(s) if p.several && s.length() > 0 => fs.push(("stationIcon", base_codec::json_str(s))); _ => () }
   }
   let yes = base_codec::json_bool(true)
-  fn(i : Int, archived : Bool, item : base_codec::Json) -> Option[base_codec::Json] {
+  fn(i : Int, target_archived : Option[Bool], item : base_codec::Json) -> Option[base_codec::Json] {
     if meta.length() != entry.asked.length() { return Some(item) }
     let (_, at, req) = entry.asked[i]
     let (station, place) = match cache.get(at) { Some(v) => v; None => return None }
-    let (raw, led) = meta[i]
+    let (raw, led, raw_archived) = meta[i]
+    let archived = match target_archived { Some(b) => b; None => raw_archived }
     let mut mid : Array[(String, base_codec::Json)] = []
     let title = match item {
       base_codec::Json::Obj(fs) if encode && fs.length() >= 3 => match fs[2] { ("title", base_codec::Json::Str(t)) => t; _ => return Some(item) }
@@ -296,18 +299,24 @@ fn pack_parse(row : Array[base_codec::Json], i : Int) -> Option[Array[base_codec
 
 fn ClientCore::read_opened_pack(
   self : ClientCore, station : String, parent_key : String, key : Array[base_codec::Json],
-  raw : Array[base_codec::Json], sigs : Array[(String, Option[String], String, Bool)],
+  raw : Array[base_codec::Json], sigs : Array[(String, Option[String], String, Bool, Bool)],
   chat_gen : Int64, moved_gen : Int64, workspace_gen : Int64,
 ) -> Option[OpenedKeptEntry] {
   let row = match store::opened_pack_read(self.db, key) { Some(r) => r; None => return None }
   let (short, prefix) = match pack_parse(row, 1) { Some(a) => pack_dict(a); None => return None }
   if prefix.length() < OPENED_PACK_MIN || prefix.length() > raw.length() { return None }
-  let prev : Array[(String, Option[String], String, Bool)] = []
+  let prev : Array[(String, Option[String], String, Bool, Bool)] = []
   for x in prefix {
     let a = match x { base_codec::Json::Arr(v) if v.length() == 4 || (short.is_some() && v.length() == 3) => v; _ => return None }
     let session = match a[1] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
-    let led = if a.length() == 3 { false } else { match a[3] { base_codec::Json::Bool(b) if short.is_none() => b; base_codec::Json::Num(n, _) if short.is_some() && n == 1.0 => true; _ => return None } }
-    match (pack_station(short, a[0]), a[2]) { (Some(st), base_codec::Json::Str(title)) => prev.push((st, session, title, led)); _ => return None }
+    let (led, raw_archived) = if a.length() == 3 { (false, false) } else {
+      match a[3] {
+        base_codec::Json::Bool(b) if short.is_none() => (b, false)
+        base_codec::Json::Num(n, _) if short.is_some() && (n == 1.0 || n == 2.0 || n == 3.0) => ((n.to_int() & 1) != 0, (n.to_int() & 2) != 0)
+        _ => return None
+      }
+    }
+    match (pack_station(short, a[0]), a[2]) { (Some(st), base_codec::Json::Str(title)) => prev.push((st, session, title, led, raw_archived)); _ => return None }
   }
   if !opened_can_incremental_update(prev, sigs) { return None }
   let (addresses, ats) = match pack_parse(row, 2) { Some(a) => pack_dict(a); None => return None }
@@ -358,12 +367,13 @@ fn ClientCore::read_opened_pack(
       _ => return None
     }
     let read = readable.get(at).unwrap_or(false)
-    let archived = match target { Some(t) if read => t.1; _ => false }
+    let target_archived = match target { Some(t) if read => Some(t.1); _ => None }
+    let archived = match target_archived { Some(b) => b; None => false }
     if read && !entry.dep_targets.holds(tk) {
       let hit = match target { Some((id, _)) => Some(store::ChatNamed::{ id, archived, marked: false, json: None, title: None, thread: None, mine: false, creator: None }); None => None }
       entry.dep_targets.set(self.drawn_named_seq, tk, hit)
     }
-    match decode(i, archived, items[i]) { Some(item) => entry.items_by_idx.push(item); None => return None }
+    match decode(i, target_archived, items[i]) { Some(item) => entry.items_by_idx.push(item); None => return None }
     match ranks[i] {
       base_codec::Json::Num(n, _) if n >= 0.0 && n <= 4.0 && n == n.to_int().to_double() => entry.ranks_by_idx.push(n.to_int())
       _ => return None

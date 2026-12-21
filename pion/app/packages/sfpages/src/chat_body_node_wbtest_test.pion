@@ -1549,3 +1549,20 @@ test "comma look: at 1.3 across the widths where what is said of the viewer's me
     }
   }
 }
+
+///|
+test "chat_body newest membership survives lazy pages, duplicates and rest" {
+  let counts : signals::Ref[collections::OrderedMap[String, Int]] = signals::ref_new(collections::ordered_map_new())
+  let indexed : signals::Ref[Array[String]] = signals::ref_new([])
+  if chat_key_came(["a","b"], "b", counts, indexed) || !counts.v.is_empty() { panic("indexed an unchanged tail") }
+  let snapshots : Array[Array[String]] = [[], ["a"], ["a","b"], ["p","a","b"], ["p","a","a","b"], ["p","a","b"], ["p","c","b"], ["b"], []]
+  for before in snapshots {
+    for k in ["a","b","c","p","x"] {
+      if chat_key_came(before,k,counts,indexed) == before.contains(k) { panic("wrong membership " + k) }
+    }
+  }
+  chat_key_came(["a","b"],"x",counts,indexed) |> ignore
+  counts.v.clear()
+  indexed.v = []
+  if !chat_key_came(["c"],"a",counts,indexed) { panic("retained rows after rest") }
+}

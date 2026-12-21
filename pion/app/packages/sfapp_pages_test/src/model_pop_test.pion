@@ -1881,3 +1881,55 @@ test "desktop session model warning fits the open panel and clears the model row
     if warning.2 <= row.1 + row.3 + sf::panel_pad { panic("the account warning overlaps the model rows") }
   }
 }
+
+///|
+test "wide, other makers row draws the neutral chip icon instead of the anthropic mark" {
+  let base = sfapp::fixture_app("newchat-providers-model")
+  let custom_model = fn(id : String, name : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(id)), ("name", codec::Json::String(name)), ("family", codec::Json::String("")), ("runtimes", codec::Json::Array([codec::Json::String("dsh"), codec::Json::String("pi"), codec::Json::String("mar")])), ("ids", codec::Json::Array([codec::Json::String(id)])), ("availability", codec::Json::String("here"))]))
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    settings::fixture_followed()
+    let snap = base.topic(name, params).get().snapshot()
+    if name != "pick" { return snap }
+    match snap.value {
+      Some(codec::Json::Object(original)) => {
+        let m = original.copy()
+        let options = settings::items(snap.value, "options").copy()
+        options.push(custom_model("custom-model-v2", "custom-model-v2"))
+        options.push(custom_model("custom-model-flash", "custom-model-flash"))
+        let makers = settings::items(snap.value, "makers").copy()
+        let other_maker = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("title", codec::Json::String("其他厂商")), ("count", codec::Json::Number(2.0, Option::None))]))
+        let next_makers = collections::arr_concat(collections::arr_concat(collections::array_slice_clamp(makers, 0, 1), [other_maker]), collections::array_slice_clamp(makers, 1, makers.length()))
+        m.set("options", codec::Json::Array(options))
+        m.set("makers", codec::Json::Array(next_makers))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(sfapptest::squeeze_opening)
+  t.click(.Button, label="全部模型")
+  t.run_for(motion::presence_in_ms)
+  if !(t.query(.Button, label="其他厂商") is Some(_)) { panic("其他厂商 row missing") }
+  if !(t.query(.Button, label="Anthropic") is Some(_)) { panic("Anthropic row missing") }
+  let names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  let other_count = collections::arr_filter(names, fn(n) { n == "/icon/cpu/" }).length()
+  if other_count != 1 { panic("expected exactly 1 /icon/cpu/ mark for 其他厂商 row, got \{other_count}") }
+  t.click(.Button, label="其他厂商")
+  t.draw()
+  if !(t.query(.Button, label="custom-model-v2") is Some(_)) { panic("custom-model-v2 missing after clicking 其他厂商") }
+  // (its models wear the same chip, never the mark of the runtime they run on: DSH's here)
+  let row_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  let chips = collections::arr_filter(row_names, fn(n) { n == "/icon/cpu/" }).length()
+  if chips < 3 { panic("expected the 其他厂商 row and its two models to draw /icon/cpu/, got \{chips}") }
+  let faults = t.audit()
+  if faults != [] { panic(faults.join("\n")) }
+}

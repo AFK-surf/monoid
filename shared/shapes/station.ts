@@ -98,6 +98,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["modelName", opt("String"), { said: true, doc: "Its bound model as people call it (Opus 5.5)." }],
   ], { doc: "A connect as a station's page lists it and a profile's page names those that use it: its name, its team, how it\nruns, its dot, its model. The rest of a Connect (its tokens, its binding, how its ways are said) is its own page's\n(`connect`)." }),
   StationCopies: struct([
+    ["lightOnly", opt("bool")],
     ["line", "String", { doc: "Its 备份 row: the stations up to date with it and since when, one not reached or behind said briefly; that it is the only station; that backups stopped and why; or, just after a restore, what came of it." }],
     ["level", "Level", { doc: "ok: up to date somewhere; amber: a station not reached or behind, or none to back up to; red: backups stopped." }],
     ["keepers", vec("CopyKeeper"), { default: true, doc: "The stations that keep its backups, a row each on its 备份 page: how far what each holds goes." }],
@@ -110,12 +111,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["backup", opt("CopyBackup"), { doc: "Configurable backup targets (stations and R2/S3 object storage). Absent from older stations." }],
   ], { doc: "A station's backups, as its 设置 shows them: one row; and its chats moved away as it is retired, or another's taken in." }),
   CopyKeeper: struct([
+    ["path", opt("String")],
+    ["tier", opt("String")],
     ["station", "String"],
     ["name", "String", { said: true }],
     ["line", "String", { doc: "How far what it holds goes: up to date and since when; the chats up to date, transcripts still to send; behind, and why; or not backed up there yet." }],
     ["level", "Level", { doc: "ok: up to date (the chats at least); amber: behind or not yet." }],
   ], { doc: "A station that keeps another's backups, as that one's 备份 page shows it." }),
   CopyBackup: struct([
+    ["includeAttachments", opt("bool")],
+    ["includeTranscripts", opt("bool")],
     ["mode", "String", { doc: "auto | manual" }],
     ["stations", vec("String"), { doc: "Selected peer station ids when mode is manual." }],
     ["acceptOthers", "bool", { doc: "Whether this station accepts backups from other stations in the workspace." }],
@@ -143,6 +148,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["forcePathStyle", "bool"],
     ["accessKeyMask", "String"],
     ["keyFingerprint", "String"],
+    ["includeAttachments", opt("bool")],
     ["includeTranscripts", "bool"],
     ["to", "i64", { client: "I54" }],
     ["at", opt("i64"), { client: opt("I54") }],

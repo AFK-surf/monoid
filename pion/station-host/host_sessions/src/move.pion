@@ -554,7 +554,10 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       }
       let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-      let item_count = chats_in(db, home, eff_ws).length()
+      let item_count = match chats_in(db, home, eff_ws) {
+        Ok(xs) => xs.length()
+        Err(e) => { db.close(); return Err(e) }
+      }
       let posted = ask_move_all_card(data, lang, session, eff_ws, tid, tname, item_count, fn(s : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
         post_mcp_card(w, db, s, text, card)
       }, wait_busy=wait_busy)

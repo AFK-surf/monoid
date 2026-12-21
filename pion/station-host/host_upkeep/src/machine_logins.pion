@@ -495,9 +495,8 @@ fn env_of(w : World, name : String) -> Option[String] {
 }
 
 // The user's home: HOME, else on Windows USERPROFILE (Node's os.homedir there).
-fn user_home(w : World) -> String {
-  match env_of(w,"HOME") { Some(h) if h != "" => return h; _ => () }
-  if windows() { env_of(w,"USERPROFILE").unwrap_or("") } else { "" }
+fn user_home(_w : World) -> String {
+  station_sys::env_homedir()
 }
 
 fn shell_path_argv(shell : String, login : Bool, mark : String, get_env : (String) -> Option[String]) -> Array[String] {

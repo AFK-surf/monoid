@@ -790,7 +790,7 @@ fn handle_cross_station_handoff_done(
         }
         if outcome.reason == "auth" {
           match parked {
-            Some(p) => match p.run.pending { Some(pend) => owner.failed_input.set(outcome.key, pend.newest); None => () }
+            Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
             None => ()
           }
         }

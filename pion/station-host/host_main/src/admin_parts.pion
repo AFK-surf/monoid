@@ -397,7 +397,7 @@ fn register_admin_parts(
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
       let rejected = station_common::json_str_field(j, "rejected").unwrap_or("")
-      let home = env_get(w, "HOME").unwrap_or("")
+      let home = station_sys::env_homedir()
       claude_token_reply(w, home + "/.claude/.credentials.json", rejected)
     })
   }))

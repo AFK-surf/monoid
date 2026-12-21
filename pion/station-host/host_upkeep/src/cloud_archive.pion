@@ -189,10 +189,10 @@ fn CloudArchive::is_stopping(self : CloudArchive) -> Bool {
   self.stopping.load() != 0 || (self.cfg.is_stopping)()
 }
 
-fn CloudArchive::targets(self : CloudArchive, transcripts_only : Bool) -> Array[station_replica::NormalizedS3Target] {
+fn CloudArchive::targets(self : CloudArchive, complete_only : Bool) -> Array[station_replica::NormalizedS3Target] {
   let out : Array[station_replica::NormalizedS3Target] = []
   for t in (self.cfg.backup)().s3 {
-    if !transcripts_only || t.include_transcripts { out.push(t) }
+    if !complete_only || (t.include_transcripts && t.include_attachments) { out.push(t) }
   }
   out
 }
@@ -204,7 +204,7 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
       if old.kind == t.kind && old.endpoint == t.endpoint && old.region == t.region && old.bucket == t.bucket &&
       old.broker_domain == t.broker_domain && old.broker_token == t.broker_token && old.prefix == t.prefix &&
       old.force_path_style == t.force_path_style && old.access_key_id == t.access_key_id && old.secret_access_key == t.secret_access_key &&
-      old.encryption_key == t.encryption_key && old.include_transcripts == t.include_transcripts { return c }
+      old.encryption_key == t.encryption_key && old.include_attachments == t.include_attachments && old.include_transcripts == t.include_transcripts { return c }
     }
     None => ()
   }

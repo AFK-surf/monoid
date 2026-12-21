@@ -374,13 +374,21 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.alone再加一台 station 就会自动备份再加一台 station 就會自動備份Add another station and backups start by themselvesもう1台 station を追加すると自動でバックアップされますstation을 한 대 더 추가하면 자동으로 백업됩니다
   #|core-views.copies.and、、, 、, 
   #|core-views.copies.andLast 和  和  and  と  및 
+  #|core-views.copies.direct跨网直连轻量聊天备份跨網直連輕量聊天備份Lightweight chat backup over a direct connection別のネットワークに直接接続してチャットを軽量バックアップ다른 네트워크에 직접 연결해 채팅 간편 백업
   #|core-views.copies.done已备份到 {places} · {ago}已備份到 {places} · {ago}Backed up to {places} · {ago}{places} にバックアップ済み · {ago}{places}에 백업됨 · {ago}
+  #|core-views.copies.full局域网完整备份區域網路完整備份Full LAN backupLAN での完全バックアップLAN 전체 백업
   #|core-views.copies.keeper.behind{ago}备份过，正在跟上{ago}備份過，正在跟上Backed up {ago}, catching upバックアップ済み（{ago}）· 追いつき中{ago} 백업됨, 따라잡는 중
   #|core-views.copies.keeper.behindWhy{ago}备份过，之后{why}{ago}備份過，之後{why}Backed up {ago}, then {why}バックアップ済み（{ago}）· その後：{why}{ago} 백업 후 중단됨: {why}
   #|core-views.copies.keeper.current{ago}已备份到最新{ago}已備份到最新Up to date, {ago}最新の状態にバックアップ済み · {ago}{ago} 최신 상태로 백업됨
   #|core-views.copies.keeper.first正在第一次备份正在第一次備份First backup under way初回バックアップを実行中첫 백업 진행 중
   #|core-views.copies.keeper.firstWhy还没备份上：{why}還沒備份上：{why}Not backed up yet: {why}未バックアップ：{why}아직 백업되지 않음: {why}
   #|core-views.copies.keeper.partial聊天已备份到最新（{ago}），会话记录还差 {n} 个文件聊天已備份到最新（{ago}），工作階段紀錄還差 {n} 個檔案Chats up to date ({ago}); {n} transcript files still to sendチャットは最新（{ago}）、セッション記録が残り {n} ファイル대화는 최신 상태로 백업됨({ago}), 세션 기록 {n}개 파일 전송 대기 중
+  #|core-views.copies.lan局域网备份區域網路備份LAN backupLAN バックアップLAN 백업
+  #|core-views.copies.lanHistory局域网备份（含执行历史，不含原图）區域網路備份（含執行記錄，不含原圖）LAN backup (agent activity, no originals)LAN バックアップ（実行履歴あり、元画像なし）LAN 백업(실행 기록 포함, 원본 이미지 제외)
+  #|core-views.copies.lanLight局域网轻量聊天备份區域網路輕量聊天備份Lightweight LAN chat backupLAN 内の軽量チャットバックアップLAN 경량 채팅 백업
+  #|core-views.copies.lanOriginals局域网备份（含原图，不含执行历史）區域網路備份（含原圖，不含執行記錄）LAN backup (originals, no agent activity)LAN バックアップ（元画像あり、実行履歴なし）LAN 백업(원본 이미지 포함, 실행 기록 제외)
+  #|core-views.copies.light轻量聊天备份輕量聊天備份Lightweight chat backupチャットの軽量バックアップ채팅 간편 백업
+  #|core-views.copies.lightDone聊天已轻量备份到 {places}（{ago}）聊天已輕量備份到 {places}（{ago}）Lightweight chat backup saved to {places} ({ago}){places} にチャットを軽量バックアップしました（{ago}）{places}에 채팅 간편 백업 완료 ({ago})
   #|core-views.copies.none未配置备份目标未設定備份目標No backup target configuredバックアップ先が設定されていません설정된 백업 대상 없음
   #|core-views.copies.notYet还没备份好還沒備份好Not backed up yetまだバックアップされていません아직 백업되지 않음
   #|core-views.copies.offer{name} 的 {n} 个聊天{name} 的 {n} 個聊天{name}'s chat{name}'s {n} chats{name} の {n} 件のチャット{name}의 대화 {n}개
@@ -389,6 +397,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.problem.error{name} 出错了{name} 出錯了{name} failed{name} でエラーが発生しました{name} 오류 발생
   #|core-views.copies.problem.offline{name} 连不上{name} 連不上{name} not reached{name} に接続できません{name} 연결 안 됨
   #|core-views.copies.problem.old{name} 版本太旧{name} 版本太舊{name} too old{name} のバージョンが古すぎます{name} 버전이 너무 오래됨
+  #|core-views.copies.relay中继保底轻量聊天备份透過中繼輕量備份聊天Lightweight chat backup via relay中継経由のチャット軽量バックアップ릴레이를 통한 채팅 간편 백업
   #|core-views.copies.restored.done已恢复 {name} 的 {chats} 个聊天 · {ago}已還原 {name} 的 {chats} 個聊天 · {ago}Restored {name}'s chats ({chats}) · {ago}{name} の {chats} 件のチャットを復元済み · {ago}{name}의 대화 {chats}개 복원됨 · {ago}
   #|core-views.copies.restored.failed恢复没成功：{why} · {ago}還原沒成功：{why} · {ago}The restore didn't work: {why} · {ago}復元できませんでした：{why} · {ago}복원하지 못했습니다: {why} · {ago}
   #|core-views.copies.restored.missing{n} 个附件备份里没有{n} 個附件備份裡沒有1 attached file wasn't in the backup{n} attached files weren't in the backup{n} 件の添付ファイルがバックアップにありませんでした첨부 파일 {n}개는 백업에 없었습니다
@@ -428,6 +437,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.taking.gits正在重建工作目录正在重建工作目錄Making the working directories again作業ディレクトリを再構築中작업 디렉터리 재구성 중
   #|core-views.copies.taking.placing正在放入聊天正在放入聊天Putting the chats inチャットを配置中대화 배치 중
   #|core-views.copies.taking.restart聊天已就绪，这台重启后接上聊天已就緒，這台重新啟動後接上The chats are ready; they go on once this station restartsチャットの準備ができました。この station の再起動後に引き継がれます대화가 준비되었습니다. 이 station이 재시작되면 이어집니다
+  #|core-views.copies.tierStatus{tier}，{status}{tier}，{status}{tier} — {status}{tier}（{status}）{tier} ({status})
   #|core-views.copies.why.error出错了，详情在 station 日志里出錯了，詳情在 station 日誌裡an error, told in the station's logエラーが発生しました（詳細は station のログを参照）오류 발생(자세한 내용은 station 로그 확인)
   #|core-views.copies.why.full磁盘满了磁碟滿了the disk is fullディスクがいっぱいです디스크가 가득 참
   #|core-views.copies.why.gone那里已经没有这份备份那裡已經沒有這份備份that backup isn't kept there any moreそのバックアップはもう残っていません해당 위치에 더 이상 이 백업이 없음

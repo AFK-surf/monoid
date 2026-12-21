@@ -44,6 +44,17 @@ fn rows(v : codec::Json, k : String) -> Array[codec::Json] {
   }
 }
 
+fn has_byod_required(it : codec::Json) -> Bool {
+  match get(it, "byod_required") {
+    codec::Json::Object(_) => true
+    _ => false
+  }
+}
+
+fn shared_stations(it : codec::Json) -> Array[codec::Json] { rows(it, "shared_stations") }
+
+fn can_enable_byod(a : App) -> Bool { writer(a) && has_org_perm(a, "org.settings.write") }
+
 // (a list of words: the strings of an array, the rest left out)
 fn words_of(v : codec::Json, k : String) -> Array[String] {
   let out : Array[String] = []
@@ -54,6 +65,25 @@ fn words_of(v : codec::Json, k : String) -> Array[String] {
     }
   }
   out
+}
+
+fn station_name(s : codec::Json) -> String {
+  let name = str(s, "name")
+  if name == "" { str(s, "id") } else { name }
+}
+
+fn station_label(a : App, id : String) -> String {
+  match find(a.stations, "id", id) { Some(s) => station_name(s), None => id }
+}
+
+fn agent_ids(ws : codec::Json) -> Array[String] {
+  match get(ws, "agent_stations") {
+    codec::Json::Array(_) => words_of(ws, "agent_stations")
+    _ => {
+      let primary = str(ws, "agent_station")
+      if primary == "" { [] } else { [primary] }
+    }
+  }
 }
 
 fn q(s : String) -> String { codec::Json::String(s).stringify() }
@@ -136,6 +166,8 @@ struct App {
   mut filter : Array[ui::Field]
   mut dialog : String
   mut item : codec::Json
+  mut preserve_ui_config : Bool
+  mut claim_stations : Bool
   mut checked : Bool
   mut role : String
   mut fields : Array[ui::Field]
@@ -178,7 +210,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -877,6 +909,8 @@ fn close(a : App) -> Unit {
   a.item = json("{}")
   a.fields = inputs()
   a.checked = false
+  a.preserve_ui_config = true
+  a.claim_stations = false
   a.selected = []
   a.team_added = []
   a.error = ""
@@ -946,7 +980,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     // (an invitation from a department's roster goes into it, where the caller manages it)
     "add" => if a.team_filter != "" && team_can_add(a, a.team_filter) { a.selected = [a.team_filter] }
     "poolNew" => a.mode = "sandboxed"
-    "agentPick" => a.option = ""
+    "agentAdd" | "agentPick" => a.option = ""
     // (no pool chosen for it: its own is no move)
     "stationMove" => a.option = ""
     "stationWorkspace" => a.option = str(item, "workspace_id")
@@ -1579,7 +1613,12 @@ fn load_page(a : App, push~ : Bool = false) -> Unit {
     })
     "policies" => reads(a, [read_info(a), read_roles(a), read_bindings(a), read_teams(a), read_members(a)], fn() { () })
     // (what the caller may read first: one no longer reading the log is taken to the overview, never refused there)
-    "audit" => reads(a, [read_info(a)], fn() { if a.org == "" { return }; if a.page == "audit" { audit(a, false, "") } else { load_page(a) } })
+    "audit" => reads(a, [read_info(a)], fn() {
+      if a.org == "" { return }
+      if a.page != "audit" { load_page(a); return }
+      // A direct link to the log has no role or department names from the overview.
+      reads(a, [read_roles(a), read_teams(a)], fn() { if a.page == "audit" { audit(a, false, "") } else { load_page(a) } })
+    })
     "settings" => reads(a, [read_info(a), read_teams(a), read_spaces(a), read_pools(a), ("/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })], fn() { () })
     _ => ()
   }

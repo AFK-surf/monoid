@@ -637,6 +637,12 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
       Option::None => ""
     }
   }
+  let made_archived = signals::untracked(fn() {
+    match item() {
+      Some(o) => o.archived
+      Option::None => false
+    }
+  })
   sf::action_box_node(row, title, fn(_) {
     match signals::untracked(item) {
       Some(o) => {
@@ -651,7 +657,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
   }, fn(b) {
     sf::style_node(b, fn() {
       let base = sf::theme().chat_list.side_drop
-      if sf::comma_look_now() { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
+      if sf::comma_look_now() && !made_archived { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     b.box(fn(inner) {
       sf::hover_ground_node(inner, by=b)
@@ -722,7 +728,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   let t = fn() { sf::theme() }
   // (archived as it is made: it stays so, its row made again under another group's head as that changes)
   let made_archived = signals::untracked(fn() { o().archived })
-  sf::list_row_node(row, at, high=!made_archived, corner?=if at != .Whole {
+  sf::list_row_node(row, at, high=!made_archived, one_line=made_archived, corner?=if at != .Whole && !made_archived {
     Some(fn(k : view::View) { row_agents_node(k, tips, agents) })
   } else {
     Option::None

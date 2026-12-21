@@ -46,6 +46,7 @@ fn hlt_keep(root : String, ws : String, origin : String) -> Unit {
   let gen = "1000-11223344"
   let batch = "0000000001-0000000020-aabbccdd.ndjson.zst"
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "a", data_dir: "/d",
     made: 20L, to: 20L, batches: [batch], files: Map::new(), transcript_files: None,
     transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],

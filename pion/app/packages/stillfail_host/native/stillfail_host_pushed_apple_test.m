@@ -94,7 +94,9 @@ static void *core_run(void *arg) {
   }
 }
 
+static int push_start;
 void mb_core_start(const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message, void *ctx) {
+  push_start = 0;
   (void)dir, (void)origin, (void)beta;
   core_starts++;
   core_say = on_message;
@@ -111,6 +113,11 @@ void mb_core_start(const char *dir, const char *origin, int beta, stillfail_core
   static const char auth[] = "{\"id\":0,\"auth\":{}}";
   on_message(auth, sizeof auth - 1, NULL, 0, ctx);
   atomic_fetch_add(&test_ms, 60);
+}
+
+void mb_core_start_push_only(const char *dir, const char *origin, int beta, stillfail_core_message_fn on_message, void *ctx) {
+  mb_core_start(dir, origin, beta, on_message, ctx);
+  push_start = 1;
 }
 
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
@@ -250,7 +257,7 @@ int main(void) {
     });
     run_until(^BOOL { return finished > 0; });
     CHECK(finished == 1 && brought, "brought: %d %d", finished, brought);
-    CHECK(core_starts == 1 && core_stops == 1 && core_up == 0, "its own core started and stopped: %d %d", core_starts, core_stops);
+    CHECK(push_start && core_starts == 1 && core_stops == 1 && core_up == 0, "its own core started and stopped: %d %d", core_starts, core_stops);
     CHECK(sent(@"notice.pushed") >= 1 && sent(@"client.wake") == 1 && sent(@"notice.bring") == 1, "pushed, woken, then brought");
     pthread_mutex_lock(&core_lock);
     NSString *pushed = core_got.count >= 3 ? core_got[core_got.count - 3] : @"";
@@ -279,7 +286,7 @@ int main(void) {
     finished = 0;
     mb_core_pushed(@"ws", @"st", @"s2", @"", -1, ^(BOOL b) { finished++, brought = b; });
     run_until(^BOOL { return finished > 0; });
-    CHECK(finished == 1 && brought && core_starts == 1 && core_stops == 0 && core_up, "the app's core: brought, still up");
+    CHECK(!push_start && finished == 1 && brought && core_starts == 1 && core_stops == 0 && core_up, "the app's core: brought, still up");
     CHECK(sent(@"client.wake") == 0, "away < 0: no client.wake");
     CHECK(!app_heard_push() && app_heard.count >= 1, "the app heard none of the push's answers");
 

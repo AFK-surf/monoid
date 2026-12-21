@@ -207,7 +207,10 @@ fn save_config(w : World, owner : TurnOwner, change : (Array[(String,base_codec:
 
 // The congestion controller (network.ts): saved, and set on the running endpoint for its connections from now on.
 fn network_settings(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk) -> host_http::Reply {
-  if !ask.viewer.manages() { return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[])) }
+  if !ask.viewer.manages_station() {
+    if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+    return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[]))
+  }
   let body = match body_of(ask,false) { Some(b) => b; None => return generic(400,"invalid JSON") }
   let congestion = match body {
     Obj(_) => match base_codec::json_get(body,"congestion") {

@@ -28,7 +28,7 @@ export const REPLICA_ENCODINGS = ["zstd"] as const;
 /// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it;
 /// `manifest`, a head naming its transcripts by `transcriptManifest` whose root and leaves it holds, the chunks it skips
 /// (places.ts `#putHeadLocked`).
-export const REPLICA_HEADS = ["patch", "manifest"] as const;
+export const REPLICA_HEADS = ["patch", "manifest", "light"] as const;
 const COMPRESS_MIN_BYTES = 1024;
 const ZSTD_OPTIONS = { params: { [zc.ZSTD_c_compressionLevel]: 3, [zc.ZSTD_c_windowLog]: 20 } };
 const ZSTD_DECODE_OPTIONS = { chunkSize: 64 * 1024, params: { [zc.ZSTD_d_windowLogMax]: 22 } };
@@ -176,6 +176,7 @@ export class PeerPlace implements Place {
     ask: Ask,
     opts?: {
       zstd?: boolean; onZstd?: (supported: boolean) => void; patch?: boolean; onPatch?: (supported: boolean) => void;
+      light?: boolean; onLight?: (supported: boolean) => void;
       manifest?: boolean; onManifest?: (supported: boolean) => void;
       retryStopping?: RetryStopping;
     },
@@ -187,11 +188,17 @@ export class PeerPlace implements Place {
     this.#onZstd = opts?.onZstd;
     this.#peerPatch = opts?.patch === true;
     this.#onPatch = opts?.onPatch;
+    this.#light = opts?.light === true;
+    this.#onLight = opts?.onLight;
     this.#peerManifest = opts?.manifest === true;
     this.#onManifest = opts?.onManifest;
   }
 
   /// Whether the station said it takes heads naming their transcripts by `transcriptManifest` (`heads`: `manifest`).
+  #light = false;
+  readonly #onLight?: (supported: boolean) => void;
+  takesLight(): boolean { return this.#light; }
+
   takesManifest(): boolean {
     return this.#peerManifest;
   }
@@ -232,6 +239,8 @@ export class PeerPlace implements Place {
     const got = await this.#askRetry(() => ({ method: "replica.held", workspace: ws, origin, whole: true, acceptEncoding: "zstd" }));
     this.#noteEncodings(got, true);
     this.#setPatch(Array.isArray(got?.heads) && got.heads.includes("patch"));
+    this.#light = Array.isArray(got?.heads) && got.heads.includes("light");
+    this.#onLight?.(this.#light);
     this.#peerManifest = Array.isArray(got?.heads) && got.heads.includes("manifest");
     this.#onManifest?.(this.#peerManifest);
     const bytes = bytesOf(got);

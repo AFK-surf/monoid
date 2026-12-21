@@ -5,6 +5,7 @@
 let WAITING_CHANGE_CAP : Int = 64
 
 pub struct StatusProcesses {
+  read_inner : Mutex[Array[(String, String)]]
   inner : Mutex[Array[(String, String)]]
   waiting : Mutex[Array[(Int, String)]]
   taken_up : AtomicInt
@@ -14,6 +15,7 @@ pub struct StatusProcesses {
 
 pub fn StatusProcesses::new() -> StatusProcesses {
   StatusProcesses::{
+    read_inner: Mutex::new([]),
     inner: Mutex::new([]),
     waiting: Mutex::new([]),
     taken_up: AtomicInt::new(0),
@@ -208,4 +210,79 @@ fn StatusProcesses::sync(
     self.note_session(k)
   }
   changed
+}
+
+// Member reads run on separate connections. Keep the status socket's process list independent.
+// The overview and missing-command probes use the same actor lifetime as the process snapshot.
+struct ReadStore {
+  gen : Int
+  procs : StatusProcesses
+  updates : Option[host_upkeep::UpdatesDoor]
+}
+
+let READ_STATUS_PROCS : Mutex[Map[String, ReadStore]] = Mutex::new(Map::new())
+let READ_STATUS_GEN : AtomicInt = AtomicInt::new(1)
+
+fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None) -> Int {
+  let path = canonical_db_path(data + "/stillfail.db")
+  let gen = READ_STATUS_GEN.fetch_add(1)
+  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
+  gen
+}
+
+fn unregister_read_status_procs(data : String, gen : Int) -> Unit {
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_STATUS_PROCS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(current) if current.gen == gen => { let _ = stores.remove(path) }
+      _ => ()
+    }
+  })
+}
+
+fn read_store_for(data : String) -> Option[ReadStore] {
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_STATUS_PROCS.with_lock(fn(stores) {
+    let item = stores.get(path)
+    item
+  })
+}
+
+fn read_processes_for(data : String) -> Array[(String, String)] {
+  match read_store_for(data) { Some(store) => store.procs.read_snapshot(); None => [] }
+}
+
+pub fn StatusProcesses::read_snapshot(self : StatusProcesses) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  self.read_inner.with_lock(fn(cur) { for item in cur { out.push(item) } })
+  out
+}
+
+fn StatusProcesses::sync_read_states(self : StatusProcesses, active : Map[String, Running], warm : Map[String, WarmRunner], failed : Map[String, String]) -> Bool {
+  let next : Map[String, String] = Map::new()
+  for k in warm.keys() { next.set(k, "warm") }
+  for k in failed.keys() { next.set(k, if warm.contains(k) { "warmFailed" } else { "coldFailed" }) }
+  for k in active.keys() { next.set(k, "running") }
+  self.read_inner.with_lock(fn(cur) {
+    let mut changed = cur.length() != next.length()
+    for pair in cur { if next.get(pair.0) != Some(pair.1) { changed = true; break } }
+    if changed {
+      cur.clear()
+      for k in next.keys() { cur.push((k, next[k])) }
+    }
+    changed
+  })
+}
+
+fn sync_owner_read_procs(owner : TurnOwner) -> Unit {
+  if let Some(sp) = owner.status_procs { let _ = sp.sync_read_states(owner.active, owner.warm, owner.failed_input) }
+}
+
+fn fail_input(owner : TurnOwner, key : String, newest : String) -> Unit {
+  owner.failed_input.set(key, newest)
+  sync_owner_read_procs(owner)
+}
+
+fn clear_failed_input(owner : TurnOwner, key : String) -> Unit {
+  if owner.failed_input.contains(key) { let _ = owner.failed_input.remove(key); sync_owner_read_procs(owner) }
 }

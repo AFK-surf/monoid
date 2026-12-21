@@ -219,10 +219,18 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
   let key = heard_pref_key(address)
   let raw = base_codec::json_stringify(base_codec::json_str(id))
   // (one held for the commit is older than this one: never written over it)
-  let _ = heard_pending_forget(b.db, workspace, key)
+  let db = b.db
+  let mark = heard_batch_mark(db)
+  let old_heard = heard_pending_take(db, workspace, key)
   match b.run(sql_pref_put(), params=[base_codec::json_str(workspace), base_codec::json_str(key), base_codec::json_str(raw)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      if let Some(prev) = old_heard { heard_pending_restore(db, mark, workspace, key, prev) }
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(_) => {
+      if let Some(prev) = old_heard {
+        db.on_savepoint_rollback(fn() -> Unit { heard_pending_restore(db, mark, workspace, key, prev) })
+      }
       logical_pref_cache_preserved(b.db, "vault_pref_gen", before_gen)
       logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", before_gen)
       row_cache_on_workspace_pref_write(b.db, before_gen, workspace, key, Some(raw))
@@ -285,15 +293,11 @@ pub fn heard_pending_get(db : sql::Sql, workspace : String, key : String) -> Opt
 /// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise. Whether one was held (and so
 /// what the table keeps of it is not what was last said of it).
 pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Bool {
-  match pending_map(db, HEARD_PENDING) {
-    Some(map) => {
-      let k = heard_pending_key(workspace, key)
-      if map.get(k).is_none() { return false }
-      map.remove(k)
-      true
-    }
-    None => false
-  }
+  heard_pending_take(db, workspace, key).is_some()
+}
+
+fn heard_pending_take(db : sql::Sql, workspace : String, key : String) -> Option[String] {
+  pending_take(db, HEARD_PENDING, workspace, key)
 }
 
 /// Let go of all held of `workspace`: its preferences are deleted whole.
@@ -311,12 +315,13 @@ fn forget_workspace_in(db : sql::Sql, workspace : String, name : String) -> Unit
         if k.starts_with(prefix) { gone.push(k) }
       }
       for k in gone {
-        if name == PREF_PENDING && db.in_savepoint() {
-          if let Some((_, raw)) = map.get(k) {
-            let key = k.slice(prefix.length(), k.length())
-            let mark = heard_batch_mark(db)
-            db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
-          }
+        if let Some((_, raw)) = map.get(k) {
+          let key = k.slice(prefix.length(), k.length())
+          let mark = heard_batch_mark(db)
+          db.on_savepoint_rollback(fn() -> Unit {
+            if name == PREF_PENDING { pref_pending_restore(db, mark, workspace, key, raw) }
+            else { heard_pending_restore(db, mark, workspace, key, raw) }
+          })
         }
         map.remove(k)
       }
@@ -356,17 +361,22 @@ pub fn heard_stage_in_soon(db : sql::Sql, workspace : String, address : String, 
     return heard_put_in_burst(sql::Burst::in_step(db), workspace, address, id)
   }
   let raw = base_codec::json_stringify(base_codec::json_str(id))
+  heard_pending_restore(db, heard_batch_mark(db), workspace, heard_pref_key(address), raw)
+  sql::SqlResult::Ok(())
+}
+
+fn heard_pending_restore(db : sql::Sql, mark : Int64, ws : String, key : String, raw : String) -> Unit {
+  if !db.has_soon_open() || db.is_closed() || heard_batch_mark(db) != mark { return }
   let map = match pending_map(db, HEARD_PENDING) {
     Some(m) => m
     None => {
       let m : Map[String, (Option[Int64], String)] = Map::new()
-      db.row_caches.set(HEARD_PENDING, (heard_batch_mark(db), m))
+      db.row_caches.set(HEARD_PENDING, (mark, m))
       m
     }
   }
-  map.set(heard_pending_key(workspace, heard_pref_key(address)), (None, raw))
+  map.set(heard_pending_key(ws, key), (None, raw))
   db.on_soon_before_commit(HEARD_BEFORE_COMMIT, heard_flush_before_commit)
-  sql::SqlResult::Ok(())
 }
 
 fn heard_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -476,6 +486,18 @@ fn pending_has_workspace(db : sql::Sql, cache_key : String, workspace : String) 
   false
 }
 
+// SQLite BINARY compares unsigned UTF-8 bytes, including across the BMP boundary.
+fn utf8_bytes_cmp(a : String, b : String) -> Int {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  for i in 0..<x.length() {
+    if i == y.length() { return 1 }
+    let diff = x[i].to_int() - y[i].to_int()
+    if diff != 0 { return diff }
+  }
+  x.length() - y.length()
+}
+
 fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, prefix : String, end_exclusive : String) -> Bool {
   if let Some(map) = pending_map(db, cache_key) {
     for k in map.keys() {
@@ -483,7 +505,7 @@ fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, p
       if cut < 0 { continue }
       if k.slice(0, cut) != workspace { continue }
       let key = k.slice(cut + 1, k.length())
-      if key >= prefix && key < end_exclusive { return true }
+      if utf8_bytes_cmp(key, prefix) >= 0 && utf8_bytes_cmp(key, end_exclusive) < 0 { return true }
     }
   }
   false
@@ -510,7 +532,11 @@ pub fn pref_pending_has(db : sql::Sql, workspace : String, key : String) -> Bool
 }
 
 fn pref_pending_take(db : sql::Sql, workspace : String, key : String) -> Option[String] {
-  if let Some(map) = pending_map(db, PREF_PENDING) {
+  pending_take(db, PREF_PENDING, workspace, key)
+}
+
+fn pending_take(db : sql::Sql, name : String, workspace : String, key : String) -> Option[String] {
+  if let Some(map) = pending_map(db, name) {
     let k = heard_pending_key(workspace, key)
     if let Some((_, raw)) = map.get(k) {
       map.remove(k)

@@ -92,16 +92,23 @@ pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.t
 
 // The view reads of OPENERS_OF_SQL and OPENED_OF_SQL (`readops_chats` openers_of_ordered and openers_opened_ordered):
 // the same rows, but a column read from the wide `sessions` row only where the view uses it. A parent's title only
-// for a link with no opener_title, a child's title only for one with no title, a child's archived_at only for a
-// led one still under way (what `active` reads); whether a local child is still there by its primary key alone.
+// for a link with no opener_title, a child's title only for one with no title, a child's archived_at on the fallback
+// statement (or via the tiny partial covering index `sessions_archived_key` on `OPENED_VIEW_*_ARCHIVED_KEY_SQL` without
+// touching wide `sessions` rows); whether a local child is still there by its primary key alone.
 // The other columns are NULL where the view reads only the link's own.
-let OPENED_VIEW_HEAD_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, CASE WHEN o.title IS NULL AND o.child_station = '' THEN (SELECT c.title FROM sessions c WHERE c.key = o.child) END AS child_title, o.led, o.state, CASE WHEN o.child_station = '' AND o.led = 1 AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')) THEN (SELECT c.archived_at FROM sessions c WHERE c.key = o.child) END AS child_archived, o.created_at, o.rowid"
+let OPENED_VIEW_HEAD_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, CASE WHEN o.title IS NULL AND o.child_station = '' THEN (SELECT c.title FROM sessions c WHERE c.key = o.child) END AS child_title, o.led, o.state, CASE WHEN o.child_station = '' THEN (SELECT c.archived_at FROM sessions c WHERE c.key = o.child) END AS child_archived, o.created_at, o.rowid"
+
+let OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, CASE WHEN o.title IS NULL AND o.child_station = '' THEN (SELECT c.title FROM sessions c WHERE c.key = o.child) END AS child_title, o.led, o.state, CASE WHEN o.child_station = '' AND EXISTS (SELECT 1 FROM sessions c INDEXED BY sessions_archived_key WHERE (c.archived_at IS NOT NULL) = 1 AND c.key = o.child AND c.archived_at IS NOT NULL) THEN 1 END AS child_archived, o.created_at, o.rowid"
 
 let OPENED_VIEW_KEPT_SQL : String = "(o.child_station <> '' OR EXISTS (SELECT 1 FROM sessions c WHERE c.key = o.child))"
 
 pub let OPENED_VIEW_OF_SQL : String = OPENED_VIEW_HEAD_SQL + " FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value WHERE " + OPENED_VIEW_KEPT_SQL
 
 pub let OPENED_VIEW_ALL_SQL : String = OPENED_VIEW_HEAD_SQL + " FROM opened_chats o WHERE o.parent_station = '' AND " + OPENED_VIEW_KEPT_SQL
+
+pub let OPENED_VIEW_OF_ARCHIVED_KEY_SQL : String = OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL + " FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value WHERE " + OPENED_VIEW_KEPT_SQL
+
+pub let OPENED_VIEW_ALL_ARCHIVED_KEY_SQL : String = OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL + " FROM opened_chats o WHERE o.parent_station = '' AND " + OPENED_VIEW_KEPT_SQL
 
 let OPENERS_VIEW_HEAD_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, CASE WHEN o.opener_title IS NULL AND o.parent_station = '' THEN (SELECT p.title FROM sessions p WHERE p.key = o.parent) END AS parent_title"
 

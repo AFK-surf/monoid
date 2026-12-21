@@ -42,7 +42,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   }
   let chunks : Map[String,Bool] = Map::new()
   match head.transcript_files { Some(tf) => { for hash in tf.keys() { chunks.set(hash,true) } }; None => () }
-  kept.set(gen,LiveHead::{head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
+  kept.set(gen,LiveHead::{has_file_meta:true,head:head,meta:meta,key:key,legacy:false,digest:"",logs:logs,chunks:chunks,manifests:Map::new()})
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }
@@ -436,12 +436,15 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
 }
 
 fn live_publish(
-  level : S3Level, data : String, head : station_replica::Head,
+  level : S3Level, data : String, source_head : station_replica::Head,
   open_catalog : () -> Result[Catalog,String],
   sources : (Array[String]) -> Result[Map[String,String],String],
   published : (Int64) -> Unit, retire : Bool, seen : (String) -> Unit,
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
 ) -> Result[Int,String] {
+  let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
+  let originals = level.client.target.include_attachments
+  let light = head.light()
   let gen = head.gen
   let ws = head.workspace
   let tf = if level.client.target.include_transcripts { own_transcripts(data,head)?.unwrap_or(Map::new()) } else { Map::new() }
@@ -489,22 +492,35 @@ fn live_publish(
               if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
               for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
             }
-            previous = h.meta
+            previous = if originals { h.meta } else { h.meta.copy() }
           }
           None => ()
+        }
+        if !originals {
+          for g in heads.keys() {
+            let prior = heads[g]
+            if prior.legacy || g == gen { continue }
+            for hash in prior.meta.keys() {
+              if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash,prior.meta[hash]) }
+            }
+          }
         }
         let wanted : Map[String,Bool] = Map::new()
         for hash in head.files.keys() {
           match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256,true); None => wanted.set(hash,true) }
         }
         for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash,true) } }
-        let existing : Map[String,Bool] = if base.is_some() { view.refs(heads).stored } else { Map::new() }
+        let existing : Map[String,Bool] = if originals && base.is_some() { view.refs(heads).stored } else { Map::new() }
         for hash in existing.keys() { let _ = wanted.remove(hash) }
         let inv = view.inventory(wanted)?
         for hash in existing.keys() { inv.present.set(hash,true) }
         let meta : Map[String,station_replica::FileMeta] = Map::new()
         let need : Array[String] = []
         for hash in head.files.keys() {
+          if !originals && !light.contains(hash) && !tf.contains(hash) {
+            match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m); _ => () }
+            continue
+          }
           match previous.get(hash) {
             Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m)
             _ => need.push(hash)

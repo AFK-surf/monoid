@@ -116,3 +116,45 @@ export async function rows(h: Harness, query: string, ...args: unknown[]): Promi
 export async function iamOf(h: Harness, ws: string): Promise<string[]> {
   return (await rows(h, "SELECT sub, role FROM members WHERE workspace = ? AND source = 'iam' ORDER BY sub", ws)).map((r) => `${r.sub}:${r.role}`);
 }
+
+/** Decode audit CSV records, including quoted commas, line breaks and doubled quotes. */
+export function parseCsvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') { cell += '"'; i++; }
+        else inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" && csv[i + 1] === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      i++;
+    } else if (ch === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}

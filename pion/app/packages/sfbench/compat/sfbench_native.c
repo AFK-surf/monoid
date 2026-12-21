@@ -17,6 +17,9 @@
 //     double   dirty_rects[dirty_n * 4] (x, y, w, h logical coordinates)
 //     float    inst[inst_count * inst_floats]
 
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#endif
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif

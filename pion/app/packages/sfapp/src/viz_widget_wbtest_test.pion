@@ -488,3 +488,23 @@ test "viz_widget generative UI primitives, expressions, charts, structured svg, 
   t.frame()
   if !(persisted.length() >= 3) { panic("expected persisted state updates") }
 }
+
+///|
+test "short of memory, the core is told to let go of what it can make again, once a warning and never for what is no warning" {
+  let calls : Array[Made] = []
+  let t = links_core(calls, "home")
+  t.run_for(ui::move_most_ms)
+  for said in ["{\"memory_warning\":false}", "{\"memory_warning\":", "{\"memory_warning\":\"true\"}", "{}"] {
+    t.post(hostapi::system_channel, said)
+    t.frame()
+    if !(named(calls, "client.memoryWarning").length() == 0) { panic("told by " + said) }
+  }
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  let told = named(calls, "client.memoryWarning")
+  if !(told.length() == 1) { panic("told once: " + told.length().to_string()) }
+  if !(told[0].params is codec::Json::Object(_)) { panic("told with no params") }
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  if !(named(calls, "client.memoryWarning").length() == 2) { panic("each warning told") }
+}

@@ -91,7 +91,7 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
 /// files fail rather than split identity"), so the station never writes the machine's own. Nor does it touch anything
 /// already at the home's `auth.json` (`codex_login_settled`): what is there is used as it is.
 pub fn codex_machine_login_kept(w : World, home : String) -> Bool {
-  let codex = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
+  let codex = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => station_sys::env_homedir() + "/.codex" }
   let _ = station_sys::mkdir_p(home)
   let dst = home + "/auth.json"
   let linked = codex_login_settled(codex + "/auth.json", dst)

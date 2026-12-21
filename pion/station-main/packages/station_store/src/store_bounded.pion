@@ -232,16 +232,13 @@ fn ws_sessions_page_sql(
   extra_where : String,
   include_home_null : Bool,
   include_handed : Bool,
-  include_archived : Bool = false,
 ) -> String {
-  let arch_cond = if include_archived { "" } else { " AND archived_at IS NULL" }
   let branch = fn(ws_expr : String) -> String {
     "SELECT * FROM (SELECT " +
     cols +
     " FROM sessions WHERE COALESCE(ws, '') = " +
     ws_expr +
     " AND key > ?1" +
-    arch_cond +
     extra_where +
     " ORDER BY key LIMIT ?2)"
   }
@@ -285,9 +282,10 @@ pub fn sessions_of_connect(
   Ok(out)
 }
 
-/// Bounded page of live (`archived_at IS NULL`, not in `handed_over`) sessions in workspace `ws`
-/// via `sessions_of_ws` (`COALESCE(ws, ''), key`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
-pub fn live_sessions_page_of_ws(
+/// Bounded page of owned (live and archived, excluding `handed_over` and `handed:`/`coming:`/`retired:`)
+/// sessions in workspace `ws` via `sessions_of_ws` (`COALESCE(ws, ''), key`).
+/// Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn owned_sessions_page_of_ws(
   db : sql_db::Db,
   home : String,
   ws : String,
@@ -295,13 +293,16 @@ pub fn live_sessions_page_of_ws(
   limit : Int,
   include_workspace : Bool = false,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
+  }
   let cols = if include_workspace { "key, workspace" } else { "key" }
   let extra = " AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = sessions.key)"
   let home_too = ws == home && ws.length() > 0
   let sql = if home_too {
     "SELECT " + cols + " FROM (" + ws_sessions_page_sql(cols, extra, true, false) + ") u ORDER BY u.key LIMIT ?2"
   } else {
-    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1 AND archived_at IS NULL" + extra + " ORDER BY key LIMIT ?2"
+    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1" + extra + " ORDER BY key LIMIT ?2"
   }
   db.all(sql, [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws)])
 }
@@ -318,7 +319,7 @@ pub fn chat_sessions_page_of_ws(
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let home_too = ws == home && ws.length() > 0
   let handed_ws = "handed:" + ws
-  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, runtime, workspace, last_active_at, archived_at, conv", "", home_too, true, include_archived=true)
+  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, runtime, workspace, last_active_at, archived_at, conv", "", home_too, true)
   let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = u.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
   let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.runtime, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
   db.all(

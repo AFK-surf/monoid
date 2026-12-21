@@ -1,4 +1,5 @@
 import "fs"
+import "ioerr"
 
 fn valid_span(offset : Int64, len : Int64) -> Bool {
   offset >= 0L && len >= 0L && len <= 2147483647L && offset <= 9223372036854775807L - len
@@ -148,6 +149,37 @@ fn flush_temp(w : World, f : fs::File, data : Bytes, mode : Int, sync : Bool) ->
   fs::close(w, f).is_ok() && ok
 }
 
+// Match station_ops::rename_retrying. ResourceBusy also covers unrelated
+// device and pipe errors, so only retry sharing and lock violations.
+fn rename_retrying(
+  windows : Bool,
+  op : () -> Result[Unit, ioerr::IoError],
+  wait : (Int) -> Unit,
+) -> Result[Unit, ioerr::IoError] {
+  let mut result = op()
+  if !windows || result.is_ok() { return result }
+  for ms in [20, 40, 80, 160] {
+    match result {
+      Ok(_) => return result
+      Err(e) => {
+        if e.kind != ioerr::ErrorKind::PermissionDenied && e.code != 32 && e.code != 33 {
+          return result
+        }
+      }
+    }
+    wait(ms)
+    result = op()
+  }
+  result
+}
+
+fn finish_temp(w : World, tmp : String, published : Bool) -> Bool {
+  if !published {
+    let _ = fs::remove_file(w, tmp)
+  }
+  published
+}
+
 pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384, sync~ : Bool = true) -> Bool {
   let w = require_world()
   let prefix = parent_prefix(path)
@@ -158,10 +190,13 @@ pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384, sync~ : 
     match fs::open(w, tmp, opts) {
       Err(e) => if fs_code(e) != -7 { return false }
       Ok(f) => {
-        if !flush_temp(w, f, data, mode, sync) || fs::rename(w, tmp, path).is_err() {
-          let _ = fs::remove_file(w, tmp)
-          return false
-        }
+        let published = flush_temp(w, f, data, mode, sync) && (if fs::is_windows() {
+          // timer: wait only for transient Windows rename locks.
+          rename_retrying(true, fn() { fs::rename(w, tmp, path) }, fn(ms) { sleep_ms(w, ms) })
+        } else {
+          fs::rename(w, tmp, path)
+        }).is_ok()
+        if !finish_temp(w, tmp, published) { return false }
         return !sync || fs::is_windows() || fs::sync_dir(w, if prefix == "" { "." } else { prefix }).is_ok()
       }
     }

@@ -1,0 +1,80 @@
+// The device short of memory (`client.memoryWarning`: iOS's memory warning, which the app hears on its system channel
+// as `memory_warning`): every account's slot lets go of what it keeps in memory only to read faster and makes again
+// as it is next asked, and the runtime gives its freed memory back to the system. Nothing kept is written or deleted,
+// no subscription's baseline is touched (`RuntimeSub`'s `last_typed`, `chats_memo`, `chat_memo` stay: they are what
+// the next change is told against, and hold only what is on screen), and nothing the app shows changes.
+
+import "base_codec"
+import "protocol"
+import "sql"
+
+// The Pion runtime's slab trims (`core_runtime_bridge.c`): the calling thread's cached memory, then every thread's.
+extern "C" fn pion_rt_trim_thread() -> Unit
+extern "C" fn pion_rt_trim() -> Unit
+
+/// What one memory warning let go of: the slots it reached, the databases asked to shrink (and of those, how many
+/// refused), the stations whose `opened` texts were let go of.
+struct MemoryLetGo {
+  mut slots : Int
+  mut dbs : Int
+  mut refused : Int
+  mut stations : Int
+}
+
+fn memory_trim_native() -> Unit {
+  pion_rt_trim_thread()
+  pion_rt_trim()
+}
+
+/// `db` asked to give back the page cache it holds (`PRAGMA shrink_memory`), once however many slots borrow it and
+/// never once closed; still open, nothing in it written. A refusal changes nothing kept, so it is let be.
+fn shrink_db_once(db : sql::Sql, seen : Array[sql::Sql], out : MemoryLetGo) -> Unit {
+  // (a handle closed meanwhile, its pool's or a slot let go of: nothing asked of it)
+  if db.is_closed() { return }
+  for d in seen {
+    if physical_equal(d, db) { return }
+  }
+  seen.push(db)
+  if db.all("PRAGMA shrink_memory") is sql::SqlResult::Err(_) { out.refused += 1 }
+  out.dbs += 1
+}
+
+/// Slot `s`'s memory let go of: its typed chats read lately (`chat_emit_cache`), every station's `opened` texts
+/// (`sync`'s `release_memory_caches`), and the page cache of each database its pool holds open.
+fn release_slot_memory(s : RuntimeSession, seen : Array[sql::Sql], out : MemoryLetGo) -> Unit {
+  s.chat_emit_cache.clear()
+  out.stations += s.core.release_memory_caches()
+  for sub in s.pool.slots.keys() {
+    match s.pool.slots.get(sub) {
+      Some(slot) => shrink_db_once(slot.db, seen, out)
+      None => ()
+    }
+  }
+  match s.pool.mem {
+    Some(db) => shrink_db_once(db, seen, out)
+    None => ()
+  }
+  shrink_db_once(s.db, seen, out)
+  out.slots += 1
+}
+
+/// Every running slot's memory let go of (the primary's and each other account's), then the runtime's freed memory
+/// given back (`trim`).
+fn release_memory(sess : RuntimeSession, trim : () -> Unit = memory_trim_native) -> MemoryLetGo {
+  let out = MemoryLetGo::{ slots: 0, dbs: 0, refused: 0, stations: 0 }
+  let seen : Array[sql::Sql] = []
+  for s in all_slots(sess) {
+    if !s.stopped {
+      release_slot_memory(s, seen, out)
+    }
+  }
+  trim()
+  out
+}
+
+/// `client.memoryWarning`: answered `{}` once every slot let go of what it could, whatever its id, as `client.wake` is
+/// (`emit_reply` settles its row on `doing` and the wire generation `admit_call` took for it).
+fn handle_memory_warning_call(sess : RuntimeSession, id : Int64) -> Unit {
+  let _ = release_memory(sess)
+  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+}

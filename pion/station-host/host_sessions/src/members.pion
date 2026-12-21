@@ -7,6 +7,7 @@ import "host_passwords"
 import "http"
 import "sql_db"
 import "station_jobs"
+import "station_sys"
 
 // Members' requests over the mesh (`stillfail/admin/1`, the admin API of serve.ts `answerRequest`), checked there and
 // handed here with who asked: what they may do in their workspace, as the station's local admin routes do it.
@@ -15,6 +16,17 @@ import "station_jobs"
 fn in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, key : String) -> Bool {
   let home = if viewer.home { viewer.workspace } else { "" }
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
+}
+
+let ORG_MANAGED_STATION : String = "station.refused.org.managedStation"
+let ORG_MANAGE_IN_CONSOLE : String = "this station is managed by an organization; manage it in the organization console"
+
+fn move_station_refusal(w : World, data : String, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  let retire = path.starts_with("/retire")
+  if (!retire && ask.method != "POST") || ask.viewer.manages_station() { return None }
+  if ask.viewer.managed_by_org { return Some(coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION)) }
+  if retire { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
+  Some(said(403,host_upkeep::config_lang(w,data).tr("station.move.managersOnly",[])))
 }
 
 fn said(status : Int, error : String) -> host_http::Reply {
@@ -192,8 +204,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/move/pause" || path == "/move/resume" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && !ask.viewer.manages_station() { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
-    if ask.method == "POST" && !ask.viewer.manages_station() { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    if let Some(r) = move_station_refusal(w, owner.data, ask, path) { return Some(r) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -257,7 +268,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),station_sys::env_homedir(),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }

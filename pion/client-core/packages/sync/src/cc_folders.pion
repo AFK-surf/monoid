@@ -26,12 +26,14 @@ fn ClientCore::folder_doc(self : ClientCore,ws : String) -> b::Json {
   doc
 }
 
-fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json) -> Option[b::Json] {
+fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json, defer_commit : Bool = false) -> Option[b::Json] {
   if !self.choose_ws_held(ws) { return None }
   let old = self.folder_doc(ws)
   guard ws_records::merge_folders(old,remote,views::newer_record_json) is Ok(next) else { return None }
   if !present::cj_eq(old,next) {
-    guard store::put_workspace_pref(self.db,ws,"choice:folders",b::json_stringify(next)) is sql::SqlResult::Ok(_) else { return None }
+    let raw = b::json_stringify(next)
+    let saved = if defer_commit { self.put_workspace_pref_soon_staged(ws, "choice:folders", raw) } else { store::put_workspace_pref(self.db, ws, "choice:folders", raw) }
+    guard saved is sql::SqlResult::Ok(_) else { return None }
     self.choose_record_changed("ws:" + ws + ":folders")
     self.chats_grouped_said_again(ws)
     self.push_subs_where(fn(t : protocol::Topic) { (t.name == "folder" || t.name == "folders") && (topic_text(t,"scope") == ws || topic_text(t,"scope") == "") })
@@ -89,7 +91,7 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
   let sent = self.station_get_k(st,"/folders","folders",fn(got) {
     guard stands() && got is StationGot::Answered(200,remote) else { finish(); return }
     let old = self.folder_doc(ws)
-    guard self.folder_take(ws,remote) is Some(merged) else { finish(); return }
+    guard self.folder_take(ws,remote, defer_commit=true) is Some(merged) else { finish(); return }
     self.migrate_collapsed(ws)
     let mut local = merged
     if !j_has(merged,"migratedFromProjects") || !j_has(shared_field(merged,"migratedStations"),st.slice(ws.length()+1,st.length())) {
@@ -104,7 +106,7 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
     let put = self.station_send_k(st,"PUT","/folders",local,"folders-put",fn(reply) {
       guard stands() && reply is StationGot::Answered(200,back) else { finish(); return }
       let before = self.folder_doc(ws)
-      guard self.folder_take(ws,back) is Some(next) else { finish(); return }
+      guard self.folder_take(ws,back, defer_commit=true) is Some(next) else { finish(); return }
       if !present::cj_eq(before,next) { self.folders_carry_all(ws,Some(st)) }
       if !present::cj_eq(next,back) { lane.again = true }
       after(next)

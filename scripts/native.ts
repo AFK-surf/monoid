@@ -16,6 +16,7 @@
 //   node scripts/native.ts file-key <part> <target> <key>  a prebuilt part by its already computed key (never builds)
 //   node scripts/native.ts key <part> [target]         its key
 //   node scripts/native.ts fetch <part> [target]       into the cache, never building (fails when not prebuilt)
+//   node scripts/native.ts fetch-many <part>:<target>…  fetch all, then fail if any are missing
 //   node scripts/native.ts build <part> [target]       built here, into the cache, whatever is there
 //   node scripts/native.ts trim                        the cache within STILLFAIL_NATIVE_CACHE_MAX_BYTES (unset: 10 GiB)
 //   node scripts/native.ts run <part>… -- <command…>   the command, with each part's variable set (STILLFAIL_MESH_NATIVE, …)
@@ -808,8 +809,8 @@ const PARTS: Record<string, Part> = {
   },
   // The station in Pion, `stillfail-station-pion`: the station host (pion/station-host/scripts/build.sh, its pion.lock's
   // compiler) on every platform. Linked against libstillfail_shell.a (`shell-apple-station` on macOS, `shell-station`
-  // elsewhere); build.sh refuses a binary that links anything but the system's. Bundled beside
-  // Node: the default engine on Linux and macOS, on Windows only where `config.json` `"engine"` names `"pion"`.
+  // elsewhere); build.sh refuses a binary that links anything but the system's. Bundled beside Node.
+  // Pion is the default on all platforms, including Windows, unless STILLFAIL_STATION_ENGINE or `config.json` `"engine"` names one.
   "station-pion": {
     files: (t) => [exe("stillfail-station-pion")(t)],
     targets: STATION_BINS,
@@ -2496,7 +2497,7 @@ const mainFile = (part: string, target: Target, dir: string) => join(dir, P(part
 
 async function main(argv: string[]) {
   const [cmd, ...args] = argv;
-  useTree = ["files", "status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
+  useTree = ["fetch-many", "files", "status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
   switch (cmd) {
     case "key": { const [p, t] = pair(args); console.log(key(p, t)); return; }
     // A Windows release's programs (scripts/station-bundle.sh): check-win DIR TARGET [--redist NAME]…
@@ -2537,6 +2538,22 @@ async function main(argv: string[]) {
       return;
     }
     case "fetch": { const [p, t] = pair(args); console.log(await get(p, t, "fetch")); return; }
+    case "fetch-many": {
+      if (!args.length) throw new Error("usage: native.ts fetch-many <part>:<target>…");
+      // acquire() waits synchronously. Two workers must never lock the same cache directory.
+      const pairs = [...new Set(args)].map(spec => {
+        if (!/^[^:]+:[^:]+$/.test(spec)) throw new Error(`expected <part>:<target>, got ${spec}`);
+        return pair(spec.split(":"));
+      });
+      let failed = 0;
+      const paths = await inTurn(pairs, 12, async ([p, t]) => {
+        try { return await get(p, t, "fetch"); }
+        catch (err) { failed++; log(`${p}:${t}: ${err}`); }
+      });
+      for (const path of paths) if (path) console.log(path);
+      if (failed) throw new Error(`could not fetch ${failed} of ${pairs.length} native archives`);
+      return;
+    }
     // The cache within STILLFAIL_NATIVE_CACHE_MAX_BYTES, for jobs that get no part (.github/actions/setup-mac/prune-disk.sh).
     case "trim": { trimCache(cacheBudget() || LOCAL_BUDGET_BYTES); return; }
     case "build": { const [p, t] = pair(args); console.log(await get(p, t, "build")); return; }

@@ -400,7 +400,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             }
           }, loc="src/sfpages/chat_row_node.pion@stillfail")
           // (no second line here: its ring breathes as its own)
-          col.show(at_once=true, fn() { !updating() && tone() != "" && !renaming() }, fn(m) { chat_mark_node(m, tone, echoed=fn() { false }, touch_row=finger, task_icon=true) }, loc="src/sfpages/chat_row_node.pion@stillfail")
+          col.show(at_once=true, fn() { !updating() && tone() != "" && !renaming() }, fn(m) { chat_mark_node(m, tone, key=key, echoed=fn() { false }, touch_row=finger, task_icon=true) }, loc="src/sfpages/chat_row_node.pion@stillfail")
           // (no mark of its own: what its second line would lead with (watched, waiting, asking, archived) in its
           // place, as that line has it)
           let lead_now = fn() {
@@ -423,7 +423,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           // (under a folder's heading: out before its words, in the reserved mark column, taking none of the line)
           sf::style_node(m, fn() { if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
-          chat_mark_in(m, tone, echoed~, touch_row=finger, task_icon=true)
+          chat_mark_in(m, tone, key=key, echoed~, touch_row=finger, task_icon=true)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
       }
       h.pick(renaming, fn(n, editing) {

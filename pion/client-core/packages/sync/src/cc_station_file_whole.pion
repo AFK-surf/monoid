@@ -14,6 +14,7 @@ import "protocol"
 /// (a thumbnail), and its bytes.
 struct FileWhole {
   type_ : String
+  thumb_only : Bool
   preview : Bool
   held : Bool
   bytes : Bytes
@@ -296,7 +297,12 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
 /// A chat's file whole (`requests.ts` `file` through `whole-file.ts` `wholeFile`/`once`): one read for every asker of
 /// it at once, the rest waiting for it. Its type and bytes.
 fn ClientCore::whole_file_k(self : ClientCore, st : String, key : String, name : String, k : (Result[(String, Bytes), FileFail]) -> Unit) -> Unit {
-  self.whole_file_as_k(st, key, name, "", None, k)
+  self.whole_file_as_k(st, key, name, "", None, fn(r) {
+    match r {
+      Ok(w) => k(Ok((w.type_, w.bytes)))
+      Err(f) => k(Err(f))
+    }
+  })
 }
 
 /// A chat's file whole as `thumb` says (`""` the file, `"1"` its thumbnail, `"2"` the viewer's preview, or the file
@@ -309,7 +315,7 @@ fn ClientCore::whole_file_as_k(
   name : String,
   thumb : String,
   progress : Option[(Int64, Option[Int64]) -> Unit],
-  k : (Result[(String, Bytes), FileFail]) -> Unit,
+  k : (Result[FileWhole, FileFail]) -> Unit,
 ) -> Unit {
   let thumb_json = if thumb == "2" {
     base_codec::json_str("preview")
@@ -334,7 +340,7 @@ fn ClientCore::whole_file_as_k(
     }
     None => ()
   }
-  let waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit] = [k]
+  let waiting : Array[(Result[FileWhole, FileFail]) -> Unit] = [k]
   let heard : Array[(Int64, Option[Int64]) -> Unit] = []
   match progress {
     Some(f) => heard.push(f)
@@ -356,7 +362,7 @@ fn ClientCore::whole_file_as_k(
     ""
   })
   let bulk = thumb != "1"
-  let done = fn(answer : Result[(String, Bytes), FileFail]) -> Unit {
+  let done = fn(answer : Result[FileWhole, FileFail]) -> Unit {
     match self.station_files.wholes.get(wkey) {
       Some(w) => if w.id == whole.id { self.station_files.wholes.remove(wkey) } else { return }
       None => return
@@ -375,7 +381,7 @@ struct WholeAttempt {
   bulk : Bool
   whole : WholeRead
   tell : (Int64, Option[Int64]) -> Unit
-  done : (Result[(String, Bytes), FileFail]) -> Unit
+  done : (Result[FileWhole, FileFail]) -> Unit
 }
 
 /// One read of a whole file (`again`: the one more asked), a call of its own each, never a closure kept where it reads
@@ -391,6 +397,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
   let loaded : Array[Int64] = [0L]
   let told : Array[Int64] = [0L]
   let total : Array[Option[Int64]] = [None]
+  let thumb_only = [false]
   let kind : Array[String] = [""]
   let step : Array[Int64] = [65536L]
   let came_via_hub = [false]
@@ -400,6 +407,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       return
     }
     let reply = HttpReply::{ status: status, headers: headers, body: Bytes::new(0) }
+    thumb_only[0] = reply_header(reply, "stillfail-thumb-only") == Some("1")
     kind[0] = reply_header(reply, "content-type").unwrap_or("")
     total[0] = header_int(reply, "content-length")
     // (every hundredth, else every 64 KB, a small one's every twentieth: a chat's thumbnail is 11-13 KB)
@@ -421,13 +429,13 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       told[0] = loaded[0]
     }
   }, fn(r : Result[HttpReply, FileFail]) -> Unit {
-    let answer : Result[(String, Bytes), FileFail] = match r {
+    let answer : Result[FileWhole, FileFail] = match r {
       Err(f) => Err(f)
       Ok(reply) =>
       if reply.status != 200 {
         Err(file_fail(protocol::CoreError::{ code: "http_" + reply.status.to_string(), message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, reply.status))
       } else {
-        Ok((kind[0], join_pieces(pieces)))
+        Ok(FileWhole::{ type_: kind[0], thumb_only: thumb_only[0], preview: false, held: false, bytes: join_pieces(pieces) })
       }
     }
     match answer {
@@ -453,6 +461,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
 /// which it is (`version`: the preview's, as `stillfail-preview` says; 0 where the station made none and the part is
 /// the image's own; None from a station from before, which answers the image's part).
 struct PreviewHead {
+  thumb_only : Bool
   type_ : String
   total : Int64
   version : Option[Int64]
@@ -479,7 +488,7 @@ fn ClientCore::preview_part_k(
     }
     let reply = HttpReply::{ status: status, headers: headers, body: Bytes::new(0) }
     match header_int(reply, "stillfail-total") {
-      Some(total) => said(PreviewHead::{ type_: reply_header(reply, "content-type").unwrap_or(""), total: total, version: header_int(reply, "stillfail-preview") })
+      Some(total) => said(PreviewHead::{ thumb_only: reply_header(reply, "stillfail-thumb-only") == Some("1"), type_: reply_header(reply, "content-type").unwrap_or(""), total: total, version: header_int(reply, "stillfail-preview") })
       None => ()
     }
   }, fn(piece : Bytes) -> Unit {
@@ -509,7 +518,7 @@ fn ClientCore::preview_part_k(
       Some(t) => t
       None => offset + received[0]
     }
-    k(Ok(PreviewHead::{ type_: reply_header(reply, "content-type").unwrap_or(""), total: total, version: header_int(reply, "stillfail-preview") }))
+    k(Ok(PreviewHead::{ thumb_only: reply_header(reply, "stillfail-thumb-only") == Some("1"), type_: reply_header(reply, "content-type").unwrap_or(""), total: total, version: header_int(reply, "stillfail-preview") }))
   }, bulk=true)
 }
 
@@ -519,7 +528,7 @@ fn kept_beside(type_ : String, b64 : String) -> FileWhole {
     Ok(b) => b
     Err(_) => Bytes::new(0)
   }
-  FileWhole::{ type_: type_, preview: false, held: true, bytes: bytes }
+  FileWhole::{ type_: type_, preview: false, thumb_only: false, held: true, bytes: bytes }
 }
 
 /// Its bytes as base64, as a thumbnail is kept (`calls.ts` `base64`).

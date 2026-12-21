@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -297,6 +298,82 @@ test("the native handoff posts metadata and sends the archive directly to the si
       assert.match(run.stdout, /Verified from R2/);
       assert.equal(readFileSync(join(destination, name), "utf8"), "part");
     }
+  }
+});
+
+test("four native PUTs keep receipt order, isolate a late 401 refresh, and publish only complete archives", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-put-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const natives = join(dir, "natives");
+  mkdirSync(natives);
+  const chunk = 4 * 1024 * 1024;
+  const bytes = Buffer.concat([0, 1, 2, 3].map(i => Buffer.alloc(i === 3 ? 17 : chunk, i)));
+  const name = `station-pion-linux-x64-${"0".repeat(24)}.tar.gz`;
+  writeFileSync(join(natives, name), bytes);
+  const sha = "a".repeat(40);
+  const prefix = `1700000000-${sha}/`;
+  const mock = `
+    import assert from "node:assert/strict";
+    const scenario = process.env.SCENARIO;
+    const key = i => "${prefix}" + String(i).padStart(36, "0");
+    const fourth = Promise.withResolvers();
+    const refreshing = Promise.withResolvers();
+    const onOrigin = Promise.withResolvers();
+    let signed = 0, tokens = 0, attempts = 0;
+    globalThis.fetch = async (at, init) => {
+      const url = new URL(at);
+      if (url.hostname === "oidc.example") {
+        const direct = url.searchParams.get("audience") === "https://app.monoid.build";
+        if (!direct) return Response.json({ value: "origin" });
+        if (++tokens === 1) return Response.json({ value: "direct" });
+        refreshing.resolve();
+        await onOrigin.promise;
+        return Response.json({ value: "late-direct" });
+      }
+      if (url.hostname === "app.monoid.build") {
+        assert.equal(init.headers.authorization, "Bearer direct");
+        const i = signed++;
+        if (scenario === "fallback") {
+          if (i < 2) return new Response(null, { status: 401 });
+          await refreshing.promise;
+          return new Response(null, { status: 404 });
+        }
+        const receipt = key(i);
+        return Response.json({ receipt, upload: "https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/" + receipt + "?X-Amz-Signature=test" });
+      }
+      assert.equal(init.method, "PUT");
+      const i = init.body[0];
+      if (url.hostname === "app.still.fail") {
+        assert.equal(init.headers.authorization, "Bearer origin");
+        onOrigin.resolve();
+        return Response.json({ receipt: key(i) });
+      }
+      assert.ok(url.pathname.endsWith(key(i)));
+      if (i === 0 || scenario === "denied" && i === 1) await fourth.promise;
+      if (i === 3) fourth.resolve();
+      if (i === 1 && scenario === "denied") return new Response(null, { status: 403 });
+      if (i === 1 && scenario === "retry" && ++attempts === 1) return new Response(null, { status: 429 });
+      return new Response(null);
+    };`;
+  for (const scenario of ["ordered", "fallback", "denied", "retry"]) {
+    const manifest = join(dir, scenario + ".json");
+    const run = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(mock), script, "put", natives, manifest], {
+      encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
+        STILLFAIL_NATIVE_PUT_CONCURRENCY: "4", SCENARIO: scenario,
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" },
+    });
+    if (scenario === "denied") {
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /R2 upload returned HTTP 403/);
+      assert.throws(() => readFileSync(manifest), { code: "ENOENT" });
+      continue;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    if (scenario === "retry") assert.match(run.stderr, /attempt 1 failed \(HTTP 429\)/);
+    const route = scenario === "fallback" ? "" : "monoid/";
+    const chunks = [0, 1, 2, 3].map(i => route + prefix + String(i).padStart(36, "0"));
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), [{ name, chunks, sha256: createHash("sha256").update(bytes).digest("hex") }]);
   }
 });
 

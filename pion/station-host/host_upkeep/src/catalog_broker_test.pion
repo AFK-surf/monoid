@@ -505,6 +505,7 @@ test "LiveView publish and CloudSource restore run over CloudBroker ReplicaSink 
   let view = live_ok(LiveView::new(poison_client, "ws", CA_ORIGIN, writer))
   let heads = live_ok(view.all_heads())
   let head = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CA_ORIGIN,
     workspace: "ws",

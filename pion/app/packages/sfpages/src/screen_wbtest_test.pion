@@ -4358,3 +4358,111 @@ test "remote screen keyboard paste splits single lines over 16384 UTF-16 code un
     panic("expected refusal toast after screen.input error, got: " + sfbase::toast_words())
   }
 }
+
+///|
+test "screen_node blocked states (pending/revoked) render cleanly, emit zero screen.view, audit clean, and respect Back/Escape/lone/in_tab" {
+  let check_case = fn(w : Double, h : Double, pending : Bool, lone : Bool, in_tab : Bool) {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let base = sffixture::fixture("settings")
+    sfbase::reset()
+    let opens = signals::ref_new(0)
+    let closes = signals::ref_new(0)
+    let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, _params, _bytes, _on_val, _done) {
+      if name == "screen.view" {
+        opens.v += 1
+        opens.v
+      } else {
+        0
+      }
+    } }
+    if pending {
+      sfbase::workspace_owner_invalidate("ws-1")
+    } else {
+      let revoked_snap = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-a")), ("email", codec::Json::String("lin@example.com"))]))), ("loaded", codec::Json::True), ("workspaces", codec::Json::Array([])), ("ownedWorkspaces", codec::Json::Array([]))]))])
+      sfbase::workspace_owners_sync_json(Some(revoked_snap))
+    }
+    let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "android:R5", title: "Pixel 9", until_gone: false }
+    let on_close : Option[() -> Unit] = if lone || in_tab {
+      Some(fn() { closes.v += 1 })
+    } else {
+      Option::None
+    }
+    if !lone && !in_tab {
+      sfbase::open_page(.Screen(at))
+    }
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0), loc="src/sfpages/screen_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_wbtest_test.pion@stillfail") |> ignore
+      screen_node(root, src, at, fn() { sf::no_frame }, on_close?=on_close, in_tab=in_tab, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    }, w=w, h=h, platform=0, keeps_sources=true, loc="src/sfpages/screen_wbtest_test.pion@stillfail")
+    t.draw()
+    t.draw()
+    let tag = "w=" + w.to_string() + " pending=" + pending.to_string() + " lone=" + lone.to_string() + " in_tab=" + in_tab.to_string()
+    if opens.v != 0 {
+      panic(tag + ": expected 0 screen.view calls, got " + opens.v.to_string())
+    }
+    let want_text = if pending { sf::t("common.connecting") } else { sf::t("android-misc.screen.denied") }
+    if !(t.find(want_text) is Some(_)) {
+      panic(tag + ": missing expected text " + want_text)
+    }
+    let find_back = fn() -> Option[(Double, Double)] {
+      let lbl = sf::t("common.back")
+      for s in t.semantics() {
+        if s.label == lbl && !s.hidden {
+          let (x, y, bw, bh) = s.rect
+          return Some((x + bw / 2.0, y + bh / 2.0))
+        }
+      }
+      Option::None
+    }
+
+    if lone || in_tab {
+      if find_back() is Some(_) {
+        panic(tag + ": Back button must be omitted")
+      }
+    } else {
+      if !(find_back() is Some(_)) {
+        panic(tag + ": missing Back button")
+      }
+    }
+    {
+      let findings = t.audit()
+      if findings != [] {
+        panic(tag + ": audit failed: " + findings.join("; "))
+      }
+    }
+    t.key(ui::key_escape)
+    t.draw()
+    if lone || in_tab {
+      if closes.v != 0 {
+        panic(tag + ": Escape must not invoke on_close")
+      }
+    } else {
+      if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+        panic(tag + ": Escape must close screen page")
+      }
+      // Re-open and test tapping Back button
+      sfbase::open_page(.Screen(at))
+      t.draw()
+      match find_back() {
+        Some((x, y)) => t.tap(x, y)
+        Option::None => panic(tag + ": missing Back button before tap")
+      }
+      t.draw()
+      if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+        panic(tag + ": Back button must close screen page")
+      }
+    }
+    ui::run_let_go()
+  }
+  for pending in [true, false] {
+    check_case(900.0, 600.0, pending, false, false)
+    check_case(390.0, 844.0, pending, false, false)
+    check_case(900.0, 600.0, pending, true, false)
+    check_case(900.0, 600.0, pending, false, true)
+  }
+}

@@ -91,10 +91,13 @@ fn Copies::level_newest_on(
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
       peer_patch=self.peer_patch.get(peer).unwrap_or(false),
       on_patch=fn(p : Bool) -> Unit { self.peer_patch.set(peer, p) },
+      peer_light=self.peer_light.get(peer).unwrap_or(false),
+      on_light=fn(v) { self.peer_light.set(peer,v) },
       peer_manifest=self.peer_manifest.get(peer).unwrap_or(false),
       on_manifest=fn(m : Bool) -> Unit { self.peer_manifest.set(peer, m) },
-      // (a keeper station holds the chats alone, copies.ts `#level`)
-      include_transcripts=false,
+      chat=self.chat_path(peer),
+      include_attachments=self.backup.include_attachments,
+      include_transcripts=!self.chat_path(peer) && self.backup.include_transcripts,
     ) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {
@@ -227,9 +230,9 @@ fn Copies::level_on(
     let wss = self.relevel.keys()
     self.relevel.clear()
     for x in wss {
-      for p in self.targets(x) {
+      self.level_all_on(x, fn(p : String) -> Unit {
         self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
-      }
+      })
     }
   }
 }
@@ -304,9 +307,9 @@ fn Copies::level_once_on(
         fn(was_away : Bool) -> (String, Bool) { probe_peer(peer, ws, f, was_away) },
         log_err,
         fn() -> Unit {
-          for p in self.targets(ws) {
+          self.level_all_on(ws, fn(p : String) -> Unit {
             self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
-          }
+          })
         },
         start_ms=start_ms,
         on_trace=on_trace,
@@ -334,6 +337,30 @@ fn Copies::on_level_error(
   start_ms~ : Int64 = -1L,
   on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
+  if f.why == RELAY_NO_LONGER_NEEDED {
+    k.known = None
+    k.error = None
+    k.reason = ""
+    k.answers = false
+    k.again_at = -1L
+    self.prune_non_targets(ws)
+    return
+  }
+  if f.why == RELAY_QUOTA {
+    k.known = None
+    k.error = Some(f.why)
+    k.reason = "quota"
+    k.answers = true
+    k.again_at = relay_retry(self.data,now_ms())
+    return
+  }
+  if (f.why == host_mesh::NOT_LAN_WHY || f.why == host_mesh::NOT_DIRECT_WHY) && self.chat_path(peer) {
+    self.found_not_lan(peer, now_ms())
+    k.known = None
+    k.error = None
+    on_relevel()
+    return
+  }
   let not_lan = f.why == host_mesh::NOT_LAN_WHY
   if not_lan { self.found_not_lan(peer, now_ms()) }
   let refused_copies = !f.unreached && (f.why.contains("not accepting copies") || f.why.contains("disk is low"))

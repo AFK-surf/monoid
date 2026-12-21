@@ -370,11 +370,12 @@ fn apply_own_node_path_to_launch(
   os : String,
   arch : String,
   words : host_upkeep::Words,
+  failure~ : Array[TurnFailKind] = [],
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let path_for_check = spec_env_path(spec.env, base_path, os)
   let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
-    return Err(missing_runtime_error(words, runtime, spec.program))
+    return Err(missing_runtime_error(data, words, runtime, spec.program, failure~))
   }
   // (the launch with its own Node's directories put behind PATH: a new one, its environment immutable)
   let env = spec.env.to_array()
@@ -382,25 +383,18 @@ fn apply_own_node_path_to_launch(
   Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
 }
 
-fn missing_runtime_error(words : host_upkeep::Words, runtime : String, prog : String) -> String {
-  let label = match runtime {
-    "claude" => "Claude Code"
-    "codex" => "Codex"
-    "agy" => "Antigravity"
-    "dsh" => "DeepSeek Harness"
-    "cursor" => "Cursor"
-    "copilot" => "GitHub Copilot"
-    "pi" => "Pi"
-    "grok" => "Grok Build"
-    "devin" => "Devin"
-    "hermes" => "Hermes Agent"
-    "kiro" => "Kiro"
-    "fx" => "fx"
-    "vibe" => "Mistral Vibe"
-    "acp" => "ACP"
-    "mar" => "Monoid Agent Runtime"
-    _ => prog
+fn missing_runtime_label(runtime : String, prog : String) -> String {
+  match station_drivers::runtime_kind_from_str(runtime) {
+    Some(k) => station_drivers::runtime_label(k)
+    None => prog
   }
+}
+
+// Only local launch checks can set this category. Never infer it from runner output.
+fn missing_runtime_error(data : String, words : host_upkeep::Words, runtime : String, prog : String, failure~ : Array[TurnFailKind] = []) -> String {
+  if failure.length() > 0 { failure[0] = TurnFailKind::RuntimeMissing(runtime) }
+  notify_runtime_missing(data, runtime)
+  let label = missing_runtime_label(runtime, prog)
   "⚠️ " + words.tr("station.notice.runtimeMissing", [("name", label)])
 }
 
@@ -478,7 +472,7 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = [], lent_renews~ : Bool = true, plugin_tools~ : Bool = false, console_only~ : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = [], lent_renews~ : Bool = true, plugin_tools~ : Bool = false, console_only~ : Bool = false, failure~ : Array[TurnFailKind] = []) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let words = host_upkeep::config_lang(w, data)
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -539,7 +533,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
-  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
@@ -574,6 +568,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     "copilot" => find_copilot_sdk(w, data)
     _ => None
   }
+  if !in_process_runner { check_launch_sdk(data, words, runtime, sdk_dir, failure)? }
   let ckey = if runtime == "cursor" { read_cursor_key(profile.home) } else { None }
   let ctok = if runtime == "copilot" { read_copilot_token(profile) } else { None }
   let raw_resume = optional(text_column(row,"runtime_session_id"))
@@ -633,7 +628,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
-    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words)?
+    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~)?
   } else { spec1 }
   let spec3 = if !in_process_runner {
     apply_vibe_bridge_to_launch(spec2, assets, base_path, os)
@@ -642,10 +637,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     io_eprintln(w, "WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.")
   }
   let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup)?
-  if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
+  if !in_process_runner && (((kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy") || (runtime == "claude" && spec.pty_mode)) {
+    let command = if runtime == "claude" { "claude" } else { "agy" }
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
-    if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
-      return Err(missing_runtime_error(words, runtime, "agy"))
+    if !host_upkeep::program_on_path_for_os(effective_path, command, os) {
+      return Err(missing_runtime_error(data, words, runtime, command, failure~))
     }
   }
   match kind {
@@ -942,4 +938,11 @@ pub fn host_self_executable() -> Option[String] {
   let out = if n > 0 { Some(bytes_from_ptr(buf, n).to_string()) } else { None }
   ptr_free(buf)
   out
+}
+
+fn check_launch_sdk(data : String, words : host_upkeep::Words, runtime : String, sdk_dir : Option[String], failure : Array[TurnFailKind]) -> Result[Unit, String] {
+  if (runtime == "cursor" || runtime == "copilot") && sdk_dir.is_none() {
+    return Err(missing_runtime_error(data, words, runtime, runtime, failure~))
+  }
+  Ok(())
 }

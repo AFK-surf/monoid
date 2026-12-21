@@ -396,7 +396,10 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(0)),("size",base_codec::json_int(0))])))
     fields.push(("signInUntil",match self.sign_in_until { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
     fields.push(("signInOpenedAt",match self.sign_in_opened_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
-    if self.state.leaf != "" { fields.push(("stateDir",base_codec::json_str(self.state.root + "/" + self.state.leaf))) }
+    match self.state.tracker.state_dir {
+      Some(dir) => fields.push(("stateDir",base_codec::json_str(dir)))
+      None => ()
+    }
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }

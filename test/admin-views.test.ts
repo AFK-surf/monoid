@@ -735,3 +735,17 @@ test("a_workspaces_page_says_whether_its_chat_lists_show_only_each_members_own_c
     ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：开启"],
   ]);
 });
+
+test("workspace detail keeps the organization and the managed flag only when present", () => {
+  const input = workspaces();
+  const w = input.workspaces[0];
+  w.org = { name: "Missing ID" };
+  assert.equal("org" in workspace("w1", input, users(), NOW), false);
+  w.org = { id: "org", name: "Studio" };
+  w.stations[0].managed = "org";
+  w.stations[1].managed = "unknown";
+  const page = workspace("w1", input, users(), NOW);
+  assert.deepEqual(page.org, w.org);
+  assert.equal(page.stations[0].managed, "org");
+  assert.equal("managed" in page.stations[1], false);
+});

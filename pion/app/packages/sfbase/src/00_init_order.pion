@@ -2868,6 +2868,8 @@ let workspace_owners_seen_snapshot : signals::Ref[Bool] = signals::ref_new(false
 
 // origin: source.mbt:744:5:59:59
 pub let workspace_owners_version : signals::Signal[Int] = signals::signal(0)
+// monoid-process-global: monotonic counter bumped on authoritative workspaces snapshot syncs, shared across windows alongside workspace_owners_version
+pub let workspace_owners_sync_seq : signals::Signal[Int] = signals::signal(0)
 
 // origin: source.mbt:795:1:45:64
 let workspace_revoked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -3049,6 +3051,7 @@ let words_keys : String =
 "android-chat.file.drawFailed\u{1e}" +
 "android-chat.file.failed\u{1e}" +
 "android-chat.file.image.failed\u{1e}" +
+"android-chat.file.image.thumbOnly\u{1e}" +
 "android-chat.file.image.whole\u{1e}" +
 "android-chat.file.install\u{1e}" +
 "android-chat.file.installFailed\u{1e}" +
@@ -5536,6 +5539,8 @@ let words_keys : String =
 "web-pages.archive.restoreNamed\u{1e}" +
 "web-pages.archive.restored\u{1e}" +
 "web-pages.archive.title\u{1e}" +
+"web-pages.backup.addStorage\u{1e}" +
+"web-pages.backup.archivePaused\u{1e}" +
 "web-pages.backup.batch.acceptOff\u{1e}" +
 "web-pages.backup.batch.acceptOn\u{1e}" +
 "web-pages.backup.batch.apply\u{1e}" +
@@ -5543,9 +5548,20 @@ let words_keys : String =
 "web-pages.backup.batch.descriptionNamed\u{1e}" +
 "web-pages.backup.batch.keep\u{1e}" +
 "web-pages.backup.batch.manualSelfNote\u{1e}" +
+"web-pages.backup.batch.off\u{1e}" +
+"web-pages.backup.batch.on\u{1e}" +
 "web-pages.backup.batch.open\u{1e}" +
 "web-pages.backup.batch.title\u{1e}" +
+"web-pages.backup.chatsOnly\u{1e}" +
 "web-pages.backup.description\u{1e}" +
+"web-pages.backup.history\u{1e}" +
+"web-pages.backup.historyNote\u{1e}" +
+"web-pages.backup.localOnly\u{1e}" +
+"web-pages.backup.localOnlyNote\u{1e}" +
+"web-pages.backup.noHistory\u{1e}" +
+"web-pages.backup.noOriginals\u{1e}" +
+"web-pages.backup.originals\u{1e}" +
+"web-pages.backup.originalsNote\u{1e}" +
 "web-pages.backup.s3.about\u{1e}" +
 "web-pages.backup.s3.allCovered\u{1e}" +
 "web-pages.backup.s3.partialCount\u{1e}" +
@@ -6937,6 +6953,7 @@ let words_keys : String =
 "web-pages.remote.folders.planNew\u{1e}" +
 "web-pages.remote.folders.planSays\u{1e}" +
 "web-pages.remote.folders.planToTeam\u{1e}" +
+"web-pages.remote.folders.removed\u{1e}" +
 "web-pages.remote.folders.scopePersonal\u{1e}" +
 "web-pages.remote.folders.scopeTeam\u{1e}" +
 "web-pages.remote.folders.signInRefused\u{1e}" +
@@ -8338,6 +8355,7 @@ let en_packed : String =
 "Couldn't draw image\u{1e}" +
 "Failed\u{1e}" +
 "Can't show this image here\u{1e}" +
+"Thumbnail only (original excluded from backup)\u{1e}" +
 "View original ({size})\u{1e}" +
 "Install\u{1e}" +
 "Couldn't install: {error}\u{1e}" +
@@ -10825,6 +10843,8 @@ let en_packed : String =
 "Restore “{title}”\u{1e}" +
 "Restored to the list\u{1e}" +
 "Archived\u{1e}" +
+"Add R2 / S3\u{1e}" +
+"Turning off either option pauses new cloud archives and automatic local cleanup for this destination. You can still read and restore existing archives.\u{1e}" +
 "Don't allow\u{1e}" +
 "Allow\u{1e}" +
 "Apply changes\u{1e}" +
@@ -10832,9 +10852,20 @@ let en_packed : String =
 "Only fields you change below are updated; everything else stays as configured on each station. Applies to all {n} online stations ({names}).\u{1e}" +
 "Keep per station\u{1e}" +
 "Each station skips itself; pick enough targets so every online station has at least 1 other peer.\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
 "Batch edit\u{1e}" +
 "Batch edit\u{1e}" +
-"Stations automatically back up to 2 other online stations in this workspace, and can also back up encrypted copies to R2 / S3.\u{1e}" +
+"Chats, thumbnails, and small files only\u{1e}" +
+"Stations automatically back up chats, thumbnails, and small files across networks. On the same LAN, they can also sync originals, large files, and agent activity. Encrypted backups to R2 / S3 are also available.\u{1e}" +
+"Back up agent activity\u{1e}" +
+"Full agent transcripts can take up a lot of space. They sync only on the same LAN.\u{1e}" +
+"Originals and agent activity stay on this station only\u{1e}" +
+"Backups across networks include only chats, thumbnails and attachments up to 256 KB. Add R2 / S3 storage or another Station on the same LAN to back up everything.\u{1e}" +
+"Excludes agent activity\u{1e}" +
+"Excludes originals and large files\u{1e}" +
+"Back up original images and large files\u{1e}" +
+"Chats, thumbnails, and files up to 256 KB back up automatically across networks. Originals and large files sync only on the same LAN.\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
 "Configured on {count} of {n} online stations\u{1e}" +
@@ -12226,6 +12257,7 @@ let en_packed : String =
 "New\u{1e}" +
 "{folders} new folders, {items} tabs\u{1e}" +
 "Into team “{name}”\u{1e}" +
+"Removed “{name}”\u{1e}" +
 "Mine\u{1e}" +
 "Team\u{1e}" +
 "A sign-in in progress can't go in a folder\u{1e}" +
@@ -13615,6 +13647,7 @@ let ja_packed : String =
 "画像を生成できませんでした\u{1e}" +
 "失敗\u{1e}" +
 "この画像はここに表示できません\u{1e}" +
+"サムネイルのみ（軽量バックアップに原画像なし）\u{1e}" +
 "元の画像を表示（{size}）\u{1e}" +
 "インストール\u{1e}" +
 "インストールできませんでした：{error}\u{1e}" +
@@ -16102,6 +16135,8 @@ let ja_packed : String =
 "「{title}」を戻す\u{1e}" +
 "一覧に戻しました\u{1e}" +
 "アーカイブ済み\u{1e}" +
+"R2 / S3 を追加\u{1e}" +
+"どちらかをオフにすると、この保存先でのクラウドアーカイブの作成とローカル容量の自動解放を停止します。既存のアーカイブは引き続き閲覧、復元できます。\u{1e}" +
 "許可しない\u{1e}" +
 "許可する\u{1e}" +
 "変更を適用\u{1e}" +
@@ -16109,9 +16144,20 @@ let ja_packed : String =
 "変更した項目のみ更新し、それ以外は各 Station の設定をそのまま維持します。オンラインの全 {n} 台（{names}）に適用されます。\u{1e}" +
 "各 Station のまま維持\u{1e}" +
 "各 Station は自分自身を除外します。すべてのオンライン Station に他 1 台以上の送信先が残るように選択してください。\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
 "一括設定\u{1e}" +
 "一括設定\u{1e}" +
-"各 Station は同じワークスペース内のオンラインな他 2 台へ自動バックアップされ、暗号化した R2 / S3 にもバックアップできます。\u{1e}" +
+"チャット、サムネイル、小さな添付ファイルのみ\u{1e}" +
+"ネットワークをまたいでチャット、サムネイル、小さな添付ファイルを自動でバックアップします。同じ LAN では元の画像、大きな添付ファイル、実行履歴も同期できます。R2 / S3 への暗号化バックアップにも対応しています。\u{1e}" +
+"実行履歴をバックアップ\u{1e}" +
+"エージェントの実行過程をすべて含むため、容量が大きくなります。同じ LAN 内でのみ同期します。\u{1e}" +
+"元画像と実行履歴はこの端末にのみ保存されます\u{1e}" +
+"ネットワークをまたぐ軽量バックアップでは、チャット、サムネイル、256 KB 以下の添付ファイルのみを同期します。すべてのデータをバックアップするには、R2 / S3 ストレージを追加するか、同じ LAN に別の Station を追加してください。\u{1e}" +
+"実行履歴を除く\u{1e}" +
+"元の画像と大きな添付ファイルを除く\u{1e}" +
+"元の画像と大きな添付ファイルをバックアップ\u{1e}" +
+"チャット、サムネイル、256 KB 以下の添付ファイルはネットワークをまたいで自動でバックアップします。元の画像と大きな添付ファイルは同じ LAN 内でのみ同期します。\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
@@ -17503,6 +17549,7 @@ let ja_packed : String =
 "新規\u{1e}" +
 "フォルダを {folders} 個作成、{items} 件を整理\u{1e}" +
 "チーム「{name}」へ\u{1e}" +
+"「{name}」を削除しました\u{1e}" +
 "個人\u{1e}" +
 "チーム\u{1e}" +
 "ログイン中のセッションはフォルダに入れられません\u{1e}" +
@@ -18892,6 +18939,7 @@ let ko_packed : String =
 "이미지를 생성할 수 없습니다\u{1e}" +
 "실패\u{1e}" +
 "이 이미지를 여기에 표시할 수 없습니다\u{1e}" +
+"썸네일만 표시 (간편 백업에 원본 없음)\u{1e}" +
 "원본 보기 ({size})\u{1e}" +
 "설치\u{1e}" +
 "설치할 수 없습니다: {error}\u{1e}" +
@@ -21379,6 +21427,8 @@ let ko_packed : String =
 "‘{title}’ 복원\u{1e}" +
 "목록으로 복원됨\u{1e}" +
 "보관됨\u{1e}" +
+"R2 / S3 추가\u{1e}" +
+"하나라도 끄면 이 대상의 새 클라우드 보관 및 로컬 공간 자동 확보가 중지됩니다. 기존 보관 자료는 계속 읽고 복원할 수 있습니다.\u{1e}" +
 "허용 안 함\u{1e}" +
 "허용\u{1e}" +
 "변경 적용\u{1e}" +
@@ -21386,9 +21436,20 @@ let ko_packed : String =
 "아래에서 변경한 항목만 업데이트되며 나머지는 각 Station의 기존 설정을 유지합니다. 온라인 Station {n}대({names})에 적용됩니다.\u{1e}" +
 "Station별 설정 유지\u{1e}" +
 "각 Station은 자기 자신을 제외합니다. 모든 온라인 Station에 다른 대상이 1대 이상 남도록 선택하세요.\u{1e}" +
+"끄기\u{1e}" +
+"켜기\u{1e}" +
 "일괄 설정\u{1e}" +
 "일괄 설정\u{1e}" +
-"각 Station은 같은 워크스페이스의 온라인 Station 2대에 자동 백업되며, 암호화된 R2 / S3에도 백업할 수 있습니다.\u{1e}" +
+"채팅, 썸네일, 작은 파일만 포함\u{1e}" +
+"네트워크가 달라도 채팅, 썸네일, 작은 첨부 파일은 자동으로 백업됩니다. 같은 LAN에서는 원본 이미지, 큰 첨부 파일, 실행 기록도 동기화할 수 있습니다. R2 / S3 암호화 백업도 지원합니다.\u{1e}" +
+"실행 기록 백업\u{1e}" +
+"에이전트의 전체 실행 기록은 용량이 커서 같은 LAN에서만 동기화됩니다.\u{1e}" +
+"원본 이미지와 실행 기록은 이 기기에만 저장됩니다\u{1e}" +
+"다른 네트워크로 경량 백업할 때는 채팅, 썸네일, 256 KB 이하의 첨부 파일만 동기화합니다. 전체 데이터를 백업하려면 R2 / S3 스토리지를 추가하거나 같은 LAN에 다른 Station을 추가하세요.\u{1e}" +
+"실행 기록 제외\u{1e}" +
+"원본 이미지 및 큰 파일 제외\u{1e}" +
+"원본 이미지 및 큰 첨부 파일 백업\u{1e}" +
+"채팅, 썸네일, 256 KB 이하의 첨부 파일은 네트워크가 달라도 자동으로 백업됩니다. 원본 이미지와 큰 파일은 같은 LAN에서만 동기화됩니다.\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
@@ -22780,6 +22841,7 @@ let ko_packed : String =
 "새로\u{1e}" +
 "폴더 {folders}개 생성, {items}개 정리\u{1e}" +
 "팀 ‘{name}’ 에 넣기\u{1e}" +
+"‘{name}’ 제거됨\u{1e}" +
 "개인\u{1e}" +
 "팀\u{1e}" +
 "로그인 중인 세션은 폴더에 넣을 수 없습니다\u{1e}" +
@@ -24169,6 +24231,7 @@ let zh_packed : String =
 "无法生成图片\u{1e}" +
 "失败\u{1e}" +
 "此图片无法在此显示\u{1e}" +
+"仅缩略图（原图未随轻量备份同步）\u{1e}" +
 "查看原图（{size}）\u{1e}" +
 "安装\u{1e}" +
 "无法安装：{error}\u{1e}" +
@@ -26656,6 +26719,8 @@ let zh_packed : String =
 "恢复「{title}」\u{1e}" +
 "已恢复到列表\u{1e}" +
 "已归档\u{1e}" +
+"添加 R2 / S3\u{1e}" +
+"关闭任一项后，该目标将暂停新建云端归档和自动释放本地空间。已有归档仍可读取和恢复。\u{1e}" +
 "不允许\u{1e}" +
 "允许\u{1e}" +
 "应用修改\u{1e}" +
@@ -26663,9 +26728,20 @@ let zh_packed : String =
 "仅更新下方修改的选项，未改动的保持各台原样。将应用到全部 {n} 台在线 Station（{names}）。\u{1e}" +
 "保持各台原样\u{1e}" +
 "各台会自动跳过自己，请确保每台在线 Station 至少有 1 个其他目标。\u{1e}" +
+"关闭\u{1e}" +
+"开启\u{1e}" +
 "批量设置\u{1e}" +
 "批量设置\u{1e}" +
-"各 Station 默认自动互备到同工作区另外 2 台在线 Station，也可加密备份到 R2 / S3。\u{1e}" +
+"仅聊天、缩略图和小附件\u{1e}" +
+"跨网自动备份聊天、缩略图和小附件。同一局域网内还可同步原图、大附件和执行历史，也可加密备份到 R2 / S3。\u{1e}" +
+"备份执行历史\u{1e}" +
+"包含 Agent 的完整执行过程，占用空间较大，仅在同一局域网内同步。\u{1e}" +
+"原图与执行历史仅保存在本机\u{1e}" +
+"跨网轻量备份仅同步聊天、缩略图与不超过 256 KB 的小附件。添加 R2 / S3 对象存储，或在同一局域网内增加 Station，即可备份完整数据。\u{1e}" +
+"不含执行历史\u{1e}" +
+"不含原图和大附件\u{1e}" +
+"备份原始图片与大附件\u{1e}" +
+"聊天记录、缩略图与不超过 256 KB 的小附件始终跨网自动备份。原图和大附件仅在同一局域网内同步。\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
@@ -28057,6 +28133,7 @@ let zh_packed : String =
 "新建\u{1e}" +
 "新建 {folders} 个文件夹，整理 {items} 项\u{1e}" +
 "放入团队「{name}」\u{1e}" +
+"已移除「{name}」\u{1e}" +
 "个人\u{1e}" +
 "团队\u{1e}" +
 "登录中的会话不能加入文件夹\u{1e}" +
@@ -29446,6 +29523,7 @@ let zh_tw_packed : String =
 "無法產生圖片\u{1e}" +
 "失敗\u{1e}" +
 "此圖片無法在此顯示\u{1e}" +
+"僅縮圖（輕量備份不含原圖）\u{1e}" +
 "查看原圖（{size}）\u{1e}" +
 "安裝\u{1e}" +
 "無法安裝：{error}\u{1e}" +
@@ -31933,6 +32011,8 @@ let zh_tw_packed : String =
 "還原「{title}」\u{1e}" +
 "已還原到列表\u{1e}" +
 "已封存\u{1e}" +
+"新增 R2 / S3\u{1e}" +
+"關閉任一項後，此目標會暫停建立雲端封存及自動釋放本機空間。既有封存仍可讀取和還原。\u{1e}" +
 "不允許\u{1e}" +
 "允許\u{1e}" +
 "套用修改\u{1e}" +
@@ -31940,9 +32020,20 @@ let zh_tw_packed : String =
 "僅更新下方修改的選項，未更動的維持各台原樣。將套用到全部 {n} 台線上 Station（{names}）。\u{1e}" +
 "維持各台原樣\u{1e}" +
 "各台會自動跳過自己，請確保每台線上 Station 至少有 1 個其他目標。\u{1e}" +
+"關閉\u{1e}" +
+"開啟\u{1e}" +
 "批次設定\u{1e}" +
 "批次設定\u{1e}" +
-"各 Station 預設自動互備到同工作區另外 2 台線上 Station，也可加密備份到 R2 / S3。\u{1e}" +
+"僅聊天、縮圖和小型附件\u{1e}" +
+"跨網自動備份聊天、縮圖和小型附件。同一區域網路內還可同步原圖、大型附件和執行記錄，也可加密備份到 R2 / S3。\u{1e}" +
+"備份執行記錄\u{1e}" +
+"包含 Agent 的完整執行過程，佔用空間較大，只在同一區域網路內同步。\u{1e}" +
+"原圖與執行記錄僅儲存在本機\u{1e}" +
+"跨網路輕量備份只同步聊天、縮圖和不超過 256 KB 的小附件。新增 R2 / S3 物件儲存空間，或在同一區域網路內新增 Station，即可備份完整資料。\u{1e}" +
+"不含執行記錄\u{1e}" +
+"不含原圖和大型附件\u{1e}" +
+"備份原始圖片與大型附件\u{1e}" +
+"聊天記錄、縮圖與不超過 256 KB 的附件一律跨網自動備份。原圖和大型附件只在同一區域網路內同步。\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
@@ -33334,6 +33425,7 @@ let zh_tw_packed : String =
 "新增\u{1e}" +
 "新增 {folders} 個資料夾，整理 {items} 項\u{1e}" +
 "放入團隊「{name}」\u{1e}" +
+"已移除「{name}」\u{1e}" +
 "個人\u{1e}" +
 "團隊\u{1e}" +
 "登入中的工作階段不能加入資料夾\u{1e}" +

@@ -468,6 +468,8 @@ pub struct Client {
   priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
+  priv delivery_listeners : Array[(Int, (String, Option[codec::Json], Bool) -> Unit)]
+  priv mut next_delivery_listener : Int
   // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
   priv drag_deferred_ids : Array[Int]
 }
@@ -542,6 +544,8 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_auth_ctx: collections::ordered_map_new(),
     auth_listeners: [],
     next_auth_listener: 1,
+    delivery_listeners: [],
+    next_delivery_listener: 1,
     drag_deferred_ids: [],
   }
 }
@@ -630,6 +634,22 @@ pub fn Client::on_auth_boundary(self : Client, f : (AuthScope) -> Unit) -> () ->
   fn() {
     match collections::arr_search_by(self.auth_listeners, fn(e) { e.0 == id }) {
       Some(i) => collections::arr_remove(self.auth_listeners, i) |> ignore
+      None => ()
+    }
+  }
+}
+
+///|
+/// Registers a listener invoked synchronously whenever an active topic receives an authoritative delivery
+/// (`value`, `delta`, `same`, or `error`) in `Client::take`, passing `(topic_name, value, has_error)`.
+/// Returns a deregistration closure.
+pub fn Client::on_topic_delivered(self : Client, f : (String, Option[codec::Json], Bool) -> Unit) -> () -> Unit {
+  let id = self.next_delivery_listener
+  self.next_delivery_listener += 1
+  self.delivery_listeners.push((id, f))
+  fn() {
+    match collections::arr_search_by(self.delivery_listeners, fn(e) { e.0 == id }) {
+      Some(i) => collections::arr_remove(self.delivery_listeners, i) |> ignore
       None => ()
     }
   }
@@ -3451,6 +3471,14 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let first = s.version <= 0
       s.version = if first { 1 } else { s.version + 1 }
       self.version += 1
+      if !self.delivery_listeners.is_empty() {
+        let delivered_name = topic_name(s.topic)
+        let delivered_val = s.value
+        let delivered_err = s.error is Some(_)
+        for entry in self.delivery_listeners.copy() {
+          (entry.1)(delivered_name, delivered_val, delivered_err)
+        }
+      }
       // (its first value an answer: @signals.first_told)
       if first {
         signals::first_told(fn() { s.changed() })

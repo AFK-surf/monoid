@@ -1384,7 +1384,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
   }, loc="src/sfbase/viewer_tab.pion@stillfail")
   |> ignore
   // (查看原图 at its foot: a big image's preview shown, Viewer::big_previewed)
-  s.show(fn() { !marked() && vw.whole_offered() && !vw.image_loading() }, fn(h) { whole_offer_node(h, vw, fn() { 0.0 }, fn() { 1.0 }) })
+  s.show(fn() { !marked() && (vw.thumb_only.get() || vw.whole_offered()) && !vw.image_loading() }, fn(h) { whole_offer_node(h, vw, fn() { 0.0 }, fn() { 1.0 }) })
   // marking's tools under it while it is marked, the stage giving them their room
   s.show(marked, fn(f) { tab_marks_foot_node(f) }, loc="src/sfbase/viewer_tab.pion@stillfail")
   // (what is beside it read ahead once its own has come (or failed), the tab's own: as what is beside it is said)
@@ -1578,6 +1578,8 @@ pub fn Viewer::window_offered(self : Viewer) -> Bool {
 fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.bytes.set(self.bytes.untracked())
   to.sniffed.set(self.sniffed.untracked())
+  to.thumb_mime = self.thumb_mime
+  to.thumb_only.set(self.thumb_only.untracked())
   to.previewed.set(self.previewed.untracked())
   to.whole_wanted.set(self.whole_wanted.untracked())
   to.whole_failed.set(self.whole_failed.untracked())

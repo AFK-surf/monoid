@@ -22,7 +22,7 @@ fn fanout_shared(ev : MemberEvents, db : sql_db::Db, box : host_runtime::Mailbox
 }
 
 test "session fanout tracks independent warm and active keys" {
-  let procs = OverviewProcTracker::{ active: [], warm: [] }
+  let procs = OverviewProcTracker::{ active: [], warm: [], failed: [] }
   let active : Map[String, Running] = Map::new()
   let warm : Map[String, WarmRunner] = Map::new()
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)

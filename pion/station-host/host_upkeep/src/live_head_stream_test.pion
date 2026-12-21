@@ -117,6 +117,7 @@ fn hs_head(transcripts : Int, batches : Array[String]) -> station_replica::Head 
   let tf : Map[String,Int64] = Map::new()
   for i in 0..<transcripts { tf.set(hs_hash("t"+i.to_string()),(i * 7919).to_int64()) }
   station_replica::Head::{
+    light_files: None,
     v:1, origin:CA_ORIGIN, workspace:"ws", gen:"mx6n7cah-7d340bd2", name:"a \"q\" \\ \n\t\u{01} é 中 \u{2028}",
     data_dir:"C:\\Users\\x/\"d\"", made:1797473000000L, to:-9007199254740993L, batches:batches, files:files,
     transcript_files:if transcripts > 0 { Some(tf) } else { None }, transcript_manifest:Some(hs_hash("manifest")),

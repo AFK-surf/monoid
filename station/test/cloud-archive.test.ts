@@ -46,8 +46,8 @@ import type { StoreChange } from "../src/store/rows.ts";
 
 import { type Opts, archivedSession, entriesOf, evictedAt, onDisk, receipts, rig, turnsOf } from "./_cloud-archive-helpers.ts";
 
-test("no S3/R2 target, or none keeping transcripts: nothing is sealed and nothing leaves the disk", async () => {
-  for (const o of [{ s3: false }, { includeTranscripts: false }] as Opts[]) {
+test("no S3/R2 target, or none keeping both attachments and transcripts: nothing is sealed and nothing leaves the disk", async () => {
+  for (const o of [{ s3: false }, { includeTranscripts: false }, { includeAttachments: false }] as Opts[]) {
     const { r, bucket, cloud } = rig(o);
     const { key, transcript, workspace, thread } = await archivedSession(r);
     const archivedAt = r.session(key).archivedAt!;

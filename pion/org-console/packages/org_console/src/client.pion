@@ -18,6 +18,10 @@ let daily_features : Array[String] = ["board", "attention", "archive", "chat_sha
 // Who a feature is shown to: everyone, the workspace's managers alone, those chosen, no one.
 let client_modes : Array[String] = ["all", "managers", "some", "off"]
 
+fn preserve_hint(a : App) -> String {
+  tr(a, "preserveHint").replace("{n}", managed_features.length().to_string())
+}
+
 fn feature_icon(key : String) -> comma_icons::Icon {
   match key {
     "usage" => comma_icons::outlined_chart_3

@@ -132,7 +132,7 @@ fn log_tail(path : String, lines : Int) -> String {
 }
 
 fn Remoting::places(self : Remoting) -> station_sessions_host::PlacesPort {
-  let home = match self.w { Some(ww) => env_get(ww, "HOME").unwrap_or(""); None => "" }
+  let home = match self.w { Some(_) => station_sys::env_homedir(); None => "" }
   let is_mac = station_sys::os_name() == "darwin"
   station_sessions_host::PlacesPort::{check_directory:fn(path : String, reply : (Result[Unit,station_sessions_host::PlaceError]) -> Unit) -> Unit {
     let waits = match self.place_waits {

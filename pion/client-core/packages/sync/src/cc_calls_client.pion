@@ -46,8 +46,9 @@ struct ClientReports {
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
-  /// Each station's first round under way (`station_first_round.pion`).
+  /// Latest known build per station, retained across reconnects.
   station_builds : Map[String, String]
+  /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
@@ -417,7 +418,22 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let held = present::connects_view(stations, me, members, mine, self.station_clock())
+  let (hub_waiting, hub_failing, hub_has_items) = if mine {
+    (false, None, false)
+  } else {
+    let (w, f) = self.hub_connects_wait_state(ws)
+    (w, f, self.hub_connect_has_rows(ws))
+  }
+  let held = present::connects_view(
+    stations,
+    me,
+    members,
+    mine,
+    self.station_clock(),
+    hub_waiting=hub_waiting,
+    hub_failing=hub_failing,
+    hub_has_items=hub_has_items,
+  )
   Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))
 }
 

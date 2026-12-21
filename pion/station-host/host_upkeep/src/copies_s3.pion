@@ -271,7 +271,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           if stamp == "" || host_runtime::cancelled(stop) { continue }
           let secret = if target.kind == "broker" { target.broker_token } else { target.secret_access_key }
           let identity = station_replica::s3_known_fingerprint(target) + ":" +
-          crypto::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + head.origin
+          crypto::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + target.include_attachments.to_string() + ":" + head.origin
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
             other => {
@@ -418,9 +418,10 @@ fn S3Backup::sync(
     let old_cas : Map[String,Bool] = Map::new()
     match held.head {
       Some(old) => {
-        for hash in old.files.keys() {
+        let current = head.attachments(true)
+        for hash in old.attachments(true).keys() {
           match held.meta.get(hash) {
-            Some(m) if !head.files.contains(hash) => old_cas.set(station_replica::cas_key(target.prefix,key,head.workspace,head.origin,m.stored_sha256),true)
+            Some(m) if !current.contains(hash) => old_cas.set(station_replica::cas_key(target.prefix,key,head.workspace,head.origin,m.stored_sha256),true)
             _ => ()
           }
         }
@@ -454,7 +455,7 @@ fn S3Backup::sync(
       }
       match queue_cas_keys(level,real,head,old_cas.keys(),now_ms()) { Ok(_) => (); Err(e) => return Err(s3_failed(e)) }
     }
-    if retire_wm > 0L && missing == 0 && !held.capped {
+    if target.include_attachments && retire_wm > 0L && missing == 0 && !held.capped {
       let mut has_other_gen = false
       for g in held.heads.keys() {
         if g != head.gen { has_other_gen = true; break }

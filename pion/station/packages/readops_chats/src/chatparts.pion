@@ -1974,6 +1974,7 @@ fn opened_named(
   led : Bool = false,
   active : Bool = false,
   asks : Bool = false,
+  archived : Bool = false,
 ) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match station {
@@ -1994,7 +1995,22 @@ fn opened_named(
   if asks {
     out.push(("asks", base_codec::json_bool(true)))
   }
+  if archived {
+    out.push(("archived", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(out)
+}
+
+fn opened_view_sql(db : sql_db::Db, has_ids : Bool) -> String {
+  let archived_key = match db.has_schema("index", "sessions_archived_key") {
+    Ok(v) => v
+    Err(_) => false
+  }
+  if archived_key {
+    if has_ids { readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL } else { readops_core::OPENED_VIEW_ALL_ARCHIVED_KEY_SQL }
+  } else {
+    if has_ids { readops_core::OPENED_VIEW_OF_SQL } else { readops_core::OPENED_VIEW_ALL_SQL }
+  }
 }
 
 /// `store.ts` `openers` of some sessions (none: of all), preserving SQL first-seen key order;
@@ -2130,12 +2146,13 @@ fn opened_uncached(db : sql_db::Db, ids : Option[Array[String]]) -> Array[(Strin
       v
     }
   }
-  let od_sql = if has_ids { readops_core::OPENED_VIEW_OF_SQL } else { readops_core::OPENED_VIEW_ALL_SQL }
+  let od_sql = opened_view_sql(db, has_ids)
   let rows : Array[(base_codec::Json, Int64, String, base_codec::Json)] = []
   match db.each_row(od_sql, list, fn(cur : sql_db::RowCursor) -> Unit {
     let led = cur.is_one(5)
     let state = cur.json(6)
-    let active = led && cur.is_null(7) &&
+    let archived = !cur.is_null(7)
+    let active = led && !archived &&
     !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
     !base_codec::json_eq(state, base_codec::json_str("stopped"))
     let asks = active &&
@@ -2148,6 +2165,7 @@ fn opened_uncached(db : sql_db::Db, ids : Option[Array[String]]) -> Array[(Strin
       led=led,
       active=active,
       asks=asks,
+      archived=archived,
     )
     rows.push((cur.json(8), cur.raw_i64(9), readops_core::js_text(cur.json(0)), item))
   }) {

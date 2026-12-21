@@ -1,5 +1,5 @@
 import "collections"
-import "comma_tokens"
+import "comma_icons"
 import "comma_ui"
 import "dmath"
 import "paint"
@@ -54,10 +54,19 @@ pub fn spokes_look(v : view::View) -> Unit {
 }
 
 ///|
-/// Comma's task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
-/// `kind`: `"busy"` (spinning `InProgress`), `"wait"` (`NeedsReview`), `"done"` (`Done`),
-/// `"alert"` (`Cancelled`), `"watch"` (`Loops`).
-pub fn comma_task_status_node(parent : view::View, kind : String, side : Double, spins~ : Bool = true, loc~ : String = "") -> Unit {
+/// Static half-filled pie icon for busy chat marks in Comma look.
+/// The outer ring matches `comma_icons::outlined_circle_check` (`r = 9`, `stroke-width = 2`).
+/// The inner right semicircle (`r = 5.2`) renders at 0 Hz with no resident frame wakeups.
+let comma_busy_half_pie : comma_icons::Icon = comma_icons::Icon::{
+  view: 24.0,
+  svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C16.9706 3 21 7.02944 21 12Z\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 6.8C14.8719 6.8 17.2 9.1281 17.2 12C17.2 14.8719 14.8719 17.2 12 17.2Z\" fill=\"currentColor\"/></svg>",
+}
+
+///|
+/// Render a Comma task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
+/// `kind`: `"busy"` (static half-filled pie in `InProgress` ink), `"wait"` (`NeedsReview`),
+/// `"done"` (`Done`), `"alert"` (`Cancelled`), `"watch"` (`Loops`).
+pub fn comma_task_status_node(parent : view::View, kind : String, side : Double) -> Unit {
   let st = match kind {
     "busy" => comma_ui::TaskStatus::InProgress
     "wait" => comma_ui::TaskStatus::NeedsReview
@@ -66,10 +75,8 @@ pub fn comma_task_status_node(parent : view::View, kind : String, side : Double,
     "watch" => comma_ui::TaskStatus::Loops
     _ => return
   }
-  let v = comma_ui::icon_node(parent, st.glyph(), side, fn() { st.look().1 })
-  if spins && kind == "busy" {
-    ui::cycle_look(v, comma_tokens::ms_task_status_spin, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, loc=loc)
-  }
+  let glyph = if kind == "busy" { comma_busy_half_pie } else { st.glyph() }
+  comma_ui::icon_node(parent, glyph, side, fn() { st.look().1 }) |> ignore
 }
 
 ///|
@@ -142,10 +149,15 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 ///|
 /// The mark of the company that made a model (maker_mark's) as a node, `size` across: the core's `maker` where there
-/// is a mark for it, else its runtime's maker's; the one-colour ones in the page's ink as it is now. The node.
+/// is a mark for it, else its runtime's maker's (`lend`), else the neutral `unknown_maker_icon`; the one-colour ones in
+/// the page's ink as it is now. A list of models by maker passes `lend=false`: a model whose maker has no mark is never
+/// drawn as the maker of the runtime it runs on. The node.
 
-pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
-  let id = maker_of(maker, runtime)
+pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, lend~ : Bool = true, loc~ : String = "") -> view::View {
+  let id = maker_of(maker, runtime, lend=lend)
+  if id == "" {
+    return icon_node(parent, unknown_maker_icon, size, .By(fn() { theme().p.text }), loc=loc)
+  }
   if id == "mar" { return place_mark_node(parent, place_mark_name("stillfail", theme().dark), size, loc=loc) }
   if id == "acp" && !has_drawable("maker_acp") {
     return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
@@ -172,6 +184,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .sets_together(fn() {
       let id = maker_of(maker(), runtime())
+      if id == "" { return ("", theme().p.text, 0.0) }
       if id == "mar" { return (place_mark_name("stillfail", theme().dark), 0L, 0.0) }
       if mono_makers.contains(id) {
         (id, theme().p.text, v.pixel_scale())
@@ -180,6 +193,20 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
       }
     }, fn(w) {
       let (id, ink, scale) = w
+      if id == "" {
+        let shapes = match icon_numbers(unknown_maker_icon) {
+          Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
+          Option::None => []
+        }
+        v
+        .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
+        .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
+        .shapes(.Is(shapes), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is("/icon/" + unknown_maker_icon + "/"), loc="src/controls/marks_node.pion@ui")
+        .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
+        |> ignore
+        return
+      }
       let mono = mono_makers.contains(id)
       let key = if id == "stillfail_mark" || id == "stillfail_mark_dark" { id } else { "maker_" + id.replace("-", "_") }
       match drawable_vector(key) {
@@ -189,11 +216,13 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
             v
             .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
             .shapes(.Is(paint::vector_shapes(d, size, scale, tint=0x000000FFL)), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
             |> ignore
           } else {
             v
             .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+            .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
             .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
             .picture(.Is(Some(d)), loc="src/controls/marks_node.pion@ui")
             |> ignore
@@ -203,6 +232,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
         v
         .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
         .shapes(.Is([]), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is(""), loc="src/controls/marks_node.pion@ui")
         .tint(.Is(0L), loc="src/controls/marks_node.pion@ui")
         .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
         |> ignore
@@ -215,13 +245,23 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
 }
 
 ///|
-/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
-fn maker_of(maker : String, runtime : String) -> String {
+/// The icon a model's maker is drawn with where it has no mark of its own (a custom API's, the core's "other" makers):
+/// a chip, a model in general, never another company's mark.
+let unknown_maker_icon : String = "cpu"
+
+///|
+/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it, unless `lend` is
+/// false) come to (maker_mark's). Returns "" when neither names a known maker mark so callers draw
+/// `unknown_maker_icon` instead of another maker's.
+fn maker_of(maker : String, runtime : String, lend~ : Bool = true) -> String {
   if runtime == "mar" { return "mar" }
   if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
+  } else if !lend {
+    ""
   } else {
     match runtime {
+      "claude" => "anthropic"
       "codex" => "openai"
       "dsh" => "dsh"
       "grok" => "xai"
@@ -235,7 +275,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "fx" => "fx"
       "vibe" => "mistral"
       "acp" => "acp"
-      _ => "anthropic"
+      _ => ""
     }
   }
 }

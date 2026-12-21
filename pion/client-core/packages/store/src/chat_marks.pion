@@ -192,7 +192,7 @@ fn marks_row_params(fill : MarksRowFill) -> Array[sql::SqlParam] {
     match fill.unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }, sql::SqlParam::Text(text)]
 }
 
-pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::SqlResult[Int] {
+pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
   if self.fills.length() == 0 && self.sums.length() == 0 { return sql::SqlResult::Ok(0) }
   let valid = !db.is_closed() && !db.is_read_only() && db.verified_tables.contains(CHAT_MARKS_ROW) && self.current(db)
   let sum_state = db.verified_tables.get("chat_marks_sum")
@@ -201,7 +201,7 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
   self.clear()
   if !valid { return sql::SqlResult::Ok(0) }
   let install = sums.length() > 0 && sum_state == Some(false)
-  let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
     for fill in fills {
       match b.run_typed(sql_chat_marks_row_put(), marks_row_params(fill)) {
@@ -224,7 +224,11 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
       }
     }
     sql::SqlResult::Ok(n)
-  })
+  }
+  let result = match in_soon {
+    Some(defer_write) if !install => defer_write(write)
+    _ => sql::Burst::new(db).in_tx(write)
+  }
   if install && result is sql::SqlResult::Ok(_) {
     // RELEASE alone cannot confirm the schema until the outer transaction commits.
     if db.has_soon_open() { db.verified_tables.remove("chat_marks_sum") } else { db.verified_tables.set("chat_marks_sum", true) }

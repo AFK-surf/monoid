@@ -625,6 +625,19 @@ pub fn homedir() -> String {
   }
 }
 
+/// Use non-empty HOME, then USERPROFILE on Windows, or return an empty string.
+/// Unlike homedir(), this never calls getpwuid or supplies a root directory.
+pub fn env_homedir_of(os : String, home : Option[String], userprofile : Option[String]) -> String {
+  match home {
+    Some(h) if h != "" => h
+    _ => if os == "win32" { userprofile.unwrap_or("") } else { "" }
+  }
+}
+
+pub fn env_homedir() -> String {
+  env_homedir_of(os_name(), env_get("HOME"), env_get("USERPROFILE"))
+}
+
 pub fn tmpdir() -> String {
   let out_len = ptr_alloc(8.to_int64())
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())

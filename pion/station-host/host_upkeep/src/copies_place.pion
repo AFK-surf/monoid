@@ -542,6 +542,7 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
     if !station_replica::is_gen(g) { continue }
     let h = match strict_head(root, ws, origin, g)? { Some(h) => h; None => continue }
     for k in h.files.keys() { live.set(k,true) }
+    for k in h.light().keys() { live.set(k,true) }
     match manifest_of(root, base, h) {
       Ok(m) => {
         // (`allowCurrentGenTranscripts`: the transcripts generation `gen`'s own inline head names keep nothing, a keeper

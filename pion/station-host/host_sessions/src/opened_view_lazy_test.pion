@@ -136,7 +136,8 @@ fn ovl_opened_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Jso
   match db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
     let led = cur.is_one(5)
     let state = cur.json(6)
-    let active = led && cur.is_null(7) &&
+    let archived = !cur.is_null(7)
+    let active = led && !archived &&
     !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
     !base_codec::json_eq(state, base_codec::json_str("stopped"))
     let asks = active &&
@@ -144,8 +145,8 @@ fn ovl_opened_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Jso
       base_codec::json_eq(state, base_codec::json_str("failed")))
     out.push(base_codec::json_stringify(base_codec::json_arr([
       cur.json(0), ovl_station_of(cur.json(1)), cur.json(2), readops_core::or_else(cur.json(3), cur.json(4)),
-      base_codec::json_bool(led), base_codec::json_bool(active), base_codec::json_bool(asks), cur.json(8),
-      base_codec::json_int64(cur.raw_i64(9)),
+      base_codec::json_bool(led), base_codec::json_bool(active), base_codec::json_bool(asks),
+      base_codec::json_bool(archived), cur.json(8), base_codec::json_int64(cur.raw_i64(9)),
     ])))
   }) {
     Ok(_) => ()
@@ -188,6 +189,7 @@ fn ovl_agree(db : sql_db::Db, children : Array[String], what : String) -> Unit {
     ["p-gone", "p-arch", "p-live", "p-gone", "p-missing", "p-far"],
     ["p-missing"],
   ]
+  let has_archived_key = match db.has_schema("index", "sessions_archived_key") { Ok(v) => v; Err(_) => false }
   for set in asked_sets {
     let raw : Array[base_codec::Json] = []
     let seen : Map[String, Bool] = Map::new()
@@ -201,11 +203,19 @@ fn ovl_agree(db : sql_db::Db, children : Array[String], what : String) -> Unit {
     let old = ovl_opened_rows(db, readops_core::OPENED_OF_SQL, arg)
     let new = ovl_opened_rows(db, readops_core::OPENED_VIEW_OF_SQL, arg)
     debug_assert(new.join("\n") == old.join("\n"), what + ": opened of " + set.join(",") + "\n" + new.join("\n") + "\nvs\n" + old.join("\n"))
+    if has_archived_key {
+      let ak = ovl_opened_rows(db, readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL, arg)
+      debug_assert(ak.join("\n") == old.join("\n"), what + ": opened archived_key of " + set.join(",") + "\n" + ak.join("\n") + "\nvs\n" + old.join("\n"))
+    }
   }
   let old_all = ovl_opened_rows(db, OVL_OLD_OPENED_ALL_SQL, [])
   let new_all = ovl_opened_rows(db, readops_core::OPENED_VIEW_ALL_SQL, [])
   debug_assert(old_all.length() > 0, what + ": links to read")
   debug_assert(new_all.join("\n") == old_all.join("\n"), what + ": opened of all\n" + new_all.join("\n") + "\nvs\n" + old_all.join("\n"))
+  if has_archived_key {
+    let ak_all = ovl_opened_rows(db, readops_core::OPENED_VIEW_ALL_ARCHIVED_KEY_SQL, [])
+    debug_assert(ak_all.join("\n") == old_all.join("\n"), what + ": opened archived_key of all\n" + ak_all.join("\n") + "\nvs\n" + old_all.join("\n"))
+  }
 
   let child_sets : Array[Array[String]] = [[children[0]], children, [children[7], "c-missing", children[7], children[300], children[600]]]
   for set in child_sets {
@@ -283,11 +293,11 @@ fn ovl_golden(db : sql_db::Db, ids : Option[Array[String]]) -> (String, String) 
     match a[1] { base_codec::Json::Null => (); s => named.push(("station", s)) }
     named.push(("session", a[2]))
     match a[3] { base_codec::Json::Null => (); t => named.push(("title", t)) }
-    for f in [(4, "led"), (5, "active"), (6, "asks")] {
+    for f in [(4, "led"), (5, "active"), (6, "asks"), (7, "archived")] {
       if base_codec::json_eq(a[f.0], base_codec::json_bool(true)) { named.push((f.1, base_codec::json_bool(true))) }
     }
-    let rowid = match a[8] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("rowid") }
-    rows.push((a[7], rowid, readops_core::js_text(a[0]), base_codec::json_obj(named)))
+    let rowid = match a[9] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("rowid") }
+    rows.push((a[8], rowid, readops_core::js_text(a[0]), base_codec::json_obj(named)))
   }
   let ordered = if rows.length() > 1 {
     readops_core::stable_sort(rows, fn(a, b) -> Int { readops_core::time_row_cmp(a.0, a.1, b.0, b.1) })
@@ -330,6 +340,16 @@ fn ovl_plans(db : sql_db::Db, children : Array[String], what : String) -> Unit {
   let all = ovl_plan(db, readops_core::OPENED_VIEW_ALL_SQL, [])
   debug_assert(all.contains("SEARCH c USING COVERING INDEX sqlite_autoindex_sessions_1 (key=?)"), what + ": all: by key alone: " + all)
   debug_assert(!all.contains("SCAN c") && !all.contains("TEMP B-TREE") && !all.contains("AUTOMATIC"), what + ": all: " + all)
+  if (match db.has_schema("index", "sessions_archived_key") { Ok(v) => v; Err(_) => false }) {
+    let ak = ovl_plan(db, readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL, parents)
+    debug_assert(ak.contains("SEARCH o USING INDEX opened_chats_by_key (parent_station=? AND parent=?)"), what + ": archived_key seeks links by parent: " + ak)
+    debug_assert(ak.contains("SEARCH c USING COVERING INDEX sessions_archived_key (<expr>=? AND key=? AND archived_at>?)"), what + ": archived_key covers archived check: " + ak)
+    debug_assert(!ak.contains("SCAN o") && !ak.contains("SCAN c") && !ak.contains("SCAN sessions"), what + ": archived_key no scan: " + ak)
+    debug_assert(!ak.contains("LIST SUBQUERY") && !ak.contains("TEMP B-TREE") && !ak.contains("AUTOMATIC"), what + ": archived_key no list/sort/auto: " + ak)
+    let ak_all = ovl_plan(db, readops_core::OPENED_VIEW_ALL_ARCHIVED_KEY_SQL, [])
+    debug_assert(ak_all.contains("SEARCH c USING COVERING INDEX sessions_archived_key (<expr>=? AND key=? AND archived_at>?)"), what + ": archived_key all covers archived check: " + ak_all)
+    debug_assert(!ak_all.contains("SCAN c") && !ak_all.contains("TEMP B-TREE") && !ak_all.contains("AUTOMATIC"), what + ": archived_key all: " + ak_all)
+  }
   let kids = [readops_core::key_set_json([children[0], children[1]])]
   let op = ovl_plan(db, readops_core::OPENERS_VIEW_OF_SQL, kids)
   debug_assert(op.contains("SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 (child_station=? AND child=?)"), what + ": seeks links by child: " + op)
@@ -435,9 +455,10 @@ test "opened view: a kept title that is not under way never reads its child's wi
   let parents : Array[base_codec::Json] = [base_codec::json_str("p-1")]
   for i in 0..<300 {
     let k = "c-" + (1000 + i).to_string()
-    ovl_session(db, false, k, base_codec::json_str("Session " + k), false)
+    let is_arch = i % 2 == 1
+    ovl_session(db, false, k, base_codec::json_str("Session " + k), is_arch)
     ovl_ok(db.run("UPDATE sessions SET conv = ?2 WHERE key = ?1", [base_codec::json_str(k), base_codec::json_str(wide)]), "conv")
-    // Titled links, all ended or not led: neither the child's title nor its archived_at is read.
+    // Titled links, all ended or not led: neither the child's title nor its wide row is read (archived uses `sessions_archived_key`).
     let state = if i % 3 == 0 { base_codec::json_str("all_done") } else if i % 3 == 1 { base_codec::json_str("stopped") } else { base_codec::json_null() }
     let led = if i % 3 == 2 { 0 } else { 1 }
     ovl_ok(
@@ -448,10 +469,28 @@ test "opened view: a kept title that is not under way never reads its child's wi
       "link",
     )
   }
+  let (_, opened_mixed) = match readops_chats::openers_opened_ordered(db, Some(["p-1"])) {
+    Ok(v) => v
+    Err(_) => panic("mixed opened")
+  }
+  let mut arch_count = 0
+  let mut live_count = 0
+  for group in opened_mixed {
+    if group.0 == "p-1" {
+      for item in group.1 {
+        if base_codec::json_eq(readops_core::json_val_or_null(item, "archived"), base_codec::json_bool(true)) {
+          arch_count += 1
+        } else {
+          live_count += 1
+        }
+      }
+    }
+  }
+  debug_assert(arch_count == 150 && live_count == 150, "exact archived split: " + arch_count.to_string() + "/" + live_count.to_string())
   db.close()
   let arg = readops_core::js_text(readops_core::ids_json(parents))
   let (old_m, old_n) = ovl_misses(path, readops_core::OPENED_OF_SQL, arg)
-  let (new_m, new_n) = ovl_misses(path, readops_core::OPENED_VIEW_OF_SQL, arg)
+  let (new_m, new_n) = ovl_misses(path, readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL, arg)
   debug_assert(old_n == 300 && new_n == 300, "every link read: " + old_n.to_string() + ", " + new_n.to_string())
   debug_assert(old_m >= 100L, "the join reads the children's pages: " + old_m.to_string())
   debug_assert(new_m * 10L < old_m, "the view reads no child's page: " + new_m.to_string() + " vs " + old_m.to_string() + " misses")
@@ -460,6 +499,6 @@ test "opened view: a kept title that is not under way never reads its child's wi
   ovl_ok(db2.run("UPDATE opened_chats SET title = NULL, state = 'running', led = 1", []), "under way")
   db2.close()
   let (old_w, _) = ovl_misses(path, readops_core::OPENED_OF_SQL, arg)
-  let (new_w, _) = ovl_misses(path, readops_core::OPENED_VIEW_OF_SQL, arg)
+  let (new_w, _) = ovl_misses(path, readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL, arg)
   debug_assert(new_w >= 100L && old_w >= 100L && new_w <= old_w + 4L, "under way, each child's row is read: " + new_w.to_string() + " vs " + old_w.to_string())
 }

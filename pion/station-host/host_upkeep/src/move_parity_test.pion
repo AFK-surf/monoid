@@ -70,8 +70,13 @@ test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, an
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:live', 'chat', 'thread', 'claude', 'p-live', '/w/1', 't1', 1, 1, NULL)", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:empty-ws', 'chat', 'thread', 'claude', 'p-live', '/w/1b', 't1b', 1, 1, '')", [])
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES ('chat:arch', 'chat', 'thread', 'claude', 'p-arch', '/w/2', 't2', 1, 1, NULL, 99)", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES ('chat:arch-other', 'chat', 'thread', 'claude', 'p-arch', '/w/2b', 't2b', 1, 1, 'ws-other', 99)", [])
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:gone', 'chat', 'thread', 'claude', 'p-arch', '/w/3', 't3', 1, 1, 'ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:handed', 'chat', 'thread', 'claude', 'p-arch', '/w/4', 't4', 1, 1, 'handed:ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:coming', 'chat', 'thread', 'claude', 'p-arch', '/w/5', 't5', 1, 1, 'coming:ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:retired', 'chat', 'thread', 'claude', 'p-arch', '/w/6', 't6', 1, 1, 'retired:ws-home')", [])
   let _ = db.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:gone', 'st-b', 'ws-home', 1, 1, 1)", [])
 
   // account_item_of maps share / machine / own consistently.
@@ -79,11 +84,16 @@ test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, an
   debug_assert(account_item_of(machine_claude, "m", "st-a") == "machine:m", "machine account item id")
   debug_assert(account_item_of(borrowed, "b", "st-a") == "share:sh1", "shared account item id")
 
-  // chat_movable enforces workspace, not archived, not handed_over.
+  // chat_movable allows live/archived home chats (NULL or ''), refuses cross-ws, handed_over, and reserved prefixes.
   debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:live").is_ok(), "live home chat movable")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:empty-ws").is_ok(), "empty-ws home chat movable")
   debug_assert(chat_movable(db, "ws-home", "ws-other", "chat:live").is_err(), "other ws refused")
-  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch").is_err(), "archived chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch").is_ok(), "archived home chat movable")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch-other").is_err(), "cross-ws archived chat refused")
   debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:gone").is_err(), "handed_over chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:handed").is_err(), "handed:<ws> chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:coming").is_err(), "coming:<ws> chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:retired").is_err(), "retired:<ws> chat refused")
 
   // hand_end distinguishes Went vs NotGone.
   debug_assert(match hand_end(db, "chat:gone", "st-b") { Went => true; _ => false }, "hand_end Went")

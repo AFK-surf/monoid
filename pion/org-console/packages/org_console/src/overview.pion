@@ -105,7 +105,12 @@ fn quota_note(a : App,k : String) -> String {
       let left=amount(get(a.info,"max"),k)-used_of(a,k)
       tr(a,"spaceNote").replace("{n}",(if left<0.0 {0} else {left.to_int()}).to_string())
     }
-    "stations" => tr(a,"stationNote").replace("{a}",agents(a).length().to_string()).replace("{p}",a.pools.length().to_string())
+    "stations" => {
+      let count=agents(a).length()
+      let pools=a.pools.length()
+      let key=if count==1 {if pools==1 {"stationNote.oneEach"} else {"stationNote.oneAgent"}} else if pools==1 {"stationNote.onePool"} else {"stationNote"}
+      tr(a,key).replace("{a}",count.to_string()).replace("{p}",pools.to_string())
+    }
     _ => tr(a,"rigNote")
   }
 }

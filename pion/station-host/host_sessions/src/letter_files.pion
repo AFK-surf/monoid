@@ -84,7 +84,7 @@ fn places_for_session(
   data : String,
   drive_state : Option[host_connects::DriveHttpState],
 ) -> host_connects::Places {
-  let home = env_get(w, "HOME").unwrap_or("")
+  let home = station_sys::env_homedir()
   match drive_state {
     Some(d) => d.places_for(w, stop, data, home)
     None => host_connects::Places::new(

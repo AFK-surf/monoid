@@ -293,6 +293,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       handle_push_key_call(sess, id)
       let _ = drain_and_emit(sess)
       return
+    } else if call_name == "client.memoryWarning" {
+      // (the runtime's: every account's slot lets go of what it can make again, memory_warning.pion)
+      handle_memory_warning_call(sess, id)
+      return
     } else if call_name == "client.wake" {
       // (the runtime's: told to every station's mesh and stream, wake.pion; one asked again by a person on `doing`)
       sess.core.begin_call_doing(id, call_name, params)
@@ -322,6 +326,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }
+  let was_hidden = req is protocol::CoreRequest::Call(_, "client.focus", _, _) && !sess.core.attend_shown_now()
   let prev_focus_ws : Array[String] = match req {
     protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_workspaces()
     _ => []
@@ -430,6 +435,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
+      } else if was_hidden && sess.core.attend_shown_now() {
+        let _ = reconcile_station_autodial(sess, frame_alone=true)
       }
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`; what their links set

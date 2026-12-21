@@ -1596,6 +1596,8 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   }
   let name = jscase::trim(self.rosters.home_name)
   if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
+  let st_name = jscase::trim(self.rosters.station_name)
+  if !self.rosters.removed && station != "" && st_name != "" && st_name != station { base_codec::json_obj_set(obj_fields(out), "station_name", base_codec::json_str(station_common::truncate_utf16(st_name, 200))) }
   let rev_by : Map[String, base_codec::Json] = Map::new()
   let rev_keys : Array[String] = []
   for kv in obj_fields(jget(self.pool, "owed")) {

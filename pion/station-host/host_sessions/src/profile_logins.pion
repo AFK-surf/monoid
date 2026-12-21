@@ -959,12 +959,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
     return
   }
   if !login_home_may_move(p) { return }
-  let email : Option[String] = if p.runtime == "codex" {
-    let (e, _, _) = host_upkeep::codex_auth_email_plan(w, p.home)
-    e
-  } else {
-    None
-  }
+  let email : Option[String] = subscription_home_email(w, p.runtime, p.plan, p.home)
   let base_raw = match email { Some(e) => e; None => p.runtime + "-subscription" }
   let slug = slugify_profile_id(base_raw, 40)
   let profile_id = unique_profile_id(w, self.data, if slug == "" { p.runtime } else { slug })
@@ -985,17 +980,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
       let words = host_upkeep::config_lang(w, self.data)
       let enterprise = match p.agy { Some(st) => st.enterprise; None => false }
       let key = if enterprise { "station.profile.agyEnterpriseSubscription" } else {
-        match p.runtime {
-          "claude" => "station.profile.claudeSubscription"
-          "codex" => "station.profile.chatgptSubscription"
-          "grok" => "station.profile.grokSubscription"
-          "cursor" => "station.profile.cursorSubscription"
-          "devin" => "station.profile.devinSubscription"
-          "agy" => "station.profile.agySubscription"
-          "kiro" => "station.profile.kiroSubscription"
-          "vibe" => "station.profile.vibeSubscription"
-          _ => ""
-        }
+        subscription_default_name_key(p.runtime)
       }
       if key == "" { profile_id } else { words.tr(key, []) }
     }

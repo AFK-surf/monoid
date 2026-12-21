@@ -292,7 +292,7 @@ fn codex_infer_exchange(
       Ok(Out(b)) => b
       Ok(ErrorStream(_)) => continue
       Ok(Idle) => continue
-      Ok(Closed) => return Err(attempt_elsewhere("closed", "Codex app-server disconnected"))
+      Ok(Closed) | Ok(Exited(_)) => return Err(attempt_elsewhere("closed", "Codex app-server disconnected"))
       Err(e) => return Err(attempt_elsewhere("open", e))
     }
     let (lines, _) = scanner.push(bytes)

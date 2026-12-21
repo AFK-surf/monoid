@@ -7,11 +7,30 @@ import "station_store"
 // Station notices for automatic account/runtime failover (`station/src/sessions/run-change.ts`)
 // and shared rate-limit failure classification (`failover.pion` / `turns.pion`).
 
+// Maps a structured `TurnFailKind` to its `FailureReason`, falling back to text classification
+// (`station_drivers::failure_of`) when `fail_kind` is `Model` or `Other`.
+fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_drivers::FailureReason {
+  match fail_kind {
+    TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
+    TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit
+    TurnFailKind::Overloaded => station_drivers::FailureReason::Overloaded
+    TurnFailKind::Auth => station_drivers::FailureReason::Auth
+    TurnFailKind::Refused => station_drivers::FailureReason::Refused
+    TurnFailKind::Blocked => station_drivers::FailureReason::Blocked
+    TurnFailKind::Denied => station_drivers::FailureReason::Denied
+    TurnFailKind::Network => station_drivers::FailureReason::Network
+    TurnFailKind::Context => station_drivers::FailureReason::Context
+    TurnFailKind::Exited => station_drivers::FailureReason::Exited
+    TurnFailKind::RuntimeMissing(_) => station_drivers::FailureReason::Other
+    TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  }
+}
+
 fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
@@ -26,19 +45,29 @@ let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "
 // `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
 // led by a reason is kept as it came.
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
+  if fail_kind is TurnFailKind::RuntimeMissing(_) { return "other: " + msg }
   let colon = msg.index_of(":")
   if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
-  } else if !ran {
+  } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {
     "other"
   } else if upstream_failed(fail_kind, msg) {
     "overloaded"
   } else {
     match fail_kind {
       TurnFailKind::Auth => "auth"
+      TurnFailKind::Refused => "refused"
+      TurnFailKind::Blocked => "blocked"
+      TurnFailKind::Denied => "denied"
+      TurnFailKind::Network => "network"
+      TurnFailKind::Context => "context"
+      TurnFailKind::Exited => "exited"
       TurnFailKind::ModelUnsupported => "model_unsupported"
-      TurnFailKind::Model => "model"
+      TurnFailKind::Model => match station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) {
+        station_drivers::FailureReason::Other => "model"
+        r => station_drivers::failure_reason_to_str(r)
+      }
       _ => station_drivers::failure_reason_to_str(station_drivers::failure_of(msg, station_drivers::FailureWords::empty()))
     }
   }

@@ -28,6 +28,7 @@ let test_hash_4 : String = "ff00000000000000000000000000000000000000000000000000
 
 fn make_head(gen : String, to : Int64, made : Int64, batches : Array[String], files : Map[String, Int64], tf : Option[Map[String, Int64]], partial : Bool) -> Head {
   Head::{
+    light_files: None,
     v: 1,
     origin: test_station_a,
     workspace: "ws_main",
@@ -324,6 +325,7 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
   assert(rfc3986_encode("a b/c!d") == "a%20b%2Fc%21d")
 
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
     kind: "s3",
@@ -864,6 +866,7 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
 
   // S3 get_object rejects Content-Length > max_bytes.
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
     kind: "s3",
@@ -1654,6 +1657,7 @@ pub fn carry_presets_for_asker(
 
 test "s3 multipart upload succeeds above threshold and aborts on part or complete failure" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "mp",
     name: "mp",
     kind: "s3",
@@ -1815,6 +1819,7 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
 
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "pc",
     name: "pc",
     kind: "s3",
@@ -1968,4 +1973,15 @@ test "pace adaptive rate limiting leaves the next send unchanged after refusing 
   debug_assert(actual.try_take(4096,rate,10000.0,initial), "the shared burst admits an immediate upload")
   let _ = ordinary.take_wait_ms(4096,rate,10000.0,initial)
   debug_assert(actual.take_wait_ms(200000,rate,10001.0,initial) == ordinary.take_wait_ms(200000,rate,10001.0,initial), "success consumes the same shared capacity")
+}
+
+test "light file sizes are safe integers and survive both head codecs" {
+  let key = test_station_a
+  let files : Map[String,Int64] = Map::new()
+  files.set(key,17L)
+  let h = make_head("lz0abc12-deadbeef",10L,1000L,[],Map::new(),None,false)
+  let head = Head::{..h,light_files:Some(files)}
+  match as_head(head_to_json(head)) { Some(v) => assert(v.light().get(key) == Some(17L)); None => panic("light head") }
+  files.set(key,9007199254740992L)
+  assert(as_head(head_to_json(head)).is_none())
 }

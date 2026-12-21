@@ -106,6 +106,7 @@ test "handover rosters: a replica.hello levels through the sync ask and hands ov
   hrt_no_accept_others(cp)
   // (C's own copy, to level at X)
   cp.heads.set(ws, station_replica::Head::{
+    light_files: None,
     v: 1, origin: c, workspace: ws, gen: "1000-55667788", name: "c", data_dir: "/d",
     made: 20L, to: 20L, batches: ["0000000001-0000000020-11223344.ndjson.zst"], files: Map::new(), transcript_files: None,
     transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],

@@ -93,8 +93,13 @@ test "enroll_requests: ask, zero-exposure approve & run, preflight check, RBAC, 
   // 2. Preflight check & RBAC: regular member cannot approve full station, owner can (even though bob started chat)
   let member = enroll_viewer("member", "bob@example.com", "ws-1")
   let admin = enroll_viewer("owner", "alice@example.com", "ws-1")
+  let managed = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  match enroll_check(db, owner, req_id, managed, now + 1000L) {
+    Err((status, code, msg)) => check_station_refusal(Some(enroll_err(status, code, msg)), "station.refused.org.managedStation", "this station is managed by an organization; manage enrollment in the organization console")
+    _ => panic("managed full enrollment allowed")
+  }
   match enroll_check(db, owner, req_id, member, now + 1000L) {
-    Err((403, code, _)) => debug_assert(code == "station.refused.enroll.managersOnly", "check refuses member managersOnly")
+    Err((status, code, msg)) => check_station_refusal(Some(enroll_err(status, code, msg)), "station.refused.enroll.managersOnly", "only workspace owners and admins can approve or deny full station enrollment")
     _ => panic("expected 403 managersOnly on check")
   }
   match enroll_check(db, owner, req_id, admin, now + 1000L) {

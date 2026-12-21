@@ -518,7 +518,7 @@ fn finish_suspended_auth_turn_no_deliver(
   owner : TurnOwner,
   wt : SuspendedAuthTurn,
 ) -> Unit {
-  match wt.run.pending { Some(p) => owner.failed_input.set(wt.key, p.newest); None => () }
+  match wt.run.pending { Some(p) => fail_input(owner, wt.key, p.newest); None => () }
   let _ = owner.nudging.remove(wt.key)
   match finish_with(
     Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w), ran=true,
@@ -636,7 +636,7 @@ fn fire_due_auth_recheck_timeouts_with(
       match (w_opt, s_opt) {
         (Some(w), Some(s)) => finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
         _ => {
-          match wt.run.pending { Some(p) => owner.failed_input.set(wt.key, p.newest); None => () }
+          match wt.run.pending { Some(p) => fail_input(owner, wt.key, p.newest); None => () }
           let _ = owner.nudging.remove(wt.key)
           let _ = finish_with(
             w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,

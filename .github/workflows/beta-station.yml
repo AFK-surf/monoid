@@ -130,6 +130,7 @@ jobs:
           read -ra targets <<< "$MISSING_NATIVES"
           t0=$(date +%s)
           grace=30
+          last_liveness=0
           while :; do
             still=$(node scripts/native.ts missing "${targets[@]}")
             if [ -z "$still" ]; then
@@ -137,7 +138,8 @@ jobs:
               exit 0
             fi
             now=$(date +%s)
-            if [ $(( now - t0 )) -ge "$grace" ]; then
+            if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge 15 ]; then
+              last_liveness=$now
               pipe_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" 2>/dev/null || true)
               mn_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-natives-linux.yml/runs?branch=main&per_page=5" 2>/dev/null || true)
               if [ -n "$pipe_json" ] && [ -n "$mn_json" ]; then
@@ -162,7 +164,7 @@ jobs:
               exit 1
             fi
             echo "waiting for remaining station native archives (${rem}s left): $(printf '%s' "$still" | tr '\n' ' ')"
-            sleep $(( rem < 15 ? rem : 15 ))
+            sleep $(( rem < 5 ? rem : 5 ))
           done
 
   station-mac:

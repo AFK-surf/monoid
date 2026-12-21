@@ -1152,6 +1152,7 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
     }
   }, None => break } } }
   workspace_owners_version.set(workspace_owners_version.untracked() + 1)
+  workspace_owners_sync_seq.set(workspace_owners_sync_seq.untracked() + 1)
 }
 
 ///|
@@ -1244,6 +1245,7 @@ fn last_reset() -> Unit {
   workspace_owners.clear()
   workspace_owners_seen_snapshot.v = false
   workspace_owners_version.set(0)
+  workspace_owners_sync_seq.set(0)
   workspace_revoked.clear()
   workspace_pending_ws.clear()
   workspace_pending_explicit_loss.clear()

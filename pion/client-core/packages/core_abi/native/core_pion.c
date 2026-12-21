@@ -769,6 +769,15 @@ static void watch_ready(int ready) {
 static char *g_data_dir = NULL;
 static char *g_cloud_origin = NULL;
 static int g_beta = 0;
+static int g_push_only;
+
+// The driver reads this during on_start. stop joins the worker before the next start.
+int mb_core_started_for_push(void) {
+    pthread_mutex_lock(&g_lock);
+    int push_only = g_push_only;
+    pthread_mutex_unlock(&g_lock);
+    return push_only;
+}
 static mb_core_message_fn g_on_message = NULL;
 static void *g_msg_ctx = NULL;
 
@@ -1193,7 +1202,19 @@ static void *core_worker_main(void *arg) {
 
 // ── Public `host/core_api.h` 6-function C ABI ──
 
-void mb_core_start(
+static void core_start(int push_only, const char *dir, const char *origin, int beta,
+                       mb_core_message_fn on_message, void *ctx);
+
+void mb_core_start(const char *dir, const char *origin, int beta, mb_core_message_fn on_message, void *ctx) {
+    core_start(0, dir, origin, beta, on_message, ctx);
+}
+
+void mb_core_start_push_only(const char *dir, const char *origin, int beta, mb_core_message_fn on_message, void *ctx) {
+    core_start(1, dir, origin, beta, on_message, ctx);
+}
+
+static void core_start(
+    int push_only,
     const char *data_dir,
     const char *cloud_origin,
     int beta,
@@ -1212,6 +1233,7 @@ void mb_core_start(
     g_data_dir = dup_cstr(data_dir);
     g_cloud_origin = dup_cstr(cloud_origin);
     g_beta = beta;
+    g_push_only = push_only;
     g_wake_pending = 0;
     g_sent_wake_pending = 0;
     g_has_deadline = 0;

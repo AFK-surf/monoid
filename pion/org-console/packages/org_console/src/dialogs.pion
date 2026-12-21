@@ -142,7 +142,7 @@ fn member_choices(a : App) -> Array[(String, String, String)] {
 
 fn station_choices(a : App, list : Array[codec::Json]) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  for s in list { out.push((str(s, "id"), str(s, "name"), str(s, "version"))) }
+  for s in list { out.push((str(s, "id"), station_name(s), str(s, "version"))) }
   out
 }
 
@@ -152,21 +152,20 @@ fn pool_choices(a : App, list : Array[codec::Json], except : String) -> Array[(S
   out
 }
 
-// The workspaces an agent station may serve: those with none yet (and the one it serves).
 // Where agent station `s` may be moved to: a choice other than where it is (unassigned too, for who keeps the inventory).
 fn station_targets(a : App, s : codec::Json) -> Array[(String, String, String)] {
   let here = str(s, "workspace_id")
   let out : Array[(String, String, String)] = []
-  for c in agent_space_choices(a, here, none_for(a, "unassigned")) { if c.0 != here { out.push(c) } }
+  for c in agent_space_choices(a, none_for(a, "unassigned")) { if c.0 != here { out.push(c) } }
   out
 }
 
-fn agent_space_choices(a : App, keep : String, none : String) -> Array[(String, String, String)] {
+fn agent_space_choices(a : App, none : String) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   if none != "" { out.push(("", tr(a, none), "")) }
   for w in a.spaces {
     if !manages_space(a, w) { continue }
-    if str(w, "agent_station") == "" || str(w, "id") == keep { out.push((str(w, "id"), str(w, "name"), value_of_team(a, w))) }
+    out.push((str(w, "id"), str(w, "name"), value_of_team(a, w)))
   }
   out
 }
@@ -225,8 +224,51 @@ fn invites_self(a : App) -> Bool {
 // Whether the caller may invite anyone: who manages the organization's people, or a department it may put people in.
 fn can_invite(a : App) -> Bool { writer(a) && (has_org_perm(a, "people.manage") || invite_teams(a).length() > 0) }
 
-// (an adoption's guests the organization lets in nowhere: the cloud's `workspace_has_external_members`)
-fn adopt_blocked(a : App) -> Bool { a.dialog == "adoptConfirm" && rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
+fn adopt_workspace_name(a : App, it : codec::Json) -> String {
+  let name = str(it, "workspace_name")
+  if name != "" { return name }
+  let id = str(it, "workspace")
+  for w in a.mine {
+    if str(w, "id") == id && str(w, "name") != "" { return str(w, "name") }
+  }
+  tr(a, "workspace")
+}
+
+fn guests_blocked(a : App) -> Bool { rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
+
+fn adopt_blocked(a : App) -> Bool {
+  a.dialog == "adoptConfirm" && (guests_blocked(a) || has_byod_required(a.item) || shared_stations(a.item).length() > 0)
+}
+
+fn preview_station_name(s : codec::Json) -> String {
+  if str(s, "name") == "" { short_id(str(s, "id")) } else { station_name(s) }
+}
+
+fn byod_notice(a : App) -> String {
+  let counts = get(a.item, "byod_required")
+  let parts : Array[String] = []
+  for key in ["provision_keys", "rigs", "unclaimable_stations", "managed_stations"] {
+    let count = str(counts, key)
+    if count != "" && count != "0" { parts.push(tr(a, "byod." + key).replace("{n}", count)) }
+  }
+  tr(a, "err.org_byod_required") + (if parts.length() == 0 { "" } else { " " + parts.join(tr(a, "addDone.sep")) })
+}
+
+fn adoption_guards(n : view::View, a : App) -> Unit {
+  if guests_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
+  let shared = shared_stations(a.item)
+  if shared.length() > 0 {
+    let names : Array[String] = []
+    for s in shared { names.push(preview_station_name(s)) }
+    caution(n, tr(a, "sharedStations").replace("{names}", names.join(tr(a, "addDone.sep"))))
+  }
+  if has_byod_required(a.item) {
+    caution(n, byod_notice(a))
+    if can_enable_byod(a) {
+      ink_button(n, a, fn() { tr(a, if a.mode == "refreshByod" { "preview" } else { "enableByod" }) }, fn() { enable_byod(a) }, disabled=fn() { let _ = a.form_tick.get(); locked(a) }, height=if a.narrow { 44.0 } else { 32.0 }) |> ignore
+    } else { text(n, tr(a, "byodAdmin"), page_colors().text_secondary) }
+  }
+}
 
 // The scopes the open role dialog gives (one of the organization's own permissions settles it).
 fn dialog_kinds(a : App) -> Array[String] {
@@ -421,12 +463,36 @@ fn form(n : view::View, a : App) -> Unit {
     }
     "adoptConfirm" => {
       text(n, tr(a, "managed"), c.text_secondary)
-      subject(n, a, tr(a, "workspace"), str(it, "workspace"))
-      let guests = rows(it, "guests").length()
-      text(n, tr(a, "adoptGuests").replace("{n}", guests.to_string()), c.text_primary)
-      // (guests the organization lets in nowhere: never brought in, as the cloud would refuse it)
-      if adopt_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
-      else { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
+      subject(n, a, adopt_workspace_name(a, it), str(it, "workspace"))
+      let guest_rows = rows(it, "guests")
+      text(n, tr(a, "adoptGuests").replace("{n}", guest_rows.length().to_string()), c.text_primary)
+      if guest_rows.length() > 0 {
+        let who : Array[String] = []
+        for guest in guest_rows {
+          let email = str(guest, "email")
+          let label = if email == "" { str(guest, "sub") } else { email }
+          if label == "" { continue }
+          if who.length() == 5 { who.push("…"); break }
+          who.push(label)
+        }
+        if who.length() > 0 { text(n, who.join(", "), c.text_secondary) }
+      }
+      adoption_guards(n, a)
+      let pending = rows(it, "unclaimed_stations")
+      if pending.length() > 0 {
+        let names : Array[String] = []
+        for s in pending {
+          if names.length() == 3 { names.push("…"); break }
+          names.push(preview_station_name(s))
+        }
+        text(n, tr(a, "unclaimedCount").replace("{n}", pending.length().to_string()), c.text_primary)
+        text(n, names.join(tr(a, "addDone.sep")), c.text_secondary)
+      }
+      option_row(n, a, tr(a, "preserveUi"), fn() { a.preserve_ui_config }, fn() { a.preserve_ui_config = !a.preserve_ui_config; draw(a) }, hint=preserve_hint(a))
+      if pending.length() > 0 {
+        option_row(n, a, tr(a, "claimOnAdopt"), fn() { a.claim_stations }, fn() { a.claim_stations = !a.claim_stations; draw(a) }, hint=tr(a, "claimHint"))
+      }
+      if !adopt_blocked(a) { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
     }
     "add" => {
       entry(n, a, a.fields[0], tr(a, "emails"), multi=true)
@@ -566,19 +632,20 @@ fn form(n : view::View, a : App) -> Unit {
     }
     "bindingAdd" => binding_form(n, a)
     "roleNew" | "roleEdit" => role_form(n, a)
-    "agentPick" => {
-      subject(n, a, str(it, "name"), "")
+    "agentPick" | "agentAdd" => {
+      let before = if a.dialog == "agentPick" { str(it, "agent_station") } else { "" }
+      subject(n, a, str(it, "name"), station_label(a, before), plain=true)
       text(n, tr(a, "agentPickHint"), c.text_secondary)
       choice_list(n, a, station_choices(a, free_agents(a)))
     }
     "stationWorkspace" => {
-      subject(n, a, str(it, "name"), str(it, "id"))
+      subject(n, a, station_name(it), if str(it, "name") == "" { "" } else { str(it, "id") })
       text(n, tr(a, "agentPickHint"), c.text_secondary)
       // (nowhere else to put it: said, not an empty list)
-      if station_targets(a, it).length() == 0 { caution(n, tr(a, "noAgentSpaces")) } else { choice_list(n, a, agent_space_choices(a, str(it, "workspace_id"), none_for(a, "unassigned"))) }
+      if station_targets(a, it).length() == 0 { caution(n, tr(a, "noAgentSpaces")) } else { choice_list(n, a, agent_space_choices(a, none_for(a, "unassigned"))) }
     }
     "stationMove" => {
-      subject(n, a, str(it, "name"), str(it, "id"))
+      subject(n, a, station_name(it), if str(it, "name") == "" { "" } else { str(it, "id") })
       choice_list(n, a, pool_choices(a, a.pools, str(it, "pool_id")))
     }
     "bind" => {
@@ -640,7 +707,7 @@ fn form(n : view::View, a : App) -> Unit {
           box.gap(comma_tokens::space_lg)
           text(box, tr(a, if m == "agent" { "modeAgentHint" } else { "modeComputeHint" }), c.text_tertiary, role=small_type)
           if m == "agent" {
-            let spaces = agent_space_choices(a, "", none_for(a, "unassigned"))
+            let spaces = agent_space_choices(a, none_for(a, "unassigned"))
             if spaces.length() == 0 { caution(box, tr(a, "noAgentSpaces")) } else { choice_list(box, a, spaces) }
           }
           else if pool_choices(a, a.pools, "").length() == 0 { caution(box, tr(a, "noPoolsYet")) }
@@ -677,7 +744,7 @@ fn form(n : view::View, a : App) -> Unit {
         "roleDelete" => role_name(a, str(it, "id"))
         "suspend" | "restore" | "withdraw" => if str(it, "name") == "" { str(it, "email") } else { str(it, "name") }
         "teamLeave" => str(it, "name")
-        _ => str(it, "name")
+        _ => station_name(it)
       }
       let sub = match key { "suspend" | "restore" | "withdraw" | "teamLeave" => str(it, "email"), "unbind" => space_name(a, str(it, "workspace")), "bindingRemove" => binding_where(a, it), _ => "" }
       subject(n, a, title, sub)
@@ -697,12 +764,6 @@ fn form(n : view::View, a : App) -> Unit {
       option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
     }
   }
-  n.show(fn() { let _ = a.form_tick.get(); a.error != "" }, fn(box) {
-    box.pick(fn() { let _ = a.form_tick.get(); a.error }, fn(slot, _) {
-      slot.gap(comma_tokens::space_lg)
-      if a.error != "" { caution(slot, a.error) }
-    })
-  })
 }
 
 fn scope_option(n : view::View, a : App, id : String, name : String, sub : String) -> Unit {
@@ -743,6 +804,7 @@ fn dialog_title(a : App, key : String) -> String {
       let (lock_ws, lock_pool, lock_mode) = enroll_locks(a)
       if lock_pool { "enrollNode" } else if lock_ws { "enrollAgent" } else if lock_mode { if a.mode == "compute" { "enrollNode" } else { "enrollAgent" } } else { "enroll" }
     }
+    "agentPick" => if str(a.item, "agent_station") == "" { "agentPick" } else { "agentSwap" }
     "bind" => if str(a.item, "pool") != "" { "bindSpace" } else { "bindPool" }
     "teamNew" => if str(a.item, "parent") != "" { "teamSub" } else { "teamNew" }
     k => k
@@ -799,10 +861,17 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
       }
       // Let input and checkbox shadows paint into the dialog gutter.
       let gutter = comma_tokens::space_xs
+      let trail = comma_tokens::space_lg
       comma_ui::scroll_area_node(group,fn(area){
-        area.gap(comma_tokens::space_lg).pad_xy(0.0, gutter).margin((gutter, 0.0, gutter, 0.0))
+        area.gap(comma_tokens::space_lg).pad_xy(0.0, gutter).margin((gutter, 0.0, trail, 0.0))
         if key == "menu" { nav(area, a, menus) } else { form(area, a) }
-      }).margin((-gutter, 0.0, -gutter, 0.0)).grow(0.0).basis(None).max_height(fn(){ Some(n.window_h()-240.0) })
+      }).margin((-gutter, 0.0, -trail, 0.0)).grow(0.0).basis(None).max_height(fn(){ Some(n.window_h()-240.0) })
+      group.show(fn() { let _ = a.form_tick.get(); a.error != "" }, fn(box) {
+        box.rigid().pick(fn() { let _ = a.form_tick.get(); a.error }, fn(slot, _) {
+          slot.gap(comma_tokens::space_lg)
+          if a.error != "" { caution(slot, a.error) }
+        })
+      })
     },
     actions=fn(row){
       if read_only {

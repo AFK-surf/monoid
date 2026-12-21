@@ -1,3 +1,4 @@
+import "nodepath"
 import "base64"
 import "base_codec"
 import "crypto"
@@ -30,13 +31,14 @@ test "release staging creates and removes a private directory" (w : World) {
   debug_assert(removed && !fs_exists(w, dir), "remove staging directory")
 }
 
-fn back_fixture() -> (base_codec::Json, Map[String, String]) {
+fn back_fixture(platform~ : String = "linux-x64") -> (base_codec::Json, Map[String, String]) {
   let seed = "0123456789abcdef0123456789abcdef".to_bytes()
   let pair = match crypto::Ed25519KeyPair::from_seed(seed) { Ok(k) => k; Err(_) => panic("seed") }
   let id = crypto::sha256_hex(pair.public_key()).slice(0, 16)
   let trusted : Map[String, String] = Map::new()
   trusted.set(id, base64::encode(pair.public_key()))
   let build = base_codec::json_obj([
+    ("nodeSha256", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
     ("size", base_codec::json_int64(1000L)),
     ("sha256", base_codec::json_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
   ])
@@ -44,15 +46,17 @@ fn back_fixture() -> (base_codec::Json, Map[String, String]) {
     ("kind", base_codec::json_str("stillfail-station-release")),
     ("version", base_codec::json_str("0.1.7")),
     ("build", base_codec::json_int64(7L)),
-    ("builds", base_codec::json_obj([("linux-x64", build)])),
+    ("builds", base_codec::json_obj([(platform, build)])),
   ])).to_bytes()
   let sig = match crypto::ed25519_sign(seed, words) { Ok(s) => s; Err(_) => panic("sign") }
-  let earlier = base_codec::json_obj([
+  let fields = [
     ("key", base_codec::json_str(id)),
     ("release", base_codec::json_str(base64::encode(words))),
     ("signature", base_codec::json_str(base64::encode(sig))),
-  ])
-  (base_codec::json_obj([("earlier", base_codec::json_arr([earlier]))]), trusted)
+  ]
+  let earlier = base_codec::json_obj(fields.copy())
+  fields.push(("earlier", base_codec::json_arr([earlier])))
+  (base_codec::json_obj(fields), trusted)
 }
 
 fn back_refusal(plan : Result[BackPlan, (String, Option[base_codec::Json])], expected : String) -> Unit {
@@ -95,7 +99,7 @@ test "signed earlier releases use the display language for refusals and the inst
   back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)),
     "現在のバージョンにはインストーラが含まれていません。インストールコマンドで再インストールしてください")
 
-  let script = app + "/bin/install.en.sh"
+  let script = nodepath::join(staging_sep(), [app, "bin", "install.en.sh"])
   debug_assert(station_sys::mkdir_p(app + "/bin"), "create bin")
   debug_assert(station_sys::write_file_atomic(script, "#!/bin/sh\n".to_bytes()), "write installer")
   match plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed, display_lang=Some(station_ops::Lang::Ja)) {

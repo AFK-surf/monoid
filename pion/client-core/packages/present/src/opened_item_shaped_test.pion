@@ -515,3 +515,18 @@ test "opened shaped agents held once a runtime, model and effort: no model or ef
   }
   if ctx.shaped_agents.length() != 4 { panic("four kept apart: " + ctx.shaped_agents.length().to_string()) }
 }
+
+test "opened item honors raw archived when local row is absent and lets local row win when present" {
+  let ctx = OpenedItemCtx::of("en")
+  let arch_origin = pst_parse("{\"title\":\"Old child\",\"led\":true,\"archived\":true}")
+  let raw_none = opened_item(arch_origin, "at", "s-arch", None, None, "en")
+  let (shaped_none, rank_none) = opened_item_shaped_ctx(arch_origin, "at", "s-arch", None, None, ctx, None)
+  let want_none = base_codec::json_stringify(as_shaped("OpenedChat", raw_none))
+  if rank_none != 4 || opened_rank(raw_none) != 4 { panic("raw archived must have rank 4") }
+  if !hw_is(raw_none, "archived", true) || hw_str(raw_none, "note") != Some(ctx.archived_note) { panic("raw archived missing archived/note") }
+  if base_codec::json_stringify(shaped_none) != want_none { panic("raw archived shaped mismatch: " + base_codec::json_stringify(shaped_none) + " vs " + want_none) }
+  let active_local = OpenedFound::{ row: None, title: Some("Restored child"), thread: None, archived: false }
+  let raw_local = opened_item(arch_origin, "at", "s-arch", Some(active_local), None, "en")
+  let (shaped_local, rank_local) = opened_item_shaped_ctx(arch_origin, "at", "s-arch", Some(active_local), None, ctx, None)
+  if rank_local == 4 || hw_is(raw_local, "archived", true) || hw_is(shaped_local, "archived", true) { panic("local active row must override stale raw archived") }
+}

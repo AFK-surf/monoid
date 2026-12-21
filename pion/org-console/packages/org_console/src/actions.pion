@@ -403,7 +403,7 @@ fn allowed(a : App) -> Bool {
     "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0) && every_team_ok(a) && !join_breaks_self(a)
     "teamMove" => has(team_destinations(a, a.item), if a.option == "root" { "" } else { a.option })
     "teamJoin" => a.option != "" && !join_breaks_self(a)
-    "agentPick" | "bind" => a.option != ""
+    "agentPick" | "agentAdd" | "bind" => a.option != ""
     "stationMove" => a.option != "" && a.option != str(a.item, "pool_id")
     "adoptConfirm" => a.checked && !adopt_blocked(a)
     "roleEdit" => named && a.selected.length() > 0 && role_edit_refusal(a) == ""
@@ -422,6 +422,48 @@ fn allowed(a : App) -> Bool {
     "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "bindingRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
     _ => named
   }
+}
+
+fn claim_stations(a : App, ws : codec::Json, stations : Array[codec::Json]) -> Unit {
+  if !manages_space(a, ws) || stations.length() == 0 { return }
+  let ids : Array[String] = []
+  for s in stations { ids.push(q(str(s, "id"))) }
+  write(a, "POST", "/stations/claim", obj([("workspace", q(str(ws, "id"))), ("stations", list_of(ids))]))
+}
+
+fn adopt_body(a : App, workspace : String, preview : Bool) -> String {
+  let pairs = [("workspace", q(workspace)), ("team_id", team_or_null(a.reach)), ("preserve_ui_config", a.preserve_ui_config.to_string()), ("claim_stations", a.claim_stations.to_string())]
+  if preview { pairs.push(("dry_run", "true")) }
+  obj(pairs)
+}
+
+fn preview_adoption(a : App, target : String) -> Unit {
+  ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", adopt_body(a, target, true))], fn(data) {
+    let team = a.reach
+    let preserve = a.preserve_ui_config
+    let claim = a.claim_stations
+    open_dialog(a, "adoptConfirm", data)
+    a.reach = team
+    a.preserve_ui_config = preserve
+    a.claim_stations = claim
+  })
+}
+
+fn enable_byod(a : App) -> Unit {
+  if a.busy || a.dialog != "adoptConfirm" || !has_byod_required(a.item) || !can_enable_byod(a) { return }
+  let target = str(a.item, "workspace")
+  if a.mode == "refreshByod" {
+    preview_adoption(a, target)
+    return
+  }
+  ask(a, "api", [("method", q("PATCH")), ("path", q("/v1/orgs/" + a.org)), ("body", obj([("allow_byod_station", "true")]))], fn(_) {
+    // A settings write can return an acknowledgement without the caller's permissions.
+    let info = [("allow_byod_station", "true")]
+    for pair in pairs(a.info) { if pair.0 != "allow_byod_station" { info.push((pair.0, pair.1.stringify())) } }
+    a.info = json(obj(info))
+    a.mode = "refreshByod"
+    preview_adoption(a, target)
+  })
 }
 
 fn submit(a : App) -> Unit {
@@ -454,15 +496,8 @@ fn submit(a : App) -> Unit {
   match a.dialog {
     "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a, at=data) })
     "create" => write(a, "POST", "/workspaces", obj([("name", q(value)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
-    "adopt" => {
-      let target = if a.option != "" { a.option } else { value }
-      ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", obj([("workspace", q(target)), ("dry_run", "true"), ("team_id", team_or_null(a.reach))]))], fn(data) {
-        let team = a.reach
-        open_dialog(a, "adoptConfirm", data)
-        a.reach = team
-      })
-    }
-    "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace"))), ("team_id", team_or_null(a.reach))]))
+    "adopt" => preview_adoption(a, if a.option != "" { a.option } else { value })
+    "adoptConfirm" => write(a, "POST", "/workspaces/adopt", adopt_body(a, str(a.item, "workspace"), false))
     "delete" => write(a, "DELETE", "/workspaces/" + id, "")
     "add" => write(a, "POST", "/members", invite_body(a))
     "offboard" => write(a, "POST", "/members/" + codec::encode_uri_component(sub) + "/offboard", obj([("mode", q(a.mode))]))
@@ -496,8 +531,8 @@ fn submit(a : App) -> Unit {
       if a.dialog == "roleNew" { write(a, "POST", "/roles", body) } else { write(a, "PATCH", "/roles/" + id, body) }
     }
     "roleDelete" => write(a, "DELETE", "/roles/" + id, "")
-    // (a workspace's one agent station handed over in one write: the one it had, as the caller saw it, swapped out with
-    // it, or nothing changed where another manager got there first)
+    // Omit replace for an addition. A swap names the station selected in the row menu.
+    "agentAdd" => write(a, "PATCH", "/stations/" + a.option, obj([("workspace", q(id))]))
     "agentPick" => {
       let before = str(a.item, "agent_station")
       let pairs = [("workspace", q(id))]

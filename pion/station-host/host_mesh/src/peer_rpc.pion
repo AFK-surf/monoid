@@ -850,14 +850,14 @@ fn rosters_workspaces_json(memberships : Array[station_cloud::Membership], stati
 
 fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
-  let (station,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.workspace_name,st.removed_at.is_some(),st.access == "oneway" || st.rig.is_some()); None => ("","",false,false) }
+  let (station,station_name,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.name,st.workspace_name,st.removed_at.is_some(),st.access == "oneway" || st.rig.is_some()); None => ("","","",false,false) }
   let secs_f = secs.to_double()
   let workspaces = rosters_workspaces_json(store.full_memberships(secs_f), station)
   // Include joined rig and org-oneway workspaces for remote task roster revocation (Node `followRoster` uses `cloud.memberships()`),
   // while keeping `workspaces` scoped to `full_memberships` for copies/move/connects.
   let all_workspaces = rosters_workspaces_json(store.memberships(secs_f), station)
   base_codec::json_obj([
-    ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),("home_name",base_codec::json_str(home_name)),
+    ("station",base_codec::json_str(station)),("station_name",base_codec::json_str(station_name)),("home",base_codec::json_str(store.home().unwrap_or(""))),("home_name",base_codec::json_str(home_name)),
     ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),("rig",base_codec::json_bool(rig)),
     ("workspaces",base_codec::json_arr(workspaces)),
     ("all_workspaces",base_codec::json_arr(all_workspaces)),

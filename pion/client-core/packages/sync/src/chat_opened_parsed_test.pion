@@ -57,9 +57,11 @@ test "chat_opened signature respects first fields and wrong types" {
     ("title", base_codec::json_str("second")),
     ("led", base_codec::json_int(1)),
     ("led", base_codec::json_bool(true)),
+    ("archived", base_codec::json_int(1)),
+    ("archived", base_codec::json_bool(true)),
   ])
   let sig = opened_raw_sig_fast(j)
-  com_must(sig.0 == "first" && sig.1.is_none() && sig.2 == "" && !sig.3, "first occurrence wins")
+  com_must(sig.0 == "first" && sig.1.is_none() && sig.2 == "" && !sig.3 && !sig.4, "first occurrence wins")
 }
 
 test "chat_opened shaped row follows the text through rollback, language, eviction and clear" {

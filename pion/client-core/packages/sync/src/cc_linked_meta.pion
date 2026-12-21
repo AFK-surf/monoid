@@ -465,7 +465,7 @@ fn ClientCore::linked_meta_fetched(
   let gen_before = db.table_generation(store::CHAT_LINKED_META)
   let losses_before = db.soon_rollback_count()
   let written : Array[(String, store::ChatLinkedMeta)] = []
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for id in ids {
       let m = match linked_meta_row_of(rows, id) {
         Some(r) => linked_meta_of_row(r, id, now)

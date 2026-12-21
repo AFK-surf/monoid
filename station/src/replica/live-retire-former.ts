@@ -46,6 +46,7 @@ export async function retireFormerLive(client: S3Client, store: Store, data: str
       await cat.commit([]);
     } else {
       if (restored.key !== key || restored.digest !== digest ||
+          (target.includeAttachments === false && [...heads.values()].some(({ head }) => Object.keys(head.files).some(h => head.lightFiles?.[h] !== head.files[h]))) ||
           (!target.includeTranscripts && [...heads.values()].some(h => h.chunks.size))) return false;
       const refs = collectLiveRefs(view, heads.values());
       for (const hash of refs.stored) {

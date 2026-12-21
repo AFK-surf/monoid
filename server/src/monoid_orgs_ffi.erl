@@ -386,6 +386,18 @@ role_of_kept(Conn, OrgId, B) ->
         R -> R
     end.
 
+grant_label(Role, Scope) ->
+    Name = case maps:get(name, Role, <<>>) of
+        N when is_binary(N), N =/= <<>> -> N;
+        _ -> maps:get(id, Role)
+    end,
+    case {maps:get(type, Scope), maps:get(label, Scope, <<>>)} of
+        {<<"team">>, Label} when is_binary(Label), Label =/= <<>> ->
+            <<Name/binary, " (", Label/binary, ")">>;
+        _ ->
+            Name
+    end.
+
 may_bind(Ctl, Role, Scope, PrincipalType, Expires) ->
     RoleId = maps:get(id, Role),
     ScopeType = maps:get(type, Scope),
@@ -1218,7 +1230,7 @@ add_binding(Conn, OrgId, Sub, Input, Now) ->
                 audit_write(C, OrgId, Sub, Act, <<"workspace">>, maps:get(id, Scope), maps:get(label, Scope), Detail, Now);
             false ->
                 audit_write(C, OrgId, Sub, <<"org.grant.add">>, <<"grant">>, Bid,
-                    <<RoleId/binary, ":", (maps:get(type, Scope))/binary>>, Detail, Now)
+                    grant_label(Role, Scope), Detail, Now)
         end,
         binding_view(Kept)
     end).
@@ -1240,17 +1252,17 @@ remove_binding(Conn, OrgId, Sub, BindingId, OnlyWs, Now) ->
                 end
         end,
         Scope = scope_of_kept(C, OrgId, OrgRow, B),
-        may_bind(Ctl, role_of_kept(C, OrgId, B), Scope, maps:get(<<"principal_type">>, B), undefined),
+        Role = role_of_kept(C, OrgId, B),
+        may_bind(Ctl, Role, Scope, maps:get(<<"principal_type">>, B), undefined),
         _ = q(C, <<"DELETE FROM org_role_bindings WHERE org_id = $1 AND id = $2">>, [OrgId, BindingId]),
         case maps:get(<<"scope_type">>, B) of
             <<"workspace">> ->
                 WsId = maps:get(<<"scope_id">>, B),
                 project_ws(C, OrgId, WsId, Now),
                 audit_write(C, OrgId, Sub, <<"access.revoke">>, <<"workspace">>, WsId, maps:get(label, Scope), #{<<"binding">> => BindingId}, Now);
-            ST ->
+            _ ->
                 keep_an_owner(C, OrgId, Now),
-                RId = maps:get(<<"role_id">>, B),
-                audit_write(C, OrgId, Sub, <<"org.grant.remove">>, <<"grant">>, BindingId, <<RId/binary, ":", ST/binary>>, #{<<"binding">> => BindingId}, Now)
+                audit_write(C, OrgId, Sub, <<"org.grant.remove">>, <<"grant">>, BindingId, grant_label(Role, Scope), #{<<"binding">> => BindingId}, Now)
         end,
         #{<<"deleted">> => true}
     end).
@@ -2153,7 +2165,7 @@ sweep_expired_bindings(Conn, Now) ->
 
 sweep_one_org(Conn, OId, Now) ->
     tx_wrap(Conn, fun(C) ->
-        _ = lock_org(C, OId),
+        OrgRow = lock_org(C, OId),
         Ended = q(C, <<"SELECT * FROM org_role_bindings WHERE org_id = $1 AND expires_at IS NOT NULL AND expires_at <= $2::bigint ORDER BY expires_at, id">>, [OId, Now]),
         lists:foreach(fun(B) ->
             _ = q(C, <<"DELETE FROM org_role_bindings WHERE org_id = $1 AND id = $2">>, [OId, maps:get(<<"id">>, B)]),
@@ -2162,7 +2174,8 @@ sweep_one_org(Conn, OId, Now) ->
                     audit_write(C, OId, <<"system">>, <<"access.expired">>, <<"workspace">>, maps:get(<<"scope_id">>, B), maps:get(<<"scope_id">>, B),
                         #{<<"binding">> => maps:get(<<"id">>, B)}, Now);
                 _ ->
-                    audit_write(C, OId, <<"system">>, <<"binding.expired">>, <<"grant">>, maps:get(<<"id">>, B), maps:get(<<"role_id">>, B),
+                    Label = grant_label(role_of_kept(C, OId, B), scope_of_kept(C, OId, OrgRow, B)),
+                    audit_write(C, OId, <<"system">>, <<"binding.expired">>, <<"grant">>, maps:get(<<"id">>, B), Label,
                         #{<<"binding">> => maps:get(<<"id">>, B)}, Now)
             end
         end, Ended),

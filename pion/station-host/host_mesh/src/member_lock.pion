@@ -323,6 +323,10 @@ fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
       }
     }
   }
+  if let Err(ca_err) = add_env_ca(fields) {
+    self.member_reply_stream(j.conn, j.stream, 409, "application/json", json_error(409, ca_err).1)
+    return
+  }
   let args = base_codec::json_obj(fields)
   self.serial -= 1L
   host_shim::shell_call(self.serial, "fetch", base_codec::json_stringify(args), Some(j.prep.bodies[j.at].to_bytes()))

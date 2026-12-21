@@ -128,7 +128,7 @@ fn vibe_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
 fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
   let p = match profile_config(w, data, field(profile, "id"), "vibe") { Ok(p) => p; Err(e) => return Err(e) }
   let _ = station_sys::mkdir_p(vibe_home_abs(p.home))
-  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", env_get(w, "HOME").unwrap_or(""), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
   let spec = match station_drivers::build_vibe_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()
@@ -205,7 +205,7 @@ fn fx_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
 fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
   let p = match profile_config(w, data, field(profile, "id"), "fx") { Ok(p) => p; Err(e) => return Err(e) }
   let _ = station_sys::mkdir_p(fx_home_abs(p.home))
-  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", env_get(w, "HOME").unwrap_or(""), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
   let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(e) => return Err(e) }
   let env : Map[String, String] = Map::new()

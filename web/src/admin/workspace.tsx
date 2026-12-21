@@ -1,6 +1,8 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
+import { AdoptWorkspaceDialog, ClaimStationsDialog } from "./org-migration-dialogs.tsx";
+import { unclaimedStationsOf } from "./org-migration.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
 import { ChevronRight, Close, Plus, UserPlus } from "@stillfail/ui/icons.tsx";
@@ -10,7 +12,7 @@ import type { Account } from "./auth.ts";
 import { admin } from "./api.ts";
 import { useAction } from "./action.ts";
 import { Avatar } from "../cloud/gate.tsx";
-import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Segmented, StatusDot, SwitchRow, Time, ErrorLine, TextInput } from "../ui.tsx";
+import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Pill, Segmented, StatusDot, SwitchRow, Time, ErrorLine, TextInput } from "../ui.tsx";
 import * as shellCss from "../styles/shell.css.ts";
 import { t } from "../i18n.ts";
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
@@ -21,7 +23,7 @@ import type { Machine, WorkspacePage } from "./types.ts";
 export function WorkspaceDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: w, error } = useKept<WorkspacePage>({ topic: "adminItem", account: account.sub, list: "workspaces", id });
   if (!w) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <WorkspaceShown account={account} id={id} close={close} w={SAMPLE_WORKSPACE} bones />;
-  return <WorkspaceShown account={account} id={id} close={close} w={w} />;
+  return <WorkspaceShown key={id} account={account} id={id} close={close} w={w} />;
 }
 
 /** A station's line, or a rig's (whose it is before its version): how it last stood, its version, when it last came. */
@@ -31,6 +33,7 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
     <div className={css.line}>
       <StatusDot state={m.state} />
       <span className={css.grow}>{m.name}</span>
+      {m.managed === "org" && <Pill tone="green">{t("web-pages.admin.ws.stationManaged")}</Pill>}
       <span className={css.lineAside}>
         {owner && <>{owner} · </>}
         <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span> · {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
@@ -42,6 +45,8 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
 function WorkspaceShown({ account, id, close, w, bones = false }: { account: Account; id: string; close: string; w: WorkspacePage; bones?: boolean }) {
   const toast = useToast();
   const [, navigate] = useLocation();
+  const [migration, setMigration] = useState<"adopt" | "claim" | null>(null);
+  const unclaimed = unclaimedStationsOf(w.stations);
   const [deleting, setDeleting] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [limiting, setLimiting] = useState(false);
@@ -60,6 +65,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
     </>}>
       <dl className={css.kv}>
         <dt>{t("web-pages.chat.info.created")}</dt><dd>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")} · <Time stamp={stamp(w, "created_at")} /></dd>
+        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd><Link className={css.link} to={PATH.orgs}>{w.org.name || w.org.id}</Link></dd></>}
         {w.plan && <><dt>{t("web-pages.admin.ws.plan")}</dt><dd>{w.plan}</dd></>}
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
@@ -115,12 +121,17 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         ))}
       </>}
       <div className={css.actions}>
+        {!bones && !w.org && <Button onClick={() => setMigration("adopt")}>{t("web-pages.admin.ws.adopt")}</Button>}
+        {!bones && w.org && unclaimed.length > 0 && <Button onClick={() => setMigration("claim")}>{t("web-pages.admin.ws.claim")}</Button>}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
         {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
         {w.limits && <Button onClick={() => setLimiting(true)}>{t("web-pages.admin.ws.limits")}</Button>}
         <Button variant="danger" onClick={() => setDeleting(true)}>{t("web-pages.settings.workspace.delete")}</Button>
       </div>
+      {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
+      {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
+        stations={unclaimed} onClose={() => setMigration(null)} />}
       {enrolling && <EnrollDialog account={account} workspace={id} onClose={() => setEnrolling(false)} />}
       {owning && <AddOwnersDialog account={account} workspace={id} onClose={() => setOwning(false)} />}
       {limiting && w.limits && <LimitsDialog account={account} workspace={id} limits={w.limits} custom={w.customLimits === true} onClose={() => setLimiting(false)} />}

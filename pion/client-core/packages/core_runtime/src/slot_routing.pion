@@ -143,7 +143,7 @@ fn route_call_workspace(dev : RuntimeSession, ws : String) -> SlotRoute {
 fn route_account(dev : RuntimeSession, sub : String) -> SlotRoute {
   match slot_of(dev, sub) {
     Some(s) => SlotRoute::To(s)
-    None => if slots_multi(dev) && account_info_of(dev, sub).is_some() && !dev.slots.failed.contains(sub) {
+    None => if (dev.core.push_only || slots_multi(dev)) && account_info_of(dev, sub).is_some() && !dev.slots.failed.contains(sub) {
       open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit { slots_changed(dev) })
       if slot_of(dev, sub) is Some(s) { SlotRoute::To(s) } else if dev.slots.failed.contains(sub) { SlotRoute::To(dev) } else { SlotRoute::Wait }
     } else {
@@ -259,6 +259,20 @@ fn validate_prefs_set_ingress(params : base_codec::Json) -> Option[String] {
 }
 
 fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) -> SlotRoute {
+  // A push, its wake and its read go to the same account. Never mount the other
+  // accounts to discover a missing owner while backgrounded.
+  if dev.core.push_only && (name == "notice.pushed" || name == "client.wake" || name == "notice.bring") {
+    let st = opt_str_param(params, "station").unwrap_or("")
+    let slash = st.index_of("/")
+    let ws = if slash > 0 { st.slice(0, slash) } else { opt_str_param(params, "workspace").unwrap_or("") }
+    if ws == "" || dev.accounts.length() < 2 { return SlotRoute::To(dev) }
+    let sub = match slots_owner_of(dev, ws) {
+      Some(s) => s
+      None => dev.core.kept_workspace_owner(ws).unwrap_or("")
+    }
+    if sub == "" { return SlotRoute::To(dev) }
+    return route_account(dev, sub)
+  }
   if name == "prefs.set" {
     match opt_str_param(params, "account") {
       Some(a) if a.length() > 0 && is_classic_only_prefs_params(params) => return route_account(dev, a)
@@ -267,7 +281,7 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
   }
   // (the device's own calls, whatever workspace they name (`prefs.set`'s `workspace`), by the primary and told to the
   // others: `tell_other_slots`)
-  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
+  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "client.memoryWarning" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
     return SlotRoute::To(dev)
   }
   // (an account signed out or deleted with no slot open: the primary signs it out, never a slot opened for it first)
@@ -338,6 +352,7 @@ fn is_device_call(name : String) -> Bool {
 fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest) -> Unit {
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
+      promote_from_push_only(dev)
       // (what `id` held before let go of first, wherever it was: `store.ts` `subscribe`'s `unsubscribe(client, id)`)
       slots_let_go(dev, id)
       match route_topic(dev, topic) {
@@ -441,6 +456,13 @@ fn dispatch_routed_call(
         return
       }
       None => ()
+    }
+  }
+  if dev.core.push_only {
+    if name == "client.focus" && base_codec::json_get(params, "visible") is Some(base_codec::Json::Bool(true)) {
+      promote_from_push_only(dev)
+    } else if name == "client.wake" || name == "notice.bring" {
+      ensure_push_station_attached(s, opt_str_param(params, "station").unwrap_or(""))
     }
   }
   if !physical_equal(s, dev) {
@@ -605,6 +627,7 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     }
   }
   if name == "client.wake" {
+    if dev.core.push_only { return }
     let wake = wake_of(dev.sh.rt.now(), params)
     for s in others {
       runtime_wake(s, wake, device=false)

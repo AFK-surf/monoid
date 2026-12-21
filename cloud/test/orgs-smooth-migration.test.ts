@@ -49,14 +49,20 @@ test("adoption previews whole stations, preserves null UI, and revokes only the 
     }
     const path = `/v1/orgs/${org}/workspaces/adopt`;
     const input = { workspace, claim_stations: true, preserve_ui_config: true };
-    for (const key of ["claim_stations", "preserve_ui_config", "dry_run"]) {
+    for (const key of ["claim_stations", "preserve_ui_config", "dry_run", "allow_without_byod"]) {
       for (const bad of [null, 1, "false"]) assert.equal((await adam("POST", path, { ...input, [key]: bad })).status, 400);
     }
     const dry = await json(adam("POST", path, { ...input, dry_run: true }));
+    assert.equal(dry.workspace_name, "Legacy");
+    assert.deepEqual(dry.shared_stations, []);
+    assert.deepEqual(dry.byod_required, { provision_keys: 0, rigs: 1, unclaimable_stations: 0, managed_stations: 0 });
     assert.deepEqual(dry.unclaimed_stations, [{ id: a, name: "Node a" }, { id: b, name: "Node b" }]);
     assert.deepEqual(await rows(h, "SELECT org, ui_config FROM workspaces WHERE id = ?", workspace), [{ org: null, ui_config: null }]);
     assert.deepEqual(await rows(h, "SELECT station FROM org_stations"), []);
-    assert.equal((await json(adam("POST", path, input))).adopted, true);
+    assert.deepEqual(await refused(adam("POST", path, input)), [409, "org_byod_required"]);
+    const adoption = await json(adam("POST", path, { ...input, allow_without_byod: true }));
+    assert.equal(adoption.adopted, true);
+    assert.equal(adoption.workspace_name, "Legacy");
     const view = (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces[0];
     assert.equal(view.ui_config.chats_mine_only, false);
     for (const key of ORG_DEFAULT_OFF_FEATURES) assert.equal(view.ui_config.features[key], "all");
@@ -74,7 +80,12 @@ test("shared whole stations block adoption, claims are atomic, scoped and idempo
     const other = await orgWorkspace(olga, org, "Other");
     for (const ws of [workspace, other]) await station(h, ws, a, sub.adam);
     const root = `/v1/orgs/${org}`;
-    const adopt = () => adam("POST", root + "/workspaces/adopt", { workspace, preserve_ui_config: false, claim_stations: false });
+    const adopt = (dry_run = false) => adam("POST", root + "/workspaces/adopt", {
+      workspace, dry_run, preserve_ui_config: false, claim_stations: false, allow_without_byod: true,
+    });
+    const dry = await json(adopt(true));
+    assert.deepEqual(dry.shared_stations, [{ id: a, name: "Node a" }]);
+    assert.equal(dry.byod_required, null);
     assert.deepEqual(await refused(adopt()), [409, "agent_station_single_workspace"]);
     await (await h.object("DIRECTORY", "primary")).sqlRun("DELETE FROM station_members WHERE workspace = ?", other);
     await station(h, other, b, sub.olga);
@@ -132,8 +143,11 @@ test("operator imports, previews, adopts and claims with both audit logs and no 
     const input = { workspace, preserve_ui_config: true, claim_stations: true };
     assert.equal((await olga("POST", `/v1/orgs/${org}/workspaces/adopt`, { ...input, operator: true })).status, 404);
     const dry = await json(operator("POST", admin + "/adopt", { ...input, dry_run: true }));
+    assert.equal(dry.workspace_name, "Outside");
     assert.deepEqual(dry.unclaimed_stations, [{ id: a, name: "Node a" }]);
-    assert.equal((await json(operator("POST", admin + "/adopt", input))).adopted, true);
+    const adoption = await json(operator("POST", admin + "/adopt", input));
+    assert.equal(adoption.adopted, true);
+    assert.equal(adoption.workspace_name, "Outside");
     assert.deepEqual(await rows(h, "SELECT added_by FROM org_members WHERE org = ? AND sub = ?", org, sub.gus), [{ added_by: orgActor(org) }]);
     assert.deepEqual(await rows(h, "SELECT granted_by FROM org_role_bindings WHERE org = ? AND scope_id = ? AND principal_id = ?", org, workspace, sub.gus),
       [{ granted_by: orgActor(org) }]);
@@ -211,9 +225,12 @@ test("a guest's station is excluded from preview and adoption and blocks the ent
     const root = `/v1/orgs/${org}`;
     await json(olga("PATCH", root, { guests_policy: "by_workspace" }));
     await station(h, workspace, a, sub.gus);
-    const adopt = (dry_run: boolean) => json(adam("POST", root + "/workspaces/adopt", { workspace, dry_run, claim_stations: true }));
-    assert.deepEqual((await adopt(true)).unclaimed_stations, []);
-    await adopt(false);
+    const adopt = (opts: Record<string, unknown> = {}) => adam("POST", root + "/workspaces/adopt", { workspace, claim_stations: true, ...opts });
+    const dry = await json(adopt({ dry_run: true }));
+    assert.deepEqual(dry.byod_required, { provision_keys: 0, rigs: 0, unclaimable_stations: 1, managed_stations: 0 });
+    assert.deepEqual(dry.unclaimed_stations, []);
+    assert.deepEqual(await refused(adopt()), [409, "org_byod_required"]);
+    await json(adopt({ allow_without_byod: true }));
     const view = (await json(olga("GET", root + "/workspaces"))).workspaces[0];
     assert.deepEqual([view.agent_stations, view.unclaimed_stations], [[], []]);
     await station(h, workspace, b, orgActor(org));
@@ -244,10 +261,13 @@ test("operator adoption claims active members and workspace infrastructure, then
       VALUES ('fleet', ?, 'Fleet', 'sfpk_', 'seed', ?, 1)`, workspace, sub.gus);
     await dir.sqlRun(`INSERT INTO managed_stations (id, workspace, provider, name, size, station, created_by, created_at)
       VALUES ('server', ?, 'l4es', 'Server', 'small', ?, ?, 1)`, workspace, managed, sub.gus);
-    const adopt = (dry_run: boolean) => json(operator("POST", admin + "/adopt", { workspace, dry_run, claim_stations: true }));
+    const adopt = (opts: Record<string, unknown> = {}) => operator("POST", admin + "/adopt", { workspace, claim_stations: true, ...opts });
+    const dry = await json(adopt({ dry_run: true }));
+    assert.deepEqual(dry.byod_required, { provision_keys: 1, rigs: 0, unclaimable_stations: 1, managed_stations: 1 });
     const eligible = [b, keyStation, managed];
-    assert.deepEqual((await adopt(true)).unclaimed_stations.map((s: { id: string }) => s.id), eligible);
-    await adopt(false);
+    assert.deepEqual(dry.unclaimed_stations.map((s: { id: string }) => s.id), eligible);
+    assert.deepEqual(await refused(adopt()), [409, "org_byod_required"]);
+    await json(adopt({ allow_without_byod: true }));
     const view = async () => (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces[0];
     assert.deepEqual((await view()).agent_stations, eligible);
     assert.deepEqual((await view()).unclaimed_stations, []);
@@ -318,5 +338,49 @@ test("removing an admin grant outside adoption still revokes the higher role", a
     await json(olga("DELETE", path + "/" + admin.id));
     assert.deepEqual(await rows(h, "SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub.mia), [{ role: "member" }]);
     assert.deepEqual(await revoked(), [{ id: sub.mia }]);
+  } finally { await h.close(); }
+});
+
+test("both adoption routes protect live workspace keys and personal rigs until BYOD is enabled", async () => {
+  const h = await harness();
+  try {
+    const { org, adam, olga, operator, sub } = await orgSetUp(h);
+    const workspace = (await json(adam("POST", "/v1/workspaces", { name: "Legacy" }))).id;
+    const made = await json(adam("POST", `/v1/workspaces/${workspace}/provision-keys`, { name: "Fleet" }));
+    const verify = () => h.fetch("/v1/provision/verify", { headers: { authorization: `Bearer ${made.key}` } });
+    const dir = await h.object("DIRECTORY", "primary");
+    for (const [id, expiry, revoked] of [["past", h.now() - 1, null], ["exact", h.now(), null], ["revoked", null, h.now()]] as const) {
+      await dir.sqlRun(`INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at, revoked_at)
+        VALUES (?, ?, 'Inactive', 'sfpk_', ?, ?, 1, ?, ?)`, id, workspace, id, sub.adam, expiry, revoked);
+    }
+    await station(h, workspace, rig, sub.adam, 1);
+    const root = `/v1/orgs/${org}`;
+    const adopt = (dry_run = false) => adam("POST", root + "/workspaces/adopt", { workspace, dry_run });
+    assert.deepEqual((await json(adopt(true))).byod_required, {
+      provision_keys: 1, rigs: 1, unclaimable_stations: 0, managed_stations: 0,
+    });
+    assert.deepEqual(await refused(adopt()), [409, "org_byod_required"]);
+    assert.deepEqual(await refused(operator("POST", `/v1/admin/orgs/${org}/adopt`, { workspace })), [409, "org_byod_required"]);
+    assert.equal((await verify()).status, 200);
+    await json(olga("PATCH", root, { allow_byod_station: true }));
+    assert.equal((await json(adopt(true))).byod_required, null);
+    assert.equal((await json(adopt())).adopted, true);
+    assert.equal((await verify()).status, 200);
+  } finally { await h.close(); }
+});
+
+test("only explicit consent permits adoption that disables a working workspace key", async () => {
+  const h = await harness();
+  try {
+    const { org, adam } = await orgSetUp(h);
+    const workspace = (await json(adam("POST", "/v1/workspaces", { name: "Legacy" }))).id;
+    const made = await json(adam("POST", `/v1/workspaces/${workspace}/provision-keys`, { name: "Fleet" }));
+    const verify = () => h.fetch("/v1/provision/verify", { headers: { authorization: `Bearer ${made.key}` } });
+    const adopt = (allow_without_byod: unknown) => adam("POST", `/v1/orgs/${org}/workspaces/adopt`, { workspace, allow_without_byod });
+    assert.deepEqual(await refused(adopt("true")), [400, "invalid_request"]);
+    assert.deepEqual(await refused(adopt(false)), [409, "org_byod_required"]);
+    assert.equal((await verify()).status, 200);
+    assert.equal((await json(adopt(true))).adopted, true);
+    assert.deepEqual(await refused(verify()), [403, "org_managed_stations_only"]);
   } finally { await h.close(); }
 });

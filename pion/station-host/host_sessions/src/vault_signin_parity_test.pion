@@ -76,7 +76,7 @@ fn vsp_owner() -> TurnOwner {
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(),
-    failed_input: Map::new(),
+    status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),

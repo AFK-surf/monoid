@@ -238,26 +238,24 @@ released() {
 }
 [ -z "$(git -C "$root" status --porcelain)" ] || echo "note: the working tree has changes; the apps are numbered by the commit ($build) all the same" >&2
 
-# The station's native parts for each platform asked for side by side first, so station-bundle.sh finds them in the
-# cache: one after another, a stable release's (a day old, its parts gone from the CI Mac's cache) took 8 minutes of its
-# job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
+# Fetch the native archives while we build the station once for all platforms.
+# station-bundle.sh gets or builds any part that the fetch missed.
+fetch_specs=
 for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue cli updater station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
-  for part in $parts; do node "$root/scripts/native.ts" fetch "$part" "$platform" > /dev/null || : & done
+  for part in $parts; do fetch_specs="$fetch_specs $part:$platform"; done
 done
-wait
-# The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
-# STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
-for platform in $build_platforms; do
-  case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
+if [ -n "$fetch_specs" ]; then
+  node "$root/scripts/native.ts" fetch-many $fetch_specs > /dev/null || : &
+  fetch_pid=$!
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
-  break
-done
+  wait "$fetch_pid" || :
+fi
 
 for platform in $platforms; do
   case $platform in

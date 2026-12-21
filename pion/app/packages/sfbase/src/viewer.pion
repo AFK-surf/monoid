@@ -194,6 +194,8 @@ pub enum WholeAction {
 }
 
 pub struct WholeRead {
+  mut thumb_only : Bool
+  mut thumb_mime : String
   action : WholeAction
   sniffed : Option[Bool]
   got : signals::Signal[Option[(Double, Option[Double])]]
@@ -232,6 +234,8 @@ pub struct Viewer {
   pub sniffed : signals::Signal[Option[Bool]]
   pub sniffing : signals::Signal[Bool]
   pub bytes : signals::Signal[Option[Bytes]]
+  pub thumb_only : signals::Signal[Bool]
+  mut thumb_mime : String
   pub previewed : signals::Signal[Bool]
   pub zoomed_in : signals::Signal[Bool]
   pub whole_wanted : signals::Signal[Bool]
@@ -963,6 +967,8 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     sniffed: signals::signal(Option::None),
     sniffing: signals::signal(false),
     bytes: signals::signal(Option::None),
+    thumb_only: signals::signal(false),
+    thumb_mime: "image/jpeg",
     previewed: signals::signal(false),
     zoomed_in: signals::signal(false),
     whole_wanted: signals::signal(false),
@@ -1653,6 +1659,7 @@ fn previewed_kind(name : String) -> Bool {
 /// Whether 查看原图 is offered: a big image's preview shown, the image itself not yet asked for (or its read failed:
 /// offered again, Viewer::whole_failed).
 pub fn Viewer::whole_offered(self : Viewer) -> Bool {
+  if self.thumb_only.get() { return false }
   self.asked_told.get() |> ignore
   (((self.big_previewed() || self.whole_failed.get()) && self.previewed.get()) ||
     (self.stand_in_kept.get() && self.bytes.get() is Option::None)) &&
@@ -2111,6 +2118,7 @@ fn Viewer::wants_preview(self : Viewer) -> Bool {
 /// Whether the image itself is to be read in place of the preview it shows: zoomed into, or asked for (a big one's
 /// asked for alone: Viewer::big_previewed).
 pub fn Viewer::whole_due(self : Viewer) -> Bool {
+  if self.thumb_only.get() { return false }
   self.asked_told.get() |> ignore
   (self.previewed.get() || self.stand_in_kept.get()) &&
   (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed() && !self.no_preview.get() && !self.whole_failed.get()))
@@ -2119,6 +2127,7 @@ pub fn Viewer::whole_due(self : Viewer) -> Bool {
 ///|
 /// Its bytes as they are here to be saved, shared or installed: none while what is here is a preview.
 fn Viewer::whole_here(self : Viewer) -> Option[Bytes] {
+  if self.thumb_only.untracked() { return self.bytes.untracked() }
   if self.previewed.untracked() {
     Option::None
   } else {
@@ -2163,6 +2172,8 @@ fn Viewer::start_whole_read(self : Viewer, src : Source, action : WholeAction) -
     return
   }
   let wr = WholeRead::{
+    thumb_only: false,
+    thumb_mime: "image/jpeg",
     action,
     sniffed: self.sniffed.untracked(),
     got: signals::signal(None),
@@ -2186,12 +2197,12 @@ fn Viewer::start_whole_read(self : Viewer, src : Source, action : WholeAction) -
     if wr.run != pv_reads_run.v || wr.done { return }
     wr.done = true
     if pv_reads.get(key) is Some(current) && physical_equal(current, wr) { pv_reads.remove(key) }
-    if cache && r is Ok(bytes) { keep_read(id, bytes) }
+    if cache && !wr.thumb_only && r is Ok(bytes) { keep_read(id, bytes) }
     signals::start_batch()
     wr.got.set(None)
     wr.result.set(Some(r))
     signals::end_batch()
-  }, got_sig=wr.got, ignore_closing=true, raw_done=true)
+  }, got_sig=wr.got, ignore_closing=true, shared=wr)
   // A local answer can arrive before the tree observes the attachment.
   if wr.done { self.apply_whole_read(src, wr) }
 }
@@ -2213,7 +2224,9 @@ fn Viewer::apply_whole_read(self : Viewer, src : Source, wr : WholeRead) -> Unit
   match r {
     Ok(bytes) => {
       ui::log("preview: \{self.name} read whole through the core (\{bytes.length()} bytes)")
-      self.previewed.set(false)
+      self.thumb_mime = wr.thumb_mime
+      self.thumb_only.set(wr.thumb_only)
+      self.previewed.set(wr.thumb_only)
       self.stand_in_kept.set(false)
       self.whole_failed.set(false)
       self.took_whole(src, bytes)
@@ -2230,14 +2243,18 @@ fn Viewer::apply_whole_read(self : Viewer, src : Source, wr : WholeRead) -> Unit
 
 ///|
 /// The whole of it: a chat's in one `station.file`; a drive's a part (4 MB) at a time, as its reader reads.
-pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit, got_sig? : signals::Signal[Option[(Double, Option[Double])]], ignore_closing? : Bool, raw_done? : Bool) -> Unit {
+pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit, got_sig? : signals::Signal[Option[(Double, Option[Double])]], ignore_closing? : Bool, shared? : WholeRead) -> Unit {
   let target_got = got_sig.unwrap_or(self.got)
   let keep_going = ignore_closing.unwrap_or(false)
   // (its answer one change, whoever asked (the one shown, or read ahead beside it): what came, or that it failed, told
   // with its no longer being read, never what follows either running between them and asking again)
+  let thumb_only = signals::ref_new(false)
+  let thumb_mime = signals::ref_new("image/jpeg")
   let previewed = signals::ref_new(false)
   let done : (Result[Bytes, codec::Json]) -> Unit = fn(r) {
-    if raw_done.unwrap_or(false) {
+    if shared is Some(wr) {
+      wr.thumb_mime = thumb_mime.v
+      wr.thumb_only = thumb_only.v
       done(r)
       return
     }
@@ -2245,6 +2262,8 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
     self.got.set(Option::None)
     // (a read that failed changes nothing of what is shown: a preview's still a preview)
     if r is Ok(_) {
+      self.thumb_mime = thumb_mime.v
+      self.thumb_only.set(thumb_only.v)
       self.previewed.set(previewed.v)
       self.stand_in_kept.set(false)
       self.whole_failed.set(false)
@@ -2286,35 +2305,53 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
           p.set("previewOnly", codec::Json::True)
         }
       }
-      (src.read_going)(
-        "station.file",
-        codec::Json::Object(p),
-        fn(v) {
-          if stale() { return }
-          match settings::field(Some(v), "loaded") {
-            Some(codec::Json::Number(n, _)) =>
-            target_got.set(Some((n, match settings::field(Some(v), "total") {
-              Some(codec::Json::Number(t, _)) => Some(t)
-              _ => Option::None
-            }),))
-            _ => ()
+      let progress = fn(v : codec::Json) {
+        if stale() { return }
+        match settings::field(Some(v), "loaded") {
+          Some(codec::Json::Number(n, _)) =>
+          target_got.set(Some((n, match settings::field(Some(v), "total") {
+            Some(codec::Json::Number(t, _)) => Some(t)
+            _ => Option::None
+          }),))
+          _ => ()
+        }
+      }
+      let accept = fn(answer : codec::Json, bytes : Bytes) {
+        if load is Some(l) && l.version != "" && !preview_bytes_match(bytes, l.version) {
+          done(Err(codec::Json::String(viz_tr("android-chat.preview.unreadable", args=[("name", self.file.name)]))))
+          return
+        }
+        thumb_only.v = settings::field(Some(answer), "thumbOnly") is Some(codec::Json::True)
+        if thumb_only.v {
+          thumb_mime.v = match settings::text(Some(answer), "type") {
+            "image/png" => "image/png"
+            "image/webp" => "image/webp"
+            _ => "image/jpeg"
           }
-        },
-        fn(r) {
-          if stale() { return }
-          match r {
-            Ok((answer, bytes)) => {
-              if load is Some(l) && l.version != "" && !preview_bytes_match(bytes, l.version) {
-                done(Err(codec::Json::String(viz_tr("android-chat.preview.unreadable", args=[("name", self.file.name)]))))
-                return
+        }
+        previewed.v = thumb_only.v || settings::field(Some(answer), "preview") is Some(codec::Json::True)
+        done(Ok(bytes))
+      }
+      (src.read_going)("station.file", codec::Json::Object(p), progress, fn(r) {
+        if stale() { return }
+        match r {
+          Ok((answer, bytes)) => accept(answer, bytes)
+          // Lightweight backups can omit originals below the viewer's normal preview threshold.
+          Err(e) if !preview && self.shown_kind() == Some(KImage) && settings::text(Some(e), "code") == "http_404" => {
+            let retry = p.copy()
+            retry.set("preview", codec::Json::True)
+            retry.set("previewOnly", codec::Json::True)
+            (src.read_going)("station.file", codec::Json::Object(retry), progress, fn(fallback) {
+              if stale() { return }
+              match fallback {
+                Ok((answer, bytes)) => accept(answer, bytes)
+                Err(_) => done(Err(e))
               }
-              previewed.v = preview && settings::field(Some(answer), "preview") is Some(codec::Json::True)
-              done(Ok(bytes))
-            }
-            Err(e) => done(Err(e))
+            })
           }
-        },
-      )
+          Err(e) => done(Err(e))
+        }
+      })
     }
     Some(_) => {
       let parts : Array[Bytes] = []
@@ -3129,18 +3166,28 @@ pub fn Viewer::ask_install(self : Viewer) -> Unit {
 }
 
 ///|
+/// Match the exported name and type to the available bytes, even when the original is absent.
+fn Viewer::export_file(self : Viewer) -> (String, String) {
+  if !self.thumb_only.untracked() { return (self.file.name, self.mime) }
+  let base = match utf16::rev_find(self.file.name, ".") {
+    Some(i) if i > 0 => utf16::exact_view(self.file.name, end=i)
+    _ => self.file.name
+  }
+  let ext = match self.thumb_mime {
+    "image/png" => ".png"
+    "image/webp" => ".webp"
+    _ => ".jpg"
+  }
+  (base + "-thumb" + ext, self.thumb_mime)
+}
+
+///|
 /// 下载: the file into the system's downloads (on a phone a picture or a film into its photo album: keep_way_of), once
 /// it is here. A chat's not read yet is downloaded by the core
 /// (downloads.mbt): on by itself whatever becomes of this viewer, how far it has come said here and on its message,
 /// kept once it is all here; a drive's is fetched first.
 pub fn Viewer::ask_save(self : Viewer) -> Unit {
-  self.bytes.get() |> ignore
-  match self.whole_here() {
-    // kept as keep_way_of says, said once the host has answered (keep.mbt)
-    // kept as keep_way_of says, said once the host has answered (keep.mbt)
-    Some(b) => keep_now_with(self.file.name, self.mime, b, fn(at) { self.note_saved(at) })
-    Option::None => self.ask_whole()
-  }
+  self.save_now()
 }
 
 ///|
@@ -3158,7 +3205,10 @@ pub fn shares_out() -> Bool {
 pub fn Viewer::ask_share(self : Viewer) -> Unit {
   if self.whole_read.untracked() is Some(wr) && !wr.done { return }
   match self.whole_here() {
-    Some(b) => if !ui::share("", self.file.name, self.mime, b) { toast_later(sf::t("android-misc.drive.noApp")) }
+    Some(b) => {
+      let (name, mime) = self.export_file()
+      if !ui::share("", name, mime, b) { toast_later(sf::t("android-misc.drive.noApp")) }
+    }
     Option::None => {
       self.error.set(Option::None)
       self.asked = true
@@ -3180,7 +3230,7 @@ pub fn Viewer::share_came(self : Viewer) -> Unit {
 ///|
 /// Ask for the whole image in place of its preview (e.g. when entering marking).
 pub fn Viewer::request_whole(self : Viewer) -> Unit {
-  if !self.file.path.starts_with("draft:") && self.previewed.untracked() && !self.asked {
+  if !self.thumb_only.untracked() && !self.file.path.starts_with("draft:") && self.previewed.untracked() && !self.asked {
     self.error.set(Option::None)
     self.asked = true
     self.asked_told.set(self.asked_told.untracked() + 1)
@@ -3259,7 +3309,10 @@ pub fn Viewer::marks_finish_came(self : Viewer) -> Unit {
 pub fn Viewer::save_now(self : Viewer) -> Unit {
   self.bytes.get() |> ignore
   match self.whole_here() {
-    Some(b) => keep_now_with(self.file.name, self.mime, b, fn(at) { self.note_saved(at) })
+    Some(b) => {
+      let (name, mime) = self.export_file()
+      keep_now_with(name, mime, b, fn(at) { self.note_saved(at) })
+    }
     Option::None => self.ask_whole()
   }
 }

@@ -287,8 +287,32 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
       let why = if reason == "model_unsupported" {
         if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }
       } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }
-      // (what the generic words do not say of a limit or a 5xx: its account's, failover.pion and circuit_breaker.pion)
-      let kind = if bare || reason == "model_unsupported" { TurnFailKind::Other } else if reason == "rate_limit" { TurnFailKind::RateLimit } else if reason == "overloaded" || ((reason == "model" || reason == "network" || reason == "other") && upstream_failed(TurnFailKind::Other,message + " " + base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo")))) { TurnFailKind::Overloaded } else if reason == "model" { TurnFailKind::Model } else { TurnFailKind::Other }
+      // (what the generic words do not say of a limit, auth, context, refusal or 5xx: failover.pion, circuit_breaker.pion, turn_notices.pion)
+      let kind = if bare || reason == "model_unsupported" {
+        TurnFailKind::Other
+      } else if reason == "rate_limit" {
+        TurnFailKind::RateLimit
+      } else if reason == "overloaded" || ((reason == "model" || reason == "network" || reason == "other") && upstream_failed(TurnFailKind::Other,message + " " + base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo")))) {
+        TurnFailKind::Overloaded
+      } else if reason == "auth" {
+        TurnFailKind::Auth
+      } else if reason == "refused" {
+        TurnFailKind::Refused
+      } else if reason == "blocked" {
+        TurnFailKind::Blocked
+      } else if reason == "denied" {
+        TurnFailKind::Denied
+      } else if reason == "network" {
+        TurnFailKind::Network
+      } else if reason == "context" {
+        TurnFailKind::Context
+      } else if reason == "exited" {
+        TurnFailKind::Exited
+      } else if reason == "model" {
+        TurnFailKind::Model
+      } else {
+        TurnFailKind::Other
+      }
       codex_finish(state,turn,Some(why),fail_kind=kind)
     }
     break
@@ -709,6 +733,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         (io.consumed)(taken)
       }
       Ok(ErrorStream(_)) => ()
+      Ok(Exited(detail)) => return Err(if detail != "" { "exited: Codex app-server exited (" + detail + ")" } else { "exited: Codex app-server exited" })
       Ok(Closed) => return Err("Codex app-server disconnected")
       Ok(Idle) => ()
       Err(e) => {
@@ -748,22 +773,31 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
       _ => break
     }
   }
-  let why = if host_runtime::cancelled(account.leave) { "station stopped" } else {
+  let (why, exit_kind) = if host_runtime::cancelled(account.leave) {
+    ("station stopped", TurnFailKind::Other)
+  } else {
     match result {
-      Err(reason) if state.ready && reason != "" => reason
-      _ => "Codex app-server stopped"
+      Err(reason) if state.ready && reason != "" => {
+        let fk = if reason.starts_with("exited:") { TurnFailKind::Exited } else { TurnFailKind::Other }
+        (reason, fk)
+      }
+      _ => ("Codex app-server stopped", TurnFailKind::Other)
     }
   }
   for key in state.turns.keys() {
     match state.turns.get(key) {
-      Some(t) => codex_finish(state, t, Some(why))
+      Some(t) => if host_runtime::cancelled(t.request.stop) {
+        codex_finish(state, t, Some("agent stopped"))
+      } else {
+        codex_finish(state, t, Some(why), fail_kind=exit_kind)
+      }
       None => ()
     }
   }
   while true {
     match account.box.receive() {
       Some(t) => {
-        let _ = t.input.report(Request::Ended(t.input.key, t.input.turn, Some(why), TurnFailKind::Other))
+        let _ = t.input.report(Request::Ended(t.input.key, t.input.turn, Some(why), exit_kind))
       }
       None => break
     }
@@ -828,12 +862,7 @@ fn AccountRunner::assign(self : AccountRunner, owner : TurnOwner, key : String, 
 fn codex_drain_if_changed_in(accounts : Map[String, AccountRunner], profile : String, digest : String) -> Bool {
   match accounts.get(profile) {
     Some(a) if a.digest != "" && a.digest != digest => {
-      a.draining.store(1)
-      a.box.stop()
-      let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
-      let drain_key = codex_drain_key(profile, drain_id)
-      accounts.set(drain_key, a)
-      let _ = accounts.remove(profile)
+      drain_codex_account(accounts, profile, a)
       true
     }
     _ => false
@@ -877,4 +906,13 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
   })
   Ok(())
+}
+
+fn drain_codex_account(accounts : Map[String, AccountRunner], profile : String, a : AccountRunner) -> Unit {
+  a.draining.store(1)
+  a.box.stop()
+  let drain_id = if a.id != "" { a.id } else { "slot-" + a.slot.to_string() }
+  let drain_key = codex_drain_key(profile, drain_id)
+  accounts.set(drain_key, a)
+  let _ = accounts.remove(profile)
 }

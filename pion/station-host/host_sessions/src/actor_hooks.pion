@@ -8,10 +8,17 @@ import "station_drivers"
 // Structured failure category propagated from runtime drivers (`runner.pion`, `bridge_common.pion`)
 // to `turn_finish.pion::finish` so model failures persist `station.notice.modelWhy` via `EntryNotice::coded`.
 pub enum TurnFailKind {
+  RuntimeMissing(String)
   Model
   RateLimit
   Overloaded
   Auth
+  Refused
+  Blocked
+  Denied
+  Network
+  Context
+  Exited
   ModelUnsupported
   Other
 }

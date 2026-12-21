@@ -275,7 +275,7 @@ fn handle_model_server_ready_with(
                 base_codec::json_arr([base_codec::json_bool(false), th, nn]),
                 base_codec::json_int64(0L),
               ]))
-              owner.failed_input.set(key, newest)
+              fail_input(owner, key, newest)
             }
             _ => ()
           }

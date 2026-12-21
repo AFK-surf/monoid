@@ -327,6 +327,7 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
   while zone > 1 && over() { zone = if zone / 2 < 1 { 1 } else { zone / 2 }; say(zone) }
   if over() { for a in accounts { remove_key(obj_fields(a), "plan") } }
   if over() { remove_key(obj_fields(out), "workspace_name") }
+  if over() { remove_key(obj_fields(out), "station_name") }
   if over() { for a in accounts { base_codec::json_obj_set(obj_fields(a), "check_text", base_codec::json_null()) } }
   if over() {
     for a in accounts {

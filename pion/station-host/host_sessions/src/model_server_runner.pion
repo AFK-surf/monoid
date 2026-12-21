@@ -396,7 +396,7 @@ fn SupHandle::wait_event(self : SupHandle, w : Option[World], link : SupLink) ->
           Ok(AgentOutput::Idle) => continue
           Ok(AgentOutput::Out(b)) => sock.consumed(b.length().to_int64())
           Ok(AgentOutput::ErrorStream(b)) => self.errs.with_lock(fn(e) { e[0] = append_server_error_tail(e[0], b.to_string()) })
-          Ok(AgentOutput::Closed) => { exited_clean = true; break }
+          Ok(AgentOutput::Closed) | Ok(AgentOutput::Exited(_)) => { exited_clean = true; break }
           Err(_) => break
         }
       }
@@ -660,7 +660,7 @@ fn run_prepared_model_server_runner(
     Some(b) => b
     None => return Err("stillfail-runner binary not found")
   }
-  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or("/"))
+  let home = match station_sys::env_homedir() { "" => "/"; h => h }
   let argv : Array[String] = [bin, "--dir", dir, "--id", id, "--cwd", home, "--", program]
   for a in args { argv.push(a) }
   let env_list : Array[(String, String)] = []

@@ -366,8 +366,11 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   let update_hold = host_runtime::UpdateHold::acquire()
   let result = fn() -> Result[Unit,String] {
     // Checked: in sight here in its workspace.
+    if o.ws == "" || o.ws.starts_with("handed:") || o.ws.starts_with("coming:") || o.ws.starts_with("retired:") {
+      return undo(why_in(o.lang,"notInWorkspaceNow",[]),false)
+    }
     for k in o.keys {
-      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(k),base_codec::json_str(o.home),base_codec::json_str(o.ws)]) {
+      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(k),base_codec::json_str(o.home),base_codec::json_str(o.ws)]) {
         Ok(Some(_)) => (); _ => return undo(why_in(o.lang,"notInWorkspaceNow",[]),false)
       }
     }

@@ -41,7 +41,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   }
   for k in kinds { items.set(k, empty_item()) }
   if !station_only {
-    remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
+    remove_own_node_links(station_sys::env_homedir(), data, station_sys::os_name())
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
@@ -328,7 +328,15 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       self.items.set("mar", item)
       self.changed(w)
     }
-    RuntimeRead(kind, gen, seen) => self.apply_runtime_read(kind, gen, item_of(seen))
+    RuntimeRead(kind, gen, seen) => {
+      let before = self.items.get(kind)
+      self.apply_runtime_read(kind, gen, item_of(seen))
+      // A single missing-command probe has no trailing Checked event.
+      match (before, self.items.get(kind)) {
+        (Some(old), Some(now)) if old.installed && !now.installed => self.changed(w)
+        _ => ()
+      }
+    }
     Checked => {
       let again = self.end_check(clock_now_ms(w))
       self.changed(w)

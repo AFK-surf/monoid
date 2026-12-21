@@ -868,13 +868,14 @@ fn op_item(
     }
     _ => ()
   }
-  match found {
-    Some(f) if f.archived => {
-      rank = 4
-      out.push(("archived", base_codec::json_bool(true)))
-      out.push(("note", base_codec::json_str(match ctx { Some(c) => c.archived_note; None => i18n::tr(lang, "core-views.search.archived") })))
-    }
-    _ => ()
+  let is_archived = match found {
+    Some(f) => f.archived
+    None => hw_is(o, "archived", true)
+  }
+  if is_archived {
+    rank = 4
+    out.push(("archived", base_codec::json_bool(true)))
+    out.push(("note", base_codec::json_str(match ctx { Some(c) => c.archived_note; None => i18n::tr(lang, "core-views.search.archived") })))
   }
   if hw_is(o, "led", true) {
     out.push(("led", base_codec::json_bool(true)))

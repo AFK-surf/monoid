@@ -382,12 +382,12 @@ pub let OPENED_META_FLUSH_BATCH : Int = 64
 
 /// As `flush`, the first `limit` of those that stand alone, the rest held (and carried over writes of `chat`) for the
 /// next turn: whether any are still held.
-pub fn OpenedMetaPending::flush_turn(self : OpenedMetaPending, db : sql::Sql, limit : Int = OPENED_META_FLUSH_BATCH) -> Bool {
-  let _ = self.flush_limit(db, limit)
+pub fn OpenedMetaPending::flush_turn(self : OpenedMetaPending, db : sql::Sql, limit : Int = OPENED_META_FLUSH_BATCH, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> Bool {
+  let _ = self.flush_limit(db, limit, in_soon~)
   self.fills.length() > 0
 }
 
-fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit : Int) -> sql::SqlResult[Int] {
+fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit : Int, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
   if self.fills.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
@@ -429,7 +429,7 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   let stood = self.cache_stands(db)
   let losses = db.soon_rollback_count()
   let stmts_ran = (if found.length() > 0 { 1 } else { 0 }) + (if none.length() > 0 { 1 } else { 0 })
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
     for put in [(sql_chat_opened_named_put(), found), (sql_chat_opened_named_put_none(), none)] {
       if put.1.length() == 0 { continue }
@@ -439,7 +439,11 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
       }
     }
     sql::SqlResult::Ok(n)
-  })
+  }
+  let res = match in_soon {
+    Some(defer_write) => defer_write(write)
+    _ => sql::Burst::new(db).in_tx(write)
+  }
   match res {
     sql::SqlResult::Ok(n) => {
       self.written += n
@@ -1163,30 +1167,34 @@ fn listed_matches(db : sql::Sql, targets : Array[(String, String)], ids : Map[St
       out.push((st, id))
     }
   }
-  if unique.length() >= 8 && chat_running_listed_ready(db) {
-    let cap = if unique.length() < 512 { 4096 } else { unique.length() * 4 }
-    let mut n = 0
-    let stmt = "SELECT c.station, c.id, c.session FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 LIMIT ?2"
-    let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations))), sql::SqlParam::Int(cap + 1)]
-    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
-      n += 1
-      if n > cap { return false }
-      take(r.col_text(0), r.col_text(1), r.col_text(1))
-      take(r.col_text(0), r.col_text(2), r.col_text(1))
+  // For a few names, point reads cost less than walking a dense active index.
+  if unique.length() >= 16 && chat_running_listed_ready(db) {
+    // Build each IN list once. The same name can occur at several stations,
+    // so take still checks the pair before accepting a match.
+    let names : Array[base_codec::Json] = []
+    let distinct : Map[String, Bool] = Map::new()
+    for t in unique {
+      if distinct.contains(t.1) { continue }
+      distinct.set(t.1, true)
+      names.push(base_codec::json_str(t.1))
+    }
+    let stmt = "SELECT c.station, c.id, c.session FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT value FROM json_each(?2)) OR c.session IN (SELECT value FROM json_each(?2)))"
+    let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))]
+    return match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      let station = r.col_text(0)
+      let id = r.col_text(1)
+      take(station, id, id)
+      if r.col_opt_text(2) is Some(session) && session != id { take(station, session, id) }
       true
     }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
     }
-    if n <= cap { return sql::SqlResult::Ok(out) }
   }
-  // After overflow even an alias we saw may have a better match later.
   let pairs : Array[base_codec::Json] = []
   for t in unique {
-    if ids.get(t.0 + "\u{1}" + t.1) is Some(id) && id == t.1 { continue }
     pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
   }
-  if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
   let stmt = "SELECT c.station, c.id, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.session, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.archived = 0 AND c.id <> c.session"
   match db.query_each(job_creator_sql(db, stmt, false), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
     take(r.col_text(0), r.col_text(1), r.col_text(2))

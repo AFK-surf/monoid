@@ -171,6 +171,7 @@ fn wake_staggers(wake : Wake, counts : Bool, stations : Int) -> Bool {
 /// streams all caught up in the same moment the UI comes back; the mesh races its links in that order, as many at a
 /// time. A later wake, a stop or another account ends what is left of one.
 pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) -> Unit {
+  if sess.core.push_only { return }
   sess.wakes += 1
   let id = sess.wakes
   let checks = wake.checks_connections()

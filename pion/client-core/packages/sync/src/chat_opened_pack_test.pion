@@ -628,3 +628,42 @@ test "opened_pack mixed SQLite v2 and v1 preserve ordered bytes and reject broke
   }
   s.dispose()
 }
+
+test "opened pack preserves raw archived flag for absent local targets and handles in-place flips" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-raw-archived"
+  let c = co_open(rt, s, name, 0)
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<32 {
+    let mut item = pack_child(i, title="Child " + i.to_string(), led=i % 2 == 0)
+    if i % 3 == 0 {
+      item = j_set_field(item, "archived", base_codec::json_bool(true))
+    }
+    raw.push(item)
+  }
+  let expected = pack_show(c, raw)
+  om_must(expected.contains("\"archived\":true"), "raw archived present in initial output")
+  c.flush_all_md_stores()
+  let cold = om_core_again(rt, s, name)
+  let cold_out = pack_show(cold, raw)
+  om_must(cold_out == expected, "cold pack preserves raw archived byte-for-byte")
+  // Verify v2 flags bitmask stored archived=2 and led|archived=3.
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_pack WHERE instr(raw_prefix_json, ',3]') > 0 AND instr(raw_prefix_json, ',2]') > 0") == 1, "v2 flags store 2 and 3")
+  // Flip raw archived false -> true (index 1) and true -> false (index 0) without any local chat rows.
+  raw[0] = pack_child(0, title="Child 0", led=true)
+  raw[1] = j_set_field(pack_child(1, title="Child 1", led=false), "archived", base_codec::json_bool(true))
+  let flipped_hot = pack_show(cold, raw)
+  om_must(flipped_hot == pack_full(rt, s, name, raw), "hot flip matches full projection")
+  cold.flush_all_md_stores()
+  let cold2 = om_core_again(rt, s, name)
+  om_must(pack_show(cold2, raw) == pack_full(rt, s, name, raw), "cold flip matches full projection")
+  // Legacy v2 pack row with `[st, ses, title, 1]` still decodes cleanly.
+  let legacy_raw = pack_children(32)
+  for i in 0..<32 { legacy_raw[i] = pack_child(i, title="L" + i.to_string(), led=i % 2 == 0) }
+  let legacy_exp = pack_show(cold2, legacy_raw, id="legacy")
+  cold2.flush_all_md_stores()
+  let cold3 = om_core_again(rt, s, name)
+  om_must(pack_show(cold3, legacy_raw, id="legacy") == legacy_exp, "legacy flag=1 pack decodes cleanly")
+  s.dispose()
+}

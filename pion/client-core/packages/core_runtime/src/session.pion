@@ -117,6 +117,7 @@ struct RuntimeSession {
   mut cloud_told_soon_gen : Int64
   /// How many times the stations the cloud lists were reconciled (`reconcile_station_autodial`), for tests to count.
   mut autodial_runs : Int
+  mut push_primary_known : Bool
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
   inflight_ws_confirm : Map[String, Array[() -> Unit]]
   pending_live_ws_replay_seq : Map[String, Int64]
@@ -333,17 +334,17 @@ fn flush_session_md_stores(sess : RuntimeSession, yield_now : () -> Bool = fn() 
   if sess.core.flush_md_stores_turn(yield_now=yield_now) {
     return (sess.core.md_evicting(), true)
   }
-  sess.core.rows_memo.flush_listed(sess.core.db)
+  sess.core.flush_listed_rows_soon()
   sess.core.flush_entry_media()
   // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
   // pass `allow_evict=false` so one flush turn never evicts two pages back-to-back.
-  sess.core.router.flush_md_stores(allow_evict=false)
+  sess.core.flush_router_md_stores_soon()
   let mut more = sess.core.md_evicting()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
     match sess.md_stores.get(ks[i]) {
       Some(ms) => {
-        let _ = ms.flush_turn()
+        sess.core.flush_md_store_soon(ms)
         if ms.evicting() {
           more = true
         }
@@ -662,6 +663,7 @@ fn new_runtime_session(
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,
+    push_primary_known: false,
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),

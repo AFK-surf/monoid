@@ -170,7 +170,7 @@ pub fn ClientCore::attach_station_transport(
   if station == self.station {
     let was_running = self.events.is_running()
     self.sync.set_transport(transport)
-    self.events.woke.reports = Some(self.client_reports)
+    self.events.set_reports(self.client_reports)
     self.events.set_transport(transport)
     self.events.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at, mesh_lock_wait_k=mesh_lock_wait_k)
     self.events.woke.mesh_health_k = mesh_health_k
@@ -195,7 +195,7 @@ pub fn ClientCore::attach_station_transport(
       (Some(ev), Some(sy)) => {
         if ev.workspace == target_ws && sy.workspace == target_ws {
           reuse_existing = true
-          ev.woke.reports = Some(self.client_reports)
+          ev.set_reports(self.client_reports)
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
@@ -230,7 +230,7 @@ pub fn ClientCore::attach_station_transport(
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
       ev.kept_docs = self.station_searches
       ev.handoff.wants_queue = self.station_wants
-      ev.woke.reports = Some(self.client_reports)
+      ev.set_reports(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at, mesh_lock_wait_k=mesh_lock_wait_k)
       ev.woke.mesh_health_k = mesh_health_k
       ev.woke.way_idle_reset = way_idle_reset
@@ -986,6 +986,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.minute_clock.on = false
   self.minute_clock.let_go()
   self.hub_samplers_let_go()
+  self.hub_connects_let_go()
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()

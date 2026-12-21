@@ -192,6 +192,10 @@ export class DirectoryDb {
       .map(({ joined, managed, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}), ...(managed ? { managed: "org" } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
+  activeProvisionKeyCount(workspace: string, now: number): number {
+    return this.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
+  }
+
   managedStation(station: string): boolean {
     return !!this.one("SELECT 1 FROM org_stations WHERE station = ?", station);
   }

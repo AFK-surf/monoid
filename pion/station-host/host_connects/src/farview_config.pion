@@ -23,7 +23,7 @@ fn farview_install(w : World, browser : base_codec::Json, legacy_bin : String) -
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let release = match farview_release(os+"-"+arch) { Some(release) => release; None => return None }
-  let home = env_get(w,"HOME").unwrap_or("")
+  let home = station_sys::env_homedir()
   let fallback_cache = if os == "darwin" { home+"/Library/Caches" } else { env_get(w,"XDG_CACHE_HOME").unwrap_or(home+"/.cache") }
   let cache = env_get(w,"STILLFAIL_NATIVE_CACHE").unwrap_or(fallback_cache+"/stillfail-native")
   let install = FarviewInstall::from_dir(cache+"/farview/"+FARVIEW_REV+"-"+release.target)
