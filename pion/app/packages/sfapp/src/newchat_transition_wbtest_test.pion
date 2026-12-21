@@ -269,14 +269,10 @@ test "大屏侧栏 NewChat <-> Chat 双向切换: 输入框平滑往返变形无
       let to_new = t.sample_frames(ui::move_most_ms + 40.0, step=16.0, fn(tt, _) {
         trans_composer_glass_rect(tt, 250.0, 300.0).unwrap_or((0.0, 0.0, 0.0, 0.0))
       })
-      match ui::check_rect_continuity(to_new, start_rect=chat_rect, max_frame0_jump=2.5, max_step_jump=80.0) {
-        Ok(_) => ()
-        Err(e) => { panic("abort: fail at newchat_transition_wbtest.mbt:261: sidebar Chat -> NewChat morph: \{e}") }
-      }
-      match ui::check_no_stall(collections::arr_map(to_new, fn(s) { (s.0, s.1 .1) }), delay_ms=0.0, start_window_ms=40.0, min_delta=1.5) {
-        Ok(_) => ()
-        Err(e) => { panic("abort: fail at newchat_transition_wbtest.mbt:265: sidebar Chat -> NewChat stall: \{e}") }
-      }
+      // (a new chat's composer is there as it is come to from a chat: no flight from the chat's foot)
+      let first = to_new[0].1
+      let last = to_new[to_new.length() - 1].1
+      if !(first.1 - last.1 < 2.0 && last.1 - first.1 < 2.0 && last.1 < chat_rect.1 - 100.0) { panic("assertion failed: Chat -> NewChat composer must not fly") }
     }
     _ => {
       panic("abort: fail at newchat_transition_wbtest.mbt:228: wide NewChat composer box not found")

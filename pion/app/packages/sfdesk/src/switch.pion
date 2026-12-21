@@ -32,7 +32,8 @@ fn page_switch_reset() -> Unit {
 /// one it was already.
 fn page_switch_to(top : sfbase::Page) -> Unit {
   let was = page_switch.was
-  // (wide sidebar NewChat <-> Chat switch: record the departing composer's box for bidirectional container morph)
+  // (wide sidebar NewChat -> Chat switch: record the departing composer's box for the container morph; a new chat's
+  // composer is simply there as it is come to from a chat, never flown in from the chat's foot)
   if !ui::reduced_motion() {
     match (was, top) {
       (Some(.NewChat), .Chat(r)) =>
@@ -40,10 +41,6 @@ fn page_switch_to(top : sfbase::Page) -> Unit {
         if sfpages::composer_node_shown(0.0) is Some(rect) {
           sfbase::composer_handoff_at.set(Some(rect))
         }
-      }
-      (Some(.Chat(_)), .NewChat) =>
-      if sfpages::composer_node_shown(0.0) is Some(rect) {
-        sfbase::composer_handoff_at.set(Some(rect))
       }
       _ => ()
     }

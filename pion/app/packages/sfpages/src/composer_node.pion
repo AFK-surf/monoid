@@ -540,7 +540,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
           }
           None =>
           match departed.v {
-            Some((was_new, rect)) if was_new != (made is Some(_)) => {
+            // (only into a chat: a new chat's composer is there as it is come to)
+            Some((was_new, rect)) if was_new != (made is Some(_)) && made is Some(_) => {
               departed.v = Option::None
               Some(rect)
             }
