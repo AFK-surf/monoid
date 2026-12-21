@@ -100,3 +100,51 @@ test "same-version trials keep the breaker through publication and back off inde
   forget(run + "station.json")
   forget(run + "launcher-events.jsonl")
 }
+
+test "self-heal selects a localized installer for the host" {
+  let exists = fn(p : String) -> Bool { p == "app/bin/install.zh.sh" || p == "app/bin/install.zh.ps1" }
+  debug_assert(self_heal_script_path("app", "zh", ".sh", exists) == "app/bin/install.zh.sh", "Unix")
+  debug_assert(self_heal_script_path("app", "zh", ".ps1", exists) == "app/bin/install.zh.ps1", "Windows")
+  debug_assert(self_heal_script_path("app", "fr", ".ps1", exists) == "app/bin/install.en.ps1", "fallback")
+}
+
+test "Windows self-heal uses the station task name and privileges" {
+  debug_assert(win_native_path("C:/run/\\") == "C:\\run" && win_native_path("C:/") == "C:\\", "paths")
+  let (a, b) = win_self_heal_task_spec("C:/.stillfail/", parse(""))
+  debug_assert(a == "still.fail station update" && !b, "still.fail")
+  let (c, d) = win_self_heal_task_spec("C:\\User\\.MONOID\\\\", parse("{\"task\":\"\"}"))
+  debug_assert(c == "Monoid station update" && !d, "Monoid")
+  let (e, f) = win_self_heal_task_spec(".monoid", parse("{\"task\":\"Work\",\"admin\":true}"))
+  debug_assert(e == "Work update" && f, "admin")
+  let (g, h) = win_self_heal_task_spec(".stillfail", parse("{\"task\":\"Home\",\"admin\":false}"))
+  debug_assert(g == "Home update" && !h, "limited")
+}
+
+test "Windows self-heal quotes environment values and rejects invalid names" {
+  let ps = win_self_heal_update_ps1("C:\\O'Neil", ["STILLFAIL_X2_a=it's=a", "PATH=bad", "STILLFAIL_A;whoami=1", "STILLFAIL_MISSING"], "O'Neil update")
+  debug_assert(ps.starts_with(ps_bom() + "$env:STILLFAIL_X2_a = 'it''s=a'\r\n[Console]"), "environment")
+  debug_assert(!ps.contains("whoami") && !ps.contains("PATH") && !ps.contains("MISSING"), "invalid names")
+  debug_assert(ps.contains("$run = 'C:\\O''Neil'") && ps.contains("'install.ps1'") && ps.contains("'update.exit'"), "installer")
+  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'O''Neil update'"), "cleanup")
+}
+
+test "Windows self-heal registers the copied wrapper at the configured run level" {
+  for admin in [false, true] {
+    let ps = win_self_heal_register_ps1("O'Neil\\app.exe", "stillfail-run-w.exe", "update.ps1", "run", "Work update", admin)
+    debug_assert(ps.starts_with(ps_bom() + "$ErrorActionPreference = 'Stop'\r\nCopy-Item -LiteralPath 'O''Neil\\app.exe' -Destination 'stillfail-run-w.exe' -Force\r\n"), "copy")
+    debug_assert(ps.contains("New-ScheduledTaskAction -Execute 'stillfail-run-w.exe'") && ps.contains("'update.ps1'"), "action")
+    let level = if admin { "Highest" } else { "Limited" }
+    debug_assert(ps.contains("-RunLevel " + level + "\r\nRegister-ScheduledTask -TaskName 'Work update'") && ps.contains("Start-ScheduledTask -TaskName 'Work update'"), "start")
+  }
+}
+
+test "put preserves the UTF-8 BOM and non-ASCII script bytes" (w : World) {
+  let file = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-utf8-" + pid().to_string() + ".ps1"
+  let bom = ps_bom()
+  debug_assert(bom.length() == 3 && bom.code_unit_at(0) == 239 && bom.code_unit_at(1) == 187 && bom.code_unit_at(2) == 191, "UTF-8 BOM")
+  let text = bom + "更新\r\n"
+  debug_assert(text.length() == 11 && put(file, text), "write bytes")
+  let actual = read(w, file)
+  forget(file)
+  debug_assert(actual == text, "complete script")
+}
