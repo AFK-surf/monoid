@@ -23,6 +23,11 @@ function heard() {
 
 const HUNG = { at: 1795091426000, kind: "node_hung_killed", level: "error", pid: 4242, version: "0.1.1000", uptimeMs: 3600000, heartbeatTimeoutMs: 90000, healthAgeMs: 92000, rssBytes: 734003200, openFds: 812, heldMaxMs: 1200, front: "ok", presenceOnline: true, relayConflict: false };
 
+test("launcher events keep the engine and retry delay and filter unknown fields", () => {
+  const fields = { kind: "engine_self_heal_retry_failed", engine: "pion", delayMs: 1800000 };
+  assert.deepEqual(launcherEventOf(JSON.stringify({ ...fields, unknown: true }))?.fields, fields);
+});
+
 test("pre-ready crashes keep the startup duration and reason", () => {
   const fields = { kind: "node_crashed", startMs: 60003, reason: "ready_timeout" };
   assert.deepEqual(launcherEventOf(JSON.stringify(fields)), { kind: fields.kind, level: "error", fields });

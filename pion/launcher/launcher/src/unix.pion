@@ -7,7 +7,7 @@ fn replace(w : World, s : State) -> Unit {
   s.renew = false
   if upgrade && !s.stopping && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && s.checking.id == 0 {
     s.c.cache = []
-    clear_heal(s)
+    reset_heal(s)
     s.restart = never
     forget(s.c.run + "handoff-failed")
     let e = station(w, s.c, "run")

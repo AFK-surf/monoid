@@ -1,6 +1,8 @@
 struct Times {
   heal_backoff : Int64
   heal_backoff_max : Int64
+  heal_retry : Int64
+  heal_retry_max : Int64
   heal_timeout : Int64
   heal_install_wait : Int64
   ready : Int64
@@ -41,6 +43,8 @@ fn times(w : World) -> Times {
   Times::{
     heal_backoff : duration(w, "heal_backoff", "", 60000L),
     heal_backoff_max : duration(w, "heal_backoff_max", "", 300000L),
+    heal_retry : duration(w, "heal_retry", "", 900000L),
+    heal_retry_max : duration(w, "heal_retry_max", "", 3600000L),
     heal_timeout : duration(w, "heal_timeout", "", 30000L),
     heal_install_wait : duration(w, "heal_install_wait", "", 180000L),
     ready : duration(w, "ready", "", 60000L),

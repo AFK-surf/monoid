@@ -1,6 +1,8 @@
 import "json"
 
-fn fixture() -> State {
+fn fixture() -> State { fixture_with_retry(900000L) }
+
+fn fixture_with_retry(retry : Int64) -> State {
   let config = Config::{
     app : "app",
     data : "data",
@@ -14,6 +16,8 @@ fn fixture() -> State {
   let tm = Times::{
     heal_backoff : 60000L,
     heal_backoff_max : 300000L,
+    heal_retry : retry,
+    heal_retry_max : 3600000L,
     heal_timeout : 30000L,
     heal_install_wait : 180000L,
     ready : 60000L,
@@ -386,4 +390,13 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
   forget(run + "launcher-events.jsonl")
   debug_assert(rotation_rmdir(base.as_cstr()) == 0, "rmdir")
   debug_assert(early == "next " + label + " exited before it was ready\n", kind)
+}
+
+test "crash events name the engine when known" {
+  for kind in ["pion", "pion-prev", "node"] {
+    let e = Engine::{ program : "", script : "", kind : kind, version : "", key : "" }
+    let fields = crash_fields(child(101, -1, e, 1L, never), 2L, 1, 0)
+    debug_assert(str(parse("{" + fields + "}"), "engine") == kind, kind)
+  }
+  debug_assert(!crash_fields(vacant(), 2L, 1, 0).contains("\"engine\""), "unknown")
 }
