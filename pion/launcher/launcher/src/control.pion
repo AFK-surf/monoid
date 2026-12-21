@@ -9,7 +9,8 @@ fn failure(w : World, s : State, why : String) -> Unit {
 fn abandon_reason(a : Child, why : String) -> String {
   if why == "" { return "hung" }
   if a.reason != "" { return a.reason }
-  if a.ready == never { "ready_timeout" } else { "take_timeout_" + missing(a) }
+  if a.ready != never { return "take_timeout_" + missing(a) }
+  if a.start_phase != "" { "ready_timeout_" + a.start_phase } else { "ready_timeout" }
 }
 
 fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
@@ -25,6 +26,30 @@ fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
   let _ = terminate(a.id, 1)
 }
 
+fn startup_phase_rank(phase : String) -> Int {
+  match phase {
+    "lock" => 1
+    "schema" => 2
+    "actors" => 3
+    "sessions" => 4
+    "doors" => 5
+    _ => 0
+  }
+}
+
+fn advance_starting(s : State, a : Child, t : Int64, phase : String) -> Bool {
+  if a.id != s.current.id || s.next.id == a.id || a.ending || a.ready != never { return false }
+  let rank = startup_phase_rank(phase)
+  if rank <= a.start_rank { return false }
+  a.start_rank = rank
+  a.start_phase = phase
+  let max_ms = if s.times.ready_max >= s.times.ready { s.times.ready_max } else { s.times.ready }
+  let cap = a.started + max_ms
+  let next_by = earlier(t + s.times.ready, cap)
+  if next_by > a.by { a.by = next_by }
+  true
+}
+
 fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit {
   if yes(v, "ready") {
     if a.ready == never && !a.ending {
@@ -32,6 +57,8 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
       route_current(s)
       info(engine_label(a.engine.kind) + " " + a.id.to_string() + " ready (version " + a.version + ")")
     }
+  } else if str(v, "starting") != "" {
+    let _ = advance_starting(s, a, t, str(v, "starting"))
   } else if str(v, "serving") != "" {
     let port = num(v, "port")
     if port >= 0 && port <= 65535 {

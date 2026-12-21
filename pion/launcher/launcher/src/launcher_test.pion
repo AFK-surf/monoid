@@ -21,6 +21,7 @@ fn fixture_with_retry(retry : Int64) -> State {
     heal_timeout : 30000L,
     heal_install_wait : 180000L,
     ready : 60000L,
+    ready_max : 180000L,
     exit : 30000L,
     stop : 30000L,
     backoff : 100L,
@@ -399,4 +400,36 @@ test "crash events name the engine when known" {
     debug_assert(str(parse("{" + fields + "}"), "engine") == kind, kind)
   }
   debug_assert(!crash_fields(vacant(), 2L, 1, 0).contains("\"engine\""), "unknown")
+}
+
+test "cold start progress extends readiness only up to the absolute deadline" (w : World) {
+  let s = fixture()
+  let a = child(22, -1, empty_engine(), 10L, 60010L)
+  s.current = a
+  debug_assert(abandon_reason(a, "not ready") == "ready_timeout", "no phase")
+  debug_assert(advance_starting(s, a, 30010L, "lock") && a.by == 90010L, "lock")
+  for line in feed(a, "{\"starting\":\"schema\"}\n") { said(w, s, a, 70010L, parse(line)) }
+  debug_assert(a.by == 130010L && a.start_rank == 2, "schema message")
+  for phase in ["schema", "lock", "unknown"] {
+    debug_assert(!advance_starting(s, a, 80010L, phase), "reject " + phase)
+    debug_assert(a.by == 130010L && a.start_rank == 2, "deadline and rank unchanged")
+  }
+  debug_assert(abandon_reason(a, "not ready") == "ready_timeout_schema", "last valid phase")
+  debug_assert(advance_starting(s, a, 100010L, "actors") && a.by == 160010L, "actors")
+  debug_assert(advance_starting(s, a, 140010L, "sessions") && a.by == 180010L, "cap")
+  debug_assert(advance_starting(s, a, 170010L, "doors") && a.by == 180010L, "stay capped")
+  debug_assert(a.start_phase == "doors" && a.ready == never, "progress does not imply readiness")
+}
+
+test "startup progress cannot extend handoff or change ready or ending children" {
+  let s = fixture()
+  s.current = child(22, -1, empty_engine(), 10L, 60010L)
+  s.next = child(23, -1, empty_engine(), 20L, 60020L)
+  debug_assert(!advance_starting(s, s.next, 40000L, "lock") && s.next.by == 60020L, "handoff")
+  s.current.ready = 30L
+  debug_assert(!advance_starting(s, s.current, 40000L, "schema"), "already ready")
+  s.current.ready = never
+  s.current.ending = true
+  debug_assert(!advance_starting(s, s.current, 40000L, "doors"), "ending")
+  debug_assert(s.current.by == 60010L && s.current.start_phase == "", "unchanged")
 }

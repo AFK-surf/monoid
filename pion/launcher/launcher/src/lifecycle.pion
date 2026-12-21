@@ -10,6 +10,8 @@ struct Child {
   mut mcp : Int
   mut admin : Int
   started : Int64
+  mut start_phase : String
+  mut start_rank : Int
   mut ready : Int64
   mut by : Int64
   mut heartbeat : Int64
@@ -35,6 +37,8 @@ fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Ch
     mcp : -1,
     admin : -1,
     started : started,
+    start_phase : "",
+    start_rank : 0,
     ready : never,
     by : by,
     heartbeat : never,

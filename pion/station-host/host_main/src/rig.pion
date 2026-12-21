@@ -274,6 +274,7 @@ fn serve_rig(
   app : String = "",
 ) -> Result[Unit, String] {
   open_schema(w, data + "/stillfail.db")?
+  control.starting(w, "schema")
   let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
   let station_id = key.id
   let home_ws = home_workspace_id(w, data)
@@ -431,6 +432,7 @@ fn serve_rig(
               let mut ok = true
               for _i in 0..<doors { if door_ready.recv() != Some(true) { ok = false } }
               if ok {
+                control.starting(w, "doors")
                 host_sessions::set_legacy_edits_handover_ready(true)
                 bg.release_handover()
                 host_upkeep::station_log_info(w, "rig", "station ready", [("pid", base_codec::json_int(getpid()))])

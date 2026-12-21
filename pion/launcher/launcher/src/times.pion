@@ -6,6 +6,7 @@ struct Times {
   heal_timeout : Int64
   heal_install_wait : Int64
   ready : Int64
+  ready_max : Int64
   exit : Int64
   stop : Int64
   backoff : Int64
@@ -48,6 +49,7 @@ fn times(w : World) -> Times {
     heal_timeout : duration(w, "heal_timeout", "", 30000L),
     heal_install_wait : duration(w, "heal_install_wait", "", 180000L),
     ready : duration(w, "ready", "", 60000L),
+    ready_max : duration(w, "ready_max", "", 180000L),
     exit : duration(w, "exit", "", 30000L),
     stop : duration(w, "stop", "", 30000L),
     backoff : duration(w, "backoff", "", 1000L),
