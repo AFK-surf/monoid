@@ -60,4 +60,26 @@ test "mbui validate: accepts valid generative UI primitives and rejects malforme
   }
   kb.write_string("},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}")
   mbui_must(validate_mbui_json("keys.mbui", kb.to_string()) is Err(_), "state keys > 128")
+
+  // Legacy compat: implicit col (children without type) & unknown container with children
+  mbui_must(validate_mbui_json("legacy.mbui", "{\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}") is Ok(_), "implicit col root")
+  mbui_must(validate_mbui_json("legacy2.mbui", "{\"root\":{\"type\":\"legacy_panel\",\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}}") is Ok(_), "unknown container with children")
+
+  // URL template protocol bypass rejected; valid https template accepted
+  mbui_must(!mbui_is_safe_https_or_template_url("javascript:alert('{x}')"), "reject js template")
+  mbui_must(!mbui_is_safe_https_or_template_url("http://example.com/{x}"), "reject http template")
+  mbui_must(mbui_is_safe_https_or_template_url("https://example.com/{id}"), "accept https template")
+  mbui_must(mbui_is_safe_https_or_template_url("{target_url}"), "accept pure template")
+  mbui_must(validate_mbui_json("bypass.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"javascript:alert('{x}')\"}}") is Err(_), "link js template rejected")
+  mbui_must(validate_mbui_json("bypass2.mbui", "{\"root\":{\"type\":\"button\",\"openUrl\":\"javascript:alert('{x}')\"}}") is Err(_), "button js template rejected")
+
+  // 16 KiB state boundary (exact 16384 ok, 16385 rejected)
+  let ok16k = "{\"state\":{\"blob\":\"" + mb_core_repeat("x", 16384 - 11) + "\"},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  mbui_must(validate_mbui_json("ok16k.mbui", ok16k) is Ok(_), "exact 16384 state accepted")
+  let over16k = "{\"state\":{\"blob\":\"" + mb_core_repeat("x", 16385 - 11) + "\"},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  mbui_must(validate_mbui_json("over16k.mbui", over16k) is Err(_), "16385 state rejected")
+
+  // >512 KiB embedded wasm .mbui accepted (under 8 MiB)
+  let big_wasm = "{\"wasm\":\"" + mb_core_repeat("A", 600 * 1024) + "\",\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  mbui_must(validate_mbui_json("wasm.mbui", big_wasm) is Ok(_), ">512 KiB wasm mbui accepted")
 }

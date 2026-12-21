@@ -335,7 +335,9 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   await mkdir(dir, { recursive: true });
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
-  const out: Attachment[] = [];
+  // Validate all files (including every .mbui attachment) before copying any file into uploads
+  // so a later validation error never leaves orphaned copies behind.
+  const checked: { path: string; name: string; size: number }[] = [];
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
     let meta;
@@ -348,9 +350,13 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     if (meta.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
     const name = basename(path);
     await validateMbuiAttachment(path, name);
-    const copy = await copyAttachment(path, dir, name, hub.now());
+    checked.push({ path, name, size: meta.size });
+  }
+  const out: Attachment[] = [];
+  for (const item of checked) {
+    const copy = await copyAttachment(item.path, dir, item.name, hub.now());
     // a picture or a film as it is shown, so pages hold its place (a film's length and frames with it)
-    out.push({ name, path: copy, size: meta.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
+    out.push({ name: item.name, path: copy, size: item.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
   }
   return out;
 }

@@ -8195,6 +8195,11 @@ let words_keys : String =
 "web-pages.vault.workspaceVault\u{1e}" +
 "web-pages.viz.buttonLabel\u{1e}" +
 "web-pages.viz.detailsTitle\u{1e}" +
+"web-pages.viz.diffAdded\u{1e}" +
+"web-pages.viz.diffRemoved\u{1e}" +
+"web-pages.viz.rangeOverlap\u{1e}" +
+"web-pages.viz.stepperDecrease\u{1e}" +
+"web-pages.viz.stepperIncrease\u{1e}" +
 "web-pages.viz.wasmDetails\u{1e}" +
 "web-pages.viz.wasmDetailsHide\u{1e}" +
 "web-pages.viz.wasmReload\u{1e}" +
@@ -13479,6 +13484,11 @@ let en_packed : String =
 "Workspace vault\u{1e}" +
 "Action\u{1e}" +
 "Details\u{1e}" +
+"Added\u{1e}" +
+"Removed\u{1e}" +
+"Overlap\u{1e}" +
+"Decrease\u{1e}" +
+"Increase\u{1e}" +
 "Show details\u{1e}" +
 "Hide details\u{1e}" +
 "Reload\u{1e}" +
@@ -18751,6 +18761,11 @@ let ja_packed : String =
 "ワークスペースのキー保管庫\u{1e}" +
 "操作\u{1e}" +
 "詳細\u{1e}" +
+"追加\u{1e}" +
+"削除\u{1e}" +
+"重複区間\u{1e}" +
+"減らす\u{1e}" +
+"増やす\u{1e}" +
 "詳細を表示\u{1e}" +
 "詳細を隠す\u{1e}" +
 "再読み込み\u{1e}" +
@@ -24023,6 +24038,11 @@ let ko_packed : String =
 "워크스페이스 키 보관함\u{1e}" +
 "작업\u{1e}" +
 "상세 정보\u{1e}" +
+"추가\u{1e}" +
+"삭제\u{1e}" +
+"겹치는 구간\u{1e}" +
+"감소\u{1e}" +
+"증가\u{1e}" +
 "자세히 보기\u{1e}" +
 "자세히 숨기기\u{1e}" +
 "다시 불러오기\u{1e}" +
@@ -29295,6 +29315,11 @@ let zh_packed : String =
 "Workspace 密钥库\u{1e}" +
 "操作\u{1e}" +
 "详情\u{1e}" +
+"新增\u{1e}" +
+"删除\u{1e}" +
+"重叠区间\u{1e}" +
+"减少\u{1e}" +
+"增加\u{1e}" +
 "查看详情\u{1e}" +
 "收起详情\u{1e}" +
 "重新加载\u{1e}" +
@@ -34567,6 +34592,11 @@ let zh_tw_packed : String =
 "Workspace 金鑰庫\u{1e}" +
 "操作\u{1e}" +
 "詳情\u{1e}" +
+"新增\u{1e}" +
+"刪除\u{1e}" +
+"重疊區間\u{1e}" +
+"減少\u{1e}" +
+"增加\u{1e}" +
 "查看詳情\u{1e}" +
 "收起詳情\u{1e}" +
 "重新載入\u{1e}" +
@@ -35369,18 +35399,6 @@ let pull_ground_most : Double = 0.9
 // origin: viz_chart_node.mbt:57:1:37:37
 let viz_legend_dot_side : ui::Len = viz_fixed_len(8.0)
 
-// origin: viz_chart_node.mbt:61:1:31:31
-let viz_bar_col_w : ui::Len = viz_fixed_len(18.0)
-
-// origin: viz_chart_node.mbt:65:1:34:34
-let viz_bar_single_w : ui::Len = viz_fixed_len(26.0)
-
-// origin: viz_chart_node.mbt:69:1:33:33
-let viz_line_Line_h : ui::Len = viz_fixed_len(1.0)
-
-// origin: viz_chart_node.mbt:73:1:33:33
-let viz_pie_track_h : ui::Len = viz_fixed_len(12.0)
-
 // origin: viz_chart_node.mbt:77:1:30:30
 fn viz_col_s2() -> ui::Style {
   css_kept("w=Full gap=S2")
@@ -35446,7 +35464,6 @@ pub let viz_runaway : Int = 60
 
 // origin: viz_file.mbt:20:5:31:31
 pub let viz_max_state : Int = 16 * 1024
-pub let viz_max_widget_state : Int = 32 * 1024
 pub let viz_max_state_keys : Int = 128
 pub let viz_max_nodes : Int = 500
 pub let viz_echo_queue_cap : Int = 16

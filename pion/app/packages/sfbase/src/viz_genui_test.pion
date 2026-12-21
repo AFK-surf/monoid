@@ -145,26 +145,243 @@ test "viz genui: 16-slot FIFO echo dedup queue, state caps, and 500-node render 
     ("children", codec::Json::Array(children)),
   ]))
   let tt = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=480.0, h=640.0, platform=0, loc="src/sfbase/viz_genui_test.pion:1@stillfail")
+  let capped_tree = viz_cap_tree(big_tree, viz_max_nodes)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(b) {
-      viz_render_node(b, st, hears, big_tree, "cap", 0)
-      viz_state_set_debounced(st, hears, Option::None, "v", codec::Json::Number(101.0, Option::None), b)
-      viz_state_set_debounced(st, hears, Option::None, "v", codec::Json::Number(102.0, Option::None), b)
+      st.schedule_flush = Some(fn() {
+        match st.flush_cancel {
+          Some(cancel) => cancel()
+          Option::None => ()
+        }
+        let due = b.cause_at() + viz_persist_debounce_ms
+        st.flush_cancel = Some(b.at_moment(due, fn() { viz_state_flush(st, hears) }, later=true, loc="src/sfbase/viz_genui_test.pion:3@stillfail"))
+      })
+      viz_render_node(b, st, hears, capped_tree, "cap", 0)
+      viz_state_set_debounced(st, hears, Option::None, "v", codec::Json::Number(101.0, Option::None))
+      viz_state_set_debounced(st, hears, Option::None, "v", codec::Json::Number(102.0, Option::None))
     }, loc="src/sfbase/viz_genui_test.pion:2@stillfail") |> ignore
   })
   tt.draw()
   // Before 160ms debounce fires, nothing persisted yet, but local signal is already 102
   genui_must(persisted.length() == 0, "debounced before 160ms")
   genui_must(viz_json_to_num(viz_state_get(st, "v")) == 102.0, "local signal immediate")
-  // 500-node cap stopped rendering before item_510
-  let mut saw_510 = false
+  // 500-node static cap: root col (#1) + item_0..item_498 (#2..#500) present, item_499 (#501) truncated
+  let mut saw_498 = false
+  let mut saw_499 = false
   for d in tt.drawn() {
-    if d.words == "item_510" { saw_510 = true }
+    if d.words == "item_498" { saw_498 = true }
+    if d.words == "item_499" { saw_499 = true }
   }
-  genui_must(!saw_510, "500-node cap prevented rendering item_510")
+  genui_must(saw_498, "500th node (item_498) must be rendered")
+  genui_must(!saw_499, "501st node (item_499) must be truncated")
   // After 200ms, debounce flushes once with coalesced value 102
   tt.run_for(200.0)
   genui_must(persisted.length() == 1, "debounced flushed once, got " + persisted.length().to_string())
+  viz_widget_states_clear()
+}
+
+test "viz genui regression: echo queue, 16 KiB/128-key limits, first-read merge, tabs switch, charts & CJK diff" {
+  viz_widget_states_clear()
+
+  // 1) Echo queue: A -> B echoed & popped, then external revert to A must NOT be swallowed; >16 eviction works
+  let w0 = match viz_widget_parse("echo.mbui", "{\"state\":{\"k\":\"init\"},\"root\":{\"type\":\"text\",\"text\":\"{k}\"}}") {
+    Some(w) => w
+    Option::None => panic("parse echo.mbui")
+  }
+  let st = viz_store_of("test:genui:echo", w0, codec::Json::Null)
+  let snap_a = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("A"))]))
+  let snap_b = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("B"))]))
+  viz_write(st, Option::None, "k", codec::Json::String("A")) |> ignore
+  viz_record_sent(st, snap_a)
+  viz_write(st, Option::None, "k", codec::Json::String("B")) |> ignore
+  viz_record_sent(st, snap_b)
+  // Echo A arrives (popped, state stays B)
+  st.sync_state(snap_a)
+  genui_must(viz_json_val_str(viz_state_get(st, "k")) == "B", "echo A ignored while B in flight")
+  // Echo B arrives (popped, queue now empty)
+  st.sync_state(snap_b)
+  genui_must(st.pending_echoes.length() == 0, "echo B popped queue")
+  // External view reverts to A -> must be applied!
+  st.sync_state(snap_a)
+  genui_must(viz_json_val_str(viz_state_get(st, "k")) == "A", "external revert to A applied, not swallowed")
+  // >16 queue cap evicts oldest
+  for i in 0..<20 {
+    let sn = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("v" + i.to_string()))]))
+    viz_record_sent(st, sn)
+  }
+  genui_must(st.pending_echoes.length() == 16, "echo queue capped at 16")
+
+  // 2) Exact 16,384 / 16,385 byte state cap & 128-key cap without freezing existing keys
+  let sb128 = StringBuilder()
+  sb128.write_string("{\"state\":{")
+  for i in 0..<128 {
+    if i > 0 { sb128.write_string(",") }
+    sb128.write_string("\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  sb128.write_string("},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}")
+  let w128 = match viz_widget_parse("k128.mbui", sb128.to_string()) {
+    Some(w) => w
+    Option::None => panic("parse k128")
+  }
+  let st128 = viz_store_of("test:genui:k128", w128, codec::Json::Null)
+  // Mounting a 129th control via viz_state_sig must NOT insert key 129 or freeze existing keys
+  let _ = viz_state_sig(st128, "extra_ctrl", codec::Json::Number(1.0, Option::None))
+  genui_must(st128.signals.length() == 128, "129th control did not exceed 128 keys")
+  genui_must(viz_write(st128, Option::None, "k0", codec::Json::Number(999.0, Option::None)), "existing key k0 remains writable at 128 keys")
+  genui_must(!viz_write(st128, Option::None, "new_key", codec::Json::Number(1.0, Option::None)), "new key 129 rejected")
+  // Exact 16384 vs 16385 bytes
+  let w16 = match viz_widget_parse("b16.mbui", "{\"state\":{\"b\":\"\"},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}") {
+    Some(w) => w
+    Option::None => panic("parse b16")
+  }
+  let st16 = viz_store_of("test:genui:b16", w16, codec::Json::Null)
+  let s_exact = StringBuilder()
+  for _ in 0..<(16384 - 8) { s_exact.write_char('x') }
+  genui_must(viz_write(st16, Option::None, "b", codec::Json::String(s_exact.to_string())), "exact 16384 byte state accepted")
+  s_exact.write_char('x')
+  genui_must(!viz_write(st16, Option::None, "b", codec::Json::String(s_exact.to_string())), "16385 byte state rejected")
+
+  // 3) First-read + 160ms debounce merge (EUR on server, USD default, user edits qty -> 2 -> merged {currency: EUR, qty: 2})
+  let w_race = match viz_widget_parse("race.mbui", "{\"state\":{\"currency\":\"USD\",\"qty\":1},\"root\":{\"type\":\"text\",\"text\":\"{currency}:{qty}\"}}") {
+    Some(w) => w
+    Option::None => panic("parse race")
+  }
+  let st_race = viz_store_of("test:genui:race", w_race, codec::Json::Null)
+  genui_must(viz_write(st_race, Option::None, "qty", codec::Json::Number(2.0, Option::None)), "local qty edit")
+  let remote_saved = codec::Json::Object(collections::ordered_map_from_array([
+    ("currency", codec::Json::String("EUR")),
+    ("qty", codec::Json::Number(1.0, Option::None)),
+  ]))
+  viz_merge_first_read(st_race, remote_saved)
+  genui_must(viz_json_val_str(viz_state_get(st_race, "currency")) == "EUR", "remote currency EUR preserved")
+  genui_must(viz_json_to_num(viz_state_get(st_race, "qty")) == 2.0, "local edited qty=2 preserved")
+
+  // 4) Scatter real X coordinates: x=[0, 1, 100] -> point at x=1 is near x=0, NOT midpoint!
+  let scatter_chart = VizChart::{
+    kind: "scatter",
+    title: "",
+    subtitle: "",
+    center: "",
+    labels: [],
+    series: [VizSeries::{ name: "s", values: [10.0, 20.0, 30.0], xs: [0.0, 1.0, 100.0], color: "accent" }],
+    items: [],
+    slices: [],
+    min: Some(0.0),
+    max: Some(40.0),
+    unit: "",
+    height: 160.0,
+    stacked: false,
+    show_legend: false,
+    show_grid: false,
+    reference: Option::None,
+    reference_label: "",
+  }
+  let sc_svg = viz_cartesian_chart_svg(scatter_chart, 218.0, 160.0, 0.0, 40.0, [0.0, 20.0, 40.0])
+  // pad_l = 8, pw = 200 -> x=0 => cx=8, x=1 => cx=10, x=100 => cx=208 (NOT cx=108 midpoint!)
+  genui_must(sc_svg.contains("cx=\"10\""), "scatter x=1 mapped to cx=10 near x=0, got: " + sc_svg)
+  genui_must(!sc_svg.contains("cx=\"108\""), "scatter x=1 must not be at midpoint cx=108")
+
+  // 5) Bar/stacked bar MUST include 0 baseline even when lo/hi > 0.65
+  let (bar_lo, _, _) = viz_chart_domain([90.0, 95.0, 100.0], Option::None, Option::None, include_zero=true)
+  genui_must(bar_lo == 0.0, "bar/stacked domain must include 0, got " + bar_lo.to_string())
+
+  // 6) CJK character-level diff: single Chinese char edit only marks that char
+  let cjk = viz_word_diff("今天天气很好", "今天天气不错")
+  genui_must(cjk.length() == 3 && cjk[0] == ("same", "今天天气") && cjk[1] == ("del", "很好") && cjk[2] == ("add", "不错"), "CJK char-level diff")
+
+  // 7) Two 200-node tabs switched 4 times must NOT hit 500-node truncation
+  let tab_a_kids : Array[codec::Json] = []
+  let tab_b_kids : Array[codec::Json] = []
+  for i in 0..<200 {
+    tab_a_kids.push(codec::Json::String("ta_" + i.to_string()))
+    tab_b_kids.push(codec::Json::String("tb_" + i.to_string()))
+  }
+  let tabs_root = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("tabs")),
+    ("key", codec::Json::String("tab")),
+    ("items", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("a")), ("label", codec::Json::String("A")), ("children", codec::Json::Array(tab_a_kids))])),
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("b")), ("label", codec::Json::String("B")), ("children", codec::Json::Array(tab_b_kids))])),
+    ])),
+  ]))
+  let capped_tabs = viz_cap_tree(tabs_root, viz_max_nodes)
+  let st_tabs = viz_store_of("test:genui:tabs", w0, codec::Json::Object(collections::ordered_map_from_array([("tab", codec::Json::String("a"))])))
+  let hears_noop : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let tt2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=480.0, h=10000.0, platform=0, loc="src/sfbase/viz_genui_test.pion:4@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st_tabs, hears_noop, capped_tabs, "tabs", 0)
+  })
+  tt2.draw()
+  for _ in 0..<4 {
+    viz_write(st_tabs, Option::None, "tab", codec::Json::String("b")) |> ignore
+    tt2.run_for(ui::move_most_ms)
+    viz_write(st_tabs, Option::None, "tab", codec::Json::String("a")) |> ignore
+    tt2.run_for(ui::move_most_ms)
+  }
+  let mut saw_ta199 = false
+  for d in tt2.drawn() {
+    if d.words == "ta_199" { saw_ta199 = true }
+  }
+  genui_must(saw_ta199, "switching 200-node tabs 4 times must not truncate ta_199")
+
+  // 8) Dynamic Y-axis tick updates ([0, 10] -> [0, 8]) & reactive range_bar & stepper/segmented/slider interaction
+  let w_dyn = match viz_widget_parse(
+    "dyn.mbui",
+    "{\"state\":{\"top\":10,\"end_h\":4,\"qty\":2,\"mode\":\"a\",\"rate\":50},\"root\":{\"type\":\"col\",\"children\":[" +
+    "{\"type\":\"chart\",\"chart\":\"line\",\"labels\":[\"A\",\"B\"],\"values\":[0,\"{top}\"]}," +
+    "{\"type\":\"range_bar\",\"title\":\"Window\",\"min\":0,\"max\":12,\"lanes\":[{\"label\":\"L1\",\"start\":0,\"end\":\"{end_h}\"}]}," +
+    "{\"type\":\"stepper\",\"key\":\"qty\",\"label\":\"Qty\",\"min\":1,\"max\":3,\"step\":1}," +
+    "{\"type\":\"segmented\",\"key\":\"mode\",\"options\":[\"a\",\"b\"]}," +
+    "{\"type\":\"slider\",\"key\":\"rate\",\"label\":\"Rate\",\"min\":0,\"max\":100,\"step\":10,\"unit\":\"%\"}" +
+    "]}}",
+  ) {
+    Some(w) => w
+    Option::None => panic("parse dyn.mbui")
+  }
+  let st_dyn = viz_store_of("test:genui:dyn", w_dyn, codec::Json::Null)
+  let tt3 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=480.0, h=800.0, platform=0, loc="src/sfbase/viz_genui_test.pion:5@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st_dyn, hears_noop, w_dyn.root, "dyn", 0)
+  })
+  tt3.draw()
+  let mut saw_r4 = false
+  for d in tt3.drawn() {
+    if d.words == "0–4" { saw_r4 = true }
+  }
+  genui_must(saw_r4, "range_bar initially shows 0–4")
+  // Real pointer clicks on stepper (+/- with min/max clamp) and segmented
+  tt3.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  tt3.draw()
+  genui_must(viz_json_to_num(viz_state_get(st_dyn, "qty")) == 3.0, "stepper + increments qty 2 -> 3")
+  tt3.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  tt3.draw()
+  genui_must(viz_json_to_num(viz_state_get(st_dyn, "qty")) == 3.0, "stepper + clamps at max=3")
+  tt3.click(.Button, label=sf::t("web-pages.viz.stepperDecrease"))
+  tt3.draw()
+  tt3.click(.Button, label=sf::t("web-pages.viz.stepperDecrease"))
+  tt3.draw()
+  tt3.click(.Button, label=sf::t("web-pages.viz.stepperDecrease"))
+  tt3.draw()
+  genui_must(viz_json_to_num(viz_state_get(st_dyn, "qty")) == 1.0, "stepper - clamps at min=1")
+  tt3.tap_text("b")
+  tt3.run_for(ui::move_most_ms)
+  genui_must(viz_json_val_str(viz_state_get(st_dyn, "mode")) == "b", "segmented click switches mode a -> b")
+  // Change top: 10 -> 8 (ticks change from [0,5,10] to [0,2,4,6,8]) and end_h: 4 -> 8
+  viz_write(st_dyn, Option::None, "top", codec::Json::Number(8.0, Option::None)) |> ignore
+  viz_write(st_dyn, Option::None, "end_h", codec::Json::Number(8.0, Option::None)) |> ignore
+  tt3.draw()
+  let mut saw_tick_6 = false
+  let mut saw_tick_8 = false
+  let mut saw_r8 = false
+  for d in tt3.drawn() {
+    if d.words == "6" { saw_tick_6 = true }
+    if d.words == "8" { saw_tick_8 = true }
+    if d.words == "0–8" { saw_r8 = true }
+  }
+  genui_must(saw_tick_6 && saw_tick_8, "dynamic Y-axis updated to include ticks 6 and 8")
+  genui_must(saw_r8, "range_bar reactively updated to 0–8")
   viz_widget_states_clear()
 }

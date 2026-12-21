@@ -18,6 +18,7 @@ import "view"
 struct VizSeries {
   name : String
   values : Array[Double]
+  xs : Array[Double]
   color : String
 }
 
@@ -153,9 +154,11 @@ fn viz_nice_step(span : Double, target_steps : Int) -> Double {
 }
 
 ///|
-/// Compute Y-axis `(y_min, y_max, ticks)` (3-5 clean ticks) with smart baseline tightening
-/// when no explicit `min` is given, all values are positive, and `lo / hi > 0.65`.
-pub fn viz_chart_domain(values : Array[Double], given_min : Option[Double], given_max : Option[Double]) -> (Double, Double, Array[Double]) {
+/// Compute Y-axis `(y_min, y_max, ticks)` (3-5 clean ticks).
+/// When `include_zero` is true (bar/column/stacked), 0 is always included unless overridden by explicit `min`/`max`.
+/// Otherwise (`line`/`area`/`scatter`), smart baseline tightening applies when all values are positive and `lo / hi > 0.65`.
+pub fn viz_chart_domain(values : Array[Double], given_min : Option[Double], given_max : Option[Double], include_zero? : Bool) -> (Double, Double, Array[Double]) {
+  let force_zero = match include_zero { Some(b) => b, None => false }
   let mut lo = 1.0e300
   let mut hi = -1.0e300
   for v in values {
@@ -168,10 +171,14 @@ pub fn viz_chart_domain(values : Array[Double], given_min : Option[Double], give
     lo = 0.0
     hi = 100.0
   }
+  if force_zero {
+    if lo > 0.0 { lo = 0.0 }
+    if hi < 0.0 { hi = 0.0 }
+  }
   let mut dom_min = match given_min {
     Some(m) => m
     Option::None =>
-    if lo > 0.0 && hi > 0.0 && lo / hi > 0.65 {
+    if !force_zero && lo > 0.0 && hi > 0.0 && lo / hi > 0.65 {
       let span = sf::dmax(hi - lo, hi * 0.05)
       sf::dmax(0.0, lo - span * 0.15)
     } else if lo >= 0.0 {
@@ -193,9 +200,15 @@ pub fn viz_chart_domain(values : Array[Double], given_min : Option[Double], give
     if lo >= 0.0 && dom_min < 0.0 {
       dom_min = 0.0
     }
+    if force_zero && dom_min > 0.0 {
+      dom_min = 0.0
+    }
   }
   if given_max is Option::None {
     dom_max = dmath::ceil(dom_max / step) * step
+    if force_zero && dom_max < 0.0 {
+      dom_max = 0.0
+    }
   }
   if dom_max <= dom_min {
     dom_max = dom_min + step
@@ -324,6 +337,12 @@ pub fn viz_monotone_path(pts : Array[(Double, Double)]) -> String {
 }
 
 ///|
+fn viz_chart_uses_zero_baseline(chart : VizChart) -> Bool {
+  let k = sf::lower(chart.kind)
+  k != "line" && k != "area" && k != "scatter"
+}
+
+///|
 fn viz_collect_chart_values(chart : VizChart) -> Array[Double] {
   let out : Array[Double] = []
   if chart.stacked && chart.series.length() > 1 {
@@ -332,13 +351,20 @@ fn viz_collect_chart_values(chart : VizChart) -> Array[Double] {
       if s.values.length() > n { n = s.values.length() }
     }
     for i in 0..<n {
-      let mut sum = 0.0
+      let mut pos_sum = 0.0
+      let mut neg_sum = 0.0
       for s in chart.series {
         if i < s.values.length() {
-          sum = sum + sf::dmax(0.0, s.values[i])
+          let v = s.values[i]
+          if v >= 0.0 {
+            pos_sum = pos_sum + v
+          } else {
+            neg_sum = neg_sum + v
+          }
         }
       }
-      out.push(sum)
+      out.push(pos_sum)
+      out.push(neg_sum)
     }
   } else {
     for s in chart.series {
@@ -357,6 +383,9 @@ fn viz_collect_chart_values(chart : VizChart) -> Array[Double] {
 ///|
 /// Generate vector SVG markup for cartesian charts (`line`, `area`, `bar`/`column`, `scatter`).
 pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min : Double, y_max : Double, ticks : Array[Double]) -> String {
+  if chart.series.length() == 0 {
+    return ""
+  }
   let kind = sf::lower(chart.kind)
   let p = sf::theme().p
   let grid_hex = viz_svg_hex(p.line_strong)
@@ -372,10 +401,12 @@ pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min :
     pad_t + ph * (1.0 - sf::dclamp((v - y_min) / span, 0.0, 1.0))
   }
   let mut n = chart.labels.length()
+  let mut has_any_val = false
   for s in chart.series {
+    if s.values.length() > 0 { has_any_val = true }
     if s.values.length() > n { n = s.values.length() }
   }
-  if n == 0 {
+  if n == 0 || !has_any_val {
     return ""
   }
   let buf = StringBuilder()
@@ -446,11 +477,38 @@ pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min :
       buf.write_string("<circle cx=\"" + viz_svg_num(last_pt.0) + "\" cy=\"" + viz_svg_num(last_pt.1) + "\" r=\"4.5\" fill=\"" + card_hex + "\" stroke=\"" + col + "\" stroke-width=\"2.2\"/>")
     }
   } else if kind == "scatter" {
+    let mut use_real_x = false
+    let mut x_min = 1.0e300
+    let mut x_max = -1.0e300
+    for s in chart.series {
+      if s.xs.length() == s.values.length() && s.xs.length() > 0 {
+        use_real_x = true
+      }
+    }
+    if use_real_x {
+      for s in chart.series {
+        for i in 0..<s.values.length() {
+          let xv = if i < s.xs.length() { s.xs[i] } else { i.to_double() }
+          if viz_is_finite(xv) {
+            if xv < x_min { x_min = xv }
+            if xv > x_max { x_max = xv }
+          }
+        }
+      }
+    }
+    let x_span = x_max - x_min
     for si, s in chart.series {
       let col = viz_svg_hex(viz_tone_color(s.color, si))
       let m = s.values.length()
       for i in 0..<m {
-        let x = if n <= 1 {
+        let x = if use_real_x {
+          let xv = if i < s.xs.length() { s.xs[i] } else { i.to_double() }
+          if x_span.abs() < 1.0e-12 {
+            pad_l + pw * 0.5
+          } else {
+            pad_l + pw * sf::dclamp((xv - x_min) / x_span, 0.0, 1.0)
+          }
+        } else if n <= 1 {
           pad_l + pw * 0.5
         } else {
           pad_l + pw * i.to_double() / (n - 1).to_double()
@@ -467,18 +525,27 @@ pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min :
       let bw = sf::dclamp(slot_w * 0.62, 6.0, 36.0)
       for i in 0..<n {
         let cx = pad_l + slot_w * (i.to_double() + 0.5) - bw * 0.5
-        let mut acc = 0.0
+        let mut pos_acc = 0.0
+        let mut neg_acc = 0.0
         for si, s in chart.series {
-          let v = if i < s.values.length() { sf::dmax(0.0, s.values[i]) } else { 0.0 }
-          if v <= 0.0 { continue }
-          let y1 = to_y(acc + v)
-          let y0 = to_y(acc)
-          let bh = sf::dmax(1.5, y0 - y1)
+          let v = if i < s.values.length() { s.values[i] } else { 0.0 }
+          if v.abs() < 1.0e-12 { continue }
+          let (y_top, y_bot) = if v > 0.0 {
+            let y1 = to_y(pos_acc + v)
+            let y0 = to_y(pos_acc)
+            pos_acc = pos_acc + v
+            (y1, y0)
+          } else {
+            let y0 = to_y(neg_acc)
+            let y1 = to_y(neg_acc + v)
+            neg_acc = neg_acc + v
+            (y0, y1)
+          }
+          let bh = sf::dmax(1.5, (y_bot - y_top).abs())
           let col = viz_svg_hex(viz_tone_color(s.color, si))
           buf.write_string(
-            "<rect x=\"" + viz_svg_num(cx) + "\" y=\"" + viz_svg_num(y1) + "\" width=\"" + viz_svg_num(bw) + "\" height=\"" + viz_svg_num(bh) + "\" rx=\"2\" fill=\"" + col + "\"/>",
+            "<rect x=\"" + viz_svg_num(cx) + "\" y=\"" + viz_svg_num(sf::dmin(y_top, y_bot)) + "\" width=\"" + viz_svg_num(bw) + "\" height=\"" + viz_svg_num(bh) + "\" rx=\"2\" fill=\"" + col + "\"/>",
           )
-          acc = acc + v
         }
       }
     } else if chart.series.length() == 1 {
@@ -509,7 +576,7 @@ pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min :
           "<rect x=\"" + viz_svg_num(cx) + "\" y=\"" + viz_svg_num(top_y) + "\" width=\"" + viz_svg_num(bw) + "\" height=\"" + viz_svg_num(bh) + "\" rx=\"3\" fill=\"" + item_col + "\" opacity=\"" + op + "\"/>",
         )
       }
-    } else {
+    } else if chart.series.length() > 1 {
       let sc = chart.series.length()
       let group_w = sf::dclamp(slot_w * 0.74, 8.0, 56.0)
       let gap = 2.0
@@ -591,14 +658,45 @@ pub fn viz_pie_chart_svg(chart : VizChart, size : Double, is_donut : Bool) -> St
 }
 
 ///|
-fn viz_register_svg(prefix : String, svg : String, max_px? : Int) -> String {
-  let max_px = match max_px { Some(v) => v, None => 640 }
-
-  ignore(max_px)
+fn viz_svg_image_key(prefix : String, svg : String) -> String {
   let dark_tag = if sf::theme().dark { "d" } else { "l" }
-  let key = "mem:viz-svg/" + prefix + "/" + dark_tag + "/\{ui::stable_hash(svg)}/\{utf16::len(svg)}"
-  ui::add_image(key, utf16::encode_utf8(svg))
-  key
+  "mem:viz-svg/" + prefix + "/" + dark_tag + "/\{ui::stable_hash(svg)}/\{utf16::len(svg)}"
+}
+
+///|
+/// Bind an SVG image to `node` with automatic cleanup of superseded keys on redraw and unmount,
+/// preventing memory leaks when dragging sliders or scrubbing reactive charts.
+fn viz_bind_svg_image(node : view::View, prefix : String, max_px : Int, svg_fn : () -> String) -> Unit {
+  let prev_key = signals::ref_new("")
+  node.owns(fn() {
+    if prev_key.v != "" {
+      ui::forget_image(prev_key.v)
+      prev_key.v = ""
+    }
+  }) |> ignore
+  node
+  .image(.By(fn() {
+    let s = svg_fn()
+    if s == "" {
+      if prev_key.v != "" {
+        ui::forget_image(prev_key.v)
+        prev_key.v = ""
+      }
+      Option::None
+    } else {
+      let key = viz_svg_image_key(prefix, s)
+      if key != prev_key.v {
+        if prev_key.v != "" {
+          ui::forget_image(prev_key.v)
+        }
+        ui::add_image(key, utf16::encode_utf8(s))
+        prev_key.v = key
+      }
+      Some((key, "", max_px))
+    }
+  }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+  .image_contains(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -611,23 +709,13 @@ fn viz_svg_node(parent : view::View, key_prefix : String, svg : () -> (String, D
       let w_safe = if w > 1.0 { w } else { 400.0 }
       ui::style(w=.Full, max_w=viz_fixed_len(w_safe))
     }, in_row=in_row, loc="src/sfbase/viz_chart_node.pion@stillfail")
-    b
-    .aspect(.By(fn() {
+    b.aspect(.By(fn() {
       let (_, w, h) = svg()
       let w_safe = if w > 1.0 { w } else { 400.0 }
       let h_safe = if h > 1.0 { h } else { 180.0 }
       w_safe / h_safe
-    }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-    .image(.By(fn() {
-      let (s, _, _) = svg()
-      if s == "" {
-        Option::None
-      } else {
-        Some((viz_register_svg(key_prefix, s, max_px=640), "", 640))
-      }
-    }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-    .image_contains(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
-    |> ignore
+    }), loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+    viz_bind_svg_image(b, key_prefix, 1280, fn() { svg().0 })
   }, loc="src/sfbase/viz_chart_node.pion@stillfail")
   |> ignore
 }
@@ -702,18 +790,43 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
     sf::style_node(holder, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_chart_node.pion@stillfail")
     let snap = chart_fn()
     let kind = sf::lower(snap.kind)
-    if snap.title != "" || snap.subtitle != "" {
+    let show_header_center = kind != "donut" && snap.center != ""
+    let sub_text = fn() -> String {
+      let c = chart_fn()
+      if c.subtitle != "" && c.reference_label != "" {
+        c.subtitle + " · " + c.reference_label
+      } else if c.subtitle != "" {
+        c.subtitle
+      } else {
+        c.reference_label
+      }
+    }
+    if snap.title != "" || snap.subtitle != "" || snap.reference_label != "" || show_header_center {
       holder.box(fn(head) {
         sf::style_node(head, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-        if snap.title != "" {
-          head.box(fn(w) {
-            sf::read_words_node(w, fn() { chart_fn().title }, fn() { sf::card_title }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+        if snap.title != "" || show_header_center {
+          head.box(fn(r) {
+            sf::style_node(r, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+            if snap.title != "" {
+              r.box(fn(w) {
+                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+                sf::read_words_node(w, fn() { chart_fn().title }, fn() { sf::card_title }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+              |> ignore
+            }
+            if show_header_center {
+              r.box(fn(w) {
+                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+                sf::read_words_node(w, fn() { chart_fn().center }, fn() { sf::code }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+              |> ignore
+            }
           }, loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
         }
-        if snap.subtitle != "" {
+        if snap.subtitle != "" || snap.reference_label != "" {
           head.box(fn(w) {
-            sf::read_words_node(w, fn() { chart_fn().subtitle }, fn() { sf::caption }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+            sf::read_words_node(w, sub_text, fn() { sf::caption }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
         }
@@ -724,10 +837,18 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
       viz_hbar_node(holder, chart_fn)
     } else if kind == "donut" || kind == "pie" {
       viz_pie_node(holder, key_prefix, chart_fn, kind == "donut")
+    } else if kind == "spark" || kind == "sparkline" {
+      let vals = if snap.series.length() > 0 { snap.series[0].values } else { [] }
+      let color = if snap.series.length() > 0 { snap.series[0].color } else { "" }
+      let h = if snap.height > 12.0 { snap.height } else { 28.0 }
+      viz_spark_node(holder, key_prefix, fn() {
+        let c = chart_fn()
+        if c.series.length() > 0 { c.series[0].values } else { vals }
+      }, color, 160.0, h)
     } else {
       viz_cartesian_node(holder, key_prefix, chart_fn)
     }
-    if snap.show_legend && kind != "hbar" {
+    if snap.show_legend && kind != "hbar" && kind != "spark" && kind != "sparkline" {
       viz_legend_node(holder, chart_fn, kind)
     }
   }, loc="src/sfbase/viz_chart_node.pion@stillfail")
@@ -736,6 +857,10 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
 ///|
 fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () -> VizChart) -> Unit {
   let y_axis_w = 46.0
+  let pad_t = 10.0
+  let pad_b = 8.0
+  let pad_l = 8.0
+  let pad_r = 10.0
   parent.by_room(loc="src/sfbase/viz_chart_node.pion@stillfail", fn(wrap, given) {
     sf::style_node(wrap, fn() { viz_col_s1() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
     let plot_w = fn() -> Double {
@@ -746,47 +871,56 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
       let c = chart_fn()
       sf::dclamp(c.height, 110.0, 320.0)
     }
-    // Main plot row: left Y-axis ticks + right vector SVG canvas
+    let domain_of = fn(c : VizChart) -> (Double, Double, Array[Double]) {
+      viz_chart_domain(viz_collect_chart_values(c), c.min, c.max, include_zero=viz_chart_uses_zero_baseline(c))
+    }
+    // Main plot row: left Y-axis ticks (pixel-aligned to SVG gridlines) + right vector SVG canvas
     wrap.box(fn(main_row) {
       sf::style_node(main_row, fn() { ui::style(row=true, w=.Full, gap=.S1_5, align=.AStretch) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-      // Left Y-axis ticks (top = max, bottom = min)
+      // Left Y-axis ticks (dynamic count, pixel-aligned with horizontal gridlines)
       main_row.box(fn(y_col) {
-        sf::style_node(y_col, fn() { ui::style(w=viz_fixed_len(y_axis_w), h=viz_fixed_len(plot_h()), justify=.JBetween, align=.AEnd, py=.S1) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-        let init_c = chart_fn()
-        let (_, _, init_ticks) = viz_chart_domain(viz_collect_chart_values(init_c), init_c.min, init_c.max)
-        let tick_count = init_ticks.length()
-        for rev_i in 0..<tick_count {
-          let ti = tick_count - 1 - rev_i
-          y_col.box(fn(tw) {
-            sf::read_words_node(tw, fn() {
-              let c = chart_fn()
-              let (_, _, ts) = viz_chart_domain(viz_collect_chart_values(c), c.min, c.max)
-              if ti < ts.length() { viz_fmt_axis_tick(ts[ti], c.unit) } else { "" }
-            }, viz_tabular_caption, loc="src/sfbase/viz_chart_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        sf::style_node(y_col, fn() { ui::style(w=viz_fixed_len(y_axis_w), h=viz_fixed_len(plot_h())) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        y_col.each(at_once=true, fn() {
+          let c = chart_fn()
+          let (_, _, ts) = domain_of(c)
+          collections::arr_mapi(ts, fn(i, tv) { (i, tv) })
+        }, fn(p) { p.0 }, fn(tw, p) {
+          tw.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
+          .width(.Is(Some(y_axis_w)), loc="src/sfbase/viz_chart_node.pion@stillfail")
+          .offset(.By(fn() {
+            let c = chart_fn()
+            let (ylo, yhi, _) = domain_of(c)
+            let ph = sf::dmax(20.0, sf::dclamp(c.height, 110.0, 320.0) - pad_t - pad_b)
+            let span = sf::dmax(1.0e-9, yhi - ylo)
+            let tv = p.get().1
+            let py = pad_t + ph * (1.0 - sf::dclamp((tv - ylo) / span, 0.0, 1.0))
+            (0.0, sf::dclamp(py - 6.0, 0.0, sf::dmax(0.0, ph + pad_t + pad_b - 12.0)))
+          }), loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
-        }
+          sf::style_node(tw, fn() { ui::style(align=.AEnd) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          sf::read_words_node(tw, fn() {
+            let c = chart_fn()
+            viz_fmt_axis_tick(p.get().1, c.unit)
+          }, viz_tabular_caption, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
-      // Vector SVG plot
+      // Vector SVG plot with automatic image cleanup
       main_row.box(fn(svg_box) {
         sf::style_node(svg_box, fn() { ui::style(w=sf::grow, min_w=viz_zero_len, h=viz_fixed_len(plot_h())) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-        svg_box.image(.By(fn() {
+        viz_bind_svg_image(svg_box, key_prefix, 1280, fn() {
           let c = chart_fn()
           let pw = plot_w()
           let ph = sf::dclamp(c.height, 110.0, 320.0)
-          let (ylo, yhi, ts) = viz_chart_domain(viz_collect_chart_values(c), c.min, c.max)
-          let s = viz_cartesian_chart_svg(c, pw, ph, ylo, yhi, ts)
-          if s == "" { Option::None } else { Some((viz_register_svg(key_prefix, s, max_px=640), "", 640)) }
-        }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .image_contains(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        |> ignore
+          let (ylo, yhi, ts) = domain_of(c)
+          viz_cartesian_chart_svg(c, pw, ph, ylo, yhi, ts)
+        })
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viz_chart_node.pion@stillfail")
     |> ignore
-    // X-axis label row with display-width anti-overlap striding
+    // X-axis label row positioned at true chart X coordinates (no JBetween stretching)
     let init_labels = chart_fn().labels
     if init_labels.length() > 0 {
       wrap.box(fn(x_wrap) {
@@ -796,33 +930,52 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
         }, loc="src/sfbase/viz_chart_node.pion@stillfail")
         |> ignore
         x_wrap.box(fn(x_row) {
-          sf::style_node(x_row, fn() { ui::style(row=true, w=sf::grow, min_w=viz_zero_len, justify=.JBetween, align=.ACenter) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-          let n = init_labels.length()
-          for idx in 0..<n {
-            let li = idx
-            x_row.show(fn() {
+          sf::style_node(x_row, fn() { ui::style(w=sf::grow, min_w=viz_zero_len, h=viz_fixed_len(18.0)) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          x_row.each(at_once=true, fn() {
+            let c = chart_fn()
+            let stride = viz_x_axis_stride(c.labels, plot_w())
+            let visible : Array[(Int, String)] = []
+            for idx in 0..<c.labels.length() {
+              if idx % stride == 0 {
+                visible.push((idx, c.labels[idx]))
+              }
+            }
+            visible
+          }, fn(p) { p.0 }, fn(cell, p) {
+            let box_w_of = fn() -> Double {
+              let w = plot_w()
+              let (_, lbl) = p.get()
+              sf::dmin(w, sf::dmin(sf::dmax(48.0, w * 0.35), sf::dmax(28.0, viz_display_width(lbl).to_double() * 8.0 + 6.0)))
+            }
+            cell.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
+            .width(.By(fn() { Some(box_w_of()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+            .offset(.By(fn() {
               let c = chart_fn()
-              let stride = viz_x_axis_stride(c.labels, plot_w())
-              li % stride == 0
-            }, fn(cell) {
-              sf::style_node(cell, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              sf::read_words_node(cell, fn() {
-                let c = chart_fn()
-                if li < c.labels.length() { c.labels[li] } else { "" }
-              }, fn() { sf::caption }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-          }
+              let w = plot_w()
+              let pw = sf::dmax(20.0, w - pad_l - pad_r)
+              let mut n = c.labels.length()
+              for s in c.series {
+                if s.values.length() > n { n = s.values.length() }
+              }
+              let (li, _) = p.get()
+              let kind = sf::lower(c.kind)
+              let cx = if kind == "line" || kind == "area" || kind == "scatter" {
+                if n <= 1 { pad_l + pw * 0.5 } else { pad_l + pw * li.to_double() / (n - 1).to_double() }
+              } else {
+                let slot_w = if n > 0 { pw / n.to_double() } else { pw }
+                pad_l + slot_w * (li.to_double() + 0.5)
+              }
+              let bw = box_w_of()
+              let x = sf::dclamp(cx - bw * 0.5, 0.0, sf::dmax(0.0, w - bw))
+              (x, 0.0)
+            }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+            |> ignore
+            sf::style_node(cell, fn() { ui::style(align=.ACenter) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+            sf::read_words_node(cell, fn() { p.get().1 }, fn() { sf::caption }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfbase/viz_chart_node.pion@stillfail")
         }, loc="src/sfbase/viz_chart_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-      |> ignore
-    }
-    // Optional reference label note
-    let init_ref = chart_fn().reference_label
-    if init_ref != "" {
-      wrap.box(fn(rf) {
-        sf::read_words_node(rf, fn() { chart_fn().reference_label }, fn() { sf::caption }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
     }
@@ -832,21 +985,25 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
 
 ///|
 fn viz_pie_node(parent : view::View, key_prefix : String, chart_fn : () -> VizChart, is_donut : Bool) -> Unit {
-  let size = 160.0
+  let size_of = fn() -> Double {
+    let h = chart_fn().height
+    if h > 0.0 { sf::dclamp(h, 100.0, 320.0) } else { 160.0 }
+  }
   parent.box(fn(row) {
     sf::style_node(row, fn() { ui::style(row=true, w=.Full, justify=.JCenter, align=.ACenter) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
     row.box(fn(canvas) {
-      sf::style_node(canvas, fn() { ui::style(w=viz_fixed_len(size), h=viz_fixed_len(size), align=.ACenter, justify=.JCenter) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+      sf::style_node(canvas, fn() {
+        let sz = size_of()
+        ui::style(w=viz_fixed_len(sz), h=viz_fixed_len(sz), align=.ACenter, justify=.JCenter)
+      }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
       canvas.box(fn(img) {
         img.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .width(.Is(Some(size)), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .height(.Is(Some(size)), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .image(.By(fn() {
-          let s = viz_pie_chart_svg(chart_fn(), size, is_donut)
-          if s == "" { Option::None } else { Some((viz_register_svg(key_prefix + "/pie", s, max_px=360), "", 360)) }
-        }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .image_contains(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
+        .width(.By(fn() { Some(size_of()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+        .height(.By(fn() { Some(size_of()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
         |> ignore
+        viz_bind_svg_image(img, key_prefix + "/pie", 720, fn() {
+          viz_pie_chart_svg(chart_fn(), size_of(), is_donut)
+        })
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
       if is_donut {
@@ -1151,22 +1308,20 @@ fn viz_render_structured_svg(
         img.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
         .width(.By(fn() { Some(actual_w()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
         .height(.By(fn() { Some(actual_h()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .image(.By(fn() {
-          let s = viz_structured_svg_markup(store, shapes, safe_w, safe_h)
-          Some((viz_register_svg(path + "/struct", s, max_px=640), "", 640))
-        }), loc="src/sfbase/viz_chart_node.pion@stillfail")
-        .image_contains(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
         |> ignore
+        viz_bind_svg_image(img, path + "/struct", 1280, fn() {
+          viz_structured_svg_markup(store, shapes, safe_w, safe_h)
+        })
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
-      // Native font text overlay
+      // Native font text overlay (reactive coordinates)
       for t_item in texts {
         match t_item {
           codec::Json::Object(to) => {
             let txt_raw = viz_json_str(to, "text", "")
             if txt_raw == "" { continue }
-            let tx = viz_json_num(to, "x", 0.0)
-            let ty = viz_json_num(to, "y", 0.0)
+            let tx_json = collections::ordered_map_get_mapkey(to, "x")
+            let ty_json = collections::ordered_map_get_mapkey(to, "y")
             let anchor = sf::lower(viz_json_str(to, "anchor", "start"))
             let t_size = viz_json_num(to, "size", 12.0)
             let t_tone = sf::lower(viz_json_str(to, "tone", viz_json_str(to, "color", "")))
@@ -1188,6 +1343,8 @@ fn viz_render_structured_svg(
               .offset(.By(fn() {
                 let aw = actual_w()
                 let ah = actual_h()
+                let tx = viz_eval_num_json(store, tx_json, 0.0)
+                let ty = viz_eval_num_json(store, ty_json, 0.0)
                 let px = sf::dclamp(tx / safe_w, 0.0, 1.0) * aw
                 let py = sf::dclamp(ty / safe_h, 0.0, 1.0) * ah
                 let approx_w = viz_display_width(viz_interp(store, txt_raw)).to_double() * (t_size * 0.52)

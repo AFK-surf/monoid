@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 
 export interface MbuiValidationError {
   field: string;
@@ -6,11 +6,11 @@ export interface MbuiValidationError {
   suggestion: string;
 }
 
-const MBUI_MAX_FILE_BYTES = 512 * 1024;
+const MBUI_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MBUI_MAX_DEPTH = 24;
 const MBUI_MAX_NODES = 500;
 const MBUI_MAX_STATE_KEYS = 128;
-const MBUI_MAX_STATE_BYTES = 32 * 1024;
+const MBUI_MAX_STATE_BYTES = 16 * 1024;
 const MBUI_MAX_SVG_SHAPES = 64;
 
 const MBUI_KNOWN_TYPES = new Set([
@@ -51,7 +51,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 export function isSafeHttpsUrl(raw: string): boolean {
   const trimmed = raw.trim();
-  if (trimmed.length <= 8 || trimmed.length > 2048) return false;
+  const byteLen = Buffer.byteLength(trimmed, "utf8");
+  if (byteLen <= 8 || byteLen > 2048) return false;
   for (let i = 0; i < trimmed.length; i++) {
     const code = trimmed.charCodeAt(i);
     if (code <= 0x20 || code === 0x7f) return false;
@@ -69,6 +70,28 @@ export function isSafeHttpsUrl(raw: string): boolean {
   if (hostEnd === 0) return false;
   const hostPort = rest.slice(0, hostEnd);
   if (hostPort.includes("@") || hostPort.startsWith(":") || hostPort.startsWith(".")) return false;
+  return true;
+}
+
+export function isSafeHttpsOrTemplateUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed.includes("{")) return isSafeHttpsUrl(trimmed);
+  const byteLen = Buffer.byteLength(trimmed, "utf8");
+  if (byteLen === 0 || byteLen > 2048) return false;
+  const low = trimmed.toLowerCase();
+  if (!low.startsWith("https://") && !low.startsWith("{")) return false;
+  let braceDepth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      if (braceDepth > 0) braceDepth -= 1;
+    } else if (braceDepth === 0) {
+      const code = trimmed.charCodeAt(i);
+      if (code <= 0x20 || code === 0x7f) return false;
+    }
+  }
   return true;
 }
 
@@ -96,13 +119,13 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
   }
   const hasRoot = "root" in parsed;
   const hasBody = "body" in parsed;
-  const hasType = "type" in parsed || "kind" in parsed || "chart" in parsed;
+  const hasType = "type" in parsed || "kind" in parsed || "chart" in parsed || "children" in parsed;
   const hasWasm = "wasm" in parsed || "wasm_base64" in parsed || "wasmBase64" in parsed || "wasm_hex" in parsed || "wasmHex" in parsed;
   if (!hasRoot && !hasBody && !hasType && !hasWasm) {
     return {
       field: "root",
-      reason: "missing widget root (`root`, `body`, `type`, or `wasm`/`wasm_hex`)",
-      suggestion: "Add a `root` (or `body`/`type`) node or a `wasm`/`wasm_hex` module.",
+      reason: "missing widget root (`root`, `body`, `type`, `children`, or `wasm`/`wasm_hex`)",
+      suggestion: "Add a `root` (or `body`/`type`/`children`) node or a `wasm`/`wasm_hex` module.",
     };
   }
   if ("state" in parsed && parsed.state !== undefined && parsed.state !== null) {
@@ -126,7 +149,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       return {
         field: "state",
         reason: `state size is ${stateBytes} bytes (max ${MBUI_MAX_STATE_BYTES} bytes)`,
-        suggestion: "Keep `state` compact (at most 32 KiB serialized JSON).",
+        suggestion: "Keep `state` compact (at most 16 KiB serialized JSON).",
       };
     }
   }
@@ -168,7 +191,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
           ? "chart"
           : "";
     const rawType = rawTypeVal.trim().toLowerCase();
-    const hasCompatGuard = "fallback" in node || "minApi" in node || "requires" in node;
+    const hasCompatGuard = "fallback" in node || "minApi" in node || "requires" in node || "children" in node;
     if (rawType !== "" && !MBUI_KNOWN_TYPES.has(rawType) && !hasCompatGuard) {
       return {
         field: `${path}.type`,
@@ -178,7 +201,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
     }
     if (rawType === "link") {
       const urlVal = typeof node.url === "string" ? node.url : typeof node.href === "string" ? node.href : "";
-      if (urlVal === "" || (!urlVal.includes("{") && !isSafeHttpsUrl(urlVal))) {
+      if (urlVal === "" || !isSafeHttpsOrTemplateUrl(urlVal)) {
         return {
           field: `${path}.url`,
           reason: `link URL must be a valid https:// URL (got "${urlVal}")`,
@@ -189,7 +212,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
     if (rawType === "button" || rawType === "action" || rawType === "btn") {
       const checkOpenUrl = (obj: Record<string, unknown>, basePath: string): MbuiValidationError | null => {
         const u = typeof obj.openUrl === "string" ? obj.openUrl : typeof obj.open_url === "string" ? obj.open_url : null;
-        if (u !== null && !u.includes("{") && !isSafeHttpsUrl(u)) {
+        if (u !== null && !isSafeHttpsOrTemplateUrl(u)) {
           return {
             field: `${basePath}.openUrl`,
             reason: `button openUrl must be a valid https:// URL (got "${u}")`,
@@ -236,6 +259,9 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
         const err = walk(node.children[i], `${path}.children[${i}]`, depth + 1);
         if (err) return err;
       }
+    } else if (isRecord(node.children)) {
+      const err = walk(node.children, `${path}.children`, depth + 1);
+      if (err) return err;
     }
     if (Array.isArray(node.body)) {
       for (let i = 0; i < node.body.length; i++) {
@@ -246,24 +272,37 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       const err = walk(node.body, `${path}.body`, depth + 1);
       if (err) return err;
     }
-    if (rawType === "tabs" && Array.isArray(node.items)) {
-      for (let i = 0; i < node.items.length; i++) {
-        const tab = node.items[i];
-        if (isRecord(tab)) {
-          if (Array.isArray(tab.children)) {
-            for (let j = 0; j < tab.children.length; j++) {
-              const err = walk(tab.children[j], `${path}.items[${i}].children[${j}]`, depth + 1);
+    if (rawType === "tabs") {
+      const tabArr = Array.isArray(node.tabs)
+        ? node.tabs
+        : Array.isArray(node.items)
+          ? node.items
+          : Array.isArray(node.options)
+            ? node.options
+            : null;
+      const tabKey = Array.isArray(node.tabs) ? "tabs" : Array.isArray(node.items) ? "items" : "options";
+      if (tabArr) {
+        for (let i = 0; i < tabArr.length; i++) {
+          const tab = tabArr[i];
+          if (isRecord(tab)) {
+            if (Array.isArray(tab.children)) {
+              for (let j = 0; j < tab.children.length; j++) {
+                const err = walk(tab.children[j], `${path}.${tabKey}[${i}].children[${j}]`, depth + 1);
+                if (err) return err;
+              }
+            } else if (isRecord(tab.children)) {
+              const err = walk(tab.children, `${path}.${tabKey}[${i}].children`, depth + 1);
               if (err) return err;
             }
-          }
-          if (Array.isArray(tab.body)) {
-            for (let j = 0; j < tab.body.length; j++) {
-              const err = walk(tab.body[j], `${path}.items[${i}].body[${j}]`, depth + 1);
+            if (Array.isArray(tab.body)) {
+              for (let j = 0; j < tab.body.length; j++) {
+                const err = walk(tab.body[j], `${path}.${tabKey}[${i}].body[${j}]`, depth + 1);
+                if (err) return err;
+              }
+            } else if (isRecord(tab.body)) {
+              const err = walk(tab.body, `${path}.${tabKey}[${i}].body`, depth + 1);
               if (err) return err;
             }
-          } else if (isRecord(tab.body)) {
-            const err = walk(tab.body, `${path}.items[${i}].body`, depth + 1);
-            if (err) return err;
           }
         }
       }
@@ -279,15 +318,50 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
 
 export async function validateMbuiAttachment(filePath: string, name: string): Promise<void> {
   if (!name.toLowerCase().endsWith(".mbui")) return;
-  const buf = await readFile(filePath);
+  let size: number;
+  try {
+    size = (await stat(filePath)).size;
+  } catch {
+    throw new Error(formatErr(name, {
+      field: "root",
+      reason: "cannot read .mbui file",
+      suggestion: "Ensure the .mbui file exists and is readable.",
+    }));
+  }
+  if (size > MBUI_MAX_FILE_BYTES) {
+    throw new Error(formatErr(name, {
+      field: "root",
+      reason: `.mbui file is ${size} bytes (max ${MBUI_MAX_FILE_BYTES} bytes)`,
+      suggestion: "Keep .mbui widget files under 8 MiB.",
+    }));
+  }
+  let buf: Buffer;
+  try {
+    buf = await readFile(filePath);
+  } catch {
+    throw new Error(formatErr(name, {
+      field: "root",
+      reason: "cannot read .mbui file",
+      suggestion: "Ensure the .mbui file exists and is readable.",
+    }));
+  }
   if (buf.length > MBUI_MAX_FILE_BYTES) {
     throw new Error(formatErr(name, {
       field: "root",
       reason: `.mbui file is ${buf.length} bytes (max ${MBUI_MAX_FILE_BYTES} bytes)`,
-      suggestion: "Keep .mbui widget files concise (under 512 KiB).",
+      suggestion: "Keep .mbui widget files under 8 MiB.",
     }));
   }
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    throw new Error(formatErr(name, {
+      field: "root",
+      reason: "invalid UTF-8 encoding",
+      suggestion: "Encode the .mbui JSON file as valid UTF-8.",
+    }));
+  }
   const err = validateMbuiJson(text);
   if (err !== null) {
     throw new Error(formatErr(name, err));

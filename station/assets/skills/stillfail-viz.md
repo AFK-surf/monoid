@@ -136,7 +136,7 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
 - `button` / `action`: interactive button (`"label"`, `"variant"`: `"primary"` | `"secondary"` | `"ghost"`, `"set"`: `{"key": value}`, `"inc"`: `"key"`, `"by"`, `"min"`, `"max"`, `"toggle"`, `"openUrl"` strictly `https://`, `"wasm_call"`, `"follow_up"`).
 - Conditional visibility on any node: `"when": "key"`, `"when": "!key"`, `"when": "key==val"`, `"when": "key!=val"`, or `{"key": "k", "eq": "v"}`.
 - Safe expressions & interpolation: `{expr}` / `${expr}` checks exact `state` key match first (preserving `-`/`.` keys), supports `{{`/`}}` literal brace escapes, and evaluates `+ - * / ()`, unary `+/-`, `round(x[,d])`, `floor`, `ceil`, `abs`, `min`, `max` with clean float formatting (`0.1 + 0.2 -> 0.3`) and safe div-by-zero fallback. Works in text, `stat.value`, `progress`, `chart`, and `follow_up`.
-- Guardrails (checked by `chat_post` and client): tree depth <= 24, nodes <= 500, `state` <= 128 keys & <= 32 KiB, `link.url`/`button.openUrl` must be `https://`, `slider` requires `min < max` and `step > 0`, `svg.shapes` <= 64.
+- Guardrails (checked by `chat_post` and client): tree depth <= 24, nodes <= 500, `state` <= 128 keys & <= 16 KiB, `link.url`/`button.openUrl` must be `https://`, `slider` requires `min < max` and `step > 0`, `svg.shapes` <= 64.
 
 ## Sandboxed Wasm 1.0 Mini-Programs (`.wasm` & `"wasm"`)
 

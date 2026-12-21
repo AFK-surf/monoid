@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isSafeHttpsUrl, validateMbuiAttachment, validateMbuiJson } from "../src/sessions/mbui-validate.ts";
+import { isSafeHttpsOrTemplateUrl, isSafeHttpsUrl, validateMbuiAttachment, validateMbuiJson } from "../src/sessions/mbui-validate.ts";
+import { newSession } from "../src/sessions/lifecycle.ts";
+import { Rig } from "./hub-fakes.ts";
+
+const web = (createdBy = "local") => ({ runtime: "claude" as const, createdBy });
 
 test("isSafeHttpsUrl strictly allows valid https:// URLs only", () => {
   assert.equal(isSafeHttpsUrl("https://example.com/docs?q=1#top"), true);
@@ -70,17 +74,38 @@ test("validateMbuiJson rejects invalid JSON, missing root, unknown type, bad URL
   const bigKeys: Record<string, number> = {};
   for (let i = 0; i < 129; i++) bigKeys[`k${i}`] = i;
   assert.equal(validateMbuiJson(JSON.stringify({ state: bigKeys, root: { type: "text", text: "ok" } }))?.field, "state");
-  // State > 32 KiB
-  const bigState = { blob: "x".repeat(33 * 1024) };
-  assert.equal(validateMbuiJson(JSON.stringify({ state: bigState, root: { type: "text", text: "ok" } }))?.field, "state");
+  // State > 16 KiB (exact 16384 accepted, 16385 rejected)
+  const exact16k = { blob: "x".repeat(16384 - '{"blob":""}'.length) };
+  assert.equal(Buffer.byteLength(JSON.stringify(exact16k), "utf8"), 16384);
+  assert.equal(validateMbuiJson(JSON.stringify({ state: exact16k, root: { type: "text", text: "ok" } })), null);
+  const over16k = { blob: "x".repeat(16385 - '{"blob":""}'.length) };
+  assert.equal(Buffer.byteLength(JSON.stringify(over16k), "utf8"), 16385);
+  assert.equal(validateMbuiJson(JSON.stringify({ state: over16k, root: { type: "text", text: "ok" } }))?.field, "state");
+
+  // Legacy compat: implicit col (children without type) & unknown container with children
+  assert.equal(validateMbuiJson(JSON.stringify({ children: [{ type: "text", text: "legacy" }] })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "legacy_panel", children: [{ type: "text", text: "ok" }] } })), null);
+
+  // URL template protocol bypass must be rejected while valid https templates pass
+  assert.equal(isSafeHttpsOrTemplateUrl("javascript:alert('{x}')"), false);
+  assert.equal(isSafeHttpsOrTemplateUrl("http://example.com/{x}"), false);
+  assert.equal(isSafeHttpsOrTemplateUrl("https://example.com/{id}"), true);
+  assert.equal(isSafeHttpsOrTemplateUrl("{target_url}"), true);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "link", url: "javascript:alert('{x}')" } }))?.field, "root.url");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "button", openUrl: "javascript:alert('{x}')" } }))?.field, "root.openUrl");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "link", url: "https://example.com/{id}" } })), null);
 });
 
-test("validateMbuiAttachment skips non-.mbui files and rejects invalid .mbui files with actionable message", async () => {
+test("validateMbuiAttachment allows >512 KiB embedded wasm .mbui (under 8 MiB) and atomic chat_post leaves no orphan copy on 2nd failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mbui-val-"));
   try {
     const txtPath = join(dir, "notes.txt");
     await writeFile(txtPath, "not json at all", "utf8");
     await validateMbuiAttachment(txtPath, "notes.txt");
+
+    const bigWasmPath = join(dir, "wasm.mbui");
+    await writeFile(bigWasmPath, JSON.stringify({ wasm: "A".repeat(600 * 1024), root: { type: "text", text: "ok" } }), "utf8");
+    await validateMbuiAttachment(bigWasmPath, "wasm.mbui");
 
     const badPath = join(dir, "bad.mbui");
     await writeFile(badPath, JSON.stringify({ root: { type: "link", url: "http://insecure.test" } }), "utf8");
@@ -90,5 +115,23 @@ test("validateMbuiAttachment skips non-.mbui files and rejects invalid .mbui fil
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+
+  // Multi-attachment atomicity: 1st file valid, 2nd .mbui invalid -> uploads dir stays empty
+  const r = new Rig();
+  try {
+    const [key, thread] = await newSession(r.hub, web("local"));
+    const ws = r.session(key).workspace;
+    await writeFile(join(ws, "first.txt"), "hello", "utf8");
+    await writeFile(join(ws, "second.mbui"), JSON.stringify({ root: { type: "link", url: "javascript:alert('{x}')" } }), "utf8");
+    await assert.rejects(
+      () => r.call(key, "chat_post", { to: `CHAT/${thread.threadTs}`, text: "test", files: ["first.txt", "second.mbui"] }),
+      /\[field: root\.url\]/,
+    );
+    const uploadsDir = join(ws, "uploads");
+    const entries = await readdir(uploadsDir).catch(() => []);
+    assert.equal(entries.length, 0, "no orphan copy of first.txt when second.mbui fails validation");
+  } finally {
+    await r.close();
   }
 });
