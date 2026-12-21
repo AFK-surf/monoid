@@ -1,6 +1,6 @@
 import { ulid } from "ulid";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
-import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
+import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgProvisionTarget, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, UNDER, WORKSPACE_ROLES, accessOf, can, controlHolders, controlOf, controlRole, customRole, iamTargets, legacyRole, lineage, maxExpiry, pathEnd, permissionsOf, roleOf, workspacesNaming, workspacesOfSub, type Control, type RoleDef, type ScopeType } from "./org-iam";
 import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseTransportMode, parseUiPolicy, preserveUiPolicyForOrg, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
@@ -570,6 +570,7 @@ export class DirectoryOrgs {
       allow_member_create_ws: flag(row.allow_member_create_ws), allow_byod_station: flag(row.allow_byod_station),
       guests_policy: row.guests_policy as OrgPolicyMode, xshare_policy: row.xshare_policy as OrgPolicyMode,
       created_by: row.created_by as string, created_at: row.created_at as number,
+      ...(row.operator_provision === 1 ? { operator_provision: true } : {}),
       ...(c ? { roles: c.roles, my_permissions: permissionsOf(c) } : {}),
     };
   }
@@ -577,14 +578,15 @@ export class DirectoryOrgs {
   /** An org made by the operator: its name, its pool, its first owner (an account now, or by email at its first sign-in). */
   adminCreateOrg(by: string, input: Record<string, unknown>): OrgView {
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
+    if (input.operator_provision !== undefined && typeof input.operator_provision !== "boolean") fail(400, "invalid_request");
     const [owner] = emailsOf([input.owner_email]);
     const policies = guardrailsOf(input);
     const max = this.#limits(input, true) as Required<OrgLimits>;
     const id = `org_${ulid()}`;
     const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run(`INSERT INTO orgs (id, name, status, max_seats, max_workspaces, max_stations, max_rigs, created_by, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
-        id, name, max.max_seats, max.max_workspaces, max.max_stations, max.max_rigs, by, now);
+      this.#db.run(`INSERT INTO orgs (id, name, status, max_seats, max_workspaces, max_stations, max_rigs, created_by, created_at, operator_provision) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
+        id, name, max.max_seats, max.max_workspaces, max.max_stations, max.max_rigs, by, now, input.operator_provision === true ? 1 : null);
       for (const [column, value] of Object.entries(policies)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
       const accounts = this.#db.byEmail(owner!);
       if (accounts.length === 0) {
@@ -615,6 +617,7 @@ export class DirectoryOrgs {
 
   /** The operator renames an org, changes its pool, suspends it or lets it be again. */
   adminUpdateOrg(id: string, input: Record<string, unknown>): OrgView {
+    if (input.operator_provision !== undefined) fail(400, "invalid_request");
     const prev = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const status = input.status === undefined ? undefined : input.status === "active" || input.status === "suspended" ? input.status : fail(400, "invalid_status");
@@ -2583,16 +2586,115 @@ export class DirectoryOrgs {
 
   // ── its provisioning keys ───────────────────────────────────────────
 
+  orgProvisionTargets(sub: string): OrgProvisionTarget[] {
+    const now = nowSeconds();
+    const targets: OrgProvisionTarget[] = [];
+    const orgs = this.#db.rows(`SELECT o.id, o.name FROM org_members m JOIN orgs o ON o.id = m.org
+      WHERE m.sub = ? AND m.status = 'active' AND o.status = 'active' ORDER BY o.created_at, o.id`, sub);
+    for (const row of orgs) {
+      const org = row.id as string;
+      const c = controlOf(this.#db, org, sub, now);
+      if (!c?.any) continue;
+      const inventory: OrgProvisionTarget = { org, org_name: row.name as string, mode: "agent", workspace: null, workspace_name: null, pool: null, pool_name: null };
+      for (const ws of this.#db.rows(`SELECT w.id, w.name, t.path AS team_path FROM workspaces w
+        LEFT JOIN org_teams t ON t.org = w.org AND t.id = w.team_id WHERE w.org = ? ORDER BY w.created_at, w.id`, org)) {
+        if (can(c, "workspaces.manage", ws.team_path as string | null)) targets.push({ ...inventory, workspace: ws.id as string, workspace_name: ws.name as string });
+      }
+      if (can(c, "infra.manage", null) || can(c, "workspaces.manage", null)) targets.push(inventory);
+      for (const pool of this.#db.rows(`SELECT p.id, p.name, t.path AS team_path FROM org_pools p
+        LEFT JOIN org_teams t ON t.org = p.org AND t.id = p.team_id WHERE p.org = ? ORDER BY p.created_at, p.id`, org)) {
+        if (can(c, "infra.manage", pool.team_path as string | null)) targets.push({ ...inventory, mode: "compute", pool: pool.id as string, pool_name: pool.name as string });
+      }
+    }
+    return targets;
+  }
+
+  revokeOrgOperatorProvision(sub: string, id: string, input: Record<string, unknown>) {
+    // Suspension must not prevent an owner from withdrawing consent or revoking keys.
+    const c = this.#reader(sub, id);
+    this.#need(c, "org.settings.write", null);
+    if (input.revoke_keys !== undefined && typeof input.revoke_keys !== "boolean") fail(400, "invalid_request");
+    const { turnedOff, revokedKeys } = this.#db.ctx.storage.transactionSync(() => {
+      const now = nowSeconds();
+      const turnedOff = this.#db.rows("UPDATE orgs SET operator_provision = NULL WHERE id = ? AND operator_provision IS NOT NULL RETURNING id", id).length > 0;
+      const revokedIds = input.revoke_keys === true ? this.#db.rows(`UPDATE org_provision_keys SET revoked_at = ?
+        WHERE org = ? AND created_by = 'operator' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) RETURNING id`, now, id, now).map((r) => r.id as string) : [];
+      const revokedKeys = revokedIds.length;
+      if (turnedOff || revokedKeys > 0) {
+        this.#audit(id, sub, "org.operator_provision.revoke", { kind: "org", id, label: this.#org(id).name as string }, { turned_off: turnedOff, revoked_keys: revokedKeys, key_ids: revokedIds });
+      }
+      return { turnedOff, revokedKeys };
+    });
+    if (turnedOff || revokedKeys > 0) this.#told(id, "overview", "stations");
+    return { ok: true, revoked_keys: revokedKeys };
+  }
+
+  #requireOperatorActor(actorSub: string, id: string, allowOperatorProvision: boolean): Row {
+    if (allowOperatorProvision !== true) fail(403, "forbidden");
+    const user = this.#db.one("SELECT email, blocked FROM users WHERE sub = ?", actorSub);
+    if (!user || user.blocked !== null) fail(403, "forbidden");
+    return this.#org(id);
+  }
+
+  #requireOperatorProvision(actorSub: string, id: string, allowOperatorProvision: boolean): Row {
+    const row = this.#requireOperatorActor(actorSub, id, allowOperatorProvision);
+    orgWritable(row);
+    if (row.operator_provision !== 1) fail(403, "forbidden");
+    return row;
+  }
+
+  adminOrgProvisionKeys(actorSub: string, id: string, allowOperatorProvision: boolean) {
+    this.#requireOperatorProvision(actorSub, id, allowOperatorProvision);
+    return {
+      keys: this.#provisionKeys(id),
+      workspaces: this.#db.rows("SELECT id, name FROM workspaces WHERE org = ? ORDER BY created_at, id", id),
+      pools: this.#db.rows("SELECT id, name, isolation_mode FROM org_pools WHERE org = ? ORDER BY created_at, id", id),
+    };
+  }
+
+  adminCreateOrgProvisionKey(actorSub: string, id: string, input: Record<string, unknown>, auditBy: string, allowOperatorProvision: boolean) {
+    return this.#createProvisionKey(actorSub, id, input, { auditBy, allowOperatorProvision });
+  }
+
+  adminRevokeOrgProvisionKey(actorSub: string, id: string, keyId: string, auditBy: string, allowOperatorProvision: boolean) {
+    // Operators can retire their keys after consent ends, without learning about other keys.
+    const org = this.#requireOperatorActor(actorSub, id, allowOperatorProvision);
+    const row = this.#db.one("SELECT * FROM org_provision_keys WHERE id = ? AND org = ?", keyId, id)
+      ?? (org.operator_provision === 1 ? fail(404, "key_not_found") : fail(403, "forbidden"));
+    if (row.created_by !== "operator") fail(403, "forbidden");
+    const name = row.name as string;
+    const prefix = row.prefix as string;
+    if (row.revoked_at !== null) return { id: keyId, name, prefix, revoked: false };
+    const written = this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("UPDATE org_provision_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), keyId);
+      this.#audit(id, "operator", "org.provision_key.revoke", { kind: "provision_key", id: keyId, label: name }, { prefix });
+      return this.#host.recordAuditRow(auditBy, "org.provision_key_revoke", `org:${id}`, `${prefix} · ${keyId} · ${name}`);
+    });
+    this.#host.emitAudit(auditBy, "org.provision_key_revoke", written.target, written.detail, written.at);
+    this.#told(id, "stations");
+    return { id: keyId, name, prefix, revoked: true };
+  }
+
   orgProvisionKeys(sub: string, id: string): OrgProvisionKeyView[] {
     this.#reader(sub, id);
+    return this.#provisionKeys(id);
+  }
+
+  #provisionKeys(id: string): OrgProvisionKeyView[] {
     return this.#db.rows("SELECT id, org, name, prefix, mode, workspace_id, pool_id, created_by, created_at, expires_at, last_used_at, revoked_at FROM org_provision_keys WHERE org = ? ORDER BY created_at DESC, id DESC", id) as unknown as OrgProvisionKeyView[];
   }
 
   /** A key enrolling stations where it says (as `createOrgEnrollment` would put them), by one who may put them there. */
-  async createOrgProvisionKey(sub: string, id: string, input: Record<string, unknown>): Promise<OrgProvisionKeyView & { key: string }> {
-    const c = this.#writer(sub, id);
+  createOrgProvisionKey(sub: string, id: string, input: Record<string, unknown>): Promise<OrgProvisionKeyView & { key: string }> {
+    return this.#createProvisionKey(sub, id, input);
+  }
+
+  async #createProvisionKey(actorSub: string, id: string, input: Record<string, unknown>, operator?: { auditBy: string; allowOperatorProvision: boolean }): Promise<OrgProvisionKeyView & { key: string }> {
+    const sub = operator ? "operator" : actorSub;
+    const c = operator ? null : this.#writer(actorSub, id);
+    if (operator) this.#requireOperatorProvision(actorSub, id, operator.allowOperatorProvision);
     const target = this.#target(id, input);
-    this.#mayPlace(c, target);
+    if (c) this.#mayPlace(c, target);
     const clean = cleanName(input.name) ?? fail(400, "invalid_name");
     const now = nowSeconds();
     let expires: number | null = null;
@@ -2607,13 +2709,23 @@ export class DirectoryOrgs {
     const key = `${ORG_PROVISION_KEY_PREFIX}${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
     const prefix = key.slice(0, 14);
     const hash = await digest(key);
-    this.#db.ctx.storage.transactionSync(() => {
-      this.#mayPlace(this.#writer(sub, id), target);
+    // The account, consent, placement and quota can all change during digest.
+    const written = this.#db.ctx.storage.transactionSync(() => {
+      if (operator) {
+        this.#requireOperatorProvision(actorSub, id, operator.allowOperatorProvision);
+        this.#target(id, target);
+      } else {
+        this.#mayPlace(this.#writer(actorSub, id), target);
+      }
       if (active() >= ORG_PROVISION_KEYS_MAX) fail(409, "too_many_keys");
       this.#db.run("INSERT INTO org_provision_keys (id, org, name, prefix, token_hash, mode, workspace_id, pool_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         keyId, id, clean, prefix, hash, target.mode, target.workspace, target.pool, sub, now, expires);
       this.#audit(id, sub, "org.provision_key.create", { kind: "provision_key", id: keyId, label: clean }, { prefix, expires_at: expires, ...target });
+      if (!operator) return null;
+      const term = days === undefined || days === null ? "never" : `days=${days}`;
+      return this.#host.recordAuditRow(operator.auditBy, "org.provision_key_create", `org:${id}`, `${prefix} · ${keyId} · ${term} · ${clean}`);
     });
+    if (operator && written) this.#host.emitAudit(operator.auditBy, "org.provision_key_create", written.target, written.detail, written.at);
     this.#told(id, "stations");
     return { id: keyId, org: id, name: clean, prefix, mode: target.mode, workspace_id: target.workspace, pool_id: target.pool, created_by: sub, created_at: now, expires_at: expires, last_used_at: null, revoked_at: null, key };
   }

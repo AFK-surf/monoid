@@ -438,7 +438,18 @@ export interface OrgPolicy {
   xshare_policy: OrgPolicyMode;
 }
 
+export interface OrgProvisionTarget {
+  org: string;
+  org_name: string;
+  mode: OrgStationMode;
+  workspace: string | null;
+  workspace_name: string | null;
+  pool: string | null;
+  pool_name: string | null;
+}
+
 export interface OrgView extends OrgPolicy {
+  operator_provision?: true;
   id: string;
   name: string;
   status: OrgStatus;

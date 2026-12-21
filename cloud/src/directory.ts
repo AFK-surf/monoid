@@ -1223,6 +1223,26 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.createOrgEnrollment(sub, id, input);
   }
 
+  orgProvisionTargets(sub: string) {
+    return this.#orgs.orgProvisionTargets(sub);
+  }
+
+  revokeOrgOperatorProvision(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.revokeOrgOperatorProvision(sub, id, input);
+  }
+
+  adminOrgProvisionKeys(actorSub: string, id: string, allowOperatorProvision: boolean) {
+    return this.#orgs.adminOrgProvisionKeys(actorSub, id, allowOperatorProvision);
+  }
+
+  adminCreateOrgProvisionKey(actorSub: string, id: string, input: Record<string, unknown>, auditBy: string, allowOperatorProvision: boolean) {
+    return this.#orgs.adminCreateOrgProvisionKey(actorSub, id, input, auditBy, allowOperatorProvision);
+  }
+
+  adminRevokeOrgProvisionKey(actorSub: string, id: string, keyId: string, auditBy: string, allowOperatorProvision: boolean) {
+    return this.#orgs.adminRevokeOrgProvisionKey(actorSub, id, keyId, auditBy, allowOperatorProvision);
+  }
+
   orgProvisionKeys(sub: string, id: string) {
     return this.#orgs.orgProvisionKeys(sub, id);
   }

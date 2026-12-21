@@ -156,8 +156,8 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
   "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
   "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",
-  "orgStations", "updateOrgStation", "removeOrgStation", "createOrgEnrollment", "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg", "adminImportOrgMembers", "adminAdoptWorkspace", "adminClaimOrgStations"]) FAMILIES[name] = "admin";
+  "orgStations", "updateOrgStation", "removeOrgStation", "createOrgEnrollment", "orgProvisionTargets", "revokeOrgOperatorProvision", "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
+for (const name of ["adminOrgProvisionKeys", "adminCreateOrgProvisionKey", "adminRevokeOrgProvisionKey", "adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg", "adminImportOrgMembers", "adminAdoptWorkspace", "adminClaimOrgStations"]) FAMILIES[name] = "admin";
 FAMILIES.verifyOrgProvisionKey = "stations";
 FAMILIES.createOrgProvisionedEnrollment = "stations";
 FAMILIES.hubKeys = "me";

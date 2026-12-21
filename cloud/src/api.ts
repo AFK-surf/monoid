@@ -1377,7 +1377,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
   // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
   // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).
-  const orgs = await orgAdminApi(env, path, method, input, actor.sub, by);
+  const orgs = await orgAdminApi(env, path, method, input, actor.sub, by, allowOperatorProvision, logIfDenied);
   if (orgs) return orgs;
   if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
   if (path === "/v1/admin/hub" && method === "POST") {

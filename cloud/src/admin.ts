@@ -89,6 +89,8 @@ const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
 export const RE_USER_ITEM = /^\/v1\/admin\/users\/([^/]{1,2400})$/;
 export const RE_WS_ITEM = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})$/;
 /** One enterprise org's item in the console (`org_<ulid>`). */
+export const RE_ORG_PROVISION_KEYS = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})\/provision-keys$/;
+export const RE_ORG_PROVISION_REVOKE = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/;
 export const RE_ORG_ITEM = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})$/;
 export const RE_ORG_MIGRATION = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})\/(members\/import|adopt|stations\/claim)$/;
 const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh-token", "token", "token/revoke"]);
@@ -98,6 +100,9 @@ const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh
  * Returns `null` for any unmapped route so callers fail closed with 403 `insufficient_scope`.
  */
 export function adminRouteScope(method: string, path: string): AdminRouteScope | null {
+  if (((method === "GET" || method === "POST") && RE_ORG_PROVISION_KEYS.test(path)) || (method === "POST" && RE_ORG_PROVISION_REVOKE.test(path))) {
+    return { required: "workspaces:provision", allow: ["workspaces:provision"] };
+  }
   // Enterprise orgs (org-api.ts orgAdminApi): read with `read`, made and changed with `workspaces:admin`.
   if (method === "POST" && RE_ORG_MIGRATION.test(path)) return { required: "workspaces:admin", allow: ["workspaces:admin"] };
   if (path === "/v1/admin/orgs" || RE_ORG_ITEM.test(path)) {
@@ -202,6 +207,8 @@ export function redactAuditTarget(action: string, target: string): string {
 /** Normalizes `/v1/admin/*` paths to route templates so denial logs never record invite codes or other dynamic params. */
 export function adminRouteTemplate(path: string): string {
   if (path === "/v1/admin/orgs") return path;
+  if (RE_ORG_PROVISION_KEYS.test(path)) return "/v1/admin/orgs/:id/provision-keys";
+  if (RE_ORG_PROVISION_REVOKE.test(path)) return "/v1/admin/orgs/:id/provision-keys/:keyId/revoke";
   const migration = RE_ORG_MIGRATION.exec(path);
   if (migration) return `/v1/admin/orgs/:id/${migration[2]}`;
   if (RE_ORG_ITEM.test(path)) return "/v1/admin/orgs/:id";

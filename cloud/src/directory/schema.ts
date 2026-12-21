@@ -323,6 +323,7 @@ export function migrateOrgs(db: DirectoryDb): void {
     db.run("INSERT INTO migrations (name, at) VALUES ('org-iam-v31', ?)", nowSeconds());
   }
   db.ctx.storage.sql.exec(ORG_TABLES);
+  add("orgs", ["operator_provision INTEGER"]);
   // (who invited an email into each team, so each inviter is checked for their own at its first sign-in)
   add("org_invited", ["initial_team_inviters_json TEXT"]);
   migrateOrgRbac(db);
@@ -382,6 +383,7 @@ const ORG_TABLES = `
     id TEXT PRIMARY KEY, name TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     max_seats INTEGER NOT NULL, max_workspaces INTEGER NOT NULL, max_stations INTEGER NOT NULL, max_rigs INTEGER NOT NULL,
+    operator_provision INTEGER,
     allow_member_create_ws INTEGER NOT NULL DEFAULT 0 CHECK (allow_member_create_ws IN (0, 1)),
     allow_byod_station INTEGER NOT NULL DEFAULT 0 CHECK (allow_byod_station IN (0, 1)),
     guests_policy TEXT NOT NULL DEFAULT 'deny' CHECK (guests_policy IN ('deny', 'by_workspace', 'allow')),

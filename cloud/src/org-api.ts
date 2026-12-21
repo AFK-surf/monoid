@@ -6,7 +6,7 @@ import { audited, body, directory, enrollLang, readDirectory, withCommands } fro
 import { reply, type Claims } from "./auth";
 import { betaOrigin, header } from "./compat";
 import { ORG_PROVISION_KEY_PREFIX } from "./directory/orgs";
-import { RE_ORG_ITEM, RE_ORG_MIGRATION } from "./admin";
+import { RE_ORG_ITEM, RE_ORG_MIGRATION, RE_ORG_PROVISION_KEYS, RE_ORG_PROVISION_REVOKE } from "./admin";
 import type { Env } from "./env";
 import { isLang, requestLang } from "./i18n.ts";
 import type { OrgAuditQuery } from "./org-audit";
@@ -39,6 +39,7 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
   const sub = claims.sub;
   const dir = env.DIRECTORY.getByName("primary");
   if (url.pathname === "/v1/orgs" && method === "GET") return directory(async () => ({ orgs: await readDirectory(env, (d) => d.orgsOf(sub)) }));
+  if (url.pathname === "/v1/orgs/provision-targets" && method === "GET") return directory(async () => ({ targets: await readDirectory(env, (d) => d.orgProvisionTargets(sub)) }));
   let parts: string[];
   try {
     parts = url.pathname.split("/").slice(3).map(decodeURIComponent); // after /v1/orgs/
@@ -59,6 +60,7 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
     : kind === "members" ? 4 : 3;
   if (parts.length > maxParts || parts.some((part) => !part)) return reply({ error: "not_found" }, 404);
   if (!org || !ORG_ID.test(org)) return reply({ error: "not_found" }, 404);
+  if (kind === "operator-provision" && target === "revoke" && method === "POST") return directory(() => dir.revokeOrgOperatorProvision(sub, org, input));
 
   if (!kind) {
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.org(sub, org) as unknown as Promise<Record<string, unknown>>));
@@ -194,12 +196,22 @@ function auditFields(input: Record<string, unknown>, keys: string[]): string {
 }
 
 /** The operator's console's org routes (api.ts handleAdmin); null for a path not of them. */
-export async function orgAdminApi(env: Env, path: string, method: string, input: Record<string, unknown>, actor: string, by: string): Promise<Response | null> {
+export async function orgAdminApi(env: Env, path: string, method: string, input: Record<string, unknown>, actor: string, by: string, allowOperatorProvision: boolean, logIfDenied: (response: Response) => Response): Promise<Response | null> {
   const dir = env.DIRECTORY.getByName("primary");
+  const keys = RE_ORG_PROVISION_KEYS.exec(path);
+  if (keys && method === "GET") return logIfDenied(await directory(() => readDirectory(env, (d) => d.adminOrgProvisionKeys(actor, keys[1]!, allowOperatorProvision))));
+  if (keys && method === "POST") return logIfDenied(await directory(() => dir.adminCreateOrgProvisionKey(actor, keys[1]!, input, by, allowOperatorProvision)));
+  const revoke = RE_ORG_PROVISION_REVOKE.exec(path);
+  if (revoke && method === "POST") {
+    return logIfDenied(await directory(async () => {
+      const { id, name, prefix } = await dir.adminRevokeOrgProvisionKey(actor, revoke[1]!, revoke[2]!, by, allowOperatorProvision);
+      return { id, name, prefix, ok: true };
+    }));
+  }
   if (path === "/v1/admin/orgs" && method === "GET") return directory(async () => ({ orgs: await dir.adminListOrgs() }));
   if (path === "/v1/admin/orgs" && method === "POST") {
     const owner = typeof input.owner_email === "string" ? input.owner_email.trim().toLowerCase() : "";
-    const detail = [owner, auditFields(input, guardrails)].filter(Boolean).join(" ");
+    const detail = [owner, auditFields(input, guardrails), input.operator_provision === true ? "operator_provision=on" : ""].filter(Boolean).join(" ");
     return audited(env, by, "org.create", typeof input.name === "string" ? input.name.trim() : "", detail, () => directory(() => dir.adminCreateOrg(actor, input)));
   }
   const migration = RE_ORG_MIGRATION.exec(path);
