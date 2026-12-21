@@ -187,18 +187,28 @@ test "FB-210: hand_with failure rollback calls restore_jobs before shown.end so 
   let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
 
-test "FB-210: hold_for_move and handle_hold_all_or_wait fail fast with honest errors for archived or missing sessions" (w : World) {
+test "archived sessions can be held for move, stopped hold, and startup restore while active missing workspace stays fail-closed" (w : World) {
   station_sys::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = tmp + "/host-sessions-fb210-hold-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let db = wt_setup_db(dir)
   let room_live = dir + "/sessions/chat/c-live/workspace"
-  let room_arch = dir + "/sessions/chat/c-arch/workspace"
-  debug_assert(station_sys::mkdir_p(room_live) && station_sys::mkdir_p(room_arch), "mkdir rooms")
+  let room_live_missing = dir + "/sessions/chat/c-live-miss/workspace"
+  let room_arch_warm = dir + "/sessions/chat/c-arch-warm/workspace"
+  let room_arch_cold_dir = dir + "/sessions/chat/c-arch-cold"
+  let room_arch_cold = room_arch_cold_dir + "/workspace"
+  let room_arch_evicted = dir + "/sessions/chat/c-arch-evicted/workspace"
+  debug_assert(station_sys::mkdir_p(room_live) && station_sys::mkdir_p(room_arch_warm) && station_sys::mkdir_p(room_arch_cold_dir), "mkdir rooms")
+  debug_assert(station_sys::write_file_atomic(room_arch_cold_dir + "/workspace.tar.zst", "cold".to_bytes()), "write cold archive marker")
   debug_assert(
     db.run(
-      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,ws,running,created_at,last_active_at,archived_at) VALUES('chat:c-live','ember','chat:c-live','claude','cc','m',?1,'tok-l','ws-test',0,1000,1000,NULL),('chat:c-arch','ember','chat:c-arch','claude','cc','m',?2,'tok-a','ws-test',0,1000,1000,5000)",
-      [base_codec::json_str(room_live), base_codec::json_str(room_arch)],
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,ws,running,created_at,last_active_at,archived_at) VALUES" +
+      "('chat:c-live','ember','chat:c-live','claude','cc','m',?1,'tok-l','ws-test',0,1000,1000,NULL)," +
+      "('chat:c-live-miss','ember','chat:c-live-miss','claude','cc','m',?2,'tok-lm','ws-test',0,1000,1000,NULL)," +
+      "('chat:c-arch-warm','ember','chat:c-arch-warm','claude','cc','m',?3,'tok-aw','ws-test',0,1000,1000,5000)," +
+      "('chat:c-arch-cold','ember','chat:c-arch-cold','claude','cc','m',?4,'tok-ac','ws-test',0,1000,1000,5000)," +
+      "('chat:c-arch-evicted','ember','chat:c-arch-evicted','claude','cc','m',?5,'tok-ae','ws-test',0,1000,1000,5000)",
+      [base_codec::json_str(room_live), base_codec::json_str(room_live_missing), base_codec::json_str(room_arch_warm), base_codec::json_str(room_arch_cold), base_codec::json_str(room_arch_evicted)],
     ).is_ok(),
     "insert live and archived sessions",
   )
@@ -215,37 +225,73 @@ test "FB-210: hold_for_move and handle_hold_all_or_wait fail fast with honest er
   let mv = MoveHandle::new_inert(dir)
   let lang = w18s_en_words()
 
-  // 1. Direct hold_for_move classification.
-  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch") is MoveHoldResult::Archived, "archived session -> Archived")
+  // 1. Warm archived session -> Held.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-warm") is MoveHoldResult::Held, "warm archived session -> Held")
+  owner.rooms.end("chat:c-arch-warm")
+
+  // 2. Cold-packed archived session (room dir exists with workspace.tar.zst, no workspace/ subdir) -> Held;
+  //    job with cwd in room dir OR job matching session key -> Busy.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Held, "cold-packed archived session -> Held")
+  owner.rooms.end("chat:c-arch-cold")
+  let j_cold_cwd = station_jobs::JobRecord::{
+    ..d8p_job_record("j-cold-cwd", None, false),
+    session: "chat:other",
+    cwd: room_arch_cold_dir,
+  }
+  debug_assert(jobs.load_from_store(j_cold_cwd), "register j-cold-cwd")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Busy, "cold-packed archived session with cwd job -> Busy")
+  jobs.forget(["j-cold-cwd"])
+  let j_cold_key = station_jobs::JobRecord::{
+    ..d8p_job_record("j-cold-key", None, false),
+    session: "chat:c-arch-cold",
+    cwd: dir,
+  }
+  debug_assert(jobs.load_from_store(j_cold_key), "register j-cold-key")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-cold") is MoveHoldResult::Busy, "cold-packed archived session with session job -> Busy")
+  jobs.forget(["j-cold-key"])
+
+  // 3. Evicted / empty archived room (no room dir on disk) -> Held when no job, Busy when job matches key.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-evicted") is MoveHoldResult::Held, "evicted archived session -> Held")
+  owner.rooms.end("chat:c-arch-evicted")
+  let j_evicted = station_jobs::JobRecord::{
+    ..d8p_job_record("j-evicted", None, false),
+    session: "chat:c-arch-evicted",
+    cwd: dir,
+  }
+  debug_assert(jobs.load_from_store(j_evicted), "register j-evicted")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:c-arch-evicted") is MoveHoldResult::Busy, "evicted archived session with session job -> Busy")
+  jobs.forget(["j-evicted"])
+
+  // 4. Active (non-archived) session missing workspace/ stays fail-closed.
+  match hold_for_move(db, jobs, owner, "chat:c-live-miss") {
+    MoveHoldResult::Failed(e) => debug_assert(e == "workspace missing", "active missing workspace must fail with workspace missing, got: " + e)
+    _ => panic("active missing workspace must return Failed(workspace missing)")
+  }
   debug_assert(hold_for_move(db, jobs, owner, "chat:c-missing") is MoveHoldResult::Missing, "missing session -> Missing")
 
-  // 2. handle_hold_all_or_wait + hold_all_for_move_with on archived session fails immediately (no wait, no inTurn).
-  let mut calls_arch = 0
-  let err_arch = mv.hold_all_for_move_with(
-    lang,
-    ["chat:c-arch"],
-    fn(ks : Array[String]) -> Option[HoldOutcome] {
-      calls_arch += 1
-      let ch : Channel[HoldOutcome] = Channel::new(1)
-      handle_hold_all_or_wait(db, jobs, owner, ks, ch)
-      ch.recv()
-    },
-    fn(k : String, id : Int64) -> Unit { prune_turn_waiter(owner, k, id) },
-    fn() -> Int64 { 1000L },
-    TURN_WAIT_MS,
-    wait_turn=true,
-  )
-  debug_assert(calls_arch == 1, "archived session must fail on first attempt without waiting")
-  debug_assert(w18s_waiter_count(owner, "chat:c-arch") == 0, "no waiter registered for archived session")
-  match err_arch {
-    Err(msg) => {
-      debug_assert(msg.contains("archived"), "archived error mentions archived: " + msg)
-      debug_assert(!msg.contains("in a turn"), "archived error must NOT claim inTurn: " + msg)
-    }
-    Ok(_) => panic("archived session must not succeed")
-  }
+  // 5. Archived session works through handle_hold_all_or_wait (both solo and multi-key [live, archived]).
+  let ch_arch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(db, jobs, owner, ["chat:c-arch-warm"], ch_arch)
+  debug_assert(ch_arch.recv() is Some(HoldOutcome::Held), "archived single-key hold succeeds")
+  owner.rooms.end("chat:c-arch-warm")
+  let ch_multi : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(db, jobs, owner, ["chat:c-live", "chat:c-arch-cold"], ch_multi)
+  debug_assert(ch_multi.recv() is Some(HoldOutcome::Held), "multi-key [live, archived] succeeds")
+  debug_assert(owner.rooms.held("chat:c-live") && owner.rooms.held("chat:c-arch-cold"), "both live and archived held")
+  owner.rooms.end("chat:c-live")
+  owner.rooms.end("chat:c-arch-cold")
 
-  // 3. handle_hold_all_or_wait + hold_all_for_move_with on missing session fails immediately (no wait, no inTurn).
+  // 6. hold_for_stopped and restore_arrived_holds succeed on archived sessions.
+  debug_assert(hold_for_stopped(db, jobs, owner, "chat:c-arch-warm"), "hold_for_stopped warm archived")
+  debug_assert(owner.rooms.held("chat:c-arch-warm"), "warm archived stopped held")
+  owner.rooms.end_stopped("chat:c-arch-warm")
+  let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("own:cc@s1")), ("label", base_codec::json_str("CC")), ("at", base_codec::json_str("s1"))])
+  debug_assert(host_upkeep::note_arrived_stopped(dir, ["chat:c-arch-evicted"], "ws-test", waits).is_ok(), "note arrived stopped archived")
+  restore_arrived_holds(db, jobs, owner, dir, fn(_ : String) -> Unit { () })
+  debug_assert(owner.rooms.held("chat:c-arch-evicted"), "restore_arrived_holds holds archived session")
+  owner.rooms.end_stopped("chat:c-arch-evicted")
+
+  // 7. Missing session still fails immediately without waiting or claiming inTurn.
   let mut calls_miss = 0
   let err_miss = mv.hold_all_for_move_with(
     lang,
@@ -270,16 +316,7 @@ test "FB-210: hold_for_move and handle_hold_all_or_wait fail fast with honest er
     Ok(_) => panic("missing session must not succeed")
   }
 
-  // 4. Multi-key [live, archived]: live hold is released on rollback when archived fails.
-  let ch_multi : Channel[HoldOutcome] = Channel::new(1)
-  handle_hold_all_or_wait(db, jobs, owner, ["chat:c-live", "chat:c-arch"], ch_multi)
-  match ch_multi.recv() {
-    Some(HoldOutcome::Archived(k)) => debug_assert(k == "chat:c-arch", "multi-key returns Archived(chat:c-arch)")
-    _ => panic("multi-key [live, archived] must return HoldOutcome::Archived")
-  }
-  debug_assert(!owner.rooms.held("chat:c-live"), "partial hold on chat:c-live must be released on failure")
-
-  // 5. Real active turn still returns Busy / WaitTurn and reports inTurn when wait_turn=false.
+  // 8. Real active turn still returns Busy / WaitTurn and reports inTurn when wait_turn=false.
   owner.active.set("chat:c-live", ssl_mk_running("t-live", 1L, "1"))
   debug_assert(hold_for_move(db, jobs, owner, "chat:c-live") is MoveHoldResult::Busy, "active turn -> Busy")
   let err_turn = mv.hold_all_for_move_with(
