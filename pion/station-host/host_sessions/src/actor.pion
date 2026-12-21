@@ -734,8 +734,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = profiles.flush_status_writes_due(db, now_mono)
         sync_owner_read_procs(owner)
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
-        if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
-        else if remoting.events.take_overview_due(events_now()) { publish() }
+        let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
+        if profiles.take_round_wrote_status() || remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
@@ -1622,11 +1622,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Usage(key,turn,generation,info)) => {
                 match keep_usage_actor(w,db,owner,profiles,key,turn,generation,info,owner.mono_ms()) {
                   Err(err) => io_eprintln(w,err.message)
-                  Ok(Some((id,moved,changed))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed(events_now()) } }
+                  Ok(Some((id,moved,changed,urgent))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed_or_bg(events_now(), urgent) } }
                   Ok(None) => ()
                 }
               }
-              Some(MachineLoginsRead) => match machine_logins { Some(ml) => { profiles.machine_logins_read(w,db,ml,machine_said); remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+              Some(MachineLoginsRead) => match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
               Some(Profiled(done)) => {
                 let (accepted,changed) = profiles.done_result(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins)
                 match done {
