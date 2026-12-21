@@ -453,8 +453,13 @@ fn no_keychain_dir(data : String) -> Option[String] {
 // login off the keychain before them (login.ts `fileCredentialsSoon`): the keychain item is named for the config
 // directory's path, which is renamed once signed in, so the login has to be the file in its home.
 fn login_path(path : String, shims : String, no_keychain : Option[String]) -> String {
-  let base = if path == "" { shims } else { shims + ":" + path }
-  match no_keychain { Some(dir) => dir + ":" + base; None => base }
+  login_path_for(station_sys::os_name(), path, shims, no_keychain)
+}
+
+fn login_path_for(os : String, path : String, shims : String, no_keychain : Option[String]) -> String {
+  let sep = if os == "win32" { ";" } else { ":" }
+  let base = if path == "" { shims } else { shims + sep + path }
+  match no_keychain { Some(dir) => dir + sep + base; None => base }
 }
 
 // Whether a `station_sys::proc_spawn` error indicates the runtime CLI binary is missing (ENOENT / not found).
@@ -549,6 +554,8 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     }
     None => None
   }
+  let os = station_sys::os_name()
+  let is_win = os == "win32"
   for entry in station_sys::env_all() {
     let eq = entry.index_of("=")
     if eq <= 0 { continue }
@@ -559,7 +566,8 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let kl = station_common::ascii_lower(k)
       if kl == "https_proxy" || kl == "http_proxy" || kl == "all_proxy" || kl == "no_proxy" { continue }
     }
-    if k == "PATH" { path = v } else { env.push(entry) }
+    let is_path = if is_win { station_common::ascii_lower(k) == "path" } else { k == "PATH" }
+    if is_path { path = v } else { env.push(entry) }
   }
   match login_proxy_local {
     Some(local_url) => {
@@ -574,7 +582,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     }
     None => ()
   }
-  env.push("PATH=" + login_path(path, shims, no_keychain))
+  env.push("PATH=" + login_path_for(os, path, shims, no_keychain))
   env.push("TERM=xterm-256color")
   env.push("BROWSER=" + shims + "/browser")
   env.push("GH_BROWSER=" + shims + "/browser")
