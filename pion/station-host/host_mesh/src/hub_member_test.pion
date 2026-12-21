@@ -1093,3 +1093,43 @@ test "Hub SSE keeps private encoders out of multicast and finishes before FIN" (
   host_native::release_shell()
   let _ = station_sys::unlink(root)
 }
+
+test "Hub disconnected sends warn once per minute and reset on open" (w : World) {
+  station_sys::set_world(w)
+  let clock : Array[Int64] = [0L]
+  let base = stream_test_plane("/hub-drop", "", false)
+  let h = HubRuntime::{ ..base.hub, clock_ms: Some(fn() -> Int64 { clock[0] }) }
+  let p = Plane::{ ..base, hub: h }
+  let send = fn() -> Unit {
+    debug_assert(!p.hub_enqueue(HubText("abc"), 3), "disconnected send fails")
+  }
+  send()
+  h.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  h.sleep_committed = true
+  send()
+  h.sleep_committed = false
+  p.inbox.dark_wake.store(1)
+  send()
+  p.inbox.dark_wake.store(0)
+  debug_assert(p.said.length() == 0, "inactive hub stays quiet")
+  let prefix = "hub send dropped while disconnected size=3 suppressed="
+  send()
+  send()
+  clock[0] = 59999L
+  send()
+  debug_assert(p.said == [prefix + "0"] && h.drop_suppressed == 2, "only the first drop warns")
+  clock[0] = 60000L
+  send()
+  debug_assert(p.said == [prefix + "0", prefix + "2"] && h.drop_suppressed == 0, "report the previous minute")
+  send()
+  h.opening = 17L
+  let done = host_shim::ShellDone::{ id: 17L, error: "", json: "{\"id\":42}", bytes: None }
+  debug_assert(p.hub_completed(done, clock[0], 1L) && h.handle == Some(42), "socket opened")
+  h.handle = None
+  send()
+  debug_assert(p.said.length() == 3 && p.said[2] == prefix + "0", "new disconnect warns immediately")
+  p.inbox.stopping.store(1)
+  clock[0] = 120000L
+  send()
+  debug_assert(p.said.length() == 3 && h.drop_suppressed == 0, "stopping stays quiet")
+}
