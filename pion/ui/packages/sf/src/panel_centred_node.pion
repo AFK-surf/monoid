@@ -263,11 +263,11 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
                 if live_parts {
                   l.pick(along_row=true, fn() { now().0 }, fn(slot_v, text) {
                     slot_v.shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
-                    words_node(slot_v, fn() { text }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
+                    words_node(slot_v, fn() { text }, fn() { if x.nodes.title_one_line { dialog_title_cut } else if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
                     |> ignore
                   }, loc="src/controls/panel_centred_node.pion@ui")
                 } else {
-                  words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
+                  words_node(l, fn() { now().0 }, fn() { if x.nodes.title_one_line { dialog_title_cut } else if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
                   |> ignore
                 }
                 words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.pion@ui") |> ignore

@@ -4257,6 +4257,8 @@ fn tool_field_key() -> ui::Style {
 // origin: history_steps_node.mbt:5429:1:38:38
 let tool_key_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, wrap=false)
 
+let tool_key_words_cut : ui::TextStyle = tool_key_words.then(ui::text_style(max_lines=1, w=.Cut))
+
 // origin: history_steps_node.mbt:5433:1:34:34
 let tool_value : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=ui::Len::Full)
 
