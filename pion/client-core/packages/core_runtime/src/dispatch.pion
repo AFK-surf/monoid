@@ -293,6 +293,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       handle_push_key_call(sess, id)
       let _ = drain_and_emit(sess)
       return
+    } else if call_name == "client.memoryWarning" {
+      // (the runtime's: every account's slot lets go of what it can make again, memory_warning.pion)
+      handle_memory_warning_call(sess, id)
+      return
     } else if call_name == "client.wake" {
       // (the runtime's: told to every station's mesh and stream, wake.pion; one asked again by a person on `doing`)
       sess.core.begin_call_doing(id, call_name, params)
