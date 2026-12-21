@@ -302,3 +302,30 @@ test "env_homedir_of uses USERPROFILE only on Windows when HOME is empty or miss
   expect(env_homedir_of("win32", None, Some("")) == "", "empty USERPROFILE")
   expect(env_homedir_of("win32", None, None) == "", "missing USERPROFILE")
 }
+
+test "realpath normalizes Windows drive and UNC paths" {
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:\\Users\\alice\\data") == "C:/Users/alice/data", "drive")
+  expect(normalize_realpath_for_os(true, "\\\\?\\c:\\") == "c:/", "drive root")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:") == "C:", "bare drive")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:\\a/b\\c") == "C:/a/b/c", "mixed separators")
+  expect(normalize_realpath_for_os(true, "\\\\?\\UNC\\server\\share\\dir") == "//server/share/dir", "UNC")
+  expect(normalize_realpath_for_os(true, "\\\\?\\unc\\srv\\sh") == "//srv/sh", "lowercase UNC")
+  expect(normalize_realpath_for_os(true, "\\\\?\\Unc\\srv\\sh\\f") == "//srv/sh/f", "mixed case UNC")
+  expect(normalize_realpath_for_os(true, "C:\\Users\\alice\\data") == "C:/Users/alice/data", "plain drive")
+  expect(normalize_realpath_for_os(true, "\\\\server\\share\\dir") == "//server/share/dir", "plain UNC")
+  expect(normalize_realpath_for_os(true, "C:/already/norm") == "C:/already/norm", "normalized")
+}
+
+test "realpath preserves Windows device and incomplete paths" {
+  expect(normalize_realpath_for_os(true, "\\\\?\\UNC\\") == "\\\\?\\UNC\\", "\\\\?\\UNC\\")
+  expect(normalize_realpath_for_os(true, "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo") == "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo", "\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\foo")
+  expect(normalize_realpath_for_os(true, "\\\\?\\pipe\\sf-ssh-0123") == "\\\\?\\pipe\\sf-ssh-0123", "\\\\?\\pipe\\sf-ssh-0123")
+  expect(normalize_realpath_for_os(true, "\\\\.\\pipe\\sf-ssh-0123") == "\\\\.\\pipe\\sf-ssh-0123", "\\\\.\\pipe\\sf-ssh-0123")
+  expect(normalize_realpath_for_os(true, "\\\\?\\C:rel") == "\\\\?\\C:rel", "\\\\?\\C:rel")
+}
+
+test "realpath preserves backslashes outside Windows" {
+  expect(normalize_realpath_for_os(false, "/tmp/a\\b") == "/tmp/a\\b", "/tmp/a\\b")
+  expect(normalize_realpath_for_os(false, "\\\\?\\C:\\Users\\a") == "\\\\?\\C:\\Users\\a", "\\\\?\\C:\\Users\\a")
+  expect(normalize_realpath_for_os(false, "\\\\?\\UNC\\s\\d") == "\\\\?\\UNC\\s\\d", "\\\\?\\UNC\\s\\d")
+}

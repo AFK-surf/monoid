@@ -7,10 +7,38 @@ pub fn unlink(path : String) -> Bool { fs::remove_file(require_world(), path).is
 pub fn rmdir(path : String) -> Bool { fs::remove_dir(require_world(), path).is_ok() }
 pub fn readlink(path : String) -> Option[String] { maybe(fs::read_link(require_world(), path)) }
 pub fn realpath(path : String) -> Option[String] { maybe(realpath_err(path)) }
+
+// Match upkeep_real, hd_realpath and connects_drive_fs for realpath(dir) == Some(dir)
+// and root + "/..." on Windows. Keep volume, pipe and other device paths intact.
+pub fn normalize_realpath_for_os(is_win : Bool, path : String) -> String {
+  if !is_win { return path }
+  if path.starts_with("\\\\?\\") {
+    let n = path.length()
+    if n > 8 {
+      let c4 = path.code_unit_at(4)
+      let c5 = path.code_unit_at(5)
+      let c6 = path.code_unit_at(6)
+      if (c4 == 85 || c4 == 117) && (c5 == 78 || c5 == 110) && (c6 == 67 || c6 == 99) && path.code_unit_at(7) == 92 {
+        return "//" + path.slice(8, n).replace("\\", "/")
+      }
+    }
+    if n >= 6 {
+      let c = path.code_unit_at(4)
+      let is_drive = ((65 <= c && c <= 90) || (97 <= c && c <= 122)) && path.code_unit_at(5) == 58
+      if is_drive && (n == 6 || path.code_unit_at(6) == 92 || path.code_unit_at(6) == 47) {
+        return path.slice(4, n).replace("\\", "/")
+      }
+    }
+    return path
+  }
+  if path.starts_with("\\\\.\\") { return path }
+  path.replace("\\", "/")
+}
+
 pub fn realpath_err(path : String) -> Result[String, Int] {
   match fs::canonicalize_existing(require_world(), path) {
     Err(e) => Err(if e.kind == ioerr::ErrorKind::NotADirectory { -1 } else { fs_code(e) })
-    Ok(p) => Ok(p)
+    Ok(p) => Ok(normalize_realpath_for_os(fs::is_windows(), p))
   }
 }
 
