@@ -114,3 +114,80 @@ test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
   tg.dispose()
   if !glass_lines || !glass_wakes { panic("glass busy mark should still draw animated spokes (lines=\{glass_lines}, wakes=\{glass_wakes})") }
 }
+
+///|
+fn keyed_mark(row : signals::Signal[(String, String)]) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(h) {
+      h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
+      chat_mark_node(h, fn() { row.get().1 }, key=fn() { row.get().0 })
+    }) |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+fn keyed_mark_alpha(t : ui::Tester) -> Int64 {
+  let dots = collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01 })
+  if dots.length() != 1 { panic("expected one chat mark") }
+  dots[0].4 & 0xFFL
+}
+
+///|
+fn check_recycled_mark(t : ui::Tester) -> Unit {
+  let end = t.time() + sf::dur_ms
+  while t.time() <= end {
+    if keyed_mark_alpha(t) != 0xFFL || !t.at_rest() { panic("recycled chat mark must be opaque and at rest") }
+    t.frame_at(t.next_frame_time())
+  }
+}
+
+///|
+test "chat_mark_node: a new key and tone settle together without a fade" {
+  let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+  let t = keyed_mark(row)
+  row.set(("b", "alert"))
+  t.draw()
+  check_recycled_mark(t)
+  t.dispose()
+}
+
+///|
+test "chat_mark_node: a new key cancels a fade with either the same or a different tone" {
+  for tone in ["alert", "wait"] {
+    let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+    let t = keyed_mark(row)
+    row.set(("a", "alert"))
+    t.draw()
+    t.frame_at(t.time() + sf::dur_ms / 3.0)
+    let alpha = keyed_mark_alpha(t)
+    if alpha <= 0L || alpha >= 0xFFL || t.at_rest() { panic("expected a fade in progress") }
+    row.set(("b", tone))
+    t.draw()
+    check_recycled_mark(t)
+    t.dispose()
+  }
+}
+
+///|
+test "chat_mark_node: a tone change on the same key still fades in monotonically" {
+  let row = signals::signal(("a", "wait"), same=fn(a, b) { a == b })
+  let t = keyed_mark(row)
+  row.set(("a", "alert"))
+  t.draw()
+  let end = t.time() + sf::dur_ms
+  let mut previous = 0L
+  let mut steps = 0
+  while t.time() < end {
+    t.frame_at(t.next_frame_time())
+    let alpha = keyed_mark_alpha(t)
+    if alpha < previous { panic("chat mark faded backwards") }
+    if alpha > previous && alpha < 0xFFL { steps += 1 }
+    previous = alpha
+  }
+  if steps < 3 || previous != 0xFFL || !t.at_rest() { panic("expected a full fade to opaque") }
+  t.dispose()
+}
