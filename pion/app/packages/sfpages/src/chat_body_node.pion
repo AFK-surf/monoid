@@ -864,8 +864,13 @@ fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
 ///|
 /// The agent of chat `here` whose message `m` is (its by), as the chat's view says it now; none for another's.
 fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::Agent] {
+  chat_agent_of_key(here, m.by.agent)
+}
+
+///|
+fn chat_agent_of_key(here : MessageNodeHere, agent_key : String) -> Option[sfbase::Agent] {
   signals::untracked(fn() {
-    let k = message_agent_of(here, m.by.agent)
+    let k = message_agent_of(here, agent_key)
     collections::arr_iter((here.view)().agents).find_first(fn(a) { a.key == k && k != "" })
   })
 }
@@ -875,7 +880,12 @@ fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::
 /// picture (none held for it: chat_body_node's held keys): its agent's line goes at once, the answer taking its place on the list's
 /// one way (the old view's chat_tick: `answered`). One held goes as it comes out (chat_body_node's held keys, as it is let in).
 fn chat_turn_out(v : view::View, here : MessageNodeHere, turns : ChatTurnsOut, m : sfbase::Message) -> Unit {
-  guard chat_agent_of(here, m) is Some(a) && a.last_turn != "" else { return }
+  chat_turn_out_by_agent(v, here, turns, m.by.agent)
+}
+
+///|
+fn chat_turn_out_by_agent(v : view::View, here : MessageNodeHere, turns : ChatTurnsOut, agent_key : String) -> Unit {
+  guard chat_agent_of_key(here, agent_key) is Some(a) && a.last_turn != "" else { return }
   // (a live cause: its line going and its answer taking its place go their way, @view.transition)
   v.at_moment(v.cause_at(), fn() { view::transition(within=v, fn() { turns.answered.put(a.key, a.last_turn) }) }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
 }
@@ -1235,6 +1245,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Option::None => (whole.keys_index)(ks)
       }
     },
+    row_meta: fn(k) {
+      match by_key() {
+        Some(l) => (l.row_meta)(k)
+        Option::None => (whole.row_meta)(k)
+      }
+    },
     row: fn(k) {
       match by_key() {
         Some(l) => (l.row)(k)
@@ -1309,6 +1325,14 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       _ => ()
     }
     r
+  }
+  let row_meta_of_listed = fn(k : String) -> Option[ChatRowMeta] {
+    if k == "feedback" {
+      return if has_feedback() { Some(chat_row_meta_of_entry(.Feedback)) } else { Option::None }
+    }
+    let m = (listed.row_meta)(k)
+    if m is Some(meta) && meta.is_working { row_of_listed(k) |> ignore }
+    m
   }
   let recompute_bridged_pairs = fn() {
     stage.recompute_bridged(fn(a, b) {
@@ -1724,6 +1748,13 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     taken: listed.taken,
     keys: fn() { keys.get() },
     keys_index: list_keys_index,
+    row_meta: fn(k) {
+      let lk = stage.unalias(k)
+      match row_meta_of_listed(lk) {
+        Some(m) => Some(m)
+        None => collections::opt_map(collections::ordered_map_get_mapkey(linger_rows, lk), fn(r) { chat_row_meta_of_entry(r.entry) })
+      }
+    },
     row: fn(k) {
       let lk = stage.unalias(k)
       let r = match row_of_listed(lk) {
@@ -1790,7 +1821,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let was_at_end = signals::ref_new(false)
   let wake_seq = signals::ref_new(0)
   let from_left = signals::ref_new(false)
+  let keys_before_set : signals::Ref[collections::OrderedMap[String, Int]] = signals::ref_new(collections::ordered_map_new())
+  let keys_before_set_arr : signals::Ref[Array[String]] = signals::ref_new([])
   let rest_chat = fn() {
+    keys_before_set.v = collections::ordered_map_new()
+    keys_before_set_arr.v = []
     wake_seq.v += 1
     // (put by at rest, its list too, a glide still going stopped and what it has in sight told no more
     // (ListPlace::rest); let go, its list's let go with it)
@@ -2090,21 +2125,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         return false
       }
       // (or let in after it was held, as it comes out: its way, as one that comes)
-      let row_opt = (list.row)(k)
-      let comes = collections::ordered_map_contains_mapkey(out_plans, k) ||
-      (match row_opt {
-        Some(r) => chat_body_comes(r.entry)
-        Option::None => false
-      })
-      let instant_msg = sfbase::classic_on_station_now(here.station, "instantReply") &&
-      (match row_opt {
-        Some(r) =>
-        match r.entry {
-          sfbase::Entry::Said(_) | sfbase::Entry::Out(_) => true
-          _ => false
-        }
-        Option::None => false
-      })
+      let meta = (list.row_meta)(k)
+      let comes = collections::ordered_map_contains_mapkey(out_plans, k) || (meta is Some(m) && m.comes)
+      let instant_msg = sfbase::classic_on_station_now(here.station, "instantReply") && meta is Some(m) && m.instant_msg
       // (the moment it came by data, as its cause is taken: an agent's line's first words come in glyph by glyph from
       // then (working_said_node's `came`); none where it is simply there, or came by an answer at once)
       if comes && !instant_msg && !view::answering_now() {
@@ -2121,9 +2144,8 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         // on the list's one way, never the line left folded and empty under it till the turn is said over (old view's
         // chat_tick: `answered`); one held goes as it is let in)
         if comes && !view::answering_now() {
-          match collections::opt_map(row_opt, fn(r) { r.entry }) {
-            Some(.Said(m)) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" =>
-            chat_turn_out(v, here, turns, m)
+          match meta {
+            Some(m) if m.turn_out_agent != "" => chat_turn_out_by_agent(v, here, turns, m.turn_out_agent)
             _ => ()
           }
         }
@@ -2291,16 +2313,17 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let came = match came_last.v {
         Some((b, ck, c)) if physical_equal(b, before) && ck == k => c
         _ => {
-          let c = !before.contains(k)
+          let c = chat_key_came(before, k, keys_before_set, keys_before_set_arr)
           came_last.v = Some((before, k, c))
           c
         }
       }
-      match collections::opt_map((list.row)(k), fn(r) { (r.entry, chat_entry_policy(r.entry).follow_role) }) {
-        Some((_, Ignore)) | Option::None => ()
-        Some((_, ToFoot)) => return Some((k, true, came))
-        Some((sfbase::Entry::Said(_), CapAtTop)) | Some((sfbase::Entry::NoticeGroup(_), CapAtTop)) => return Some((k, sfbase::classic_on_station(here.station, "autoScroll"), came))
-        Some((_, CapAtTop)) => return Some((k, false, came))
+      if (list.row_meta)(k) is Some(m) {
+        match m.follow_role {
+          .Ignore => ()
+          .ToFoot => return Some((k, true, came))
+          .CapAtTop => return Some((k, m.auto_scroll_cap && sfbase::classic_on_station(here.station, "autoScroll"), came))
+        }
       }
       i = i - 1
     }
@@ -2757,26 +2780,8 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     match collections::ordered_map_get_mapkey(kinds, k) {
       Some(e) => e
       Option::None => {
-        let e : motion::StageArrivalKind = match collections::opt_map(signals::untracked(fn() { (list.row)(k) }), fn(r) { r.entry }) {
-          Some(entry) =>
-          match entry {
-            sfbase::Entry::Out(_) => .ArrivalLocalSend
-            _ =>
-            match chat_entry_policy(entry).live_role {
-              .LiveWhenSaid =>
-              { let subject = entry; match subject {
-                sfbase::Entry::Said(m) if m.said => .ArrivalLive
-                _ => .ArrivalCatchUp
-              } }
-              .LiveAlways => .ArrivalLive
-              .LiveWhenStarted =>
-              match entry {
-                .Working(a) if a.started => .ArrivalLive
-                _ => .ArrivalQuietActivity
-              }
-              .LiveNever => .ArrivalStructural
-            }
-          }
+        let e : motion::StageArrivalKind = match signals::untracked(fn() { (list.row_meta)(k) }) {
+          Some(m) => m.arrival_kind
           None => .ArrivalStructural
         }
         kinds.set(k, e)
@@ -3076,4 +3081,38 @@ fn chat_prune_arrivals(kinds : collections::OrderedMap[String, motion::StageArri
       }
     }
   }
+}
+
+///|
+/// History pages leave the tail intact. Only bring the counts up to date
+/// when a different tail needs a membership check.
+fn chat_key_came(before : Array[String], k : String, index : signals::Ref[collections::OrderedMap[String, Int]], indexed : signals::Ref[Array[String]]) -> Bool {
+  let n = before.length()
+  if n > 0 && (physical_equal(before[n - 1], k) || before[n - 1] == k) { return false }
+  let old = indexed.v
+  if old.is_empty() && n > 0 { index.v = collections::ordered_map_with_capacity_str(n) }
+  let counts = index.v
+  if !physical_equal(old, before) {
+    let mut lo = 0
+    let mut end = old.length()
+    let mut hi = n
+    while lo < end && lo < hi && physical_equal(old[lo], before[lo]) { lo += 1 }
+    while end > lo && hi > lo && physical_equal(old[end - 1], before[hi - 1]) {
+      end -= 1
+      hi -= 1
+    }
+    for i in lo..<end {
+      let key = old[i]
+      match collections::ordered_map_get_mapkey(counts, key) {
+        Some(c) if c > 1 => counts.set(key, c - 1)
+        _ => counts.remove(key)
+      }
+    }
+    for i in lo..<hi {
+      let key = before[i]
+      counts.set(key, match collections::ordered_map_get_mapkey(counts, key) { Some(c) => c + 1; None => 1 })
+    }
+    indexed.v = before
+  }
+  !collections::ordered_map_contains_mapkey(counts, k)
 }
