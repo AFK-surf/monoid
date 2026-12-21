@@ -42,3 +42,22 @@ test "agents_drain_deadline_us returns shared absolute (grace, hard) deadlines a
   let rem_door2_ms = (h2 - after_door1) / 1000L
   adb_check(rem_door2_ms == 1500L, "second door shares remaining 1.5s of hard deadline")
 }
+
+test "shared shutdown budget limits plane stop after agents drain" (_w : World) {
+  let start = 10_000_000L
+  adb_check(plane_stop_budget_ms(0L, start) == 3000L, "unset start")
+  adb_check(plane_stop_budget_ms(start, start - 1000L) == 3000L, "negative elapsed")
+  for elapsed in [200L, 2000L, 5000L] {
+    let now = start + elapsed * 1000L
+    adb_check(plane_stop_budget_ms(start, now) == 3000L, "full plane budget")
+    let (grace, hard) = agents_drain_deadline_us(start, now)
+    for drained in [grace, hard] {
+      let total = (drained - start) / 1000L + plane_stop_budget_ms(start, drained) + PLANE_STOP_RESERVED_MS
+      adb_check(total == AGENTS_DRAIN_STOP_MOST_MS, "the plane accounts for time spent flushing agents")
+    }
+  }
+  adb_check(plane_stop_budget_ms(start, start + 6_000_000L) == 2000L, "6 s elapsed")
+  adb_check(plane_stop_budget_ms(start, start + 7_500_000L) == 500L, "7.5 s elapsed")
+  adb_check(plane_stop_budget_ms(start, start + 11_900_000L) == 250L, "slow exporter")
+  adb_check(AGENTS_DRAIN_RESERVED_MS == PLANE_STOP_RESERVED_MS + PLANE_STOP_MAX_MS, "reserves agree")
+}

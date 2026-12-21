@@ -256,9 +256,9 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
 
-// Runs `runs` told to stop and waited for, `STOP_BUDGET_MS` for all; one not done by then is ended.
-fn drained_within(w : World, runs : Array[PluginConnectRun]) -> Unit {
-  if !drained_in(runs, host_plugins::STOP_BUDGET_MS) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
+// Runs `runs` told to stop and waited for, `budget_ms` for all; one not done by then is ended.
+fn drained_within(w : World, runs : Array[PluginConnectRun], budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+  if !drained_in(runs, budget_ms) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
 }
 
 // Runs `runs` told to stop and waited for, `ms` for all, then ended whatever socket step each is in: whether every one
@@ -434,7 +434,7 @@ fn resume_plugin_connect(ws : String, id : String) -> Unit {
 
 /// Drains every connect running here within `STOP_BUDGET_MS` (the station stopping or handing over) and runs none
 /// again: each told to stop at once, its STOP run and its sockets closed; one not done by then is ended.
-pub fn drain_plugin_connects(w : World) -> Unit {
+pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
   host_runtime::cancel(PLUGIN_CONNECTS_STOP)
   plugin_claims_stop()
   let all = PLUGIN_CONNECTS.with_lock(fn(running) {
@@ -447,7 +447,7 @@ pub fn drain_plugin_connects(w : World) -> Unit {
     }
     all
   })
-  drained_within(w, all)
+  drained_within(w, all, budget_ms=budget_ms)
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }
