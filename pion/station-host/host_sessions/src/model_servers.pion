@@ -114,7 +114,7 @@ fn program_in_dirs(name : String, dirs : Array[String], exists : (String) -> Boo
 
 fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> ModelServerProbe {
   let path_env = env_get(w, "PATH").unwrap_or("")
-  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or(""))
+  let home = station_sys::env_homedir()
   ModelServerProbe::{
     probe: fn(url : String, timeout_ms : Int) -> Option[(Int, String)] {
       match host_connects::http_request_cancel(w, stop, "GET", url, [], "", timeout_ms) {

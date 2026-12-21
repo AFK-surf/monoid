@@ -660,7 +660,7 @@ fn run_prepared_model_server_runner(
     Some(b) => b
     None => return Err("stillfail-runner binary not found")
   }
-  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or("/"))
+  let home = match station_sys::env_homedir() { "" => "/"; h => h }
   let argv : Array[String] = [bin, "--dir", dir, "--id", id, "--cwd", home, "--", program]
   for a in args { argv.push(a) }
   let env_list : Array[(String, String)] = []

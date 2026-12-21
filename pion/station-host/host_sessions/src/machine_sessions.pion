@@ -99,7 +99,7 @@ fn MachineDoor::new() -> MachineDoor {
 // sessions/; and Antigravity's library, which only the owner of the station's home workspace may browse
 // (`agyMachineRoot`).
 fn machine_roots(w : World, viewer : host_mesh::Viewer) -> String {
-  let home = env_get(w, "HOME").unwrap_or(".")
+  let home = match station_sys::env_homedir() { "" => "."; h => h }
   let codex = match env_get(w, "CODEX_HOME") { Some(c) if c != "" => c; _ => home + "/.codex" }
   let out = [("roots", base_codec::json_obj([("claude", base_codec::json_str(home + "/.claude/projects")), ("codex", base_codec::json_str(codex + "/sessions"))]))]
   if viewer.manages() && viewer.role == "owner" && viewer.home {

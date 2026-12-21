@@ -228,14 +228,11 @@ fn status_signed_out(runtime : String, stdout : String, stderr : String) -> Bool
 }
 
 fn machine_home_dir_of(os : String, home_env : Option[String], userprofile_env : Option[String]) -> String {
-  match home_env {
-    Some(h) if h != "" => h
-    _ => if os == "win32" { userprofile_env.unwrap_or("") } else { "" }
-  }
+  station_sys::env_homedir_of(os, home_env, userprofile_env)
 }
 
-fn machine_home_dir(w : World) -> String {
-  machine_home_dir_of(station_sys::os_name(), env_get(w, "HOME"), env_get(w, "USERPROFILE"))
+fn machine_home_dir(_w : World) -> String {
+  station_sys::env_homedir()
 }
 
 fn run_status_cmd(

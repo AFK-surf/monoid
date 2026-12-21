@@ -10,6 +10,7 @@ import "host_http"
 import "parse_claude"
 import "js_json"
 import "crypto"
+import "station_sys"
 
 struct RunnerInput {
   compact : Bool
@@ -231,7 +232,7 @@ fn claude_renewed_borrowed_token(
 // A renewed token for a process of the login in `dir` that was refused `rejected` (None: not renewed), on the runner's
 // own thread, under Claude Code's locks (claude_oauth.pion), stopped with its turn.
 fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, rejected : String, profile_id~ : String = "") -> Option[String] {
-  let version = installed_claude_version(w, stop, if machine { env_get(w, "HOME").unwrap_or(dir) } else { dir })
+  let version = installed_claude_version(w, stop, if machine { match station_sys::env_homedir() { "" => dir; h => h } } else { dir })
   match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, margin=HANDED_MARGIN_MS, profile_id=profile_id) {
     Ok(t) => Some(t)
     Err(_) => None

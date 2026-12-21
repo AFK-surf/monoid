@@ -198,7 +198,7 @@ fn search_files_group(
   }
   search_files_group_with(
     data,
-    env_get(w, "HOME"),
+    match station_sys::env_homedir() { "" => None; h => Some(h) },
     cfg_text,
     viewer,
     words,
