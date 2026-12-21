@@ -129,6 +129,7 @@ enum DeviceCommand {
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
   HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
+  CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
   NotifyRigChanged(String)
@@ -610,6 +611,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::NotifyRigChanged(_) => ()

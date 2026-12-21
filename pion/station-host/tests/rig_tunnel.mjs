@@ -1025,14 +1025,21 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     s.on("end", () => s.end());
     s.on("error", () => {});
   });
+  const localWeb = createHttpServer((req, res) => {
+    res.setHeader("connection", "close");
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("RIG-HTTP:" + (req.url || "/"));
+  });
   echo.listen(0, "127.0.0.1");
   adbServer.listen(0, "127.0.0.1");
   decoyTcp.listen(0, "127.0.0.1");
-  t.after(() => { echo.close(); adbServer.close(); decoyTcp.close(); });
-  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening")]);
+  localWeb.listen(0, "127.0.0.1");
+  t.after(() => { echo.close(); adbServer.close(); decoyTcp.close(); localWeb.close(); });
+  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening"), once(localWeb, "listening")]);
   const echoPort = echo.address().port;
   const adbServerPort = adbServer.address().port;
   const decoyPort = decoyTcp.address().port;
+  const localWebPort = localWeb.address().port;
   const closedTvPort = await freePort();
 
   // R2 P1-1: Real POSIX PTY echo helper for `kind: "serial"` E2E verification.
@@ -1073,6 +1080,15 @@ while True:
     bindAddr: "127.0.0.1:0",
   });
   const peerId = peerEp.id();
+  const ungrantedPeerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const ungrantedPeerId = ungrantedPeerEp.id();
 
   const owner = makeOwner("user-lin");
   const nowSecs = Math.floor(Date.now() / 1000);
@@ -1121,6 +1137,12 @@ while True:
     request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
+  // Device-only grant for ungrantedPeerId: must NOT authorize non-device TCP port forwards or HTTP /peer.
+  const gDevOnlyPeer2 = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: ungrantedPeerId, session: "s-dev2", chat: "CHAT/s-dev2",
+    request: "req-dev-only-2", title: "Device Only Peer 2", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
+  });
   const writeRigGrants = async (extraScoped = {}) => {
     const tmp = join(rigDir, "rig/grants.json.tmp");
     await writeFile(tmp, JSON.stringify({
@@ -1140,6 +1162,7 @@ while True:
         "ws-rig-only": {
           "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
           "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+          "req-dev-only-2": { signed: gDevOnlyPeer2, usedAt: (nowSecs - 60) * 1000 },
           ...extraScoped,
         },
       },
@@ -1150,7 +1173,11 @@ while True:
 
   // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
   const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
-  const peersList = [{ id: rigId, name: "pure-rig", ips: [rigAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+  const peersList = [
+    { id: rigId, name: "pure-rig", ips: [rigAddr] },
+    { id: peerId, name: "peer-box", ips: [] },
+    { id: ungrantedPeerId, name: "peer-ungranted", ips: [] },
+  ];
   const state = {
     workspace: "ws-rig-only",
     workspace_name: "Pure Rig",
@@ -1256,13 +1283,90 @@ while True:
     assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
     await serialStream.finish();
 
-    // 2. Non-device TCP port forward on `stillfail/http/1` MUST still be rejected with 403 (requires full membership).
-    const portStream = await httpConn.openBi();
-    await portStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
-    await portStream.finish();
-    const portHead = await readHead(portStream);
-    await readAll(portStream, portHead.carry);
-    assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
+    // 2. Non-device TCP port forward & HTTP `/peer` on `stillfail/http/1` must enforce Node `rigAllowed` / `Grants.stationRefusal`:
+    //    2a. Same-workspace peer with only a device-only grant (no non-device rig grant, approval != "none") MUST be refused 403.
+    const ungrantedHttpConn = await ungrantedPeerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+    try {
+      const deniedPort = await ungrantedHttpConn.openBi();
+      await deniedPort.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+      await deniedPort.finish();
+      const deniedPortHead = await readHead(deniedPort);
+      const deniedPortBody = await readAll(deniedPort, deniedPortHead.carry);
+      assert.equal(deniedPortHead.head.status, 403, `ungranted/device-only peer TCP port forward must be refused 403, got ${deniedPortHead.head.status}: ${deniedPortBody}`);
+      assert.match(deniedPortBody, /no chat of that station has a grant of this one/);
+
+      const deniedHttp = await ungrantedHttpConn.openBi();
+      await deniedHttp.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/hello", headers: [] }) + "\n"));
+      await deniedHttp.finish();
+      const deniedHttpHead = await readHead(deniedHttp);
+      const deniedHttpBody = await readAll(deniedHttp, deniedHttpHead.carry);
+      assert.equal(deniedHttpHead.head.status, 403, `ungranted/device-only peer HTTP /peer must be refused 403, got ${deniedHttpHead.head.status}: ${deniedHttpBody}`);
+      assert.match(deniedHttpBody, /no chat of that station has a grant of this one/);
+
+      // 2b. Peer with non-device grant (`req-adb-1`) MUST succeed on TCP port forward (probe + echo) and HTTP `/peer`.
+      const portProbe = await httpConn.openBi();
+      await portProbe.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+      await portProbe.finish();
+      const portProbeHead = await readHead(portProbe);
+      await readAll(portProbe, portProbeHead.carry);
+      assert.equal(portProbeHead.head.status, 200, "granted peer TCP port forward probe must return 200");
+
+      const portEcho = await httpConn.openBi();
+      await portEcho.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true }) + "\n"));
+      const portEchoHead = await readHead(portEcho);
+      assert.equal(portEchoHead.head.status, 200, "granted peer TCP port forward must open 200");
+      await portEcho.write(Buffer.from("RIG-PORT-OK"));
+      const portEchoGot = await portEcho.read();
+      assert.equal(portEchoGot.toString("utf8"), "RIG-PORT-OK");
+      await portEcho.finish();
+
+      const webStream = await httpConn.openBi();
+      await webStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/ping", headers: [] }) + "\n"));
+      await webStream.finish();
+      const webHead = await readHead(webStream);
+      const webBody = await readAll(webStream, webHead.carry);
+      assert.equal(webHead.head.status, 200, `granted peer HTTP /peer must return 200, got ${webHead.head.status}: ${webBody}`);
+      assert.equal(webBody, "RIG-HTTP:/ping");
+
+      // 2c. Turning on open approval (`rig.settings` `open: true`) lets the previously refused peer through on both TCP and HTTP,
+      //     then restore `open: false` before step 3's ungranted RPC assertions.
+      const settingsRpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+      const sendSettings = async (signed) => {
+        const s = await settingsRpcConn.openBi();
+        await s.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", request: { method: "rig.settings", signed, chain: owner.chain } }) + "\n"));
+        await s.finish();
+        const { head } = await readHead(s);
+        return head;
+      };
+      try {
+        const openSigned = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, open: true, seq: 1, at: nowSecs });
+        const openRes = await sendSettings(openSigned);
+        assert.equal(openRes.error, undefined, `rig.settings open=true failed: ${JSON.stringify(openRes)}`);
+
+        const openPort = await ungrantedHttpConn.openBi();
+        await openPort.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+        await openPort.finish();
+        const openPortHead = await readHead(openPort);
+        await readAll(openPort, openPortHead.carry);
+        assert.equal(openPortHead.head.status, 200, "open-approval rig must accept ungranted peer TCP port forward");
+
+        const openWeb = await ungrantedHttpConn.openBi();
+        await openWeb.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/open", headers: [] }) + "\n"));
+        await openWeb.finish();
+        const openWebHead = await readHead(openWeb);
+        const openWebBody = await readAll(openWeb, openWebHead.carry);
+        assert.equal(openWebHead.head.status, 200, `open-approval rig must accept ungranted peer HTTP /peer, got ${openWebHead.head.status}: ${openWebBody}`);
+        assert.equal(openWebBody, "RIG-HTTP:/open");
+
+        const closeSigned = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, open: false, seq: 2, at: nowSecs + 1 });
+        const closeRes = await sendSettings(closeSigned);
+        assert.equal(closeRes.error, undefined, `rig.settings open=false restore failed: ${JSON.stringify(closeRes)}`);
+      } finally {
+        settingsRpcConn.close(0, "done");
+      }
+    } finally {
+      ungrantedHttpConn.close(0, "done");
+    }
 
     // 3. `stillfail/station/2` (PEER_BYTES_ALPN) on pure rig-only station (unified RemoteHost):
     //    - rejects disallowed non-rig RPC methods, ungranted sessions, and device-only grants,
@@ -1549,12 +1653,14 @@ while True:
       assert.deepEqual(await ended, [0, null]);
     }
     await peerEp.close();
+    await ungrantedPeerEp.close();
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();
     echo.close();
     adbServer.close();
     decoyTcp.close();
+    localWeb.close();
     ptyChild.kill("SIGTERM");
     await cleanupTestRoot(root);
   }

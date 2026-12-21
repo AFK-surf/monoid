@@ -433,7 +433,8 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
   }
   if !forward_allowed(store,ws,station,secs,false) { refuse("station has no current admitted peer"); return }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
-  let ips = collect_peer_ips(store, Some(ws), station, secs)
+  let mut ips = collect_peer_ips(store, Some(ws), station, secs)
+  if ips.length()==0 { match self.net.rig_ips.get(station) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
   let addr=self.dial_addr(ws,station,secs)
   let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet}
   self.dial_peer_tunnel(t,addr.relays,ips,secs)
@@ -699,16 +700,27 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
         }
         _ => ()
       }
-      if !forward_allowed(self.client.store,ws,s.peer,secs,true) || (!tcp && eligible(self.client.store,ws,s.peer,secs).is_none()) { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
+      if !forward_allowed(self.client.store,ws,s.peer,secs,true) || (!tcp && !peer_http_allowed(self.client.store,ws,s.peer,secs)) { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
       let port=match base_codec::json_get(head,"port") { Some(p) => station_mesh::parse_strict_port(p).unwrap_or(0); None => 0 }
       if port<1 { self.refuse_served(s,400,"port: 1 to 65535"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
-      // A web request or WebSocket (peer-http.ts `answer`): served on a loopback port by host_main.
-      if !tcp {
+      // A web request or WebSocket (peer-http.ts `answer`) must have a path starting with `/`.
+      let http_path = if !tcp {
         match station_common::json_str_field(head,"path") {
-          Some(path) if path.starts_with("/") => self.peer_http_duplex_open(s,ws,head,path)
-          _ => self.refuse_served(s,400,"path: from /")
+          Some(path) if path.starts_with("/") => path
+          _ => { self.refuse_served(s,400,"path: from /"); return }
         }
+      } else {
+        ""
+      }
+      // Non-oneway rig workspaces enforce owner-signed station grants / approval=="none" in host_main
+      // (matching Node `rigAllowed` / `Grants.stationRefusal`) for both TCP forwards and HTTP/WS requests.
+      if is_non_oneway_rig_ws(self.client.store, ws, secs) {
+        self.peer_rig_forward_duplex_open(s, ws, head, tcp, http_path)
+        return
+      }
+      if !tcp {
+        self.peer_http_duplex_open(s,ws,head,http_path)
         return
       }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
@@ -747,6 +759,9 @@ fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : Strin
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
     }
+    if !m.is_oneway() && (normal_rig_peer(store, ws, id, secs) || rig_self_forward_peer(store, ws, id, secs)) {
+      return Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
+    }
   }
   None
 }
@@ -763,8 +778,15 @@ fn served_workspace(s : Served) -> String {
   match s.frame.head { Some(h) => station_common::json_str_field(h, "workspace").unwrap_or(""); None => "" }
 }
 
+fn is_non_oneway_rig_ws(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Bool {
+  match store.membership(ws, secs.to_double()) {
+    Some(m) => m.rig.is_some() && !m.is_oneway()
+    None => false
+  }
+}
+
 fn forward_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
-  if eligible(store, ws, peer, secs).is_some() { return true }
+  if peer_http_allowed(store, ws, peer, secs) { return true }
   if served { org_oneway_forward_peer(store, ws, peer, secs) } else { org_forward_rig_peer(store, ws, peer, secs) }
 }
 

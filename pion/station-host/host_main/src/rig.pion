@@ -112,6 +112,8 @@ fn run_rig_duplex_dispatcher(
           spawn(s, fn() -> Unit {
             match open.kind {
               host_mesh::MemberDuplexKind::PeerRig => handle_peer_rig_duplex_open(w, station_id, move d, move open, data_dir=data, assets_dir=assets)
+              host_mesh::MemberDuplexKind::PeerHttp => serve_member_peer_http(w, data, open)
+              host_mesh::MemberDuplexKind::PeerRigForward => serve_member_peer_rig_forward(w, data, move d, move open)
               _ => open.reply_error(w, 404, "not supported in rig mode")
             }
             q.done_worker()
@@ -257,6 +259,15 @@ fn spawn_rig_host_bridge(
     }
   })
   ch
+}
+
+fn register_rig_agents_routes(
+  routes : host_http::Routes,
+  job_notices : host_runtime::Mailbox[host_sessions::Request],
+  plane : host_mesh::PlaneInbox,
+) -> Unit {
+  host_sessions::register_rig_job_notice(routes, job_notices)
+  host_mesh::register_peer_door(routes, plane)
 }
 
 fn serve_rig(
@@ -417,7 +428,7 @@ fn serve_rig(
                   let report = fn() -> String { station_status(w, db, data, ver) }
                   let routes = host_http::Routes::new()
                   if i == 1 { register_loopback(w, routes, data) }
-                  if i == 0 { host_sessions::register_rig_job_notice(routes, job_notices) }
+                  if i == 0 { register_rig_agents_routes(routes, job_notices, plane) }
                   if i == 1 || (i == 0 && local_admin) {
                     register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                   }
