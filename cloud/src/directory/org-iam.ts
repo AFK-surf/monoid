@@ -109,6 +109,7 @@ export interface Grant {
 /** What an account may do in an org's control plane: the bindings in force for it (its own, its teams'), while it is an
  * active member. */
 export interface Control {
+  support?: boolean;
   sub: string;
   org: string;
   /** An org owner. */

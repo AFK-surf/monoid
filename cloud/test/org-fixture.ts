@@ -76,7 +76,7 @@ export async function later(h: Harness, seconds: number): Promise<number> {
  * An org made by the operator (alice, ADMIN_EMAIL), its first owner `olga`; and its people: `adam` an org-wide admin,
  * `aud` an auditor, `mia` and `max` members, `gus` of no org. Each signed in, their subs by name.
  */
-export async function orgSetUp(h: Harness, max: { max_seats?: number; max_workspaces?: number; max_stations?: number; max_rigs?: number } = {}) {
+export async function orgSetUp(h: Harness, max: { platform_access_days?: number; max_seats?: number; max_workspaces?: number; max_stations?: number; max_rigs?: number } = {}) {
   const operator = h.as(await h.login("alice"), "admin");
   const people = ["olga", "adam", "aud", "mia", "max", "gus"] as const;
   const calls = {} as Record<(typeof people)[number], Call>;

@@ -3,10 +3,10 @@
 // (directory/orgs.ts); its audit log is read from the org's own object (org-audit.ts), after the Directory says the
 // caller may read it. The operator's console makes and changes orgs (`orgAdminApi`, under `/v1/admin/orgs`).
 import { audited, body, directory, enrollLang, readDirectory, withCommands } from "./api";
-import { reply, type Claims } from "./auth";
-import { betaOrigin, header } from "./compat";
-import { ORG_PROVISION_KEY_PREFIX } from "./directory/orgs";
-import { RE_ORG_ITEM, RE_ORG_MIGRATION } from "./admin";
+import { reply, ORG_ID } from "./auth";
+import { betaOrigin, header, orgOrigin } from "./compat";
+import { ORG_PROVISION_KEY_PREFIX, type OrgCaller } from "./directory/orgs";
+import { RE_ORG_ITEM, RE_ORG_MIGRATION, RE_ORG_SUPPORT_SESSION } from "./admin";
 import type { Env } from "./env";
 import { isLang, requestLang } from "./i18n.ts";
 import type { OrgAuditQuery } from "./org-audit";
@@ -15,7 +15,6 @@ import { revokeRetired } from "./l4es";
 /** An org provisioning key as directory/orgs.ts makes it: `sfopk_` and 32 bytes, base64url. */
 export const ORG_PROVISION_KEY = new RegExp(`^${ORG_PROVISION_KEY_PREFIX}[A-Za-z0-9_-]{43}$`);
 
-const ORG_ID = /^org_[0-9A-HJKMNP-TV-Z]{26}$/;
 const WS_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const STATION_ID = /^[0-9a-f]{64}$/;
 
@@ -34,11 +33,10 @@ function auditQuery(url: URL): OrgAuditQuery {
   };
 }
 
-export async function orgApi(request: Request, env: Env, url: URL, claims: Claims): Promise<Response> {
+export async function orgApi(request: Request, env: Env, url: URL, sub: OrgCaller): Promise<Response> {
   const method = request.method;
-  const sub = claims.sub;
   const dir = env.DIRECTORY.getByName("primary");
-  if (url.pathname === "/v1/orgs" && method === "GET") return directory(async () => ({ orgs: await readDirectory(env, (d) => d.orgsOf(sub)) }));
+  if (typeof sub === "string" && url.pathname === "/v1/orgs" && method === "GET") return directory(async () => ({ orgs: await readDirectory(env, (d) => d.orgsOf(sub)) }));
   let parts: string[];
   try {
     parts = url.pathname.split("/").slice(3).map(decodeURIComponent); // after /v1/orgs/
@@ -63,6 +61,11 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
   if (!kind) {
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.org(sub, org) as unknown as Promise<Record<string, unknown>>));
     if (method === "PATCH") return directory(() => dir.updateOrg(sub, org, input));
+  }
+
+  if (kind === "platform-access" && method === "POST" && !action) {
+    if (!target) return directory(() => dir.enablePlatformAccess(sub, org, input));
+    if (target === "revoke") return directory(() => dir.revokePlatformAccess(sub, org, input));
   }
 
   if (kind === "teams") {
@@ -194,13 +197,25 @@ function auditFields(input: Record<string, unknown>, keys: string[]): string {
 }
 
 /** The operator's console's org routes (api.ts handleAdmin); null for a path not of them. */
-export async function orgAdminApi(env: Env, path: string, method: string, input: Record<string, unknown>, actor: string, by: string): Promise<Response | null> {
+export async function orgAdminApi(env: Env, path: string, method: string, input: Record<string, unknown>, actor: string, by: string, email: string): Promise<Response | null> {
   const dir = env.DIRECTORY.getByName("primary");
   if (path === "/v1/admin/orgs" && method === "GET") return directory(async () => ({ orgs: await dir.adminListOrgs() }));
   if (path === "/v1/admin/orgs" && method === "POST") {
     const owner = typeof input.owner_email === "string" ? input.owner_email.trim().toLowerCase() : "";
-    const detail = [owner, auditFields(input, guardrails)].filter(Boolean).join(" ");
+    const detail = [owner, auditFields(input, [...guardrails, "platform_access_days"])].filter(Boolean).join(" ");
     return audited(env, by, "org.create", typeof input.name === "string" ? input.name.trim() : "", detail, () => directory(() => dir.adminCreateOrg(actor, input)));
+  }
+  const session = RE_ORG_SUPPORT_SESSION.exec(path);
+  if (session && method === "POST") {
+    const org = session[1]!;
+    const configured = env.ORG_ORIGIN?.trim().replace(/\/$/, "");
+    const url = orgOrigin({ ORG_ORIGIN: configured }) ??
+      (configured && /^http:\/\/(127\.0\.0\.1|localhost):[0-9]+$/.test(configured) && URL.canParse(configured) ? configured : null);
+    if (!url) return reply({ error: "org_origin_not_configured" }, 503);
+    return audited(env, by, "org.support_session.create", "org:" + org, "", () => directory(async () => {
+      const result = await dir.createOrgSupportSession(actor, email, org, by);
+      return reply({ ...result, url }, 200, { "cache-control": "no-store" });
+    }));
   }
   const migration = RE_ORG_MIGRATION.exec(path);
   if (migration && method === "POST") {
