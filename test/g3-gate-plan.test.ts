@@ -256,7 +256,11 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   // (the step: every binary it runs by native.ts, the sessions host said on, the leak guard of station tests, 15 s)
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");
-  assert.match(step, /\bpart station\b|after station/);
+  const gateStart = check.lastIndexOf("  if part station &&", check.indexOf(step));
+  assert.ok(gateStart >= 0);
+  const host = check.slice(gateStart, check.indexOf(step) + step.length);
+  assert.match(host, /^  if part station && .*touches_but "\$g3_paths" "\$g3_paths_but"; then\n(?: *#.*\n)* *remembered /);
+  assert.doesNotMatch(host, /prep station|after station/);
   assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
   assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-reporter=tap --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts > "\$tap"/);
   assert.match(step, /grep -qx "# skipped 0" "\$tap" \|\| \{/);

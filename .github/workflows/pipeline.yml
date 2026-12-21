@@ -2549,29 +2549,7 @@ jobs:
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
-      - uses: ./.github/actions/setup
-      # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
-      - uses: ./.github/actions/natives
-        with: { targets: linux-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
-      # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
-      # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
-      # create 0 MB caches that cache-prune must delete one REST call at a time)
-      - if: runner.environment != 'self-hosted'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/stillfail-check
-          key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: check-sc-${{ runner.os }}-
-      - id: check-sc-cache-before
-        if: runner.environment != 'self-hosted'
-        run: |
-          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
-            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
-          else
-            digest=empty
-          fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Full check (station, core)
+      - id: base-inputs
         run: |
           range='${{ needs.plan.outputs.range }}'
           # What this change touches is plan's range (all, or base..head: in the queue its own PR alone), not a diff
@@ -2581,6 +2559,45 @@ jobs:
             ci_changed=$(git diff --name-only "$range")
             if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME = pull_request || $GITHUB_EVENT_NAME = merge_group ]] &&
+             [[ $range =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]] &&
+             deps=$(sh scripts/check.sh base-deps <<< "$ci_changed" 2>&1); then
+            case "$deps" in
+              host-only) echo "pnpm=false" >> "$GITHUB_OUTPUT" ;;
+              cloud) echo "natives=false" >> "$GITHUB_OUTPUT" ;;
+              packages) echo "natives=false" >> "$GITHUB_OUTPUT"; echo "cache=false" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+      - uses: ./.github/actions/setup
+        with:
+          pnpm: ${{ steps.base-inputs.outputs.pnpm != 'false' && 'true' || 'false' }}
+      # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
+      - if: steps.base-inputs.outputs.natives != 'false'
+        uses: ./.github/actions/natives
+        with: { targets: linux-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
+      # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
+      # create 0 MB caches that cache-prune must delete one REST call at a time)
+      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/stillfail-check
+          key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check-sc-${{ runner.os }}-
+      - id: check-sc-cache-before
+        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
+        run: |
+          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
+            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          else
+            digest=empty
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Full check (station, core)
+        run: |
+          range='${{ steps.base-inputs.outputs.range }}'
+          test -n "$range"
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
           # `Changelog: none`, the parts said).
@@ -2607,7 +2624,7 @@ jobs:
           fi
           exit $status
       - id: check-sc-cache-after
-        if: runner.environment != 'self-hosted'
+        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
         run: |
           if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
             digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
@@ -2620,7 +2637,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
       # (not in the queue: its one-off gh-readonly-queue ref is never run again, and no other ref reads its caches)
-      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group' && steps.check-sc-cache-after.outputs.changed == 'true'
+      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && steps.check-sc-cache-after.outputs.changed == 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/stillfail-check

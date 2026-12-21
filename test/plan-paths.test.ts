@@ -355,3 +355,24 @@ test("only branch checks with two exact endpoints can move more work into plan",
   }
   assert.equal(plan(file, { range, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_linux, "true");
 });
+
+test("new base shortcuts require exact endpoints, a Linux job and no selected base steps", () => {
+  const range = "a".repeat(40) + ".." + "b".repeat(40);
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const env = { GITHUB_EVENT_NAME, range };
+    for (const file of ["client/i18n/catalog/en/org.json", "pion/launcher/scripts/test-launcher.sh",
+      "pion/client-core/test/chat-counts-scale.ts", "web/public/privacy.html"]) {
+      const changed = file + "\ntest/pipeline-gates.test.ts";
+      const flags = plan(changed, env);
+      assert.equal(flags.check_linux, "true", file);
+      assert.equal(flags.check_base, "false", file);
+      for (const invalid of ["base..head", "all", range.replace("..", "...")]) {
+        assert.equal(plan(changed, { ...env, range: invalid }).check_base, "true", file);
+      }
+    }
+    for (const path of ["client/i18n/catalog/en/station.json", "client/i18n/catalog/en/cloud.json",
+      "pion/launcher/launcher/src/main.pion", "unknown/file", ".github/workflows/pipeline.yml"]) {
+      assert.equal(plan("web/public/privacy.html\n" + path, env).check_base, "true", path);
+    }
+  }
+});
