@@ -2768,3 +2768,36 @@ test("preview publishes each successful Windows build only on main pushes", () =
     }
   }
 });
+
+test("plan collects all three base guards with or without a Linux job, and propagates each failure", () => {
+  const block = jobBlock(pipeline, "plan").split("      - name: Inline lightweight guards")[1]!;
+  assert.match(block, /steps\.plan\.outputs\.check_base == 'false' \|\| steps\.plan\.outputs\.check_linux == 'false'/);
+  const script = block.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!;
+  const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
+  try {
+    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone"]) {
+      const body = script.replaceAll("${{ steps.plan.outputs.check_base }}", "false")
+        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux)
+        .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
+      const r = spawnSync("bash", ["-c", `
+        git() { case "$1" in merge-base) echo parent ;; rev-parse) echo tree ;; *) return 0 ;; esac; }
+        guard() { echo "$1"; [ "$1" != "$FAIL" ]; }
+        python3() { [ "$*" = "-m unittest discover -s .github -p test_stable_plan.py" ] && guard stable; }
+        node() { [ "$*" = "scripts/changelog.ts --refuse parent..HEAD" ] && guard changelog; }
+        sh() {
+          case "$*" in
+            "scripts/undone.sh parent HEAD") guard undone ;;
+            "scripts/check.sh full parent..head") guard ts ;;
+            *) return 2 ;;
+          esac
+        }
+        ${body}
+      `], { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, FAIL: fail } });
+      assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
+      assert.deepEqual(r.stdout.split("\n").filter((s) => s && !s.startsWith("===")).sort(),
+        linux === "true" ? ["changelog", "stable", "undone"] : ["changelog", "stable", "ts", "undone"]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
