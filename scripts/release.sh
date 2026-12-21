@@ -562,11 +562,13 @@ for platform in $platforms; do
           else
             archive="$out/stillfail-station-$platform.tar"
             tar -cf "$archive" -C "$out/$platform" stillfail
-            gzip -6 -c "$archive" > "$out/$file" &
+            compressor=gzip
+            if [ "$split" = --station-other ] && command -v pigz >/dev/null 2>&1; then compressor=pigz; fi
+            "$compressor" -6 -c "$archive" > "$out/$file" &
             gzip_pid=$!
             if command -v xz >/dev/null 2>&1; then
               xz_threads=2
-              [ "$split" != --station-mac ] || xz_threads=0
+              case "$split" in --station-mac|--station-other) xz_threads=0 ;; esac
               xz -6 -T"$xz_threads" -c "$archive" > "$out/$xz_file" &
             else
               tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &

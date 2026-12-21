@@ -719,7 +719,7 @@ jobs:
           PID_PY_PLAN=$!
           nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
 
           # Dependency-driven 3-lane pipeline (max 3 concurrent pionc processes, zero polling):
