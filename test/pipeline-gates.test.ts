@@ -1577,6 +1577,25 @@ const docs: Record<string, { env?: Record<string, string | number>; jobs?: Recor
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
   ].join("\n")], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 8 << 20 }));
 
+test("full server checks reuse only source-independent tools, read-only in merge groups", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["server-check-full"]!.steps!;
+  const caches = steps.filter(step => String(step.with?.path).includes("server/_build/"));
+  assert.equal(caches.length, 2);
+  const [save, restore] = caches;
+  assert.equal(save!.uses, "actions/cache@v6");
+  assert.equal(save!.if, "github.event_name != 'merge_group'");
+  assert.equal(restore!.uses, "actions/cache/restore@v6");
+  assert.equal(restore!.if, "github.event_name == 'merge_group'");
+  assert.deepEqual(restore!.with, save!.with);
+  const { path, key } = save!.with!;
+  assert.doesNotMatch(String(path), /dual_beamc/);
+  assert.doesNotMatch(String(key), /server\/(src|test)\//);
+  for (const input of ["server/fetch-beamc.sh", "server/pion_helper/**", "pion/station/TOOLCHAIN",
+    "pion/station/packages/js_json/**", "server/native/crypto_nif/**", "server/native/pion_nif/**"]) {
+    assert.ok(String(key).includes(input), input);
+  }
+});
+
 test("setup only restores caches in the merge queue", () => {
   const steps = docs[".github/actions/setup/action.yml"]!.runs!.steps!;
   const saves = steps.filter((step) => step.uses === "actions/cache@v6");

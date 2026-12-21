@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fork } from "node:child_process";
 import { DUAL_SEEDS, GleamClient, fixture, generateDualStream, memory, property, random, shrink, type DualCmd, type Fixture, type Rng, type Tenant } from "./_org-pbt-harness.ts";
 import { harness } from "./harness.ts";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, can, controlOf, maxExpiry, permissionsOf, type Control, type Grant } from "../src/directory/org-iam.ts";
@@ -1628,9 +1629,58 @@ const PARITY_LABEL = GLEAM_URL
   ? "6-seed 3-engine parity: TS Directory, Miniflare HTTP, and Gleam+PG17"
   : "6-seed 2-engine parity: TS Directory and Miniflare HTTP (Gleam+PG17 not configured)";
 
-test(PARITY_LABEL, async () => {
+// fixture replaces Date.now and Web Crypto for the entire stream. Isolate
+// groups in separate processes, each with its own Miniflare and SQLite state.
+// Only the read-only PG users are shared. Each stream creates fresh org IDs.
+const groups = 3;
+function runGroup(group: number, signal: AbortSignal): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const child = fork(new URL(import.meta.url), [], {
+      execArgv: ["--import", "tsx", "--test", "--test-isolation=none", "--test-name-pattern=^6-seed 3-engine"],
+      env: { ...env, ORG_PARITY_GROUP: String(group) },
+      silent: true,
+    });
+    const completed: number[] = [];
+    let log = "";
+    child.stdout!.on("data", chunk => { log += chunk; });
+    child.stderr!.on("data", chunk => { log += chunk; });
+    child.on("message", seed => completed.push(Number(seed)));
+    const stop = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    let failure: Error | undefined;
+    child.once("error", error => { failure = error; });
+    child.once("close", (code, exitSignal) => {
+      signal.removeEventListener("abort", stop);
+      if (failure) return reject(failure);
+      if (code === 0) resolve(completed);
+      else reject(new Error(`Parity group ${group} failed (${exitSignal ?? code})\n${log}`));
+    });
+  });
+}
+
+test(PARITY_LABEL, async (t) => {
   if (REQUIRE_GLEAM && !GLEAM_URL) {
     assert.fail("REQUIRE_GLEAM=1 but GLEAM_SERVER_URL is unset");
+  }
+  const group = process.send ? process.env.ORG_PARITY_GROUP : undefined;
+  if (GLEAM_URL && group === undefined) {
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([t.signal, cancel.signal]);
+    const workers = Array.from({ length: groups }, (_, i) => runGroup(i, signal));
+    try {
+      const completed = (await Promise.all(workers)).flat();
+      assert.deepEqual(completed.sort((a, b) => a - b), DUAL_SEEDS);
+      console.log("Parity seeds passed:", completed.join(", "));
+    } finally {
+      cancel.abort();
+      await Promise.allSettled(workers);
+    }
+    return;
   }
   const gleam = GLEAM_URL ? new GleamClient(GLEAM_URL) : null;
   const gleamSubs = {
@@ -1650,10 +1700,12 @@ test(PARITY_LABEL, async () => {
     outsider: process.env.GLEAM_OUTSIDER_EMAIL ?? "outsider@example.com",
   };
 
-  for (const seed of DUAL_SEEDS) {
+  const seeds = gleam ? DUAL_SEEDS.filter((_, i) => i % groups === Number(group)) : DUAL_SEEDS;
+  for (const seed of seeds) {
     const stream = generateDualStream(seed, 40);
     try {
       await runDualStream(seed, stream, gleam, gleamSubs, gleamEmails);
+      if (gleam) process.send!(seed);
     } catch (error) {
       let last = error;
       const shrunkOps = await shrink(stream, async xs => {
