@@ -22,6 +22,8 @@ pub struct WorkloadState {
   last_flush_at : Int64
   last_flushed_q : Int64
   has_flushed_q : Bool
+  last_pruned_q : Int64
+  has_pruned_q : Bool
 }
 
 pub struct PendingCpu {
@@ -51,6 +53,7 @@ pub fn WorkloadSampler::new() -> WorkloadSampler {
     prev_mem_at: 0L, has_prev_mem: false,
     held_used_kib: 0L, held_total_kib: 0L, held_sampled_at: 0L, has_held_mem: false,
     last_flush_at: -1000000000000L, last_flushed_q: 0L, has_flushed_q: false,
+    last_pruned_q: 0L, has_pruned_q: false,
   }
   WorkloadSampler::{ st: Mutex::new([init]), cpus: Mutex::new([]), mems: Mutex::new([]) }
 }
@@ -162,10 +165,13 @@ fn WorkloadSampler::drain_to_db(self : WorkloadSampler, db : sql_db::Db, now_ms 
   if taken_cpus.length() == 0 && taken_mems.length() == 0 { return false }
   // Perform SQLite write without holding any WorkloadSampler mutex.
   let cur_q = station_store::floor_quarter(now_ms)
-  match station_store::flush_host_15m(db, c_segs, m_segs, now_ms) {
+  let should_prune = self.st.with_lock(fn(st_arr) {
+    st_arr[0].has_pruned_q && cur_q != st_arr[0].last_pruned_q
+  })
+  match station_store::flush_host_15m(db, c_segs, m_segs, now_ms, prune=should_prune) {
     Ok(wrote) => {
       self.st.with_lock(fn(st_arr) {
-        st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true }
+        st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true, last_pruned_q: cur_q, has_pruned_q: true }
       })
       wrote
     }
@@ -193,14 +199,15 @@ pub fn WorkloadSampler::record_beat(
   db : Option[sql_db::Db],
   sample : station_jobs::Load,
   cpu : Option[station_jobs::CpuSample],
+  allow_flush~ : Bool = true,
 ) -> Bool {
   let at = clock_now_ms(w)
   let test_host = env_get(w, "STILLFAIL_TEST_HOST") == Some("1")
-  let active = match db { Some(d) => station_store::has_active_workload(d); None => false }
+  let active = match db { Some(d) if allow_flush => station_store::has_active_workload(d); _ => false }
   let cpus = if test_host { 4 } else { sample.cpus.unwrap_or(1) }
   let mem = if test_host { Some((4000000000L, 8000000000L)) } else { wl_memory_used(sample.memory) }
   let due = self.note_sample(at, active, cpus, cpu, mem, true)
-  if due {
+  if allow_flush && due {
     match db { Some(d) => self.drain_to_db(d, clock_now_ms(w)); None => false }
   } else {
     false

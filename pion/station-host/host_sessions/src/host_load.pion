@@ -145,7 +145,7 @@ fn sample_host_load(
 }
 
 // This is the only thread that collects the host description. Both actors see complete cached snapshots.
-pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None) -> Unit {
+pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None, serving : Option[AtomicInt] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let poll = match opened { Ok(p) => p; Err(e) => { io_eprintln(w,"host load: " + e); return } }
   let disk_state = host_upkeep::DiskLowPersist::load(data)
@@ -164,7 +164,8 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     let probe = station_jobs::live_sys_load_probe(fn() -> station_jobs::RunningCounts { running },fn() -> Option[station_jobs::RelayLoad] { None })
     let (sample, cpu, info, next_idx) = sample_host_load(probe,data,os_label,gpus,plane.host_relay_load(),history,next)
     next = next_idx
-    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu) }; None => () }
+    let can_flush = match serving { Some(flag) => flag.load() != 0; None => true }
+    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu, allow_flush=can_flush) }; None => () }
     let disk_tier = match (sample.disk.free_bytes, sample.disk.total_bytes) {
       (Some(free), Some(total)) => Some(station_ops::disk_tier(free, total))
       _ => None

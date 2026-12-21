@@ -2748,3 +2748,31 @@ test("a database from before session_read_back gains it on open, its sessions ne
   assert.ok(made, "the side table is made");
   assert.deepEqual(after, before, "sessions keeps its columns");
 });
+
+test("opening a store builds notice and unpriced indexes through row 64 and skips them at 65", () => {
+  for (const count of [64, 65]) {
+    const path = join(tempdir(), "bounded-" + count + ".db");
+    const seed = open(path);
+    seed.db.exec("DROP INDEX turns_by_session_thread; DROP INDEX session_usage_unpriced");
+    const turn = seed.db.prepare("INSERT INTO turns(id, session_key, kind, started_at, thread) VALUES (?, 'k', 'run', ?, ?)");
+    const usage = seed.db.prepare("INSERT INTO session_usage(session, usage) VALUES (?, ?)");
+    for (let i = 1; i <= count; i++) {
+      turn.run(String(i), i, i === count ? null : i);
+      usage.run(String(i), JSON.stringify({ unpricedCalls: i === count ? 1 : 0 }));
+    }
+    seed.close();
+
+    const store = open(path);
+    try {
+      const index = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?");
+      for (const name of ["turns_by_session_thread", "session_usage_unpriced"]) {
+        assert.equal(index.get(name) !== undefined, count === 64, name);
+      }
+      assert.deepEqual(store.unpricedUsageSessions(), [String(count)]);
+      const route = store.db.prepare("SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1");
+      assert.equal(route.get("k")?.thread, count - 1);
+    } finally {
+      store.close();
+    }
+  }
+});
