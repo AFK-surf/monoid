@@ -25,12 +25,16 @@ case "${1:?usage: release.sh station|android}" in
   station)
     # The station in TypeScript, bundled for each platform (scripts/station-bundle.sh) with its native parts prebuilt:
     # the natives job before this one built and published those of this commit (all five platforms).
-    (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
     case "$*" in
       "station --station-merge") sh scripts/release.sh ${beta:+$beta} --station-merge; exit 0 ;;
-      "station --station-mac"|station) ;;
+      "station --station-mac"|"station --station-other"|station) ;;
       *) exit 2 ;;
     esac
+    (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+    if [ "${2:-}" = --station-other ]; then
+      sh scripts/release.sh ${beta:+$beta} --station-other
+      exit 0
+    fi
     # The native parts signed with the desktop app's identity (.github/sign-station.sh): macOS keeps the launcher's
     # Local Network grant across releases. Without the signing keychain (.github/mac_signing.py) nothing is released: a
     # warning let stable.yml's station job, never given it, put ad hoc parts out (2026-11-02).

@@ -175,10 +175,10 @@ case $product in stillfail | monoid) ;; *) echo "release.sh: --product is stillf
 [ "$product" = stillfail ] || deltas_from=${RELEASES:-https://app.$product.build/releases}
 beta=""
 if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
-# Only the two beta staging jobs split a release. Neither can publish directly.
+# Only beta staging jobs can split a release. None can publish directly.
 split=
 case "${1:-}" in
-  --station-mac|--station-merge)
+  --station-mac|--station-other|--station-merge)
     if [ "$#" != 1 ] || [ "$beta" != yes ] || [ -z "${RELEASE_DIR:-}" ]; then
       echo "split station jobs require --beta and RELEASE_DIR without other targets" >&2; exit 2
     fi
@@ -187,17 +187,26 @@ case "${1:-}" in
 esac
 platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64}
 [ "$split" != --station-mac ] || platforms=darwin-arm64
+[ "$split" != --station-other ] || platforms=${platforms#darwin-arm64 }
 build_platforms=$platforms
 if [ "$split" = --station-merge ]; then
-  build_platforms=${platforms#darwin-arm64 }
-  # Keep both markers for put-station. Move the signing input out of --stage's directory.
-  mac=stillfail-station-darwin-arm64.tar
-  for ext in gz xz; do
-    [ -s "$RELEASE_DIR/beta/$mac.$ext.staged" ] || { echo "missing $mac.$ext.staged" >&2; exit 1; }
-  done
-  mv "$RELEASE_DIR/beta/$mac.gz" "$out/$mac.gz"
-  [ "$(sha256sum "$out/$mac.gz" | cut -d' ' -f1)" = "${STATION_MAC_SHA256:?missing Mac archive digest}" ] ||
-    { echo "Mac archive digest mismatch" >&2; exit 1; }
+  build_platforms=
+  # Keep every marker for put retries. Move only the signing inputs out of --stage's directory.
+  take_archive() {
+    name=stillfail-station-$1
+    case $1 in win32-*) extensions=zip; primary=zip ;; *) extensions="tar.gz tar.xz"; primary=tar.gz ;; esac
+    for ext in $extensions; do
+      [ -s "$RELEASE_DIR/beta/$name.$ext.staged" ] || { echo "missing $name.$ext.staged" >&2; exit 1; }
+    done
+    mv "$RELEASE_DIR/beta/$name.$primary" "$out/$name.$primary"
+    digest=$(sha256sum "$out/$name.$primary")
+    [ "${digest%% *}" = "$2" ] || { echo "$1 archive digest mismatch" >&2; exit 1; }
+  }
+  take_archive darwin-arm64 "${STATION_MAC_SHA256:?missing Mac archive digest}"
+  take_archive linux-x64 "${STATION_LINUX_X64_SHA256:?missing Linux x64 archive digest}"
+  take_archive linux-arm64 "${STATION_LINUX_ARM64_SHA256:?missing Linux arm64 archive digest}"
+  take_archive win32-x64 "${STATION_WIN32_X64_SHA256:?missing Windows x64 archive digest}"
+  take_archive win32-arm64 "${STATION_WIN32_ARM64_SHA256:?missing Windows arm64 archive digest}"
 fi
 for platform in $build_platforms; do
   case "$product $platform" in
@@ -209,9 +218,7 @@ for platform in $build_platforms; do
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
   fi
-  case "$split:$platform" in
-    --station-merge:linux-x64|--station-merge:linux-arm64|--station-merge:win32-x64|--station-merge:win32-arm64) continue ;;
-  esac
+  [ "$split" != --station-other ] || continue
   if [ "$platform" != android ] && [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     echo "$platform releases require a Mac with Apple silicon" >&2; exit 1
   fi
@@ -236,7 +243,7 @@ released() {
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
 for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  parts="launcher mesh runner rescue reader station-pion mar"
+  parts="launcher mesh runner rescue cli updater station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
@@ -568,40 +575,40 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
         station_files="${station_files:-} ${beta:+beta/}$file=$out/$file ${beta:+beta/}$xz_file=$out/$xz_file"
       fi
       (
-        if [ "$split:$platform" != --station-merge:darwin-arm64 ]; then
+        if [ "$split" != --station-merge ]; then
           sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
-        fi
-        if [ "$split:$platform" = --station-merge:darwin-arm64 ]; then
-          node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
-        elif [ "${platform#win32-}" != "$platform" ]; then
-          rm -f "$out/$file" && (cd "$out/$platform" && zip -9qr "$out/$file" stillfail)
-          [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
-          node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
-        else
-          archive="$out/stillfail-station-$platform.tar"
-          tar -cf "$archive" -C "$out/$platform" stillfail
-          gzip -6 -c "$archive" > "$out/$file" &
-          gzip_pid=$!
-          if command -v xz >/dev/null 2>&1; then
-            xz -6 -T0 -c "$archive" > "$out/$xz_file" &
+          if [ "${platform#win32-}" != "$platform" ]; then
+            rm -f "$out/$file" && (cd "$out/$platform" && zip -6qr "$out/$file" stillfail)
+            [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
           else
-            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
+            archive="$out/stillfail-station-$platform.tar"
+            tar -cf "$archive" -C "$out/$platform" stillfail
+            gzip -6 -c "$archive" > "$out/$file" &
+            gzip_pid=$!
+            if command -v xz >/dev/null 2>&1; then
+              xz -6 -T2 -c "$archive" > "$out/$xz_file" &
+            else
+              tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
+            fi
+            xz_pid=$!
+            # Reap both readers before removing the tar or reporting either failure.
+            failed=
+            wait "$gzip_pid" || failed=1
+            wait "$xz_pid" || failed=1
+            [ -z "$failed" ] || exit 1
+            rm -f "$archive"
+            [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           fi
-          xz_pid=$!
-          # Reap both readers before removing the tar or reporting either failure.
-          failed=
-          wait "$gzip_pid" || failed=1
-          wait "$xz_pid" || failed=1
-          [ -z "$failed" ] || exit 1
-          rm -f "$archive"
-          [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
-          node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
         fi
         # The merge job gets all five Node distributions and signs their binary hashes.
-        [ "$split" != --station-mac ] || exit 0
+        case "$split" in --station-mac|--station-other) exit 0 ;; esac
         if [ "$split" = --station-merge ] || [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
           # Its Node (cached by node-dist.sh; nodejs.org's own zip on Windows): its binary's hash is in the signed words;
           # put unless the releases have that version already.
+          case $platform in
+            win32-*) node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip" ;;
+            *) node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz" ;;
+          esac
           dist=$(sh "$root/scripts/node-dist.sh" "$out/node-$platform" "$platform")
           if ! released "$node_file"; then
             node_type=application/gzip; [ "${platform#win32-}" = "$platform" ] || node_type=application/zip
@@ -620,7 +627,7 @@ os.write(9, f"{os.getppid()} {sys.argv[2]}\n".encode())
   esac
 done
 for pid in ${putting:-}; do wait "$pid" || { echo "a station release was not bundled, packed or put" >&2; exit 1; }; done
-[ "$split" != --station-mac ] || exit 0
+case "$split" in --station-mac|--station-other) exit 0 ;; esac
 signing=""
 if [ -n "${station:-}" ]; then
   for platform in $platforms; do
