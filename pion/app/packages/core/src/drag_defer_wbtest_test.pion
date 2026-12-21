@@ -862,9 +862,79 @@ test "drag defer: replay includes clearing a subscription released after the que
   dd_deliver(dd_whole(s.id)) |> ignore
   let all = client.take_all_drag_deferred()
   unsubscribe(s)
-  let notes = dd_flush_notes(now)
-  drag_take(all)
+  let notes : Array[(String, Double)] = []
+  hostapi::work_noted_by(Some((fn() { now.v = now.v + 5.0; now.v }, fn(name, ms) { notes.push((name, ms)) })))
+  drag_take_as(all, .Manual)
+  if take_drag_fx_worst() is Some(_) { panic("discarded batch recorded") }
+
   hostapi::work_noted_by(Option::None)
   dd_teardown()
-  if !notes.contains(("core drag flush replay", 1.0)) { panic("missing cleanup time") }
+  if !notes.contains(("core drag flush replay", 5.0)) { panic("missing cleanup time") }
+}
+
+///|
+test "drag defer: the slow effects carry the outer trigger and only a safe topic" {
+  for mode, want in ["slice", "cap", "bg", "nosched", "barrier_all", "barrier_sub", "manual"] {
+    let (now, timers) = dd_setup()
+    let s = dd_sub(if mode == 6 { "bad topic/private" } else { "chats" })
+    set_wire_moving()
+    dd_deliver(dd_whole(s.id)) |> ignore
+    hostapi::work_noted_by(Some((fn() { now.v = now.v + 4.0; now.v }, fn(_, _) { })))
+    match mode {
+      0 => { clear_wire_moving(); dd_run(timers) }
+      1 => { now.v = 1000.0 + drag_defer_cap_ms; dd_run(timers) }
+      2 => { decode_fg_check.v = Some(fn() { false }); dd_run(timers) }
+      3 => set_drag_flush_scheduler(Option::None)
+      4 => drag_barrier("{}")
+      5 => drag_barrier(dd_whole(s.id))
+      _ => flush_drag_deferred()
+    }
+    hostapi::work_noted_by(Option::None)
+    guard take_drag_fx_worst() is Some(w) else { panic("missing " + want) }
+    let topic = if mode == 6 { "?" } else { "chats" }
+    if w.kind != want || w.items != 1 || w.subs != 1 || w.topic != topic || w.wall_ms != 4.0 { panic("wrong " + want) }
+    if take_drag_fx_worst() is Some(_) { panic("taken twice") }
+    dd_teardown()
+  }
+}
+
+///|
+test "drag defer: nested base with more items belongs to the outer slice" {
+  let (now, timers) = dd_setup()
+  let page = dd_sub("chat")
+  let base = dd_sub("chats")
+  defer_wire_for(350.0)
+  dd_deliver("{\"id\":\{page.id},\"delta\":[{\"path\":[\"n\"],\"set\":7}],\"from\":\{base.id}" + dd_tail) |> ignore
+  dd_deliver(dd_whole(base.id)) |> ignore
+  dd_deliver(dd_delta(base.id, 8)) |> ignore
+  now.v = 1351.0
+  hostapi::work_noted_by(Some((fn() { now.v = now.v + 6.0; now.v }, fn(_, _) { })))
+  dd_run(timers)
+  hostapi::work_noted_by(Option::None)
+  guard take_drag_fx_worst() is Some(w) else { panic("missing nested effects") }
+  if w.kind != "slice" || w.subs != 2 || w.items != 3 || w.topic != "chats" { panic("nested counts") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: retain only the slowest effects and reject unavailable or decreasing counters" {
+  drag_reset()
+  drag_fx_record(3.99, 0.0, 1.0, false)
+  if take_drag_fx_worst() is Some(_) { panic("short batch") }
+  for i in 0..<3 {
+    drag_fx_ru_before[i] = 5.0
+    drag_fx_ru_after[i] = 4.0 + i.to_double() * 1.4
+  }
+  drag_fx_record(4.0, 0.0, 1.0, true)
+  drag_fx_record(8.0, 5.0, 4.0, true)
+  drag_fx_record(8.0, 0.0, 2.0, false)
+  drag_fx_record(6.0, 0.0, 2.0, false)
+  guard take_drag_fx_worst() is Some(w) else { panic("missing maximum") }
+  if w.wall_ms != 8.0 || w.cpu_ms != -1.0 || w.vcsw != -1 || w.icsw != 0 || w.majf != 2 { panic("counter deltas") }
+  drag_fx_record(5.0, -1.0, 2.0, false)
+  guard take_drag_fx_worst() is Some(u) else { panic("missing wall time") }
+  if u.cpu_ms != -1.0 || u.vcsw != -1 || u.icsw != -1 || u.majf != -1 { panic("unsupported counters") }
+  drag_fx_record(7.0, 2.0, 3.5, false)
+  drag_reset()
+  if take_drag_fx_worst() is Some(_) { panic("reset kept old effects") }
 }

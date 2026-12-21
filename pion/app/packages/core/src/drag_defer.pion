@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "hostapi"
 import "signals"
 
@@ -18,6 +19,74 @@ import "signals"
 // taken in slices as that moment ends. Nothing waits before the
 // core's handshake, while a conversation is recorded or given again, in the background, or where the app set no timer
 // (set_drag_flush_scheduler).
+
+///|
+pub enum DragFlushKind {
+  Slice
+  Cap
+  Bg
+  NoSched
+  BarrierAll
+  BarrierSub
+  Manual
+}
+
+///|
+pub fn DragFlushKind::wire(self : DragFlushKind) -> String {
+  match self {
+    .Slice => "slice"
+    .Cap => "cap"
+    .Bg => "bg"
+    .NoSched => "nosched"
+    .BarrierAll => "barrier_all"
+    .BarrierSub => "barrier_sub"
+    .Manual => "manual"
+  }
+}
+
+///|
+pub struct DragFxWorst {
+  pub wall_ms : Double
+  pub cpu_ms : Double
+  pub vcsw : Int
+  pub icsw : Int
+  pub majf : Int
+  pub kind : String
+  pub subs : Int
+  pub items : Int
+  pub topic : String
+}
+
+///|
+pub fn take_drag_fx_worst() -> Option[DragFxWorst] {
+  let worst = drag_fx_worst.v
+  drag_fx_worst.v = Option::None
+  worst
+}
+
+///|
+fn drag_fx_count(ok : Bool, i : Int) -> Int {
+  if !ok { return -1 }
+  let delta = drag_fx_ru_after[i] - drag_fx_ru_before[i]
+  if delta >= 0.0 { dmath::round_half_up(delta).to_int() } else { -1 }
+}
+
+///|
+fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool) -> Unit {
+  guard ms >= 4.0 else { return }
+  if drag_fx_worst.v is Some(prev) && ms <= prev.wall_ms { return }
+  drag_fx_worst.v = Some(DragFxWorst::{
+    wall_ms: ms,
+    cpu_ms: if before >= 0.0 && after >= before { after - before } else { -1.0 },
+    vcsw: drag_fx_count(ru_ok, 0),
+    icsw: drag_fx_count(ru_ok, 1),
+    majf: drag_fx_count(ru_ok, 2),
+    kind: drag_flush_kind.v.wire(),
+    subs: drag_flush_subs.v,
+    items: drag_flush_items.v,
+    topic: if drag_flush_top_topic.v == "" { "?" } else { drag_flush_top_topic.v },
+  })
+}
 
 ///|
 /// What became of a message offered to wait (Client::drag_later_at).
@@ -230,7 +299,7 @@ fn head_any_id(text : String) -> Option[Int] {
 pub fn set_drag_flush_scheduler(f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
   drag_flush_scheduler.v = f
   if f is Option::None {
-    flush_drag_deferred()
+    flush_drag_deferred_as(.NoSched)
   }
 }
 
@@ -307,15 +376,16 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
   if drag_flushing.v {
     return false
   }
-  if drag_flush_scheduler.v is Option::None || tracer.v is Some(_) || receive_hook.v is Some(_) || !drag_foreground() {
+  let disabled = drag_flush_scheduler.v is Option::None || tracer.v is Some(_) || receive_hook.v is Some(_)
+  if disabled || !drag_foreground() {
     wire_defer_until.v = -1.0
-    flush_drag_deferred()
+    flush_drag_deferred_as(if disabled { DragFlushKind::NoSched } else { DragFlushKind::Bg })
     return false
   }
   client.reset_drag_age_if_empty()
   let now = decode_now_ms()
   if drag_cap_hit(now) {
-    flush_drag_deferred()
+    flush_drag_deferred_as(.Cap)
     return false
   }
   // A new message between slices must not drain unrelated subscriptions.
@@ -355,21 +425,21 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
 fn drag_barrier(text : String) -> Unit {
   guard client.has_drag_deferred() else { return }
   match head_of(text) {
-    Some((id, true)) => flush_sub_drag_deferred(id)
+    Some((id, true)) => flush_sub_drag_deferred_as(id, .BarrierSub)
     Some((id, false)) =>
     match collections::ordered_map_get_mapkey(client.subs, id) {
       Some(s) => {
         let base = s.from
-        flush_sub_drag_deferred(id)
-        if base is Some(fid) { flush_sub_drag_deferred(fid) }
+        flush_sub_drag_deferred_as(id, .BarrierSub)
+        if base is Some(fid) { flush_sub_drag_deferred_as(fid, .BarrierSub) }
       }
-      Option::None => flush_drag_deferred()
+      Option::None => flush_drag_deferred_as(.BarrierAll)
     }
     Option::None =>
     match head_any_id(text) {
-      Some(id) => flush_sub_drag_deferred(id)
+      Some(id) => flush_sub_drag_deferred_as(id, .BarrierSub)
       Option::None => if !drag_control(text) {
-        flush_drag_deferred()
+        flush_drag_deferred_as(.BarrierAll)
       }
     }
   }
@@ -381,7 +451,7 @@ fn drag_barrier(text : String) -> Unit {
 fn drag_delta_base(msg : codec::Json) -> Unit {
   guard client.has_drag_deferred() && msg is codec::Json::Object(m) else { return }
   if collections::ordered_map_get_mapkey(m, "from") is Some(codec::Json::Number(f, _)) && collections::ordered_map_contains_mapkey(m, "delta") {
-    flush_sub_drag_deferred(f.to_int())
+    flush_sub_drag_deferred_as(f.to_int(), .BarrierSub)
   }
 }
 
@@ -398,26 +468,31 @@ fn drag_control(text : String) -> Bool {
 ///|
 /// Everything that waits taken now, in one batch of the signals.
 pub fn flush_drag_deferred() -> Unit {
+  flush_drag_deferred_as(.Manual)
+}
+
+///|
+fn flush_drag_deferred_as(kind : DragFlushKind) -> Unit {
   drag_defer_since.v = -1.0
   drag_flush_scheduled.v = false
   drag_flush_due.v = drag_flush_due.v + 1
   guard client.has_drag_deferred() else { return }
-  drag_take(client.take_all_drag_deferred())
+  drag_take_as(client.take_all_drag_deferred(), kind)
 }
 
 ///|
 /// What waits for subscription `id` taken now, in one batch of the signals.
-fn flush_sub_drag_deferred(id : Int) -> Unit {
+fn flush_sub_drag_deferred_as(id : Int, kind : DragFlushKind) -> Unit {
   guard client.drag_deferred_of(id) else { return }
   let texts = client.take_sub_drag_deferred(id)
   client.reset_drag_age_if_empty()
-  drag_take([(id, texts)])
+  drag_take_as([(id, texts)], kind)
 }
 
 ///|
 /// Messages that waited taken as they would have been as they came (receive_taken: parsed, applied, timed and
 /// counted), those of a subscription let go of since not.
-fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
+fn drag_take_as(all : Array[(Int, Array[LaterItem])], kind : DragFlushKind) -> Unit {
   if all.length() == 0 {
     return
   }
@@ -426,6 +501,10 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
   let replay_began = if nested {
     -1.0
   } else {
+    drag_flush_kind.v = kind
+    drag_flush_subs.v = 0
+    drag_flush_top_items.v = 0
+    drag_flush_top_topic.v = ""
     drag_flush_items.v = 0
     drag_flush_cleared.v = false
     signals::start_batch()
@@ -433,6 +512,11 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
   }
   for entry in all {
     let (id, items) = entry
+    let sub_topic = match collections::ordered_map_get_mapkey(client.subs, id) {
+      Some(s) => topic_name(s.topic)
+      Option::None => ""
+    }
+    let mut sub_items = 0
     for k, item in items {
       if !client.drag_live(id) {
         // (what waited for one let go of meanwhile: never read, its frames let go of on the core's thread)
@@ -441,10 +525,18 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
         break
       }
       let t0 = if perf_counts() { ffi_now() } else { -1.0 }
+      sub_items += 1
       drag_flush_items.v = drag_flush_items.v + 1
       match item {
         LaterItem::Raw(text) => receive_taken(text, Option::None, t0)
         LaterItem::Frame(frame) => receive_frame(frame, t0)
+      }
+    }
+    if sub_items > 0 {
+      drag_flush_subs.v = drag_flush_subs.v + 1
+      if sub_items > drag_flush_top_items.v {
+        drag_flush_top_items.v = sub_items
+        drag_flush_top_topic.v = if note_word(sub_topic) { sub_topic } else { "?" }
       }
     }
   }
@@ -454,9 +546,18 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
       let replay_ms = work_long(replay_began)
       if replay_ms >= 0.0 { hostapi::work_took("core drag flush replay", replay_ms) }
     }
+    // Keep the thread probes outside the existing wall clock interval.
+    let live = drag_flush_items.v > 0
+    let ru_before = live && hostapi::thread_rusage(drag_fx_ru_before)
+    let cpu_before = if live { hostapi::thread_cpu_ms() } else { -1.0 }
     let effects_began = hostapi::work_began()
     signals::end_batch()
     let effects_ms = work_long(effects_began)
+    if live {
+      let cpu_after = hostapi::thread_cpu_ms()
+      let ru_after = hostapi::thread_rusage(drag_fx_ru_after)
+      drag_fx_record(effects_ms, cpu_before, cpu_after, ru_before && ru_after)
+    }
     if effects_ms >= 0.0 { hostapi::work_took("core drag flush effects", effects_ms) }
     drag_flush_items.v = 0
     drag_flush_cleared.v = false
@@ -505,9 +606,11 @@ pub fn drag_flush_tick() -> Unit {
   let now = decode_now_ms()
   if !drag_foreground() {
     wire_defer_until.v = -1.0
-    flush_drag_deferred()
-  } else if drag_cap_hit(now) || drag_flush_scheduler.v is Option::None {
-    flush_drag_deferred()
+    flush_drag_deferred_as(.Bg)
+  } else if drag_cap_hit(now) {
+    flush_drag_deferred_as(.Cap)
+  } else if drag_flush_scheduler.v is Option::None {
+    flush_drag_deferred_as(.NoSched)
   } else if drag_moving(now) || drag_quiet(now) {
     schedule_drag_flush(now)
   } else {
@@ -526,7 +629,7 @@ let drag_flush_next_ms : Int = 8
 fn flush_drag_deferred_slice() -> Unit {
   let start = decode_now_ms()
   while client.take_one_drag_deferred() is Some(entry) {
-    drag_take([entry])
+    drag_take_as([entry], .Slice)
     if !client.has_drag_deferred() { break }
     let now = decode_now_ms()
     if drag_moving(now) || drag_quiet(now) {
@@ -544,6 +647,7 @@ fn flush_drag_deferred_slice() -> Unit {
 ///|
 /// Nothing waits, no turn set: the core stopped, or another serves.
 fn drag_reset() -> Unit {
+  drag_fx_worst.v = Option::None
   client.clear_drag_deferred()
   drag_defer_since.v = -1.0
   drag_flush_scheduled.v = false
