@@ -174,31 +174,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-STAGE="$WORK/stage"
-mkdir -p "$STAGE/.background"
-
-cp "$BG_CACHE" "$STAGE/.background/background.tiff"
-
-# 2. Stage signed .app bundle, /Applications symlink, and volume icon.
-if ! cp -cR "$APP_PATH" "$STAGE/$APP_BASENAME" 2>/dev/null; then
-  rm -rf "$STAGE/$APP_BASENAME"
-  ditto "$APP_PATH" "$STAGE/$APP_BASENAME"
-fi
-ln -s /Applications "$STAGE/Applications"
-# (Spotlight never indexes the volume, read-write or read-only: mds scanning it as it is attached held diskimagesiod
-# past the detach, and convert answered EAGAIN)
-: > "$STAGE/.metadata_never_index"
-if [ -f "$APP_PATH/Contents/Resources/AppIcon.icns" ]; then
-  cp "$APP_PATH/Contents/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
-fi
-
-# 3. Create writable HFS+ disk image sized with generous headroom for .DS_Store and HFS+ catalog.
-STAGE_KB="$(du -sk "$STAGE" | awk '{print $1}')"
+# Size the empty HFS+ image before taking the lock. Leave room for the catalog and layout.
+APP_KB="$(du -sk "$APP_PATH" | awk '{print $1}')"
+BG_KB="$(du -sk "$BG_CACHE" | awk '{print $1}')"
+STAGE_KB=$(( APP_KB + BG_KB ))
 IMAGE_KB=$(( STAGE_KB + STAGE_KB / 4 + 32768 ))
 lock_hdiutil
-retry_hdiutil create -quiet -ov -srcfolder "$STAGE" -volname "$VOLNAME" -fs HFS+ -size "${IMAGE_KB}k" -format UDRW "$RW_DMG"
+retry_hdiutil create -quiet -ov -volname "$VOLNAME" -fs HFS+ -size "${IMAGE_KB}k" -type UDIF "$RW_DMG"
 
-# 4. Attach read-write (nobrowse, no Finder GUI needed), hide metadata, set custom volume icon bit, and write .DS_Store.
+# Copy the app and write the layout in one mount to avoid a second eject under the lock.
 # The mount point stays /Volumes/<VOLNAME>: the background's alias names it (mac-dmg-layout.py).
 ATTACHED=1
 for attempt in 1 2 3; do
@@ -222,9 +206,16 @@ MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$1 ~ /^\/dev\/disk/ && 
   exit 1
 }
 
-chflags hidden "$MOUNT_POINT/.background" 2>/dev/null || true
+# Keep Spotlight off the volume before copying the app. Indexing can delay the eject.
+: > "$MOUNT_POINT/.metadata_never_index"
 chflags hidden "$MOUNT_POINT/.metadata_never_index" 2>/dev/null || true
-if [ -f "$MOUNT_POINT/.VolumeIcon.icns" ]; then
+mkdir -p "$MOUNT_POINT/.background"
+cp "$BG_CACHE" "$MOUNT_POINT/.background/background.tiff"
+chflags hidden "$MOUNT_POINT/.background" "$MOUNT_POINT/.background/background.tiff" 2>/dev/null || true
+ditto "$APP_PATH" "$MOUNT_POINT/$APP_BASENAME"
+ln -s /Applications "$MOUNT_POINT/Applications"
+if [ -f "$APP_PATH/Contents/Resources/AppIcon.icns" ]; then
+  cp "$APP_PATH/Contents/Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
   chflags hidden "$MOUNT_POINT/.VolumeIcon.icns" 2>/dev/null || true
   # Set kHasCustomIcon (0x0400) in the volume root's 32-byte FinderInfo xattr (bytes 8..9).
   xattr -wx com.apple.FinderInfo \
