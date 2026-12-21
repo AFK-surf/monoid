@@ -224,7 +224,13 @@ fn atomic_child(w : World, d : fs::Dir, name : String, data : Bytes, mode : Int,
     let _ = fs::dir_remove_file(w, d, tmp)
     return Err(-1)
   }
-  match fs::dir_rename(w, d, tmp, d, name) {
+  let moved = if fs::is_windows() {
+    // timer: wait only for transient Windows rename locks.
+    rename_retrying(true, fn() { fs::dir_rename(w, d, tmp, d, name) }, fn(ms) { sleep_ms(w, ms) })
+  } else {
+    fs::dir_rename(w, d, tmp, d, name)
+  }
+  match moved {
     Ok(_) => ()
     Err(e) => {
       let _ = fs::dir_remove_file(w, d, tmp)

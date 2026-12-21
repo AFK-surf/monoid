@@ -120,6 +120,33 @@ static wchar_t *temporary(wchar_t *path) {
         swprintf(tmp, n, L"%ls.tmp-%lu", path, GetCurrentProcessId());
     return tmp;
 }
+static int is_transient_win_lock(DWORD err) {
+    return err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION;
+}
+static int wait_for_lock(DWORD err, size_t attempt) {
+    static const DWORD delays[] = {20, 40, 80, 160};
+    if (!is_transient_win_lock(err) || attempt >= sizeof delays / sizeof delays[0])
+        return 0;
+    Sleep(delays[attempt]);
+    return 1;
+}
+static int move_replace_retrying(const wchar_t *src, const wchar_t *dst) {
+    for (size_t attempt = 0; !MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING); ++attempt) {
+        if (!wait_for_lock(GetLastError(), attempt))
+            return 0;
+    }
+    return 1;
+}
+static int delete_if_exists_retrying(const wchar_t *path) {
+    for (size_t attempt = 0; !DeleteFileW(path); ++attempt) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND)
+            return 1;
+        if (!wait_for_lock(err, attempt))
+            return 0;
+    }
+    return 1;
+}
 int sf_put(const char *name, const char *s, int n) {
     wchar_t *path = wide(name), *tmp = temporary(path);
     int rc = -1;
@@ -136,7 +163,7 @@ int sf_put(const char *name, const char *s, int n) {
         n -= wrote;
         s += wrote;
     }
-    if (CloseHandle(h) && !n && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING))
+    if (CloseHandle(h) && !n && move_replace_retrying(tmp, path))
         rc = 0;
     else
         DeleteFileW(tmp);
@@ -169,8 +196,7 @@ int sf_save(const char *source, const char *target, const char *meta) {
     DeleteFileW(tmp);
     if (!CreateHardLinkW(tmp, src, NULL) && !CopyFileW(src, tmp, TRUE))
         goto done;
-    if ((DeleteFileW(old) || GetLastError() == ERROR_FILE_NOT_FOUND) &&
-        MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING))
+    if (delete_if_exists_retrying(old) && move_replace_retrying(tmp, dst))
         rc = 0;
     else
         DeleteFileW(tmp);
