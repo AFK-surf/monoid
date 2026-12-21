@@ -1,6 +1,6 @@
 // Everything a self-hosted still.fail cloud runs, into one directory (README.md): workerd (the `workerd` package's
 // binary, pinned in package.json), the Workers bundled as wrangler bundles them, the config (config.ts), the static
-// sites (`pnpm run build:cloud`'s dist/cloud-web, -admin, -org, -preview: built first unless --sites-built) and `run`, which
+// sites (`pnpm run build:cloud`'s dist/cloud-web, -admin, -preview: built first unless --sites-built) and `run`, which
 // starts it with its directories and addresses.
 //   node selfhost/build.ts [--out DIR] [--sites-built | --no-sites]       (default DIR: ../dist/selfhost)
 // (--no-sites: the sites' directories empty, a cloud of the API alone: side/selfhost.test.ts's)

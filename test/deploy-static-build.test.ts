@@ -63,7 +63,6 @@ deploy.wrangler = lambda *args, **kwargs: None
 os.environ["STILLFAIL_BETA"] = "on"
 for parts, built, sites in (
     (["admin"], [["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]], ("cloud-admin",)),
-    (["org"], [["bash", "pion/org-console/scripts/build-web.sh"]], ("cloud-org",)),
     (["preview"], [["node", "cloud/build-static.ts", "--preview"]], ("cloud-preview",)),
     (["site-beta"], [["node", "website/build.mjs", "--site", deploy.beta_zone(), "--out", "dist/site-beta"]], None),
 ):
@@ -72,25 +71,6 @@ for parts, built, sites in (
     deploy.main()
     assert runs == built, (parts, runs)
     assert rebranded == ([sites] if sites else []), (parts, rebranded)
-runs.clear(); rebranded.clear()
-deploy.shutil.which = lambda _: None
-os.environ.pop("PIONC", None)
-sys.argv = ["deploy.py", "--dry-run", "org"]
-deploy.main()
-assert not runs and not rebranded
-sys.argv = ["deploy.py", "org"]
-try:
-    deploy.main()
-except SystemExit as error:
-    assert "no pionc" in str(error), error
-else:
-    raise AssertionError("missing compiler and assets")
-index = deploy.REPO / "dist/cloud-org/index.html"
-index.parent.mkdir(parents=True)
-index.touch()
-sys.argv = ["deploy.py", "--dry-run", "org"]
-deploy.main()
-assert not runs and rebranded == [("cloud-org",)]
 `);
 });
 

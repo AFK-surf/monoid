@@ -1,6 +1,6 @@
 // still.fail cloud's workerd config (capnp), made from the wrangler files as Cloudflare reads them: the API
 // (wrangler.jsonc: its Durable Objects, SQLite on a local disk; its bucket and email, stand-ins of this directory), the
-// static sites (wrangler.web/admin/org/preview.jsonc: their files on disk, served as their `assets` say), and in front of
+// static sites (wrangler.web/admin/preview.jsonc: their files on disk, served as their `assets` say), and in front of
 // them the router, which sends each request to the Worker the routes give its host and path. What names the cloud
 // (its origins, its relay, its admin, its sign-in) is read from the environment as workerd starts (fromEnvironment), so
 // one build is any cloud's: nothing of still.fail's hosted service's is put in (the vars that name its hosts or relays
@@ -31,7 +31,7 @@ type Wrangler = {
 export const wrangler = (file: string): Wrangler => parse(readFileSync(join(CLOUD, file), "utf8"));
 
 /** The static sites, by the Worker the router names them (and the directory their files are copied to, build.ts). */
-export const SITES = { web: "wrangler.web.jsonc", admin: "wrangler.admin.jsonc", org: "wrangler.org.jsonc", preview: "wrangler.preview.jsonc" } as const;
+export const SITES = { web: "wrangler.web.jsonc", admin: "wrangler.admin.jsonc", preview: "wrangler.preview.jsonc" } as const;
 export type Site = keyof typeof SITES;
 /** Which of the cloud's hosts a request is on: PUBLIC_ORIGIN's, ADMIN_ORIGIN's, ORG_ORIGIN's or PREVIEW_ORIGIN's. */
 export type Role = "public" | "org" | "admin" | "preview";
@@ -52,9 +52,13 @@ const SECRETS = ["AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRE
  * here: a self-hosted cloud's relay is iroh-relay itself, at RELAY_URL.
  */
 export function routes(): Route[] {
-  const ROLE: Record<Site, Role> = { web: "public", admin: "admin", org: "org", preview: "preview" };
+  const ROLE: Record<Site, Role> = { web: "public", admin: "admin", preview: "preview" };
   const sites = Object.fromEntries((Object.keys(SITES) as Site[]).map((site) => [site, wrangler(SITES[site])])) as Record<Site, Wrangler>;
   const roles = new Map((Object.keys(SITES) as Site[]).map((site) => [sites[site].routes!.find((r) => r.custom_domain)!.pattern, ROLE[site]]));
+  // The organization host has API routes only. Its console is served separately.
+  const api = wrangler("wrangler.jsonc");
+  const orgOrigin = api.vars?.ORG_ORIGIN;
+  if (typeof orgOrigin === "string") roles.set(new URL(orgOrigin).hostname, "org");
   const of = (to: Route["to"], config: Wrangler): Route[] =>
     (config.routes ?? []).flatMap((r) => {
       const slash = r.pattern.indexOf("/");
@@ -62,7 +66,7 @@ export function routes(): Route[] {
       return role ? [{ role, path: r.custom_domain ? "*" : r.pattern.slice(slash), to }] : [];
     });
   // (the routes first: they take precedence over a custom domain, as on Cloudflare)
-  const all = [...of("api", wrangler("wrangler.jsonc")), ...(Object.keys(SITES) as Site[]).flatMap((site) => of(site, sites[site]))];
+  const all = [...of("api", api), ...(Object.keys(SITES) as Site[]).flatMap((site) => of(site, sites[site]))];
   return all.sort((a, b) => Number(a.path === "*") - Number(b.path === "*"));
 }
 

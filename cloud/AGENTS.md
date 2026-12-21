@@ -19,7 +19,7 @@
 - The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
-  only when changed), the static web, admin, org, preview, status and site. Keep
+  only when changed), the static web, admin, preview, status and site. Keep
   Worker, Durable Object, bucket and secret names unchanged to preserve data.
 - `src/directory.ts` (one SQLite Durable Object, `primary`) is who belongs where, every change one transaction: the
   rows stay together, as splitting them would make most changes span objects. What grows with devices, stations or

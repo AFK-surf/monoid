@@ -98,7 +98,6 @@ jobs:
       station_tests: ${{ steps.plan.outputs.station_tests }}
       station_tests_pr: ${{ steps.plan.outputs.station_tests_pr }}
       pion_scale: ${{ steps.plan.outputs.pion_scale }}
-      server_check: ${{ steps.plan.outputs.server_check }}
       release_smoke: ${{ steps.plan.outputs.release_smoke }}
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_base: ${{ steps.plan.outputs.check_base }}
@@ -3071,248 +3070,6 @@ jobs:
           export STILLFAIL_STATION_FILES="$files"
           exec sh scripts/check.sh full "$range"
 
-  # Gleam + OTP 29 / beamc Org control-plane quick verification (single job, strictly <= 3 minutes).
-  server-check:
-    needs: [plan]
-    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.server_check == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
-          POSTGRES_PASSWORD: "monoid_test_scram"
-          POSTGRES_DB: monoid
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="PGPASSWORD=monoid_test_scram pg_isready -h 127.0.0.1 -U postgres -d monoid"
-          --health-interval=2s
-          --health-timeout=2s
-          --health-retries=15
-    env:
-      OTP_VERSION: "29.1.2"
-      GLEAM_VERSION: "1.19.2"
-      PGHOST: "127.0.0.1"
-      PGPORT: "5432"
-      PGUSER: "postgres"
-      PGPASSWORD: "monoid_test_scram"
-      PGDATABASE: "monoid"
-    steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &server-check-paths |
-            .github
-            scripts
-            server
-            pion/base
-            pion/rules
-            pion/sched
-            pion/station
-            pion/station-main
-          sparse-checkout-cone-mode: false
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *server-check-paths
-          sparse-checkout-cone-mode: false
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - id: beam-cache
-        if: github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/.setup-beam
-          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
-      - id: beam-cache-mg
-        if: github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/.setup-beam
-          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
-      - if: steps.beam-cache.outputs.cache-hit != 'true' && steps.beam-cache-mg.outputs.cache-hit != 'true'
-        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ env.OTP_VERSION }}
-          gleam-version: ${{ env.GLEAM_VERSION }}
-      - run: |
-          echo "$RUNNER_TEMP/.setup-beam/otp/bin" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/.setup-beam/gleam/bin" >> "$GITHUB_PATH"
-      - if: github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/monoid-server/beamc-*
-            ~/.cache/pion-station-toolchain
-            server/_build/pion_helper
-            server/_build/pion_helper.stamp
-            server/_build/crypto_nif
-            server/_build/dual_beamc
-          key: server-tools-quick-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**') }}
-      - if: github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/monoid-server/beamc-*
-            ~/.cache/pion-station-toolchain
-            server/_build/pion_helper
-            server/_build/pion_helper.stamp
-            server/_build/crypto_nif
-            server/_build/dual_beamc
-          key: server-tools-quick-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**') }}
-      - run: |
-          if ! command -v gcc >/dev/null 2>&1 \
-            || [ ! -f "$(gcc -print-file-name=libcrypto.a 2>/dev/null)" ] \
-            || [ ! -f "$(gcc -print-file-name=libz.a 2>/dev/null)" ] \
-            || [ ! -f "$(gcc -print-file-name=libzstd.a 2>/dev/null)" ]; then
-            sudo -n apt-get update -qq
-            sudo -n apt-get install -y -qq libssl-dev zlib1g-dev libzstd-dev
-          fi
-        timeout-minutes: 1
-      - run: |
-          BEAMC_BIN="$(bash server/fetch-beamc.sh)"
-          echo "BEAMC=$BEAMC_BIN" >> "$GITHUB_ENV"
-      - env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: bash server/check.sh quick
-        timeout-minutes: 2
-
-  # Gleam + OTP 29 / beamc Org control-plane full verification in parallel (clean beamc binary,
-  # isolated NIF PoC build + concurrent fuzz, and 6-seed 3-engine PBT with REQUIRE_GLEAM=1).
-  server-check-full:
-    needs: [plan]
-    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.server_check == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
-          POSTGRES_PASSWORD: "monoid_test_scram"
-          POSTGRES_DB: monoid
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="PGPASSWORD=monoid_test_scram pg_isready -h 127.0.0.1 -U postgres -d monoid"
-          --health-interval=2s
-          --health-timeout=2s
-          --health-retries=15
-    env:
-      OTP_VERSION: "29.1.2"
-      GLEAM_VERSION: "1.19.2"
-      PGHOST: "127.0.0.1"
-      PGPORT: "5432"
-      PGUSER: "postgres"
-      PGPASSWORD: "monoid_test_scram"
-      PGDATABASE: "monoid"
-    steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &server-check-full-paths |
-            .github
-            package.json
-            pnpm-lock.yaml
-            .node-version
-            scripts
-            server
-            shared
-            client/i18n
-            client/limits.ts
-            station/pnpm-lock.yaml
-            pion/base
-            pion/rules
-            pion/sched
-            pion/station
-            pion/station-main
-            cloud
-          sparse-checkout-cone-mode: false
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *server-check-full-paths
-          sparse-checkout-cone-mode: false
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - uses: ./.github/actions/setup
-        with: { pnpm-save: 'false' }
-      - run: (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-        timeout-minutes: 1
-      - id: beam-cache
-        if: github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/.setup-beam
-          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
-      - id: beam-cache-mg
-        if: github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/.setup-beam
-          key: server-beam-v1-${{ runner.os }}-${{ env.OTP_VERSION }}-${{ env.GLEAM_VERSION }}
-      - if: steps.beam-cache.outputs.cache-hit != 'true' && steps.beam-cache-mg.outputs.cache-hit != 'true'
-        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ env.OTP_VERSION }}
-          gleam-version: ${{ env.GLEAM_VERSION }}
-      - run: |
-          echo "$RUNNER_TEMP/.setup-beam/otp/bin" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/.setup-beam/gleam/bin" >> "$GITHUB_PATH"
-      # Only cache tools independent of the server beams. Rebuild dual_beamc from this checkout.
-      - if: github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/monoid-server/beamc-*
-            ~/.cache/pion-station-toolchain
-            server/_build/pion_helper
-            server/_build/pion_helper.stamp
-            server/_build/crypto_nif
-            server/_build/nif_poc
-          key: server-tools-full-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh', 'pion/station/packages/js_json/**', 'pion/station/packages/host_shim/**', 'pion/station/packages/sql_db/**', 'pion/station/packages/sqlite_ffi/**', 'pion/station/packages/station_fs_ops/**', 'server/check.sh', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
-      - if: github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/monoid-server/beamc-*
-            ~/.cache/pion-station-toolchain
-            server/_build/pion_helper
-            server/_build/pion_helper.stamp
-            server/_build/crypto_nif
-            server/_build/nif_poc
-          key: server-tools-full-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh', 'pion/station/packages/js_json/**', 'pion/station/packages/host_shim/**', 'pion/station/packages/sql_db/**', 'pion/station/packages/sqlite_ffi/**', 'pion/station/packages/station_fs_ops/**', 'server/check.sh', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
-      - run: |
-          if ! command -v gcc >/dev/null 2>&1 \
-            || [ ! -f "$(gcc -print-file-name=libcrypto.a 2>/dev/null)" ] \
-            || [ ! -f "$(gcc -print-file-name=libz.a 2>/dev/null)" ] \
-            || [ ! -f "$(gcc -print-file-name=libzstd.a 2>/dev/null)" ]; then
-            sudo -n apt-get update -qq
-            sudo -n apt-get install -y -qq libssl-dev zlib1g-dev libzstd-dev
-          fi
-        timeout-minutes: 1
-      - run: |
-          BEAMC_BIN="$(bash server/fetch-beamc.sh)"
-          echo "BEAMC=$BEAMC_BIN" >> "$GITHUB_ENV"
-      - env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: bash server/check.sh full
-        timeout-minutes: 3
-
   # The Pion core's scale gate (pion/client-core/test/pion-scale-gate.test.mjs), a branch's: one job, its corpus taken
   # from the Actions cache main keeps by what it is made of (scale-corpus.yml), made here only where main kept none of
   # it (each size by the Pion core, two at a time). One job, not a corpus job before it: a second hop queues
@@ -4354,7 +4111,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, server-check, server-check-full, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -4709,71 +4466,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
-  org-web:
-    needs: [plan]
-    if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.parts, 'org')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: &pipeline-org-web-paths |
-            .github/actions
-            pion/app
-            pion/ui
-            pion/org-console
-            website/assets/fonts
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pipeline-org-web-paths
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - uses: ./.github/actions/node
-      - uses: ./.github/actions/pion-ui
-        with: { slot: org-web, seed: pion-ui-cas-web-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
-      - id: web-tools
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
-      - name: Ensure wasm-opt and esbuild
-        run: |
-          set -eu
-          T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
-            mkdir -p "$T"
-            D="$RUNNER_TEMP/web-tools"
-            mkdir -p "$D"
-            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
-              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
-            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
-            curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
-            echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
-            tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
-            install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
-            rm -rf "$D"
-          fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
-      - run: bash pion/org-console/scripts/build-web.sh
-      - run: node pion/org-console/scripts/test-org-web.mjs dist/cloud-org
-      - uses: actions/upload-artifact@v7
-        with: { name: "org-web-${{ github.sha }}", path: dist/cloud-org, retention-days: 7 }
-
   static:
-    needs: [plan, natives-build-wasm, api, app-web, org-web]
+    needs: [plan, natives-build-wasm, api, app-web]
     # After the API (a page may need what it adds), or without it when it did not change. The app's page (app-web) only
     # when the web app goes out (web_beta, or a branch's release smoke): planned, it must have succeeded.
-    if: ${{ (github.ref != 'refs/heads/main' || !contains(needs.plan.outputs.parts, 'org') || needs.org-web.result == 'success') && !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -4813,9 +4510,6 @@ jobs:
       - if: (needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true') && steps.page.outcome == 'failure'
         uses: actions/download-artifact@v8
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
-      - if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.parts, 'org')
-        uses: actions/download-artifact@v8
-        with: { name: "org-web-${{ github.sha }}", path: dist/cloud-org }
       - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
         id: web-br-cache
         uses: actions/cache/restore@v6
@@ -4948,9 +4642,6 @@ jobs:
       - if: steps.parts.outputs.parts != '' && needs.plan.outputs.web_beta == 'true' && steps.page.outcome == 'failure'
         uses: actions/download-artifact@v8
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
-      - if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.parts, 'org')
-        uses: actions/download-artifact@v8
-        with: { name: "org-web-${{ github.sha }}", path: dist/cloud-org }
       - if: steps.parts.outputs.parts != '' && needs.plan.outputs.web_beta == 'true'
         uses: actions/cache/restore@v6
         continue-on-error: true
@@ -7148,8 +6839,8 @@ jobs:
 
   # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
-    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, org-web, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && (!contains(needs.plan.outputs.parts, 'org') || needs.org-web.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

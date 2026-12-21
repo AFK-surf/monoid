@@ -63,7 +63,7 @@ base_empty() {
       .github/*) [[ $path =~ $standalone_wf ]] || return 1 ;;
       client/i18n/catalog/*|pion/launcher/*|pion/client-core/*|web/public/*)
         [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]] || return 1 ;;
-      scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/org-console/*|pion/tui/*|pion/rules/*) ;;
+      scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/tui/*|pion/rules/*) ;;
       *) return 1 ;;
     esac
   done <<< "$1"
@@ -132,8 +132,6 @@ decide() {
   # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
   # it), the web's own pages, the native shell or the browser's iroh)
   if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web)\.ts)$)'; then static+=(admin); fi
-  # The organization console has its own Pion workspace. Film and tests never ship.
-  if has_but '^pion/org-console/(packages/|scripts/|web/|pion\.(toml|lock)$)' '(_test\.pion$|^pion/org-console/packages/org_console_film/|\.md$)' || has '^(website/assets/fonts/inter-latin\.woff2$|pion/ui/packages/sf_assets_data/src/jetbrains_mono\.ttf$|client/i18n/(brand\.ts|catalog/[^/]+/org\.json)$|pion/app/TOOLCHAIN(_SEED)?$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.org\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web|org-web)\.ts)$)'; then static+=(org); fi
   # (the preview host, cloud/src/preview.ts's files written by cloud/build-static.ts: its words (cloud/src/i18n.ts, the
   # client's common and cloud catalogs, the brand), its socket's script, and web/src/annotate bundled into it by vite
   # with what the lockfiles pin)
@@ -145,7 +143,7 @@ decide() {
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
-  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web|org-web)\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
@@ -223,10 +221,6 @@ decide() {
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
-  # Gleam + OTP 29 / beamc Org control-plane check (runs on both pull_request and merge_group).
-  server_check=false
-  local server_paths='^(server/|pion/rules/|pion/sched/packages/sched_core/|pion/base/packages/base_codec/|pion/station-main/packages/(station_common|station_rules_bridge)/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/(js_json|host_shim|sql_db|sqlite_ffi|station_fs_ops)/)|cloud/test/(org-pbt\.test|_org-pbt-harness)\.ts$|cloud/src/directory/(orgs|org-iam)\.ts$|scripts/(check|plan)\.sh$|\.github/workflows/pipeline\.yml$)'
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has "$server_paths"; then server_check=true; fi
   # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, Apple native host tests, and the launcher's
   # tests on macOS, whose own code there finds a front
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
@@ -417,7 +411,6 @@ print() {
     echo "station_tests=$station_tests"
     echo "station_tests_pr=$station_tests_pr"
     echo "pion_scale=$pion_scale"
-    echo "server_check=$server_check"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_base=$check_base"

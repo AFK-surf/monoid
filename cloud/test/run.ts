@@ -30,7 +30,6 @@ const FILE_WEIGHT_MS: Record<string, number> = {
   "test/admin-scale-cursors.test.ts": 7500,
   "test/org-security.test.ts": 7500,
   "test/org-ui-config.test.ts": 7000,
-  "test/org-bridge-contract.test.ts": 7000,
   "test/admin-hardening.test.ts": 6500,
   "test/push.test.ts": 6000,
   "test/provision-keys.test.ts": 6000,

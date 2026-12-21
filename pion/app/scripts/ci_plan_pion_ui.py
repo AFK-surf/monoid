@@ -272,14 +272,8 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
 })
 
 
-def _org_input(p: str) -> bool:
-    return (p.startswith("pion/org-console/") or p == "website/assets/fonts/inter-latin.woff2"
-            or p == "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf"
-            or bool(re.fullmatch(r"client/i18n/catalog/[^/]+/org\.json", p)))
-
-
 def _is_web_build_pr_direct(p: str) -> bool:
-    return _org_input(p) or p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
+    return p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
         "pion/app/packages/stillfail_web/",
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
@@ -573,10 +567,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if p in ALL_TRIGGER_EXACT:
             return {k: True for k in ALL_KEYS}
-
-        if _org_input(p):
-            out["ui_check"] = True
-            out["web_build"] = True
 
         app_pkg = _app_package_name(p)
         handled_narrow = False
@@ -1034,7 +1024,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
-    "scripts/org-console-words.allow",
     "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",
@@ -1394,11 +1383,11 @@ _CLIENT_CORE_CACHE_TREES = frozenset({
     "pion/station/packages/sqlite_ffi/",
 })
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "ui_check": _UI_CACHE_TREES | {"pion/org-console/"},
+    "ui_check": _UI_CACHE_TREES,
     "ui_smoke": _UI_CACHE_TREES,
     "ui_suites": _UI_CACHE_TREES,
     "host": _UI_CACHE_TREES,
-    "web_build": _UI_CACHE_TREES | {"pion/org-console/"},
+    "web_build": _UI_CACHE_TREES,
     "fullstack": _UI_CACHE_TREES | {
         "pion/fullstack/",
         "pion/station/packages/",
@@ -1426,7 +1415,6 @@ _CACHE_TEST_ROOTS = {
     "ui_check": (
         *(f"pion/app/packages/{pkg}/" for pkg in _UI_CHECK_APP_TEST_PACKAGES),
         *(f"pion/ui/packages/{pkg}/" for pkg in ("sf", "sf_assets_data", "sf_assets_native", "sf_assets_web", "sf_test")),
-        "pion/org-console/packages/org_console/",
     ),
     "ui_smoke": ("pion/app/packages/stillfail/", "pion/app/packages/sfstorybook/", "pion/app/packages/sfapp/"),
     "ui_suites": tuple(f"pion/app/packages/{pkg}/" for pkg in (
