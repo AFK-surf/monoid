@@ -209,7 +209,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
+    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     owner.failover.load_spent(db, owner.wall_ms(w))
@@ -1165,6 +1165,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   remoting.events.tell_live(session, payload)
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
+                note_live_said(owner, session, payload)
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               }
               Some(Notified(_)) => {
@@ -2062,6 +2063,7 @@ fn actor_handle_ended_with(
     }
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
+    clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
     on_stopping(run)
     return false
@@ -2117,6 +2119,7 @@ fn actor_handle_ended_with(
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)
+    clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     if has_suspended_turn(owner, key) { on_suspended() }
@@ -2148,6 +2151,7 @@ fn actor_handle_ended_with(
     true
   }
   if rotated { on_finished() } else { on_finished_held() }
+  clear_said_turn(owner, key)
   // (a turn ended completed with its state in a chat nobody named: its agent asked to name it, name_untitled.pion)
   // (none asked to name its chat in an old context an afresh could not rotate)
   if error.is_none() && !is_compact && rotated {

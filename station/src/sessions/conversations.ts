@@ -188,6 +188,7 @@ async function pendingForState(hub: Hub, key: string, threadsOf: () => number[])
 }
 
 const NEED_VISIBLE_QUESTION = "need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person";
+const UNPOSTED_ALL_DONE = "Your ordinary output is not visible in the chat, and done alone is not a message to the person. Post your reply with chat_post kind=all_done, or give about pointing to a message if no new reply is needed.";
 
 /// As for a named question, the latest default card must be checked in the state-writing transaction.
 async function recordPendingForTurn(hub: Hub, key: string, actor: Actor, turn: string, kind: DeclaredState,
@@ -865,6 +866,16 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
   } else about = stateAbout(hub, key, kind, args);
   if (kind.kind === "need_help" && about === null && args.kind !== "block") {
     throw new Error(NEED_VISIBLE_QUESTION);
+  }
+  if (
+    kind.kind === "all_done" &&
+    about === null &&
+    args.kind !== "final" &&
+    !hub.isHostIsolated(key) &&
+    actorOf(hub, key)?.hasUnpostedText() === true &&
+    hub.store.hasUnrepliedPersonTurn(key)
+  ) {
+    throw new Error(UNPOSTED_ALL_DONE);
   }
   if (checkingQuestion) {
     if (questionActor && questionTurn !== null &&

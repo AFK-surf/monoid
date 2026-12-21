@@ -56,11 +56,34 @@ fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
 fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, allocate~ : (World) -> String = new_id) -> Bool {
   let id = base_codec::json_str(run.turn)
   let k = base_codec::json_str(key)
-  let row = match db.first("SELECT kind,declared,started_at,thread FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
+  let row = match db.first("SELECT kind,declared,started_at,thread,person,about_ts FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
     Ok(Some(r)) => r
-    _ => { let _ = owner.nudging.remove(key); return false }
+    _ => { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   }
-  if !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); return false }
+  let mut unposted_all_done = false
+  if text_column(row,"declared") == "all_done" && text_column(row,"about_ts") == "" && !run.progress_post && !cmft_host_isolated(db, key) {
+    let from_live = unposted_said_text(owner, key, run.turn)
+    let said = if from_live != "" {
+      from_live
+    } else {
+      match owner.nudging.get(key) { Some(n) => n.answer.trim(); None => "" }
+    }
+    if said != "" {
+      match is_unreplied_person_turn_in_tx(db, key, row) {
+        Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
+          Ok(changed) if changed > 0 => {
+            heard_answer(owner, key, run.turn, said)
+            row.set("declared", base_codec::json_null())
+            unposted_all_done = true
+          }
+          Ok(_) => ()
+          Err(err) => io_eprintln(w, "nudge: clear unposted all_done failed: " + err.message)
+        }
+        _ => ()
+      }
+    }
+  }
+  if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   // A turn that ended with no state on a card it posted (since started_at), still waiting:
   // end it need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289).
   if text_column(row,"declared") == "" {

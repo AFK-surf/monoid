@@ -152,6 +152,8 @@ struct TurnOwner {
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
+  // Unposted ordinary assistant text streamed during the active turn (unposted_reply.pion).
+  said_turns : Map[String,SaidTurn]
   // The chats each session was asked to name (name_untitled.pion; actor_run_turn.pion `asked_to_name`): once a chat.
   asked_to_name : Map[String,Array[String]]
   // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.

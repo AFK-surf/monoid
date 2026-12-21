@@ -54,6 +54,8 @@ type Mirror = {
   closed: boolean;
   /// An afresh owed: its context could not be rotated as its turn ended (said only when so).
   afreshPending?: boolean;
+  /// Whether this turn emitted ordinary assistant text without posting to the chat (said only when so).
+  unpostedText?: boolean;
 };
 
 /// What the program asks of the station that is no session's, and tells it, under a key of its own (`shell`).
@@ -765,6 +767,11 @@ export class MbActor {
   /// Whether a message was given to its running turn and its model has not read it yet.
   hasUnread(): boolean {
     return this.#mirror.unread.length > 0;
+  }
+
+  /// Whether this turn emitted ordinary assistant text without posting to the chat.
+  hasUnpostedText(): boolean {
+    return this.#mirror.unpostedText === true;
   }
 
   currentTurnId(): string | null {

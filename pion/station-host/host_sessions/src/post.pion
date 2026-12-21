@@ -92,6 +92,7 @@ pub struct StateWriteRetryJob {
   done : host_http::Pending
   busy_wait_ms : Int
   deadline_ms : Int64
+  unposted_text : Bool
 }
 
 fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World) -> Unit {
@@ -148,6 +149,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       allow_sync_prep=false,
       out_seq=Some(seq_out),
       out_posted=Some(posted),
+      unposted_text=self.unposted_text,
     )
     wdb.close()
     match res {
@@ -290,7 +292,8 @@ fn post_state_async(
   if (!post || field(args, "kind") != "") && turn_id == "" {
     return Some(text_result("no active turn", true))
   }
-  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false) {
+  let unposted_text = !post && has_unposted_said(owner, key, turn_id)
+  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false, unposted_text=unposted_text) {
     Ok(res) => Some(res)
     Err(why) if why == "SQLITE_BUSY" || why.starts_with("PENDING_PREP:") => {
       let job = StateWriteRetryJob::{
@@ -305,6 +308,7 @@ fn post_state_async(
         done: done,
         busy_wait_ms: 5000,
         deadline_ms: 30000L,
+        unposted_text: unposted_text,
       }
       if waits.submit(Job::StateWriteRetry(job)) {
         return None
@@ -316,7 +320,8 @@ fn post_state_async(
 }
 
 fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
-  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged) {
+  let unposted_text = !post && match owner.active.get(key) { Some(r) => has_unposted_said(owner, key, r.turn); None => false }
+  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged, unposted_text=unposted_text) {
     Ok(res) => res
     Err(why) => text_result(why, true)
   }
@@ -338,6 +343,7 @@ fn post_state_core(
   places : Option[host_connects::Places] = None,
   pre_staged : Option[PreStagedPost] = None,
   out_posted : Option[Array[base_codec::Json]] = None,
+  unposted_text : Bool = false,
 ) -> Result[base_codec::Json, String] {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
@@ -388,9 +394,9 @@ fn post_state_core(
     let run_tx = fn() -> Result[String, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
         let turn = if expected_turn != "" {
-          t.first("SELECT id FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL LIMIT 1",[base_codec::json_str(expected_turn),sender])?
+          t.first("SELECT id,kind,person,thread,started_at FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL LIMIT 1",[base_codec::json_str(expected_turn),sender])?
         } else {
-          t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1",[sender])?
+          t.first("SELECT id,kind,person,thread,started_at FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1",[sender])?
         }
         if kind != "" && turn.is_none() {
           return Err(reject(if expected_turn != "" { "the turn ended while checking the question" } else { "no active turn" }))
@@ -534,6 +540,14 @@ fn post_state_core(
               }
             }
             _ => None
+          }
+          if !post && kind == "all_done" && about.is_none() && unposted_text && !cmft_host_isolated(t, key) {
+            match turn {
+              Some(tr) => if is_unreplied_person_turn_in_tx(t, key, tr)? {
+                return Err(reject(UNPOSTED_ALL_DONE))
+              }
+              None => ()
+            }
           }
         }
         // As Node's chat_post (conversations.ts): a state's about is what was said, else for need_human the card still
@@ -750,6 +764,9 @@ fn post_state_core(
             progress_seq=committed_prog_seq,
             db=Some(db),
           )
+          if post && field(args, "withdraw") == "" {
+            note_turn_posted(owner, key, committed_turn)
+          }
           if posted.length() > 0 || field(args, "withdraw").trim() != "" {
             match owner.mcp {
               Some(m) if m.asks.has_any_pending() => m.prune_ended_in_thread(m.writer.w, db, owner.data, None)

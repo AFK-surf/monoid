@@ -758,6 +758,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 1,
     deadline_ms: 5000L,
+    unposted_text: false,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L }, on_busy=fn() -> Unit {
     if busy_hits.fetch_add(1) == 0 {
@@ -883,6 +884,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
+    unposted_text: false,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "legacy retry reply waits for actor StateWriteDone")
@@ -929,6 +931,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       done: host_http::Pending::waiting(stop_ch2),
       busy_wait_ms: 5000,
       deadline_ms: 5000L,
+      unposted_text: false,
     }
     stopped_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
     let r2 = match stop_ch2.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply") }

@@ -955,6 +955,10 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
   if a.afresh_pending {
     fields.push(("afreshPending", sessions_core::jbool(true)))
   }
+  // Whether this turn wrote ordinary assistant text without posting to the chat (conversations.ts `chatState`).
+  if !a.posted && a.last_said != "" {
+    fields.push(("unpostedText", sessions_core::jbool(true)))
+  }
   let state = base_codec::json_obj(fields)
   let said = base_codec::json_stringify(builders_core::normalize_json(state))
   if said == a.mirrored {
