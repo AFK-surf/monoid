@@ -2115,3 +2115,23 @@ test("workspace search skips assigned pages, carries the query and cursor, and s
   assert.deepEqual(await api.admin.searchWorkspaces("op", ""), []);
   assert.equal(pages, 4);
 });
+
+test("a support session requires a complete response and reports access and configuration errors", async () => {
+  const { idb } = browser();
+  const { api } = await signedIn(idb, [account()]);
+  const start = () => api.admin.startOrgSupportSession("op", "acme/labs");
+  const session = { code: "sample", org: "acme/labs", expires_at: 123, url: "https://org.example.com" };
+  answer = () => json(session);
+  assert.deepEqual(await start(), session);
+  assert.deepEqual(calls.filter(to("/v1/admin/orgs/acme%2Flabs/support-session")).map(({ method, body }) => ({ method, body })),
+    [{ method: "POST", body: {} }]);
+  for (const key of Object.keys(session)) {
+    answer = () => json({ ...session, [key]: null });
+    await assert.rejects(start(), { code: "invalid_response" });
+  }
+  for (const [code, status] of [["platform_access_disabled", 403], ["org_origin_not_configured", 503]] as const) {
+    answer = () => json({ error: code }, status);
+    assert.equal(api.CLOUD_WORDS[code], `web-pages.admin.orgs.error.${code}`);
+    await assert.rejects(start(), { code, status });
+  }
+});

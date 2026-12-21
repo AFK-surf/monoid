@@ -3,7 +3,7 @@
 // and a save sends all four for a new organization and only what changed for an edited one.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_GUARDRAILS, guardrailsOf, DEFAULT_PRESET, PRESETS, QUOTA_MAX, presetOf, saveInput, stepAt, stepped, valid, written } from "../web/src/admin/org-quotas.ts";
+import { DEFAULT_GUARDRAILS, guardrailsOf, DEFAULT_PRESET, PRESETS, QUOTA_MAX, presetOf, openSupportSession, type PopupWindow, saveInput, stepAt, stepped, valid, written } from "../web/src/admin/org-quotas.ts";
 
 test("a new organization starts at the team size, and each size is found from its four numbers", () => {
   assert.deepEqual(PRESETS[DEFAULT_PRESET], { seats: 50, workspaces: 20, stations: 20, rigs: 20 });
@@ -71,4 +71,71 @@ test("creation omits default guardrails, edits send only changes including false
   assert.equal(saveInput(org, { ...form, guardrails }), null);
   assert.deepEqual(saveInput(org, { ...form, guardrails: { ...guardrails, allow_byod_station: false, xshare_policy: "by_workspace" } }),
     { allow_byod_station: false, xshare_policy: "by_workspace" });
+});
+
+test("only creation can grant platform access, and only for the selected duration", () => {
+  const form = { name: "Acme Labs", owner: "lin@example.com", active: true, values: written(PRESETS.team) };
+  const org = { name: "Acme", status: "active" as const, max: PRESETS.team, platform_access_until: 123 };
+  for (const platformAccessDays of [0, 7, 30] as const) {
+    const input = { ...form, platformAccessDays };
+    const create = saveInput(null, input)!;
+    assert.equal("platform_access_until" in create, false);
+    assert.equal("platform_access_days" in create, platformAccessDays > 0);
+    if (platformAccessDays) assert.equal(create.platform_access_days, platformAccessDays);
+    assert.deepEqual(saveInput(org, input), { name: form.name });
+    assert.equal(saveInput(org, { ...input, name: org.name }), null);
+  }
+});
+
+const session = { url: "https://org.example.com/", code: "a+/=", org: "Acme & Labs" };
+const blocked = () => new Error("popupBlocked");
+
+function popup(events: string[]): PopupWindow & { closed: boolean } {
+  return {
+    closed: false,
+    opener: {},
+    location: { replace(url: string) { events.push(url); } },
+    close() { events.push("close"); },
+  };
+}
+
+test("a blocked tab never requests a support code", async () => {
+  let starts = 0;
+  const error = blocked();
+  await assert.rejects(openSupportSession(() => null, async () => { starts++; return session; }, () => error),
+    (e) => e === error);
+  assert.equal(starts, 0);
+});
+
+test("the click opens a blank tab before requesting a code and detaches its opener before navigation", async () => {
+  const events: string[] = [];
+  const w = popup(events);
+  w.location.replace = (url) => { assert.equal(w.opener, null); events.push(url); };
+  const done = openSupportSession((...args) => {
+    assert.deepEqual(args, ["about:blank", "_blank"]);
+    events.push("open");
+    return w;
+  }, async () => { events.push("start"); return session; }, blocked);
+  assert.deepEqual(events, ["open", "start"]);
+  await done;
+  assert.deepEqual(events, ["open", "start", "https://org.example.com/#support_code=a%2B%2F%3D&org=Acme%20%26%20Labs"]);
+});
+
+test("a failed support request closes the tab and preserves the original error", async () => {
+  const events: string[] = [];
+  const error = new Error("platform_access_disabled");
+  await assert.rejects(openSupportSession(() => popup(events), async () => { throw error; }, blocked), (e) => e === error);
+  assert.deepEqual(events, ["close"]);
+});
+
+test("closing the tab during the request cancels navigation", async () => {
+  const events: string[] = [];
+  const w = popup(events);
+  let resolve!: (value: typeof session) => void;
+  const pending = new Promise<typeof session>((done) => { resolve = done; });
+  const done = openSupportSession(() => w, () => pending, blocked);
+  w.closed = true;
+  resolve(session);
+  await done;
+  assert.deepEqual(events, []);
 });

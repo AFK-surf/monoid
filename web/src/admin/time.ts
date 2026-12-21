@@ -6,7 +6,7 @@ import * as format from "../../../client/format.ts";
 import type { Stamp } from "../core/shapes.ts";
 
 /** Times kept in seconds (still.fail cloud's) and in milliseconds (the station's): present.ts SECONDS, MILLIS. */
-const SECONDS = new Set(["created_at", "expires_at", "used_at", "last_used_at", "revoked_at", "last_seen", "lastSeen", "updated_at", "delivered_at", "added_at"]);
+const SECONDS = new Set(["platform_access_until", "created_at", "expires_at", "used_at", "last_used_at", "revoked_at", "last_seen", "lastSeen", "updated_at", "delivered_at", "added_at"]);
 const MILLIS = new Set(["createdAt", "lastActiveAt", "lastUsedAt", "checkedAt", "resetsAt", "seenAt"]);
 
 /** A moment in words (present.ts `stamp`). */

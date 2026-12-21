@@ -336,6 +336,7 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
         _ => {
           let key=has(["action","name"],k)
           single(cell,value_of(a,x,k),if key {c.text_primary}else{c.text_secondary},small=date,strong=key)
+          if k=="name" && section(a)=="keys" && str(x,"created_by")=="operator" {single(cell,tr(a,"actor.operator"),c.text_tertiary,small=true)}
         }
       }
     })
@@ -415,6 +416,7 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
               compact(stack,fn(first){
                 if kind=="agents" { dot(first,if online(x) {c.fg_success_primary} else {c.fg_quaternary}) }
                 single(first,name,c.text_primary,strong=true)
+                if kind=="keys" && str(x,"created_by")=="operator" {single(first,tr(a,"actor.operator"),c.text_tertiary,small=true)}
               })
               compact(stack,fn(meta){
                 meta.gap(12.0)
@@ -551,6 +553,7 @@ fn record_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
   comma_ui::scroll_area_node(content,fn(p){
     p.pad(20.0).gap(12.0)
     heading(p,title_of(a,kind,x))
+    if kind=="keys" && str(x,"created_by")=="operator" {text(p,tr(a,"actor.operator"),page_colors().text_secondary,role=small_type)}
     let id=str(x,"id")
     if id!="" {
       compact(p,fn(r){

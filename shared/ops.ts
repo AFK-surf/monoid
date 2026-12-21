@@ -208,6 +208,8 @@ export const PARAMS: Record<string, string> = {
   "gitIdentity.list": "",
   "gitIdentity.set": "email?:string gitName?:string gitEmail?:string",
   "gitIdentity.delete": "email?:string",
+  "org.provisionTargets": "",
+  "org.createProvisionKey": "org:string name:string mode?:string workspace?:string pool?:string days?:number",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.connectL4es": "workspace:string",

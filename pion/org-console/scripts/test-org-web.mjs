@@ -649,3 +649,59 @@ console.log("path segments passed");
   assert.equal(popped().length,heard);
   console.log("browser history: moves push, the rest replaces, Back and Forward put the console back");
 }
+
+// Support codes are single use. The tab keeps only the short-lived session.
+{
+  const {autoSignIn}=await import(pathToFileURL(join(assets,names.get("org_bridge.mjs"))));
+  const support={org:"acme",expires_at:1810000000,platform_access_until:1810100000};
+  for (const outcome of ["logout","ended","invalid","disabled"]) {
+    const store=new Map(), calls=[], urls=[];
+    const location={origin:"https://org.monoid.build",hostname:"org.monoid.build",pathname:"/",search:"?tab=settings&org=other",hash:"#support_code=sample%2Bvalue"};
+    const fixture={...browser,location,sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
+      history:{replaceState(_,__,url){urls.push(url);location.hash=""}},
+      WebSocket:class {constructor(){assert.fail("support opened a socket")}},
+      async fetch(path,opts){
+        calls.push(path);
+        if(path==="/v1/auth/methods")return Response.json({password:true});
+        if(path==="/v1/me"){
+          assert.equal(opts.headers.authorization,"Bearer fixture");
+          return Response.json({error:"platform_access_ended"},{status:401});
+        }
+        assert.equal(path,"/v1/orgs/support/exchange");
+        assert.deepEqual(urls,["/"+location.search]);
+        assert.equal(opts.method,"POST");
+        assert.deepEqual(JSON.parse(opts.body),{code:"sample+value"});
+        if(outcome==="invalid")return Response.json({error:"invalid_support_code"},{status:401});
+        if(outcome==="disabled")return Response.json({error:"platform_access_disabled"},{status:403});
+        return Response.json({access_token:"fixture",...support});
+      }};
+    assert.equal(await autoSignIn(fixture),false);
+    assert.deepEqual(calls,[]);
+    store.set("org.account",JSON.stringify({access_token:"old",refresh_token:"old"}));
+    const first=await bridge(fixture)({op:"start"});
+    if(outcome==="invalid" || outcome==="disabled"){
+      assert.equal(first.status,outcome==="invalid"?401:403);
+      assert.equal(first.data.error,outcome==="invalid"?"invalid_support_code":"platform_access_disabled");
+      assert.equal(first.data.auth.password,true);
+    }else{
+      assert.deepEqual(JSON.parse(store.get("org.account")),{access_token:"fixture",support});
+      const dispatch=bridge(fixture);
+      for(const r of [first,await dispatch({op:"start"})]){
+        assert.equal(r.status,200);
+        assert.equal(r.data.signed,true);
+        assert.equal(r.data.org,"acme");
+        assert.equal(r.data.tab,"settings");
+        assert.deepEqual(r.data.support,support);
+        assert.equal(r.data.access_token,undefined);
+      }
+      await dispatch({op:"route",body:{org:"acme",tab:"settings",lang:"zh"}});
+      const exit=await dispatch(outcome==="logout"?{op:"logout"}:{op:"api",path:"/v1/me"});
+      assert.equal(exit.data.auth.password,true);
+      if(outcome==="logout"){assert.equal(exit.status,200);assert.equal(urls.at(-1),"/")}
+      else {assert.equal(exit.status,401);assert.equal(exit.data.error,"platform_access_ended")}
+    }
+    assert.equal(store.has("org.account"),false);
+    assert.deepEqual(calls,["/v1/orgs/support/exchange",...(outcome==="ended"?["/v1/me"]:[]),"/v1/auth/methods"]);
+  }
+}
+console.log("support code exchange, reload, no OAuth or socket, expiry, logout and refused links passed");

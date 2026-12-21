@@ -11,9 +11,26 @@ import * as css from "./console.css.ts";
 import { BYOD_RESOURCES, buildAdoptPayload, canConfirmAdopt, importableGuestEmails, parseEmails, pastedWorkspaceId, shortStationId, unclaimedStationsOf } from "./org-migration.ts";
 import type { Guardrails } from "./org-quotas.ts";
 import { PATH, useKept } from "./shared.tsx";
+import type { PlatformAccess } from "./types.ts";
+
+// Re-render at the next deadline, even if no organization changes on the server.
+export function usePlatformAccess(orgs: PlatformAccess[] | undefined) {
+  const [revision, refresh] = useState(0);
+  const now = Date.now() / 1000;
+  const enabled = ({ platform_access_until: until }: PlatformAccess) => typeof until === "number" && until > now;
+  let next = Infinity;
+  for (const org of orgs ?? []) if (enabled(org)) next = Math.min(next, org.platform_access_until!);
+  useEffect(() => {
+    if (next === Infinity) return;
+    // A 30-day grant exceeds the browser's maximum timeout.
+    const timer = setTimeout(() => refresh((n) => n + 1), Math.min(2_147_483_647, next * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [next, revision]);
+  return enabled;
+}
 
 type Target = { id: string; name: string };
-export type AdminOrgSummary = Target & Partial<Guardrails> & { status: "active" | "suspended" };
+export type AdminOrgSummary = Target & PlatformAccess & Partial<Guardrails> & { status: "active" | "suspended" };
 type Props = { account: Account; onClose(): void };
 type Imported = Awaited<ReturnType<typeof admin.importOrgMembers>>;
 type Preview = Awaited<ReturnType<typeof admin.previewAdoptWorkspace>>;
@@ -82,6 +99,10 @@ export function ClaimStationsDialog({ account, org, workspace, stations, onClose
   org: Target; workspace: Target; stations: readonly (Target & { managed?: "org" })[];
 }) {
   const toast = useToast();
+  const { value, error: loadError } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
+  const enabled = usePlatformAccess(value?.orgs);
+  const targetOrg = value?.orgs.find((o) => o.id === org.id);
+  const canAssist = !!targetOrg && targetOrg.status === "active" && enabled(targetOrg);
   const available = unclaimedStationsOf(stations);
   const [checked, setChecked] = useState(() => available.map((s) => s.id));
   const selected = available.filter((s) => checked.includes(s.id)).map((s) => s.id);
@@ -91,11 +112,13 @@ export function ClaimStationsDialog({ account, org, workspace, stations, onClose
     onClose();
   });
   return <Dialog open onClose={onClose} title={t("web-pages.admin.ws.claim")}
-    footer={<DialogFooter error={claim.error}>
+    footer={<DialogFooter error={loadError ?? claim.error}>
       <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-      <Button variant="primary" busy={claim.busy} disabled={!selected.length} onClick={() => claim.run()}>{t("web-pages.admin.orgs.confirmClaim")}</Button>
+      <Button variant="primary" busy={claim.busy} disabled={!selected.length || !canAssist} onClick={() => claim.run()}>{t("web-pages.admin.orgs.confirmClaim")}</Button>
     </DialogFooter>}>
     <TargetLine target={org} label={t("web-pages.admin.ws.org")} />
+    {targetOrg?.status === "active" && !canAssist && <span className={css.hint}>{t("web-pages.admin.orgs.platformAccessHint")}</span>}
+    {targetOrg?.status === "suspended" && <span className={css.warning}>{t("core-misc.cloud.org_suspended")}</span>}
     <TargetLine target={workspace} label={t("web-pages.admin.orgs.workspace")} />
     <div className={css.choices}>
       {available.map((s) => <label key={s.id} className={css.choice}>
@@ -142,11 +165,13 @@ type Adoption = Props & ({ fixedOrg: AdminOrgSummary; fixedWorkspace?: never } |
 export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClose }: Adoption) {
   const toast = useToast();
   const { value, error: loadError } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
+  const enabled = usePlatformAccess(value?.orgs);
   const active = value?.orgs.filter((o) => o.status === "active") ?? [];
   const [orgId, chooseOrg] = useState("");
   const [picked, pick] = useState<Target | null>(null);
   const org = fixedOrg ? (value ? value.orgs.find((o) => o.id === fixedOrg.id) ?? null : fixedOrg)
     : active.find((o) => o.id === orgId) ?? (!orgId && active.length === 1 ? active[0]! : null);
+  const canAssist = !!org && enabled(org);
   const workspace = fixedWorkspace ?? picked;
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -161,7 +186,7 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
     setSelected([]);
     setError(null);
     claim(false);
-    if (org?.status !== "active" || !workspace) return;
+    if (org?.status !== "active" || !canAssist || !workspace) return;
     void admin.previewAdoptWorkspace(account.sub, org.id, { workspace: workspace.id }).then((next) => {
       if (request !== reqId.current) return;
       setPreview(next);
@@ -174,7 +199,7 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
     preserve(true);
     refresh();
     return () => { reqId.current++; };
-  }, [account.sub, org?.id, org?.status, workspace?.id]);
+  }, [account.sub, org?.id, org?.status, canAssist, workspace?.id]);
 
   const allowed = canConfirmAdopt(org, preview);
   const report = (e: unknown) => setError(e instanceof Error ? e : new Error(String(e)));
@@ -191,7 +216,7 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
   });
   const counts = preview?.byod_required;
   const busy = importMembers.busy || adopt.busy || enableByod.busy;
-  const ready = org?.status === "active" && workspace && !loadError;
+  const ready = canAssist && org?.status === "active" && workspace && !loadError;
   return <Dialog open onClose={onClose} title={t("web-pages.admin.orgs.adopt")}
     footer={<DialogFooter error={loadError ?? error}>
       <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
@@ -208,6 +233,7 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
       <Select id="target-org" value={org?.id ?? ""} disabled={busy} onChange={chooseOrg} placeholder={t("web-pages.admin.orgs.choose")}
         options={active.map((o) => ({ value: o.id, label: o.name || o.id, hint: o.id }))} />
     </Field> : <Link className={css.link} to={PATH.orgs}>{t("web-pages.admin.orgs.noActive")}</Link>)}
+    {org?.status === "active" && !canAssist && <span className={css.hint}>{t("web-pages.admin.orgs.platformAccessHint")}</span>}
     {fixedOrg && allowed.blockedBySuspended && <span className={css.warning}>{t("core-misc.cloud.org_suspended")}</span>}
     {result && <Results result={result} />}
     {ready && !preview && !error && <span role="status" className={css.hint}>{t("web-pages.admin.orgs.previewing")}</span>}

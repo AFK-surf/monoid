@@ -3,9 +3,15 @@ import json,sys
 root=Path(__file__).resolve().parents[1]
 target=root/'packages/org_console/src/words.pion'
 out=['// Generated from client/i18n/catalog by scripts/words.py.','fn word(lang : String, key : String) -> String {','  match lang {']
+def unique(pairs):
+    table = dict(pairs)
+    if len(table) != len(pairs):
+        sys.exit(lang+' has duplicate keys')
+    return table
+
 keys=None
 for lang in ['zh','zh-TW','ja','ko','en']:
-    table=json.loads((root.parent.parent/'client/i18n/catalog'/lang/'org.json').read_text())
+    table=json.loads((root.parent.parent/'client/i18n/catalog'/lang/'org.json').read_text(), object_pairs_hook=unique)
     if keys is None: keys=sorted(table)
     if sorted(table)!=keys: sys.exit(lang+' has different keys')
     out.append('    '+('"' +lang+'"' if lang!='en' else '_')+' => match key {')

@@ -8,7 +8,7 @@ let quota_keys : Array[String] = ["seats", "workspaces", "stations", "rigs"]
 
 fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let c=page_colors()
-  let owner=writer(a) && has_org_perm(a,"org.settings.write")
+  let owner=can_edit_settings(a)
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
     col.gap(32.0)
@@ -40,14 +40,61 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         }
       }) |> ignore
     })
+    access_section(col,a,owner)
     col.box(fn(sec){
       sec.rigid().gap(12.0)
-      section_head(sec,a,tr(a,"keys"),tr(a,"keysHint"),fn(_){()})
       let data=shown(a)
+      let create=fn(r : view::View) -> Unit {
+        if makes_keys(a) && !a.busy {
+          command(r,a,tr(a,"newKey"),fn(){open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))])))},primary=true,leading?=if is_support(a) {Some(comma_icons::outlined_plus_small)} else {plus(a)},while_busy=true)
+        }
+      }
+      section_head(sec,a,tr(a,"keys"),tr(a,"keysHint"),fn(r){if data.length()>0 {create(r)}})
       if data.length()==0 {
         if a.busy {loading_line(sec,a)}
-        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if makes_keys(a) {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))])))} },primary=true)}})}
+        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),create)}
       } else {table(sec,a,layer,data)}
     })
+  })
+}
+
+let platform_spans : Array[String] = ["86400", "604800", "2592000"]
+
+fn access_deadline(a : App, seconds : Int) -> String {
+  tr(a, "supportUntil").replace("{time}", timestamp(json(obj([("at", seconds.to_string())])), "at"))
+}
+
+fn access_section(col : view::View, a : App, owner : Bool) -> Unit {
+  let active = access_active(a)
+  let can_revoke = can_revoke_platform_access(a)
+  let can_act = if active { can_revoke } else { owner }
+  let count = operator_key_count(a)
+  col.box(fn(sec) {
+    sec.rigid().gap(12.0)
+    section_head(sec, a, tr(a, "platformAccess"), tr(a, "platformScope"), fn(_) { () })
+    panel(sec, a, fn(box) {
+      let hint = if active { access_deadline(a, platform_access_until(a)) } else { tr(a, "platformOffHint") }
+      let status = tr(a, if active { "on" } else { "platformOff" })
+      if can_act {
+        setting_row(box, a, status, hint, fn(k) {
+          command(k, a, tr(a, if active { "platformRevoke" } else { "platformEnable" }), fn() {
+            open_dialog(a, if active { "revokePlatformAccess" } else { "enablePlatformAccess" }, json("{}"))
+          }, while_busy=true)
+        })
+      } else {
+        box.box(fn(t) {
+          t.pad_xy(20.0, 12.0).gap(2.0)
+          text(t, status, page_colors().text_primary, weight=500)
+          text(t, hint, page_colors().text_secondary, role=small_type)
+          if !is_support(a) && !has_org_perm(a, "org.settings.write") { text(t, tr(a, "platformPermission"), page_colors().text_tertiary, role=small_type) }
+        })
+      }
+      if !active && count > 0 && can_revoke {
+        comma_ui::divider_node(box)
+        setting_row(box, a, tr(a, "operatorKeys"), tr(a, "operatorKeysHint").replace("{n}", count.to_string()), fn(k) {
+          command(k, a, tr(a, "platformDisableKeys"), fn() { open_dialog(a, "revokeOperatorKeys", json("{}")) }, while_busy=true)
+        })
+      }
+    }) |> ignore
   })
 }

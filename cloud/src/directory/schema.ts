@@ -325,6 +325,8 @@ export function migrateOrgs(db: DirectoryDb): void {
   db.ctx.storage.sql.exec(ORG_TABLES);
   // (who invited an email into each team, so each inviter is checked for their own at its first sign-in)
   add("org_invited", ["initial_team_inviters_json TEXT"]);
+  add("orgs", ["platform_access_until INTEGER", "platform_access_gen INTEGER NOT NULL DEFAULT 0"]);
+  add("org_support_codes", ["gen INTEGER NOT NULL DEFAULT 0"]);
   migrateOrgRbac(db);
 }
 
@@ -447,6 +449,10 @@ const ORG_TABLES = `
   CREATE INDEX IF NOT EXISTS org_stations_by_org ON org_stations (org, mode);
   CREATE INDEX IF NOT EXISTS org_stations_by_ws ON org_stations (org, workspace_id) WHERE workspace_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS org_stations_by_pool ON org_stations (org, pool_id) WHERE pool_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS org_support_codes (
+    code_hash TEXT PRIMARY KEY, org TEXT NOT NULL, operator_sub TEXT NOT NULL, operator_email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, audit_by TEXT, gen INTEGER NOT NULL DEFAULT 0);
+  CREATE INDEX IF NOT EXISTS org_support_codes_expiry ON org_support_codes (expires_at);
   CREATE TABLE IF NOT EXISTS org_provision_keys (
     id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), name TEXT NOT NULL, prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
     mode TEXT NOT NULL CHECK (mode IN ('agent', 'compute')), workspace_id TEXT, pool_id TEXT,

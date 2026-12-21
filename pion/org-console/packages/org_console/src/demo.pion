@@ -159,9 +159,9 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   if page == "hrView" { a.me = json("{\"sub\":\"ivy\",\"email\":\"ivy@example.com\",\"name\":\"Ivy Zhou\"}") }
   if page == "infraView" { a.me = json("{\"sub\":\"kai\",\"email\":\"kai@example.com\",\"name\":\"Kai Brandt\"}") }
   a.keys = [
-    json("{\"id\":\"opk_1\",\"name\":\"客户端 Agent 批量接入\",\"prefix\":\"sfopk_Ab12cdE\",\"mode\":\"agent\",\"workspace_id\":\"ws1\",\"pool_id\":null,\"created_at\":" + demo_now.to_string() + ",\"expires_at\":" + (demo_now + 86400 * 30).to_string() + "}"),
-    json("{\"id\":\"opk_2\",\"name\":\"构建节点扩容\",\"prefix\":\"sfopk_Zx98wvU\",\"mode\":\"compute\",\"workspace_id\":null,\"pool_id\":\"p_build\",\"created_at\":" + demo_now.to_string() + "}"),
-    json("{\"id\":\"opk_3\",\"name\":\"旧实验室\",\"prefix\":\"sfopk_Lm34noP\",\"mode\":\"agent\",\"workspace_id\":null,\"pool_id\":null,\"created_at\":" + demo_now.to_string() + ",\"revoked_at\":1797300000}"),
+    json("{\"id\":\"opk_1\",\"name\":\"客户端 Agent 批量接入\",\"prefix\":\"Ab12cdE\",\"mode\":\"agent\",\"workspace_id\":\"ws1\",\"pool_id\":null,\"created_at\":" + demo_now.to_string() + ",\"expires_at\":" + (demo_now + 86400 * 30).to_string() + "}"),
+    json("{\"id\":\"opk_2\",\"created_by\":\"operator\",\"name\":\"构建节点扩容\",\"prefix\":\"Zx98wvU\",\"mode\":\"compute\",\"workspace_id\":null,\"pool_id\":\"p_build\",\"created_at\":" + demo_now.to_string() + "}"),
+    json("{\"id\":\"opk_3\",\"name\":\"旧实验室\",\"prefix\":\"Lm34noP\",\"mode\":\"agent\",\"workspace_id\":null,\"pool_id\":null,\"created_at\":" + demo_now.to_string() + ",\"revoked_at\":1797300000}"),
   ]
   a.rules = [
     json("{\"id\":\"a_1\",\"workspace\":\"ws1\",\"principal_type\":\"team\",\"principal_id\":\"t_rd\",\"role\":\"member\",\"granted_by\":\"lin\",\"reason\":\"\",\"created_at\":" + demo_now.to_string() + ",\"expires_at\":null}"),
@@ -374,6 +374,28 @@ fn stage(a : App, page : String) -> Unit {
     "adopt_team" => { a.page = "workspaces"; a.team_filter = "t_client"; open_dialog(a, "adopt", a.info) }
     "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"
+    "settingsActive" | "settingsSupport" | "enablePlatformAccess" | "revokePlatformAccess" | "revokeOperatorKeys" => {
+      a.page = "settings"
+      a.edit.set(str(a.info, "name"))
+      let until = demo_now + 604800
+      if page == "settingsActive" || page == "revokePlatformAccess" || page == "settingsSupport" {
+        let fields = [("platform_access_until", until.to_string())]
+        for pair in pairs(a.info) {
+          if page == "settingsSupport" && pair.0 == "my_permissions" {
+            fields.push(("my_permissions", "{\"owner\":false,\"org\":[\"people.manage\",\"workspaces.manage\",\"infra.manage\",\"roles.manage\",\"bindings.manage\",\"audit.read\"],\"teams\":{}}"))
+          } else if page == "settingsSupport" && pair.0 == "roles" {
+            fields.push(("roles", "[]"))
+          } else { fields.push((pair.0, pair.1.stringify())) }
+        }
+        a.info = json(obj(fields))
+      }
+      if page == "settingsSupport" {
+        a.support_org = a.org
+        a.support_until = until
+        a.support_expires = demo_now + 1800
+      }
+      if has(["enablePlatformAccess", "revokePlatformAccess", "revokeOperatorKeys"], page) { open_dialog(a, page, json("{}")) }
+    }
     "settings" => a.edit.set("Acme Robotics")
     _ => ()
   }

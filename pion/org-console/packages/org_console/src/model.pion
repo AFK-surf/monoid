@@ -53,7 +53,7 @@ fn has_byod_required(it : codec::Json) -> Bool {
 
 fn shared_stations(it : codec::Json) -> Array[codec::Json] { rows(it, "shared_stations") }
 
-fn can_enable_byod(a : App) -> Bool { writer(a) && has_org_perm(a, "org.settings.write") }
+fn can_enable_byod(a : App) -> Bool { can_edit_settings(a) }
 
 // (a list of words: the strings of an array, the rest left out)
 fn words_of(v : codec::Json, k : String) -> Array[String] {
@@ -186,6 +186,9 @@ struct App {
   mut auth_other : Bool
   mut auth_password : Bool
   // Who is signed in (`GET /v1/me`'s `user`), and the workspaces they own outside any organization (to adopt).
+  mut support_org : String
+  mut support_until : Int
+  mut support_expires : Int
   mut me : codec::Json
   mut mine : Array[codec::Json]
   // A page's own detail view (`ws` or `pool`) and what it shows, and that view's own tab.
@@ -210,7 +213,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, support_org: "", support_until: 0, support_expires: 0, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -244,10 +247,10 @@ fn is_owner(a : App) -> Bool {
   }
 }
 
-// (a suspended organization gives nobody anything to write: the cloud's `org_suspended`; its audit is still read)
+// (the cloud's `org_suspended`; its audit is still read)
 fn suspended(a : App) -> Bool { str(a.info, "status") == "suspended" }
 
-// (what the caller holds, as reading needs it; each write offered also asks `writer`, which a suspended organization denies)
+// (what the caller holds, as reading needs it; ordinary writes also ask `writer`, which suspension denies)
 fn has_org_perm(a : App, perm : String) -> Bool {
   if is_owner(a) { return true }
   for p in words_of(my_perms(a), "org") { if p == perm { return true } }
@@ -301,7 +304,7 @@ fn managed_teams_for(a : App, perm : String) -> Array[codec::Json] {
 // (any permission of the control plane's that writes, anywhere: the console's writes are theirs, the server saying
 // where; reading the audit log writes nothing)
 fn writer(a : App) -> Bool {
-  // (a suspended organization takes no writes from anyone: `org_suspended`, its pages still read)
+  // (suspension blocks ordinary writes; withdrawing support has its own permission check)
   if suspended(a) { return false }
   if is_owner(a) { return true }
   for p in words_of(my_perms(a), "org") { if p != "audit.read" { return true } }
@@ -928,6 +931,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
   a.dialog_generation += 1
   a.item = item
   match kind {
+    "enablePlatformAccess" => a.span = "604800"
     "once" => a.option = "install"
     "offboard" => a.mode = "remove"
     // (a member added by name alone: departments are checked in the org tree beside it)
@@ -1131,7 +1135,7 @@ fn receive(a : App, raw : String) -> Unit {
   let status = str(r, "status")
   let data = get(r, "data")
   if str(data, "brand") != "" { a.product = str(data, "brand") }
-  if status == "401" {
+  if status == "401" || (status != "200" && a.page == "loading" && !(get(data, "auth") is codec::Json::Null)) {
     signed_out(a, data)
   } else if status != "200" && status != "201" && status != "204" {
     let err_code = str(data, "error")
@@ -1182,6 +1186,7 @@ fn take_pop(a : App) -> Unit {
 
 // Back to the sign-in page, the organization let go: a 401's answer, or the session found ended between reads.
 fn signed_out(a : App, data : codec::Json) -> Unit {
+  set_support(a, codec::Json::Null)
   clear_org(a)
   a.orgs = []
   a.org = ""
@@ -1341,7 +1346,7 @@ fn apply_popstate(a : App, data : codec::Json) -> Unit {
   let detail = str(data, "detail")
   let item = str(data, "item")
   if target != a.org {
-    if find(a.orgs, "id", target) is None { route(a); return }
+    if is_support(a) || find(a.orgs, "id", target) is None { route(a); return }
     choose_route(a, target, page, ws, pl, sub, detail, item)
     return
   }
@@ -1686,11 +1691,52 @@ fn enter_first_org(a : App) -> Unit {
   })
 }
 
+fn is_support(a : App) -> Bool { a.support_org != "" }
+
+fn access_time(v : codec::Json, key : String) -> Int {
+  match get(v, key) { codec::Json::Number(n, _) => n.to_int(), _ => 0 }
+}
+
+fn set_support(a : App, v : codec::Json) -> Unit {
+  a.support_org = str(v, "org")
+  a.support_until = access_time(v, "platform_access_until")
+  a.support_expires = access_time(v, "expires_at")
+}
+
+fn platform_access_until(a : App) -> Int {
+  if is_support(a) { a.support_until } else { access_time(a.info, "platform_access_until") }
+}
+
+fn access_active(a : App) -> Bool {
+  platform_access_until(a).to_double() > (if a.demo_mode { demo_now.to_double() } else { ui::wall_ms() / 1000.0 })
+}
+
+fn operator_key_count(a : App) -> Int {
+  let mut count = 0
+  let now = if a.demo_mode { demo_now.to_double() } else { ui::wall_ms() / 1000.0 }
+  for x in a.keys {
+    if str(x, "created_by") == "operator" && key_status(x, now) == "valid" { count += 1 }
+  }
+  count
+}
+
+// A suspended organization can still withdraw support and disable its enrollment keys.
+fn can_revoke_platform_access(a : App) -> Bool { !is_support(a) && has_org_perm(a, "org.settings.write") }
+
+fn can_edit_settings(a : App) -> Bool { writer(a) && can_revoke_platform_access(a) }
+
 fn signed(a : App, at~ : codec::Json = codec::Json::Null) -> Unit {
   let tab = a.page
   a.page = "loading"
   ask(a, "api", [("path", q("/v1/me"))], fn(me) {
     a.me = get(me, "user")
+    if str(get(me, "support"), "org") != "" { set_support(a, get(me, "support")) }
+    if is_support(a) {
+      a.mine = []
+      a.orgs = []
+      choose_route(a, a.support_org, tab, str(at, "ws"), str(at, "pool"), str(at, "sub"), "", "")
+      return
+    }
     // (the workspaces this account owns in no organization: what it may bring into one)
     a.mine = []
     for w in rows(me, "workspaces") {
@@ -1715,6 +1761,7 @@ fn start(a : App) -> Unit {
     apply_prefs(a, v)
     apply_auth(a, v)
     if str(v, "signed") == "true" {
+      set_support(a, get(v, "support"))
       a.org = str(v, "org")
       a.page = str(v, "tab")
       signed(a, at=v)
