@@ -1006,8 +1006,8 @@ export const AgentsLive = (control: Control) =>
         },
       });
       remote.setMemory((peer, request, workspace) => memorySync.handle(peer, request, workspace));
-      // (busy for a serverless station's sleep while a turn, a job or a screen's view runs: mesh/hub-sleep.ts)
-      const busy = () => hub.anyRunning() || jobs.runningCount() > 0 || screens.viewed();
+      // (busy for a serverless station's sleep while a session has work, a job or a screen's view runs: mesh/hub-sleep.ts)
+      const busy = () => hub.atWork() || jobs.runningCount() > 0 || screens.viewed();
       meshSide.busy?.add(busy);
       yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.busy?.delete(busy)));
       // (through the hub where the station is connected to one: mesh/hub-sync.ts)
