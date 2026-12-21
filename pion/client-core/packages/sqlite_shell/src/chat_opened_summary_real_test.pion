@@ -23,12 +23,21 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     cor_chat(db, "ws/a", id, session, if i < 5 { 0 } else { 1 }, i.to_double(), id, i + 1)
     targets.push(("ws/a", session))
   }
+  for i in 0..<400 { cor_chat(db, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
   cor_ok(db.exec("COMMIT"))
   db.close()
   let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
   for _ in 0..<2 {
+    let start = sh.ran.length()
     let found = cor_ok(store::chat_listed_active_matches(reader, targets))
     cor_must(found.length() == 5 && found.contains(targets[0]) && found.contains(targets[1]) && found.contains(targets[2]), "five active sessions")
+    let medium : Array[(String, String)] = []
+    for i in 0..<80 { medium.push(targets[i]) }
+    for group in [medium, targets] {
+      let rows = cor_ok(store::chat_opened_summary_active(reader, group))
+      cor_must(rows.length() == 5 && rows.contains("ws/a\u{1}s-4"), "five resolved sessions")
+    }
+    for i in start..<sh.ran.length() { cor_must(!sh.ran[i].contains("INDEXED BY chat_session"), "no point fallback") }
     let direct = ("ws/a", "child-0")
     let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
     cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
@@ -36,9 +45,15 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let few : Array[(String, String)] = []
   for i in 0..<8 { few.push(targets[i]) }
   cor_ok(reader.exec("BEGIN IMMEDIATE"))
-  for i in 0..<260 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  for i in 400..<4100 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
   cor_ok(reader.exec("COMMIT"))
   cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "bounded scan fallback")
+  cor_chat(reader, "ws/a", "earlier", "s-1", 0, -1.0, "earlier", 6000)
+  let alias = cor_ok(store::chat_opened_summary_active(reader, few))
+  cor_must(alias.get("ws/a\u{1}s-1") is Some(a) && a.id == "earlier", "session uses lowest ord")
+  cor_chat(reader, "ws/a", "s-1", "elsewhere", 0, 9.0, "direct", 6001)
+  let direct_hit = cor_ok(store::chat_opened_summary_active(reader, few))
+  cor_must(direct_hit.get("ws/a\u{1}s-1") is Some(b) && b.id == "s-1", "direct id wins over session")
   reader.close()
   sh.dispose()
   let _ = po_unlink(path.as_cstr())

@@ -486,6 +486,7 @@ fn ClientCore::advance_opened_lists(
   for pkey in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pkey) { Some(p) => p; None => continue }
     if page.draw.summary_touched(prefix, touched_keys, drop_station_all) { touched_pages.set(pkey, true) }
+    page.draw.advance_opened_summary_chat(station, touched_pages.contains(pkey), drop_raw, deleted, gen_before, gen_after)
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
@@ -525,6 +526,7 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   for rk in touched { hit.set(rk, true) }
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
+  for key in self.chat_pages.keys() { if self.chat_pages.get(key) is Some(page) { page.draw.advance_opened_summary_table(station, hit, og_before, og_after) } }
   for okey in k.entries.keys() {
     let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
     if entry.dirty || entry.opened_gen != og_before || hit.contains(entry.split_raw) || (entry.split_raw == "" && entry.station == station) { continue }
