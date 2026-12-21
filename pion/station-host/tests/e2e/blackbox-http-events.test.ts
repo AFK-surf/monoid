@@ -697,8 +697,10 @@ test("blackbox HTTP: GET /events across station processes: a crash, a cut, basel
 /// The runtimes a core of now says it speaks (station/src/agents/runtime.ts `RUNTIME_KINDS`), read from the source.
 const RUNTIME_KINDS: string[] = JSON.parse(/export const RUNTIME_KINDS[^=]*= (\[[^\]]*\])/.exec(readFileSync(join(import.meta.dirname, "../../../../station/src/agents/runtime.ts"), "utf8"))![1]!);
 
-// This case's station is its own, sharing nothing with the cases before: it runs from the start beside them (its two
-// 10 s debounces would otherwise come after theirs), its test awaiting it.
+// Each overview case owns its station. Start both now so their 10 s publication windows overlap,
+// and let each test report its own result in order.
+const resumedOverview = skip ? Promise.resolve() : checkOverviewResume();
+resumedOverview.catch(() => {});
 const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
   const s = await eventsStation();
   try {
@@ -878,7 +880,9 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
 overviews.catch(() => {});
 test("blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched on any core, caught up whole on a resume; job logs now and as they grow", { skip, timeout: 150000 }, () => overviews);
 
-test("blackbox HTTP: overview resume opt-in catches up once and seeds a fresh device", { skip, timeout: 90000 }, async () => {
+test("blackbox HTTP: overview resume opt-in catches up once and seeds a fresh device", { skip, timeout: 90000 }, () => resumedOverview);
+
+async function checkOverviewResume(): Promise<void> {
   const s = await eventsStation();
   try {
     const lin = await s.member("w1", "owner", "lin@example.com");
@@ -948,4 +952,4 @@ test("blackbox HTTP: overview resume opt-in catches up once and seeds a fresh de
   } finally {
     await s.close();
   }
-});
+}
