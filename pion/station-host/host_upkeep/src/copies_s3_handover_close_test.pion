@@ -67,8 +67,17 @@ test "S3 close lets the process-wide sampler go of the worker it closed, never o
   // (an older worker closed after a newer one started leaves the newer one sampled)
   older.close(handover=true)
   match s3hc_sampled() { Some(b) => debug_assert(physical_equal(b,newer),"the newer worker stays sampled"); None => panic("the newer worker was let go") }
+  // A worker can set closed before it leaves the sampler.
+  newer.closed.store(1)
+  let older2 = s3hc_backup(data)
+  older2.close(handover=true)
+  match s3hc_sampled() {
+    Some(b) => ca_round_must(physical_equal(b, newer), "only the sampled worker can remove itself")
+    None => panic("the older worker removed the closed newer worker")
+  }
+  ca_round_must(newer.drained.recv_timeout(0L).is_err(), "the newer worker has yet to drain")
   newer.close(handover=true)
-  debug_assert(s3hc_sampled() is None,"a closed worker at a handover is no longer sampled")
+  ca_round_must(s3hc_sampled() is None,"a closed worker at a handover is no longer sampled")
   let cold = s3hc_backup(data)
   s3hc_sample(cold)
   cold.drained.close()
