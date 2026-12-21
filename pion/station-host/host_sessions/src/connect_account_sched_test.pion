@@ -473,10 +473,18 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   let job = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", request, refused) { Some(j) => j; None => panic("a refusal of a Hub chat is told") }
   sched_must(job.connect_id == "support" && job.channel == "chan-9" && job.thread_ts == "910.1" && job.ws == "w1" && job.kind == "slack" && (job.hub is Some(h) && h.connect == "support"), "the Hub's own names: " + job.connect_id + " " + job.channel + " " + job.thread_ts)
   // It is posted through the Hub's connector, as every post in a Hub thread is (`connect.call` `post`).
-  let calls : Array[String] = []
-  let ask = fn(kind : String, call : base_codec::Json) -> Result[base_codec::Json, String] { calls.push(kind + " " + base_codec::json_stringify(call)); Ok(base_codec::json_obj([("result", base_codec::json_obj([("ts", base_codec::json_str("910.2"))]))])) }
+  let calls : Array[(String, base_codec::Json)] = []
+  let ask = fn(kind : String, call : base_codec::Json) -> Result[base_codec::Json, String] { calls.push((kind, call)); Ok(base_codec::json_obj([("result", base_codec::json_obj([("ts", base_codec::json_str("910.2"))]))])) }
   sched_must(hub_refused_post(ask, "support", job.channel, job.thread_ts, "the station cannot take it") is Ok(_), "posted")
-  sched_must(calls == ["connect.call {\"connectId\":\"support\",\"method\":\"post\",\"params\":[{\"channel\":\"chan-9\",\"threadTs\":\"910.1\"},\"\u{200b}the station cannot take it\",[],null]}"], "the Hub's connector asked to post it in the thread: " + calls.join(" | "))
+  sched_must(
+    calls.length() == 1 &&
+    calls[0].0 == "connect.call" &&
+    field(calls[0].1, "connectId") == "support" &&
+    field(calls[0].1, "method") == "post" &&
+    base_codec::json_stringify(prop(calls[0].1, "params")) == "[{\"channel\":\"chan-9\",\"threadTs\":\"910.1\"},\"\u{200b}the station cannot take it\",[],null]" &&
+    field(calls[0].1, "idempotencyKey").starts_with("post:"),
+    "the Hub's connector asked to post it in the thread with idempotencyKey",
+  )
   sched_must(base_codec::json_stringify(hub_surface_request("support", "post", base_codec::json_arr([]))) == "{\"connectId\":\"support\",\"method\":\"post\",\"params\":[]}", "the same request every Hub post makes")
   // Told once a thread until it is mentioned again; a pool takes the job (never the sessions actor's own thread).
   let pool = WaitPool::new(1, 4)
