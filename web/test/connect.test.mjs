@@ -128,6 +128,24 @@ test("connect station choices and form_post", async (t) => {
         { provision_key: "sfopk_demo" });
     });
   }
+  await t.test("an empty organization name leaves the mode as plain text", async () => {
+    await open({ workspaces: [], replies: [[{ ...agent, org_name: "" }]] });
+    assert.equal(await page.locator("fieldset label > span > span:last-child").innerHTML(), "Agent 工作区");
+  });
+  await t.test("provision choices show the organization, mode and account without middle dots", async () => {
+    await open({ workspaces: [], replies: [{ targets: [agent, inventory] }, { targets: [compute] }] });
+    const labels = await page.locator("fieldset label").allInnerTexts();
+    const expected = [
+      [team.name, org.name, "Agent 工作区", account.email],
+      [org.name, "组织工作站池", account.email],
+      [compute.pool_name, org.name, "算力池", second.email],
+    ];
+    assert.equal(labels.length, expected.length);
+    for (const [i, label] of labels.entries()) {
+      assert.doesNotMatch(label, /·/);
+      for (const part of expected[i]) assert.ok(label.includes(part), label);
+    }
+  });
   await t.test("the second account's organization target replaces the duplicate BYOD choice", async () => {
     await open({ workspaces: [{ ...team, org: { ...org, allow_byod_station: true } }], replies: [404, { targets: [agent] }] });
     assert.equal(await radios.count(), 1);
@@ -143,7 +161,7 @@ test("connect station choices and form_post", async (t) => {
   });
   await t.test("a server error shows the failure instead of an empty destination list", async () => {
     await open({ workspaces: [], replies: [500], expectError: true });
-    await page.getByText(/无法读取接入目标：boom。请刷新重试/).waitFor();
+    await page.getByText(/无法加载接入目标：boom。请刷新重试/).waitFor();
     assert.equal(await radios.count(), 0);
     assert.equal(await page.locator('main a[href="/"]').count(), 1);
   });

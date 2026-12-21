@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team", "adopt_preview"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team", "adopt_preview", "adopt_import", "none_member"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -3176,8 +3176,8 @@ test "the landing's words stand in the middle under the brand, the brand's two s
     if (product[0].base - title[0].base).abs() > 0.5 { panic(page + ": the brand's baselines " + product[0].base.to_string() + " " + title[0].base.to_string()) }
     let brand_mid = (product[0].x0 + title[title.length() - 1].x1) / 2.0
     let mut said = 0
-    for key in [page, "noOrgHint"] {
-      if key == "noOrgHint" && page != "none" { continue }
+    for key in [if page == "none" { "noOrgTitle" } else { page }, "noOrgNotMember"] {
+      if key == "noOrgNotMember" && page != "none" { continue }
       for r in runs_of(t, tr(a, key)) {
         said += 1
         let mid = (r.x0 + r.x1) / 2.0
@@ -3550,7 +3550,7 @@ test "adoption shows the preview name and up to five guest identities at large t
   for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
     let a = sample("workspaces", false)
     a.lang = lang
-    a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"deny\"}")
+    a.info = json("{\"my_permissions\":{\"org\":[\"workspaces.manage\"]},\"guests_policy\":\"deny\"}")
     open_dialog(a, "adoptConfirm", json(obj([("workspace", q(str(a.mine[0], "id"))), ("workspace_name", q("Acme Studio")), ("guests", guests)])))
     let t = ui::Tester::tree(fn(root) { render(root, a) }, w=320.0, h=844.0)
     t.set_font_scale(1.3)
@@ -3565,7 +3565,8 @@ test "adoption shows the preview name and up to five guest identities at large t
 
 test "adoption previews unmanaged stations and only claims them by request" {
   let words = page_words("adopt_preview")
-  if !says(words, word("zh", "unclaimedCount").replace("{n}", "2")) || !says(words, "studio-mac") || !says(words, "design-lab") { panic(words.join("|")) }
+  let summary = word("zh", "unclaimedInline").replace("{n}", "2").replace("{names}", ["studio-mac", "design-lab"].join(word("zh", "addDone.sep")))
+  if !words.join("").contains(summary) { panic(words.join("|")) }
   for change in [false, true] {
     let sent : Array[String] = []
     let a = owner_app(sent)
@@ -3635,6 +3636,7 @@ test "an import with no unmanaged stations omits the count and claim option" {
   open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("unclaimed_stations", "[]")])))
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
   t.frame(ms=250.0)
+  if t.find(tr(a, "adoptGuests").replace("{n}", "0")).is_some() || t.find(tr(a, "adoptGuestsOptional")).is_some() { panic("empty guest section") }
   if !t.find(tr(a, "preserveUi")).is_some() || t.find(tr(a, "unclaimedCount").replace("{n}", "0")).is_some() || t.find(tr(a, "claimOnAdopt")).is_some() || t.find(tr(a, "claimHint")).is_some() { panic("empty import preview") }
   t.dispose()
 }
@@ -3901,6 +3903,7 @@ test "support settings use one key action and restrict changes to settings edito
         }
       }
       if page == "settingsSupport" {
+        if t.find(tr(a, "ownerOnly")).is_some() || !t.find(access_deadline(a, a.support_expires, key="supportSessionUntil")).is_some() { panic("support session context") }
         for scroll in [false, true] {
           if scroll { t.wheel(width / 2.0, 500.0, 720.0); t.frame(ms=250.0) }
           for label in ["supportBanner", "supportAudit", "supportExit"] {
@@ -4065,4 +4068,164 @@ test "suspended settings editors can end support or disable remaining keys but c
     let request = last(sent)
     if str(request, "method") != "POST" || str(request, "path") != "/v1/orgs/" + a.org + "/platform-access/revoke" || str(get(request, "body"), "revoke_keys") != (!active).to_string() { panic(request.stringify()) }
   }
+}
+
+test "guest import uses the checked addresses and previews the same choices again" {
+  for scoped in [false, true] {
+    let sent : Array[String] = []
+    let a = sample(if scoped { "teamAdmin" } else { "workspaces" }, false, send=fn(s) { sent.push(s) })
+    a.page = "workspaces"
+    open_dialog(a, "adopt", a.info)
+    a.reach = "t_client"
+    a.preserve_ui_config = false
+    a.claim_stations = true
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    preview_adoption(a, "ws_studio")
+    let guests = list_of([obj([("email", q("Maya@example.com")), ("role", q("admin"))]), obj([("email", q("sam@example.com"))]), obj([("email", q("SAM@example.com"))]), obj([("sub", q("guest-4"))])])
+    ok(a, obj([("workspace", q("ws_studio")), ("guests", guests)]))
+    if !can_adopt_import(a) || a.selected.join(",") != "maya@example.com,sam@example.com" { panic("guest selection") }
+    t.frame(ms=250.0)
+    if t.all(view::Role::Checkbox, label="sam@example.com").length() != 1 || t.query(view::Role::Checkbox, label="SAM@example.com").is_some() { panic("duplicate guest checkbox") }
+    if !t.find("guest-4").is_some() || !t.find(tr(a, "ws.admin")).is_some() { panic("missing identity or role") }
+    match t.find_last("maya@example.com") { Some(at) => t.tap(at.0, at.1), None => panic("missing guest") }
+    t.frame(ms=300.0)
+    if a.selected.join(",") != "sam@example.com" { panic("guest not unchecked") }
+    match t.find_last(tr(a, "importSelected").replace("{n}", "1")) { Some(at) => t.tap(at.0, at.1), None => panic("missing import") }
+    let req = last(sent)
+    let body = get(req, "body")
+    if str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/members" || words_of(body, "emails").join(",") != "sam@example.com" || get(body, "teams").stringify() != (if scoped { list_of([q("t_client")]) } else { "[]" }) { panic(req.stringify()) }
+    let result = obj([("joined", list_of([q("sam@example.com")]))])
+    ok(a, result)
+    let preview = get(last(sent), "body")
+    if str(last(sent), "path") != "/v1/orgs/" + a.org + "/workspaces/adopt" || str(preview, "workspace") != "ws_studio" || str(preview, "dry_run") != "true" || str(preview, "team_id") != "t_client" || str(preview, "claim_stations") != "true" || str(preview, "preserve_ui_config") != "false" { panic(preview.stringify()) }
+    ok(a, obj([("workspace", q("ws_studio")), ("guests", "[]")]))
+    t.frame(ms=600.0)
+    if a.dialog != "adoptConfirm" || a.selected.length() != 0 || a.checked || a.adopt_note != added_summary(a, json(result)) { panic("receipt state: " + a.dialog + "|" + a.selected.join(",") + "|" + a.adopt_note + "|" + added_summary(a, json(result))) }
+    if t.find(tr(a, "adoptGuests").replace("{n}", "0")).is_some() { panic("zero guests after import") }
+    if !t.find(a.adopt_note).is_some() { panic("missing receipt: " + a.adopt_note) }
+    t.dispose()
+    close(a)
+    if a.adopt_note != "" { panic("stale receipt") }
+  }
+}
+
+test "a refused guest import keeps the selection and error inside the preview" {
+  let sent : Array[String] = []
+  let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
+  stage(a, "adopt_import")
+  import_adopt_guests(a)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
+  if a.busy || a.error != tr(a, "err.org_byod_required") || a.dialog != "adoptConfirm" || a.selected.join(",") != "maya@example.com" { panic("lost import refusal") }
+  let mut large = "x"
+  for _ in 0..<16 { large = large + large }
+  a.selected = [large]
+  let count = sent.length()
+  import_adopt_guests(a)
+  if sent.length() != count || a.error != tr(a, "inviteTooLarge") { panic("oversize import sent") }
+}
+
+test "blocked guests without member access and shared stations can be previewed again" {
+  for shared in [false, true] {
+    let sent : Array[String] = []
+    let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
+    a.info = json("{\"my_permissions\":{\"org\":[\"workspaces.manage\"]},\"guests_policy\":\"deny\"}")
+    let obstacle = if shared { ("shared_stations", "[{\"name\":\"studio-mac\"}]") } else { ("guests", "[{\"email\":\"sam@example.com\"}]") }
+    open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), obstacle])))
+    a.selected = ["sam@example.com"]
+    import_adopt_guests(a)
+    if a.busy || !adopt_blocked(a) { panic("unexpected access") }
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    if !shared && (!t.find("sam@example.com").is_some() || !t.find(tr(a, "adoptImportAdmin")).is_some() || t.find(tr(a, "importSelected").replace("{n}", "1")).is_some()) { panic("read-only guests") }
+    match t.find_last(tr(a, "previewAgain")) { Some(at) => t.tap(at.0, at.1), None => panic("missing preview action") }
+    if !a.busy || str(get(last(sent), "body"), "dry_run") != "true" { panic("missing refresh") }
+    ok(a, obj([("workspace", q("ws_studio"))]))
+    if adopt_blocked(a) || a.dialog != "adoptConfirm" { panic("stale preview") }
+    t.dispose()
+  }
+}
+
+test "unmanaged stations hint follows the claim option" {
+  let a = sample("adopt_preview", false)
+  stage(a, "adopt_preview")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "claimByodHint")).is_some() { panic("missing hint") }
+  a.claim_stations = true
+  draw(a)
+  t.frame(ms=500.0)
+  if t.find(tr(a, "claimByodHint")).is_some() { panic("stale hint") }
+  t.dispose()
+}
+
+fn check_landing_actions(t : ui::Tester, a : App, primary : String) -> Unit {
+  for key in ["reload", "switchAccount"] {
+    let (x, y) = centre(t.get(view::Role::Button, label=tr(a, key)).rect)
+    let mut ink = false
+    for d in t.drawn() {
+      if d.x <= x && x <= d.x + d.w && d.y <= y && y <= d.y + d.h && (d.ground == ink_of(a.dark, false) || d.ground == ink_of(a.dark, true)) { ink = true }
+    }
+    if ink != (key == primary) { panic("wrong button hierarchy: " + key) }
+  }
+}
+
+test "a member sees organization names without ids and a reload can show no memberships" {
+  let a = app(fn(_) { () })
+  signed(a)
+  ok(a, "{\"user\":{\"email\":\"lin@example.com\"}}")
+  ok(a, "{\"orgs\":[{\"id\":\"org_hidden\",\"roles\":[],\"name\":\"Acme Robotics\"},{\"id\":\"org_other\",\"roles\":[]}]}")
+  if a.page != "none" || a.member_orgs.length() != 2 || a.orgs.length() != 0 { panic("membership classification") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let runs : Array[String] = []
+  for r in t.text_runs() { runs.push(r.text) }
+  let words = runs.join("")
+  let hint = tr(a, "noOrgRoleHint").replace("{orgs}", membership_names(a))
+  if !words.contains("lin@example.com") || !words.contains("Acme Robotics") || words.contains("org_") || !t.find(hint).is_some() || !t.find(tr(a, "noOrgRoleTitle")).is_some() { panic(words) }
+  check_landing_actions(t, a, "reload")
+  t.click(view::Role::Button, label=tr(a, "reload"))
+  ok(a, "{\"orgs\":[]}")
+  t.frame(ms=500.0)
+  if a.member_orgs.length() != 0 || !t.find(tr(a, "noOrgNotMember")).is_some() || t.find(hint).is_some() || !t.find(tr(a, "noOrgTitle")).is_some() { panic("stale memberships") }
+  check_landing_actions(t, a, "switchAccount")
+  t.click(view::Role::Button, label=tr(a, "switchAccount"))
+  if a.page != "login" { panic("switch account did not return to sign in") }
+  t.dispose()
+}
+
+test "only blocked guests need administrator help when the preview cannot import them" {
+  for blocked in [false, true] {
+    for can_manage in [false, true] {
+      let a = sample("workspaces", false)
+      let permissions = if can_manage { demo_perms("") } else { "{\"org\":[\"workspaces.manage\"]}" }
+      a.info = json(obj([("my_permissions", permissions), ("guests_policy", q(if blocked { "deny" } else { "allow" }))]))
+      let guests = if can_manage { "[{\"sub\":\"guest-1\"}]" } else { "[{\"email\":\"sam@example.com\"}]" }
+      open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("guests", guests)])))
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+      t.frame(ms=250.0)
+      if !t.find(if can_manage { "guest-1" } else { "sam@example.com" }).is_some() { panic("missing guest") }
+      if t.find(tr(a, "adoptImportAdmin")).is_some() != blocked || t.find(tr(a, "previewAgain")).is_some() != blocked { panic("wrong recovery action") }
+      if t.find(tr(a, "importSelected").replace("{n}", "0")).is_some() { panic("no email to import") }
+      t.dispose()
+    }
+  }
+}
+
+test "a successful guest import keeps its receipt when the next preview fails" {
+  let sent : Array[String] = []
+  let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
+  a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"deny\"}")
+  stage(a, "adopt_import")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "adoptGuestsBlocked")).is_some() || t.find(tr(a, "adoptGuestsOptional")).is_some() { panic("wrong guest warning") }
+  import_adopt_guests(a)
+  let result = obj([("joined", list_of([q("maya@example.com")]))])
+  ok(a, result)
+  let note = added_summary(a, json(result))
+  if a.adopt_note != note || str(get(last(sent), "body"), "dry_run") != "true" { panic("missing receipt before preview") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
+  t.frame(ms=500.0)
+  if a.dialog != "adoptConfirm" || a.adopt_note != note || !t.find(note).is_some() || a.error != tr(a, "err.org_byod_required") || !t.find(a.error).is_some() { panic("missing receipt or preview refusal") }
+  t.dispose()
 }

@@ -7757,6 +7757,7 @@ let words_keys : String =
 "web-pages.stations.network.bbr\u{1e}" +
 "web-pages.stations.network.cubic\u{1e}" +
 "web-pages.stations.network.note\u{1e}" +
+"web-pages.stations.network.orgManaged\u{1e}" +
 "web-pages.stations.network.saved\u{1e}" +
 "web-pages.stations.network.what\u{1e}" +
 "web-pages.stations.offline\u{1e}" +
@@ -13104,6 +13105,7 @@ let en_packed : String =
 "BBR (experimental)\u{1e}" +
 "CUBIC (default)\u{1e}" +
 "Controls how this station sends data; applies to connections made after saving. BBR can be much slower on some connections; usually no change is needed.\u{1e}" +
+"Managed by the organization. Only organization admins can change this.\u{1e}" +
 "Saved and applied\u{1e}" +
 "change network settings\u{1e}" +
 "Offline\u{1e}" +
@@ -18438,7 +18440,8 @@ let ja_packed : String =
 "輻輳制御アルゴリズム\u{1e}" +
 "BBR（実験的）\u{1e}" +
 "CUBIC（デフォルト）\u{1e}" +
-"この station のデータ送信方法を制御します。保存後に確立される新しい接続から適用されます。BBR は一部の接続で大幅に遅くなることがあるため、通常は変更不要です。\u{1e}" +
+"このステーションのデータ送信方法を制御します。保存後に確立される新しい接続から適用されます。BBR は一部の接続で大幅に遅くなることがあるため、通常は変更不要です。\u{1e}" +
+"組織によって管理されています。組織管理者のみ変更できます。\u{1e}" +
 "保存して適用しました\u{1e}" +
 "ネットワーク設定の変更\u{1e}" +
 "オフライン\u{1e}" +
@@ -23773,7 +23776,8 @@ let ko_packed : String =
 "혼잡 제어 알고리즘\u{1e}" +
 "BBR (실험적)\u{1e}" +
 "CUBIC (기본값)\u{1e}" +
-"이 station의 데이터 전송 방식을 제어하며, 저장 후 새로 맺는 연결부터 적용됩니다. BBR은 일부 연결에서 현저히 느려질 수 있으므로 일반적으로 변경할 필요가 없습니다.\u{1e}" +
+"이 스테이션의 데이터 전송 방식을 제어하며, 저장 후 새로 맺는 연결부터 적용됩니다. BBR은 일부 연결에서 현저히 느려질 수 있으므로 일반적으로 변경할 필요가 없습니다.\u{1e}" +
+"조직에서 관리합니다. 조직 관리자만 변경할 수 있습니다.\u{1e}" +
 "저장 및 적용됨\u{1e}" +
 "네트워크 설정 변경\u{1e}" +
 "오프라인\u{1e}" +
@@ -29108,7 +29112,8 @@ let zh_packed : String =
 "拥塞控制算法\u{1e}" +
 "BBR（实验性）\u{1e}" +
 "CUBIC（默认）\u{1e}" +
-"控制此 station 的数据发送方式，保存后对之后新建的连接生效。BBR 在部分连接上可能明显变慢，通常无需修改。\u{1e}" +
+"控制此工作站的数据发送方式，保存后对之后新建的连接生效。BBR 在部分连接上可能明显变慢，通常无需修改。\u{1e}" +
+"由组织托管，仅组织管理员可修改。\u{1e}" +
 "已保存，已生效\u{1e}" +
 "修改网络设置\u{1e}" +
 "离线\u{1e}" +
@@ -34443,7 +34448,8 @@ let zh_tw_packed : String =
 "壅塞控制演算法\u{1e}" +
 "BBR（實驗性）\u{1e}" +
 "CUBIC（預設）\u{1e}" +
-"控制此 station 的資料傳送方式，儲存後對之後新建的連線生效。BBR 在部分連線上可能明顯變慢，通常無需修改。\u{1e}" +
+"控制此工作站的資料傳送方式，儲存後對之後新建的連線生效。BBR 在部分連線上可能明顯變慢，通常無需修改。\u{1e}" +
+"由組織託管，僅組織管理員可修改。\u{1e}" +
 "已儲存，已生效\u{1e}" +
 "修改網路設定\u{1e}" +
 "離線\u{1e}" +

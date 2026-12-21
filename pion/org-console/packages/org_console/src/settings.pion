@@ -16,7 +16,7 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       sec.rigid().gap(12.0)
       text(sec,tr(a,"general"),c.text_primary,weight=500)
       panel(sec,a,fn(box){
-        setting_row(box,a,tr(a,"orgName"),if owner {""} else {tr(a,"ownerOnly")},fn(k){
+        setting_row(box,a,tr(a,"orgName"),if owner || is_support(a) {""} else {tr(a,"ownerOnly")},fn(k){
           if owner {live_save(k,a,fn(){str(a.info,"name")},fn(v){write(a,"PATCH","",obj([("name",q(v))]))})}
           else {text(k,str(a.info,"name"),c.text_secondary)}
         })
@@ -60,8 +60,8 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 
 let platform_spans : Array[String] = ["86400", "604800", "2592000"]
 
-fn access_deadline(a : App, seconds : Int) -> String {
-  tr(a, "supportUntil").replace("{time}", timestamp(json(obj([("at", seconds.to_string())])), "at"))
+fn access_deadline(a : App, seconds : Int, key~ : String = "supportUntil") -> String {
+  tr(a, key).replace("{time}", timestamp(json(obj([("at", seconds.to_string())])), "at"))
 }
 
 fn access_section(col : view::View, a : App, owner : Bool) -> Unit {
