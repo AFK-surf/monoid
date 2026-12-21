@@ -757,37 +757,42 @@ fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
+fn grok_billing_result_in(out : String) -> Option[base_codec::Json] {
+  for line in out.split("\n") {
+    let t = line.trim()
+    if t == "" || !t.starts_with("{") { continue }
+    match base_codec::json_parse(t) {
+      Ok(j) => match prop(j, "id") {
+        Num(n, _) if n == 2.0 => match prop(j, "result") {
+          Obj(rf) => return Some(base_codec::json_obj(rf))
+          _ => ()
+        }
+        _ => ()
+      }
+      Err(_) => ()
+    }
+  }
+  None
+}
+
 fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let grok_home = home + "/grok"
   if !fs_exists(w, grok_home + "/auth.json") {
     return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
   }
   let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"_x.ai/billing\",\"params\":{}}\n"
-  let sh_cmd = "printf '%s' " + shell_quote_single(reqs) + " | GROK_HOME=" + shell_quote_single(grok_home) + " grok agent --no-leader stdio 2>/dev/null"
   let env_map : Map[String, String] = Map::new()
   env_map.set("GROK_HOME", grok_home)
+  env_map.set("GROK_DISABLE_AUTOUPDATER", "1")
   let unset : Array[String] = []
   match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_map, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
     Ok(_) => ()
     Err(why) => return quota_unanswered(why, now)
   }
-  match run_status_cmd(w, stop, ["/bin/sh", "-c", sh_cmd], env_map, unset, home) {
-    Some((_, out, _)) => {
-      for line in out.split("\n") {
-        let t = line.trim()
-        if t == "" || !t.starts_with("{") { continue }
-        match base_codec::json_parse(t) {
-          Ok(j) => match prop(j, "id") {
-            Num(n, _) if n == 2.0 => match prop(j, "result") {
-              Obj(rf) => return grok_quota_of(base_codec::json_obj(rf), words, now)
-              _ => ()
-            }
-            _ => ()
-          }
-          Err(_) => ()
-        }
-      }
-      quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
+  match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_result_in(out).is_some() })) {
+    Some((_, out, _)) => match grok_billing_result_in(out) {
+      Some(result) => grok_quota_of(result, words, now)
+      None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
     }
     None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
   }
