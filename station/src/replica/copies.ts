@@ -558,7 +558,7 @@ export class Copies {
       const paced = body ? withBytes({ ...request }, check ? guardBytes(body, check) : body) : request;
       const kind = purpose === null ? null : sentKind(request);
       if (purpose === null) return this.#d.ask(station, paced);
-      const limit = check ? "lan" : purpose === "handover" ? (request.kind === "file" ? "lan" : "direct") :
+      const limit = check ? "lan" : purpose === "handover" ? "lan" :
         opening === "relay" ? "any" : opening === "direct" ? "direct" : "lan";
       const flags = { [PATH_LIMIT]: limit, ...(limit === "lan" ? { [LAN_ONLY]: true } : {}),
         ...(check ? { [REUSE_ONLY]: true, [CHECK_BYTES]: check } : {}) };
@@ -696,7 +696,8 @@ export class Copies {
   }
 
   #canFinishPeer(ws: string, peer: string): boolean {
-    return !this.#s3Stop.signal.aborted && (this.#deleting || this.#peerDeletes.has(ws)) &&
+    const path = this.#paths.get(peer);
+    return path !== "direct" && path !== "relay" && !this.#s3Stop.signal.aborted && (this.#deleting || this.#peerDeletes.has(ws)) &&
       this.#d.attached?.() !== false && this.#online.has(peer) && !this.#old.has(peer) &&
       this.#peerAccepts.get(peer) !== false && this.now(ws, peer) === peer &&
       this.inWorkspace(peer, ws) && this.#targets(ws).includes(peer) && this.#d.fibers.now() < this.#peerUntil;
@@ -2203,7 +2204,7 @@ export class Copies {
           ));
           if (done.behind) throw new Error("that S3 target keeps more of this station's than it has");
         }
-        if (target.includeAttachments !== false && !rolledBack && retireWatermark > 0 && !syncedHead.partial && done.missing === 0 && !done.known.hasUnverifiedHead) {
+        if (!rolledBack && retireWatermark > 0 && !syncedHead.partial && done.missing === 0 && !done.known.hasUnverifiedHead) {
           this.#d.clearRetireOldGens?.(ws, target.id, retireWatermark);
         }
         if (this.#configSeq === startConfigSeq) {
@@ -2398,7 +2399,7 @@ export class Copies {
   /// local network; this one too while it takes copies of others.
   #handEligible(roster: readonly { id: string }[], here: string, acceptOthers: boolean): string[] {
     return roster
-      .filter((s) => (acceptOthers && s.id === here) || (s.id !== here && this.#peerAccepts.get(s.id) !== false && (!this.#notLanNow(s.id) || this.#paths.get(s.id) === "direct")))
+      .filter((s) => (acceptOthers && s.id === here) || (s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)))
       .map((s) => s.id);
   }
 
@@ -2811,8 +2812,8 @@ export class Copies {
       keepers: (here === null ? [] : this.#targets(ws)).map((station) => {
         const k = this.#keeping.get(`${ws}\n${station}`);
         const path = this.#paths.get(station) ?? "unknown";
-        const tier = path === "lan" ? "full" : "chat";
-        return { station, path, tier, name: names.get(station) ?? "", to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason ?? null, partial: k?.partial ?? false, lacking: k?.lacking ?? 0 };
+        const tier = path === "lan" ? "full" : path === "unknown" ? "unknown" : "chat";
+        return { station, path, tier, name: names.get(station) ?? "", to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason === "quota" ? "error" : k?.reason ?? null, partial: k?.partial ?? false, lacking: k?.lacking ?? 0 };
       }),
       backup: this.backupView(ws),
       // (the export not going: why, and since how many tries)
@@ -3087,8 +3088,11 @@ export class Copies {
       } else {
         transcriptMap = head.transcriptFiles;
       }
-      const chatWanted = new Set(Object.keys(head.files));
-      for (const h of Object.keys(head.lightFiles ?? {})) if (heldFiles.has(h)) chatWanted.add(h);
+      const stored = (h: string) => source
+        ? head.fileMeta === undefined || Object.hasOwn(head.fileMeta, h) || heldFiles.has(h)
+        : heldFiles.has(h);
+      const chatWanted = new Set(Object.keys(head.files).filter(stored));
+      for (const h of Object.keys(head.lightFiles ?? {})) if (stored(h)) chatWanted.add(h);
       for (const h of chatWanted) {
         if (!HASH.test(h)) throw new Error(`unsafe restored file hash in head.files: ${h}`);
       }

@@ -17,7 +17,7 @@ test "Peer deletion shutdown publishes the same generation with survivors or aft
 
 test "Peer deletion shutdown leaves offline, refused, old and non-LAN keepers and absent targets alone" (w : World) {
   host_shim::set_world(w)
-  for scenario in ["offline", "refused", "old", "non-lan", "no-target"] { peer_close_case(scenario) }
+  for scenario in ["offline", "refused", "old", "non-lan", "direct", "relay", "no-target"] { peer_close_case(scenario) }
 }
 
 test "Peer deletion shutdown does not replace an ahead head or retry an unanswered request" (w : World) {
@@ -68,6 +68,7 @@ fn peer_close_case(scenario : String) -> Unit {
   c.accepts.set(peer, scenario != "refused")
   if scenario == "old" { c.old.set(peer,true) }
   if scenario == "non-lan" { c.not_lan.set(peer,100000L) }
+  if scenario == "direct" || scenario == "relay" { c.paths.set(peer,scenario) }
 
   let root = kept_root(rig.root + "/keeper")
   let roots : Map[String,String] = Map::new()

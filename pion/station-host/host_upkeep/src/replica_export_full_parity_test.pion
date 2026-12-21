@@ -612,6 +612,23 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
     transcript_manifest: Some(root_hash), partial: false, chats: 1, messages: 1, bytes: 20L, runs: [],
   }
 
+  let only : Map[String,Bool] = Map::new()
+  only.set(h_c1,true)
+  let preview : Map[String,Int64] = Map::new()
+  preview.set(h_c1,chunk1.length().to_int64())
+  let absent : Map[String,Int64] = Map::new()
+  absent.set(root_hash,700000L)
+  let light = station_replica::Head::{..head,files:absent,light_files:Some(preview),transcript_manifest:None}
+  let dir = base + "/only-light"
+  debug_assert(station_sys::mkdir_p(dir), "light staging")
+  rw3_open_db(dir + "/stillfail.db").close()
+  let gets : Array[String] = []
+  let staged = stage_restore_copy(dir,ws,origin,gen,"peer1",light,false,only,fn(_,name) {
+    gets.push(name)
+    Ok(Some(chunk1))
+  })
+  debug_assert(staged.is_ok() && gets == [h_c1],"preview only, zero reads of missing originals")
+
   // 1. stage_restore_copy fails closed when a manifest leaf blob is tampered.
   let stage1 = base + "/stage-tamper"
   debug_assert(station_sys::mkdir_p(stage1), "mkdir stage1")

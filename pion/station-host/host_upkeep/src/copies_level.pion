@@ -856,9 +856,10 @@ fn level_place_with(
   let old_batches : Array[String] = []
   for b in k.batches.keys() { if !station_common::str_array_contains(own.batches, b) { old_batches.push(b) } }
   let old_files : Array[String] = []
-  if originals && !k.unverified && k.files.length() > wanted - missing {
+  if !k.unverified && k.files.length() > (if originals { wanted - missing } else { 0 }) {
+    let declared_light = original.light()
     for f in k.files.keys() {
-      if !selected.contains(f) && !own_tf.contains(f) && !named.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
+      if !original.files.contains(f) && !declared_light.contains(f) && !own_tf.contains(f) && !named.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
     }
   }
   let mut at = 0

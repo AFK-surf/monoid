@@ -168,12 +168,16 @@ fn sent_ask(
   got
 }
 
+fn backup_limit(purpose : String, path : String) -> String {
+  if purpose == "handover" { "lan" } else if path == "relay" { "any" } else if path == "direct" { "direct" } else { "lan" }
+}
+
+fn relay_bytes(m : host_mesh::AskMeter) -> Int64 { m.sent() + m.recv() }
+
 // `ask_place`, counted (`sent_ask`) with this station's own minutes.
 fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
   let path = self.paths.get(peer).unwrap_or("unknown")
-  let limit = if purpose == "handover" {
-    if jstr(request,"kind") == "file" { "lan" } else { "direct" }
-  } else if path == "relay" { "any" } else if path == "direct" { "direct" } else { "lan" }
+  let limit = backup_limit(purpose,path)
   let got = sent_ask(
     self.sent,
     purpose,
@@ -192,10 +196,10 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
             Ok(list) => list
             Err(e) => return Err((relay_error(e),false))
           }
-          let before = m.sent()
+          let before = relay_bytes(m)
           let got = send()
-          if m.tier() != "direct" && m.tier() != "lan" && m.sent() > before {
-            if !relay_charge(self.data,charge,self.now_ms(w),m.sent()-before) { return Err((relay_error("cannot save relay budget"),false)) }
+          if m.tier() != "direct" && m.tier() != "lan" && relay_bytes(m) > before {
+            if !relay_charge(self.data,charge,self.now_ms(w),relay_bytes(m)-before) { return Err((relay_error("cannot save relay budget"),false)) }
           }
           got
         },fn(ms) { sleep_unless_stopped(self.stop,ms) })
@@ -256,7 +260,7 @@ let RELAY_QUOTA : String = "relay backup quota reached"
 
 fn relay_error(why : String) -> Failed { Failed::{why:why,unreached:false,refused:false} }
 
-// Same rolling [completion time, sent bytes] ledger as sent.ts. Admission is
+// Same rolling [completion time, sent + received bytes] ledger as sent.ts. Admission is
 // before the first write. The last stream can exceed the limit, and a QUIC
 // connection can migrate after its opening path was sampled.
 fn relay_window(data : String, now : Int64, limit : Int64) -> Result[Array[(Int64,Int64)],String] {

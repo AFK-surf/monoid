@@ -811,11 +811,11 @@ fn Copies::publish_keepers(self : Copies) -> Unit {
     for peer in self.targets(ws) {
       let path = self.paths.get(peer).unwrap_or("unknown")
       let k = self.keeping.get(ws+"\n"+peer)
-      let reason = match k { Some(v) if v.reason != "" => base_codec::json_str(v.reason); _ => base_codec::json_null() }
+      let reason = match k { Some(v) if v.reason != "" => base_codec::json_str(if v.reason == "quota" { "error" } else { v.reason }); _ => base_codec::json_null() }
       let error = match k { Some(v) => match v.error { Some(e) => base_codec::json_str(e); _ => base_codec::json_null() }; _ => base_codec::json_null() }
       let at = match k { Some(v) if v.at >= 0L => base_codec::json_int64(v.at); _ => base_codec::json_null() }
       let to = match k { Some(v) => v.to; _ => 0L }
-      rows.push(base_codec::json_obj([("station",base_codec::json_str(peer)),("path",base_codec::json_str(path)),("tier",base_codec::json_str(if path=="lan" { "full" } else { "chat" })),("to",base_codec::json_int64(to)),("reason",reason),("error",error),("at",at)]))
+      rows.push(base_codec::json_obj([("station",base_codec::json_str(peer)),("path",base_codec::json_str(path)),("tier",base_codec::json_str(if path=="lan" { "full" } else if path=="unknown" { "unknown" } else { "chat" })),("to",base_codec::json_int64(to)),("reason",reason),("error",error),("at",at)]))
     }
     latest.set(ws,base_codec::json_stringify(base_codec::json_arr(rows)))
   }

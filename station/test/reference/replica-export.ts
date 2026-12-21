@@ -401,7 +401,7 @@ CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NO
 CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_hash ON files (hash);
-CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID;
@@ -656,7 +656,7 @@ export class Exporter {
 
   /// Everything exported is forgotten: the next pass writes it all again, in new generations.
   #forget(): void {
-    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
+    this.#state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM pending_thumbs; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;");
     this.#known = false;
     this.#transcriptsPending = false;
     this.#forgetSweep();
@@ -717,6 +717,7 @@ export class Exporter {
     // (what was written of this workspace before belongs to another generation)
     this.#state.prepare("DELETE FROM digests WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM threads WHERE ws = ?").run(ws);
+    this.#state.prepare("DELETE FROM pending_thumbs WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM sent WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM entering WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM replaying WHERE ws = ?").run(ws);
@@ -786,7 +787,7 @@ export class Exporter {
   }
 
   #hasWsProgress(ws: string): boolean {
-    for (const t of ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]) {
+    for (const t of ["digests", "threads", "pending_thumbs", "sent", "entering", "replaying", "transcript_files"]) {
       if (this.#state.prepare(`SELECT 1 FROM ${t} WHERE ws = ? LIMIT 1`).get(ws) !== undefined) return true;
     }
     return false;
@@ -1297,6 +1298,26 @@ export class Exporter {
     } finally {
       this.#db.exec("COMMIT");
     }
+    const previewOf = (ws: string, path: string, again: boolean) => {
+      const light = outs.get(ws)!.light;
+      for (const ext of image(path) ? ["jpg", "png"] : video(path) ? ["poster.jpg"] : []) {
+        const id = idOf(path);
+        const cached = (key: string) => this.#hashed(join(this.#o.dataDir, "thumbs", key + "." + ext), again);
+        const thumb = cached(id) ?? (video(path) ? cached(id.slice(0, 16)) : null);
+        if (!thumb) continue;
+        light[thumb.hash] = thumb.size;
+        say(ws, { thumb: thumb.hash, size: thumb.size, path, ext });
+        return true;
+      }
+      return false;
+    };
+    const forget = this.#state.prepare("DELETE FROM pending_thumbs WHERE ws=? AND path=?");
+    for (const ws of outs.keys()) {
+      for (const row of this.#state.prepare("SELECT path FROM pending_thumbs WHERE ws=?").all(ws)) {
+        const path = String(row.path);
+        if (previewOf(ws, path, false) || !existsSync(path)) forget.run(ws, path);
+      }
+    }
     // A fold can drop a file that this generation sent before the chat left.
     for (const [ws, paths] of filesSaid) {
       const sent = this.#state.prepare("SELECT 1 FROM sent WHERE ws = ? AND path = ?");
@@ -1308,16 +1329,10 @@ export class Exporter {
         this.#state.prepare("INSERT OR IGNORE INTO sent (ws, path) VALUES (?, ?)").run(ws, path);
         say(ws, { file: f.hash, size: f.size, path });
         const light = outs.get(ws)!.light;
-        let preview = false;
-        for (const ext of image(path) ? ["jpg", "png"] : video(path) ? ["poster.jpg"] : []) {
-          const id = idOf(path);
-          const cached = (key: string) => this.#hashed(join(this.#o.dataDir, "thumbs", key + "." + ext), again);
-          const thumb = cached(id) ?? (video(path) ? cached(id.slice(0, 16)) : null);
-          if (!thumb) continue;
-          light[thumb.hash] = thumb.size;
-          say(ws, { thumb: thumb.hash, size: thumb.size, path, ext });
-          preview = true;
-          break;
+        const preview = previewOf(ws, path, again);
+        if (image(path) || video(path)) {
+          if (preview) forget.run(ws, path);
+          else this.#state.prepare("INSERT OR IGNORE INTO pending_thumbs VALUES (?, ?)").run(ws, path);
         }
         if (!preview && !video(path) && f.size <= 256 * 1024) light[f.hash] = f.size;
       }

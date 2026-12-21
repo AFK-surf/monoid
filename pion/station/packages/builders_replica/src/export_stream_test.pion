@@ -260,3 +260,9 @@ test "light attachments use cached images and posters before small originals" {
   debug_assert(!small_original("movie.3g2",12.0), "never video")
   debug_assert(thumb_id("abc") == "ba7816bf8f01cfea414140de5dae2223", "16 digest bytes")
 }
+
+test "pending previews survive a cold pass and retire after a late hit or deletion" {
+  debug_assert(still_pending(false,fn() { true }),"wait for the asynchronous writer")
+  debug_assert(!still_pending(true,fn() { panic("unexpected original lookup") }),"preview emitted")
+  debug_assert(!still_pending(false,fn() { false }),"both gone")
+}

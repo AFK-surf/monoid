@@ -245,5 +245,8 @@ test "chat keeper takes only lightweight files and upgrading on LAN adds origina
   kt_level(f,h,ask,true)
   debug_assert(kt_has(f.root,f.att) && kt_has(f.root,f.c2),"complete")
   debug_assert(!holds_all_kept(kept_held(f.root,"w1",ORIGIN),partial),"no downgrade")
+  let reduced = station_replica::Head::{..h,to:3L,light_files:None}
+  kt_level(f,reduced,ask,false,chat=true)
+  debug_assert(!kt_has(f.root,hash) && kt_has(f.root,f.att),"drop deleted preview but retain the live original on downgrade")
   kt_clean(f)
 }

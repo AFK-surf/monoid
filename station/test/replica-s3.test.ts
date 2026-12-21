@@ -1604,10 +1604,10 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Cl
   return { backup, origin, data, store, fibers, runner, copies, archive };
 }
 
-test("a partial S3 head keeps retirement pending until a full retry at the same cursor", async t => {
+for (const includeAttachments of [false, true]) test(`a partial S3 head keeps retirement pending until a full retry at the same cursor (originals ${includeAttachments})`, async t => {
   const s3 = new MockS3Server();
   await s3.start();
-  const target = s3.target({ includeTranscripts: false });
+  const target = s3.target({ includeTranscripts: false, includeAttachments });
   const { origin, data, store, runner, copies } = shutdownCopies(t, [target]);
   chat(store, data, "chat:stay", null, 1);
   chat(store, data, "chat:gone", null, 1);

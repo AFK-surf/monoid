@@ -273,9 +273,5 @@ pub fn path_tier(raw : base_codec::Json) -> String {
   if paths_on_lan(raw) { return "lan" }
   let p = match chosen_path(raw) { Some(p) => p; None => return "unknown" }
   match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return "relay"; _ => () }
-  for q in paths_of(raw) {
-    match base_codec::json_get(q, "relay") { Some(Str(r)) if r != "" => continue; _ => () }
-    match base_codec::json_get(q, "ip") { Some(Str(a)) if a != "" => return "direct"; _ => () }
-  }
-  "unknown"
+  match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => "direct"; _ => "unknown" }
 }

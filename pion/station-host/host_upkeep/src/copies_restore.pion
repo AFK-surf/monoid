@@ -165,10 +165,15 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
     Ok(())
   }
   let mut head : Option[station_replica::Head] = None
-  let all_files = source.is_some()
+  let mut all_files = false
   let held_files : Map[String, Bool] = Map::new()
   match source {
-    Some((_,h)) => head = Some(h.head)
+    Some((_,h)) => {
+      head = Some(h.head)
+      all_files = !h.has_file_meta
+      for hash in h.meta.keys() { held_files.set(hash,true) }
+      for hash in h.chunks.keys() { held_files.set(hash,true) }
+    }
     None => {
       let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
         match place_held(plane, self.stop, ws, from, origin) { Ok(h) => h; Err(f) => return Err((if f.unreached { "offline" } else { "error" }, f.why)) }
@@ -255,7 +260,7 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
       Err(e) => Err(e)
     }
   }
-  for hash in head.files.keys() { bring_file(hash)? }
+  for hash in head.files.keys() { if all_files || held_files.contains(hash) { bring_file(hash)? } }
   for hash in head.light().keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
   for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
   match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }

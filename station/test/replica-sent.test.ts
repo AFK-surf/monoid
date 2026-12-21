@@ -108,7 +108,7 @@ test("only a backup's puts, drops, holdings and listings are counted", () => {
 });
 
 import { RelayBudget, RelayQuota } from "../src/replica/sent.ts";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -118,7 +118,7 @@ test("relay budget serializes streams, charges failed writes and survives restar
   let now = 100;
   const open = () => new RelayBudget(dir, () => now, 10);
   const budget = open();
-  const meter: Meter = { sent: 11, recv: 0, path: "relay", tier: "relay" };
+  const meter: Meter = { sent: 3, recv: 8, path: "relay", tier: "relay" };
   const first = budget.run(meter, async () => { throw new Error("interrupted"); });
   const second = budget.run(meter, async () => assert.fail("over quota"));
   await assert.rejects(first, /interrupted/);
@@ -127,4 +127,18 @@ test("relay budget serializes streams, charges failed writes and survives restar
   await assert.rejects(open().run(meter, async () => 0), RelayQuota);
   now++;
   assert.equal(await open().run(meter, async () => 1), 1);
+});
+
+test("relay budget retries failed settlement before admitting another stream", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "relay-budget-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const blocked = join(dir, "replica", "relay-budget.json.tmp");
+  await mkdir(blocked, { recursive: true });
+  const budget = new RelayBudget(dir, () => 100, 10);
+  const meter: Meter = { sent: 0, recv: 6, path: "relay", tier: "relay" };
+  await assert.rejects(budget.run(meter, async () => 1), { code: "EISDIR" });
+  await assert.rejects(budget.run(meter, async () => assert.fail()), { code: "EISDIR" });
+  await rm(blocked, { recursive: true });
+  assert.equal(await budget.run(meter, async () => 2), 2);
+  await assert.rejects(budget.run(meter, async () => 3), RelayQuota);
 });

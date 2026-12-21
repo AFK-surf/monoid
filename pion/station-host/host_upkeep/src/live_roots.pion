@@ -15,6 +15,7 @@ struct LiveView {
 }
 
 struct LiveHead {
+  has_file_meta : Bool
   head : station_replica::Head
   meta : Map[String,station_replica::FileMeta]
   key : String
@@ -241,7 +242,7 @@ fn LiveView::read_head(self : LiveView, gen : String, key : String) -> Result[Li
     }
     None => ()
   }
-  Ok(LiveHead::{head:head,meta:meta,key:key,legacy:legacy,digest:crypto::sha256_hex(raw),logs:logs,chunks:chunks,manifests:manifests})
+  Ok(LiveHead::{has_file_meta:base_codec::json_get(json,"fileMeta").is_some(),head:head,meta:meta,key:key,legacy:legacy,digest:crypto::sha256_hex(raw),logs:logs,chunks:chunks,manifests:manifests})
 }
 
 fn LiveView::all_heads(self : LiveView, verified : Option[LiveHead] = None) -> Result[Map[String,LiveHead],String] {

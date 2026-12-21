@@ -468,7 +468,7 @@ fn level_s3(
   let verified_tags : Option[Map[String, Map[String, Bool]]] = if !known.capped && (has_other_gen || has_candidate_orphan) {
     match s3_verify_all_heads(level, head, known)? {
       Some((_, tags_by_gen)) => {
-        if level.client.target.include_attachments && missing == 0 && retire_older_gens && has_other_gen {
+        if missing == 0 && retire_older_gens && has_other_gen {
           retire_old_s3_gens(level, head.gen, known, tags_by_gen)?
         }
         Some(tags_by_gen)

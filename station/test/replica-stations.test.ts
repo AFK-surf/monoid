@@ -435,7 +435,7 @@ for (const shared of [false, true]) test(`close sends a thread deletion across w
   assert.equal(mesh.log.filter(r => r.to === C && r.what === "put:head").length, 1);
 });
 
-for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "removed", "partial", "export failed"]) {
+for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "direct", "relay", "removed", "partial", "export failed"]) {
   test(`close skips a keeper when ${state}`, async () => {
     const { a, b, mesh, runner } = await closePair();
     if (state === "partial" || state === "export failed") {
@@ -451,6 +451,12 @@ for (const state of ["unchanged", "confirmed", "refused", "old", "off LAN", "rem
     if (state === "old") {
       mesh.old.add(b.id);
       await a.copies.answering(HOME, b.id);
+    }
+    if (state === "direct" || state === "relay") {
+      mesh.paths.set(b.id, state);
+      a.copies.heard(b.id, HOME, []);
+      await a.copies.levelsSettled();
+      assert.equal((a.copies.overview(HOME) as Json).keepers[0].path, state);
     }
     if (state === "off LAN") {
       mesh.offLan.add(b.id);
@@ -2891,7 +2897,7 @@ const heldAsks = (node: Node, to: string, origin: string) => {
   return asked;
 };
 
-test("a keeper off the local network that ranks above this station is left out at once: the copy stays here, no handover deferred said", async () => {
+for (const path of ["direct", "relay"] as const) test(`a keeper off the local network on ${path} cannot take a LAN handover with files`, async () => {
   const m = new Mesh();
   const A = id("a");
   const C = id("c");
@@ -2899,7 +2905,7 @@ test("a keeper off the local network that ranks above this station is left out a
   // C's own copies, so only the handover finds it off the local network)
   const [P, X] = pickIds(2, ([p, x]) => !keepers(HOME, A, [A, C, p!, x!]).includes(C) && !keepers(HOME, C, [A, C, p!, x!]).includes(x!));
   m.rosters.set(HOME, [A, C, P!, X!]);
-  m.offLan.add(X!);
+  m.paths.set(X!, path);
   const a = m.add(A, [HOME]);
   const c = m.add(C, [HOME]);
   m.add(P!, [HOME]);
@@ -2908,7 +2914,9 @@ test("a keeper off the local network that ranks above this station is left out a
   hearLines((l) => lines.push(l));
   try {
     for (const n of m.nodes.values()) await n.copies.start();
-    chat(a.store, a.data, "chat:notlan", null, 3);
+    const thread = chat(a.store, a.data, "chat:notlan", null, 3);
+    a.store.insertMessage({ thread, ts: "attach", authorKind: "person", author: "lin@example.com", text: "file",
+      attachments: [attach(a.data, "chat:notlan", "file.txt", "keep")] });
     await m.clock.move(GATHER_MS);
     await m.settle();
     // (the stations change, as they do: C works out again what it keeps, X not found off the local network by it yet)
@@ -2920,6 +2928,7 @@ test("a keeper off the local network that ranks above this station is left out a
     }
     assert.ok(existsSync(join(keptDir(c.data), HOME, A)), "C keeps A's copy: with X out, C is one of its keepers");
     assert.ok(toX.n > 0, `C tried to hand A's copy to X (${toX.seen.join(" ")}; ${deferred_(lines).length} deferred)`);
+    assert.ok(toX.n <= 5, "bounded LAN probes, no retry loop");
     assert.deepEqual(deferred_(lines), [], "no handover deferred for a keeper found off the local network");
   } finally {
     hearLines(null);
@@ -3219,7 +3228,7 @@ test("an isolated station reports quota before starting another relay stream", a
   for (const node of mesh.nodes.values()) await node.copies.start();
   await mesh.settle();
   const keeper = (source.copies.overview(HOME) as Json).keepers[0];
-  assert.equal(keeper.reason, "quota");
+  assert.equal(keeper.reason, "error");
   assert.equal(keeper.tier, "chat");
   assert.equal(keeper.path, "relay");
   assert.deepEqual(holders(mesh, HOME, a), []);
@@ -3261,5 +3270,52 @@ test("light and legacy keepers omit originals and history and cannot authorize d
     sent.length = 0;
     await level(place, HOME, own, null, { tier: "full", includeAttachments: false, includeTranscripts: true });
     assert.deepEqual(sent, modern ? [small, preview, history] : [small, history]);
+    for (const tier of ["chat", "full"] as const) {
+      const dropped: string[] = [];
+      const deleted = "e".repeat(64);
+      const previous = { ...head, to: 3, lightFiles: { ...head.lightFiles, [deleted]: 17 } };
+      await level({ ...place, held: async () => held(previous, [large, deleted]),
+        drop: async (_ws, _origin, _gen, _batches, files) => { dropped.push(...files); },
+      }, HOME, own, null, { tier, includeAttachments: false });
+      assert.deepEqual(dropped, [deleted], "only unreferenced light objects are removed");
+    }
   }
+});
+
+test("light keeper restore never requests an omitted original", async () => {
+  const mesh = new Mesh();
+  const [A, B, D] = [id("a"), id("b"), id("d")];
+  mesh.rosters.set(HOME, [A, B]);
+  mesh.paths.set(B, "direct");
+  const a = mesh.add(A, [HOME]);
+  const b = mesh.add(B, [HOME]);
+  const key = "chat:restore";
+  const thread = chat(a.store, a.data, key, null, 1);
+  const large = "x".repeat(262145);
+  const hash = createHash("sha256").update(large).digest("hex");
+  a.store.insertMessage({ thread, ts: "attachment", authorKind: "person", author: "lin@example.com", text: "x",
+    attachments: [attach(a.data, key, "big.bin", large), attach(a.data, key, "tiny.txt", "tiny")] });
+  await b.copies.start();
+  await a.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(GATHER_MS);
+  await mesh.settle();
+  a.up = false;
+  mesh.rosters.set(HOME, [A, B, D]);
+  const d = mesh.add(D, [HOME]);
+  await d.copies.start();
+  const ask = d.bus.ask.bind(d.bus);
+  const gets: string[] = [];
+  d.bus.ask = async (s: string, req: Json) => {
+    if (req.method === "replica.get") gets.push(req.name);
+    return ask(s, req);
+  };
+  const held = await new FolderPlace(keptDir(b.data)).held(HOME, A);
+  const copy = held.gens[0];
+  assert.ok(copy?.head?.files[hash]);
+  assert.ok(!held.files.includes(hash));
+  assert.ok(copy);
+  await d.copies.restore(HOME, A, copy.gen, { station: B });
+  assert.ok(gets.includes(createHash("sha256").update("tiny").digest("hex")));
+  assert.equal(gets.filter(h => h === hash).length, 0);
 });

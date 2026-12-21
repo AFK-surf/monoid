@@ -1043,7 +1043,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const chat = opts.tier === "chat";
   const originals = !chat && opts.includeAttachments !== false;
   const includeTranscripts = !chat && opts.includeTranscripts !== false;
-  const retireOlderGens = originals && opts.retireOlderGens === true;
+  const retireOlderGens = opts.retireOlderGens === true;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
   let k = known;
@@ -1110,6 +1110,7 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   }
+  const declared = own.head;
   const light = place.takesLight?.() !== false;
   if (!light || chat) {
     const { lightFiles, ...head } = own.head;
@@ -1404,10 +1405,11 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const oldFiles: string[] = [];
   const parts = new Set(compactParts ?? []);
   for (const h of parts) if (!Object.hasOwn(ownFiles, h)) wantedCount++;
-  if (originals && !k.hasUnverifiedHead && k.files.size > wantedCount - missing) {
+  if (!k.hasUnverifiedHead && k.files.size > (originals ? wantedCount - missing : 0)) {
     for (const f of k.files) {
       if (
-        !Object.hasOwn(ownFiles, f) &&
+        !Object.hasOwn(declared.files, f) &&
+        !(declared.lightFiles && Object.hasOwn(declared.lightFiles, f)) &&
         !(ownTf !== undefined && Object.hasOwn(ownTf, f)) &&
         !parts.has(f) &&
         !k.others.has(f) &&

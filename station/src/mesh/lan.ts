@@ -157,5 +157,5 @@ export function pathTier(paths: Parameters<typeof onLan>[0]): "lan" | "direct" |
   if (!p) return "unknown";
   if (p.relay) return "relay";
   if (onLan(paths)) return "lan";
-  return p.ip || paths.some((x) => !x.relay && x.ip) ? "direct" : "unknown";
+  return p.ip ? "direct" : "unknown";
 }

@@ -53,7 +53,7 @@ pub let COMPACT_PENDING_MAX : Int = 500
 /// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
 pub let FULL_TRANSCRIPT_SWEEP_MS : Double = 1800000.0
 
-let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sealed_tr_runs (ws TEXT NOT NULL, session TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ws, session, runtime, profile, id)) WITHOUT ROWID;"
+let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS pending_thumbs (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sealed_tr_runs (ws TEXT NOT NULL, session TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ws, session, runtime, profile, id)) WITHOUT ROWID;"
 
 /// Exact `floor(ln(max(sz, 4096) / 4096) / ln(4))` using exact IEEE-754 division by 4.0.
 pub fn fold_level_of(sz : Double) -> Int {
@@ -773,7 +773,7 @@ fn Exporter::set_meta(self : Exporter, k : String, v : String) -> Result[Unit, S
 }
 
 fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
-  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc; DELETE FROM sealed_tr_runs;") {
+  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM pending_thumbs; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc; DELETE FROM sealed_tr_runs;") {
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
@@ -927,7 +927,7 @@ fn Exporter::gen_dir(self : Exporter, ws : String, gen : String) -> String {
 }
 
 fn Exporter::has_ws_progress(self : Exporter, ws : String) -> Result[Bool, String] {
-  let tables = ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]
+  let tables = ["digests", "threads", "pending_thumbs", "sent", "entering", "replaying", "transcript_files"]
   for i in 0..<tables.length() {
     match self.state.all("SELECT 1 FROM " + tables[i] + " WHERE ws = ? LIMIT 1", [base_codec::json_str(ws)]) {
       Ok(rows) => if rows.length() > 0 { return Ok(true) }
@@ -1371,7 +1371,7 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  let reset_tables = ["digests", "threads", "sent", "entering", "replaying"]
+  let reset_tables = ["digests", "threads", "pending_thumbs", "sent", "entering", "replaying"]
   for i in 0..<reset_tables.length() {
     match self.state.run("DELETE FROM " + reset_tables[i] + " WHERE ws = ?", [base_codec::json_str(ws)]) {
       Ok(_) => ()
@@ -3426,6 +3426,41 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   }
   let sent_ahead = said_paths > 1
   let sent_known : Map[String, Bool] = Map::new()
+  // Media workers may populate the cache after the attachment has entered sent.
+  let preview_of = fn(ws : String, path : String, again : Bool) -> Result[Bool,String] {
+    let out = outs[ws]
+    for ext in thumb_exts(path) {
+      let id = thumb_id(path)
+      let full = self.files.join([self.data_dir,"thumbs",id + "." + ext])
+      let cached = if ext == "poster.jpg" && self.files.lstat(full).is_none() {
+        self.files.join([self.data_dir,"thumbs",id.slice(0,16) + "." + ext])
+      } else { full }
+      if self.files.lstat(cached).is_none() || self.files.safe_place(self.data_dir,cached) is Err(_) { continue }
+      match self.hashed(cached,again)? {
+        Some((h,sz)) => {
+          out.light.push((h,jval_num(sz)))
+          say(ws,jval_obj([("thumb",jval_str(h)),("size",jval_num(sz)),("path",jval_str(path)),("ext",jval_str(ext))]))
+          return Ok(true)
+        }
+        None => ()
+      }
+    }
+    Ok(false)
+  }
+  for ws in outs.keys() {
+    let mut after_path = ""
+    while true {
+      let rows = live_db(self.state.all("SELECT path FROM pending_thumbs WHERE ws=? AND path>? ORDER BY path LIMIT 256",[base_codec::json_str(ws),base_codec::json_str(after_path)]))?
+      for row in rows {
+        let path = field_text(row,"path")
+        after_path = path
+        if !still_pending(preview_of(ws,path,false)?,fn() { self.files.lstat(path).is_some() }) {
+          let _ = live_db(self.state.run("DELETE FROM pending_thumbs WHERE ws=? AND path=?",[base_codec::json_str(ws),base_codec::json_str(path)]))?
+        }
+      }
+      if rows.length() < 256 { break }
+    }
+  }
   let pending_sent : Array[Array[base_codec::Json]] = []
   if sent_ahead {
     let asked : Map[String, Bool] = Map::new()
@@ -3515,23 +3550,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           }
           say(ws, jval_obj([("file", jval_str(hash)), ("size", jval_num(size)), ("path", jval_str(path))]))
           let out = outs[ws]
-          let mut preview = false
-          for ext in thumb_exts(path) {
-            let id = thumb_id(path)
-            let full = self.files.join([self.data_dir,"thumbs",id + "." + ext])
-            let cached = if ext == "poster.jpg" && self.files.lstat(full).is_none() {
-              self.files.join([self.data_dir,"thumbs",id.slice(0,16) + "." + ext])
-            } else { full }
-            if self.files.safe_place(self.data_dir,cached) is Err(_) { continue }
-            match self.hashed(cached,again)? {
-              Some((h,sz)) => {
-                out.light.push((h,jval_num(sz)))
-                say(ws,jval_obj([("thumb",jval_str(h)),("size",jval_num(sz)),("path",jval_str(path)),("ext",jval_str(ext))]))
-                preview = true
-                break
-              }
-              None => ()
-            }
+          let preview = preview_of(ws,path,again)?
+          if thumb_exts(path).length() > 0 {
+            let sql = if preview { "DELETE FROM pending_thumbs WHERE ws=? AND path=?" } else { "INSERT OR IGNORE INTO pending_thumbs(ws,path) VALUES (?,?)" }
+            let _ = live_db(self.state.run(sql,[base_codec::json_str(ws),base_codec::json_str(path)]))?
           }
           if !preview && small_original(path,size) { out.light.push((hash,jval_num(size))) }
         }
@@ -4628,6 +4650,7 @@ fn Exporter::drop_foreign_files(self : Exporter, folded : Folded, ws : String, p
     }
     if keep || !foreign { continue }
     let _ = live_db(folded.db.run("DELETE FROM files WHERE path=?",[param]))?
+    let _ = live_db(self.state.run("DELETE FROM pending_thumbs WHERE ws=? AND path=?",[base_codec::json_str(ws),param]))?
     let _ = live_db(self.state.run("DELETE FROM sent WHERE ws=? AND path=?",[base_codec::json_str(ws),param]))?
   }
   Ok(())
@@ -8707,6 +8730,11 @@ fn older_head_refs(files : Files, path : String, manifests_dir : String) -> Opti
 }
 
 let LIGHTWEIGHT_ATTACHMENT_MAX_BYTES : Double = 262144.0
+
+// Probe the cache first. The original may already have been evicted.
+fn still_pending(emitted : Bool, original_exists : () -> Bool) -> Bool {
+  !emitted && original_exists()
+}
 
 fn thumb_id(path : String) -> String { transcript_io::sha256_bytes_hex(path.to_bytes()).slice(0,32) }
 

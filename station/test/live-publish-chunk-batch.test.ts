@@ -69,7 +69,7 @@ function bucket() {
     for (const k of keys) objects.delete(k);
     return { deleted: [...keys], errors: [] };
   };
-  return { place, client, open: () => Catalog.open(client, ws, origin, access()) };
+  return { place, client, objects, open: () => Catalog.open(client, ws, origin, access()) };
 }
 
 async function readBack(place: S3Place) {
@@ -245,4 +245,31 @@ test("Live refuses an attachment kept from before that the transcript files name
   const next: Head = { ...first, to: 3, messages: 3, transcriptFiles: { [digest(file)]: 101 } };
   await assert.rejects(levelLive(client, { head: next, batch: async () => Buffer.from("log"), sources }, open, false, () => {}),
     /Missing local transcript chunk/);
+});
+
+test("light S3 retirement preserves live originals across generations and drops missing CAS metadata", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "live-light-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { place, client, open, objects } = bucket();
+  const bytes = Buffer.alloc(524288, 23);
+  const hash = digest(bytes);
+  const path = join(dir, hash);
+  await writeFile(path, bytes);
+  const h = { ...head, files: { [hash]: bytes.length }, transcriptFiles: {} };
+  const publish = (h: Head, retire: boolean) => levelLive(client, {
+    head: h, batch: async () => Buffer.from("log"),
+    sources: async () => new Map([[hash, path]]),
+  }, open, retire, () => {});
+  await publish(h, false);
+  const cas = [...objects.keys()].find(k => k.includes("/objects/cas/"))!;
+  assert.ok(cas);
+  client.target.includeAttachments = false;
+  const next = { ...h, gen: "abd-01234567", made: h.made + 1 };
+  await publish(next, true);
+  assert.equal(await (await open()).get("h:" + gen), "-");
+  const meta = async () => (await liveRestore(place, ws, origin, next.gen)).held.gens[0]!.head?.fileMeta?.[hash];
+  assert.ok(await meta());
+  objects.delete(cas);
+  await publish({ ...next, made: next.made + 1 }, true);
+  assert.equal(await meta(), undefined);
 });

@@ -52,6 +52,7 @@ fn Copies::close_peer_jobs(self : Copies, closing : () -> Bool) -> Map[String,Ar
     match self.heads.get(ws) { Some(current) if current.gen == h.gen => (); _ => continue }
     let mut wire = ""
     for peer in self.targets(ws) {
+      if self.chat_path(peer) { continue }
       if !closing() { return jobs }
       if self.online.get(peer) != Some(true) || self.old.contains(peer) || self.accepts.get(peer) == Some(false) { continue }
       if let Some(place) = self.keeping.get(ws + "\n" + peer) {

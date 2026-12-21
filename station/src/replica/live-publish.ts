@@ -177,8 +177,17 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
         Object.keys(current.files).some((hash) => head.files[hash] !== current.files[hash]))) throw new Error("Conflicting S3 copy head");
     const chunks = Object.keys(tf).filter((h) => !Object.hasOwn(head.files, h));
     const wanted = new Set(chunks);
-    for (const hash of files) wanted.add(current?.fileMeta?.[hash]?.storedSha256 ?? hash);
-    const held = base ? collectLiveRefs(view, [base]).stored : new Set<string>();
+    // A deletion can roll the generation. Keep stored originals still named by
+    // the new log even when this target no longer uploads them.
+    const previousMeta = originals ? current?.fileMeta ?? {} : { ...current?.fileMeta };
+    if (!originals) for (const prior of heads.values()) {
+      if (prior.legacy || prior.head.gen === gen) continue;
+      for (const hash in prior.head.fileMeta) {
+        if (Object.hasOwn(head.files, hash)) previousMeta[hash] ??= prior.head.fileMeta[hash]!;
+      }
+    }
+    for (const hash of files) wanted.add(previousMeta[hash]?.storedSha256 ?? hash);
+    const held = base && originals ? collectLiveRefs(view, [base]).stored : new Set<string>();
     for (const hash of held) wanted.delete(hash);
     const legacy = base ? [] : [...heads.values()].filter(h => h.legacy);
     const inventory = await liveInventory(view, wanted);
@@ -187,8 +196,8 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     const meta: Record<string, FileMeta> = {};
     const need = files.filter((hash) => {
       if (!originals && !Object.hasOwn(head.lightFiles ?? {},hash) && !Object.hasOwn(tf,hash)) {
-        const stored = current?.fileMeta?.[hash];
-        if (stored && stored.origSize === head.files[hash]) meta[hash] = stored;
+        const stored = previousMeta[hash];
+        if (stored && stored.origSize === head.files[hash] && inventory.present.has(stored.storedSha256)) meta[hash] = stored;
         return false;
       }
       const m = current?.fileMeta?.[hash];
@@ -260,7 +269,7 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     for (const hash in tf) if (inventory.present.has(hash) || meta[hash]) transcriptFiles[hash] = tf[hash]!;
     const { transcriptManifest: _, ...rest } = head;
     const wire: Head = { ...rest, fileMeta: meta, transcriptFiles, ...(partial ? { partial: true } : {}) };
-    await publish(view, heads, own, wire, retire && originals && !partial && !missing && !head.partial, !!base);
+    await publish(view, heads, own, wire, retire && !partial && !missing && !head.partial, !!base);
     return { behind: false, cat, heads, missing, partial, single };
   }
 }

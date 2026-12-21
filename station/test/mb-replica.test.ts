@@ -272,7 +272,7 @@ test("light backup restores small files and remaps cached images and posters wit
   const attachments = names.map((name) => {
     const path = join(uploads, name);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, name === "big.bin" ? Buffer.alloc(262145) : name);
+    writeFileSync(path, name === "big.bin" || name === "image.png" ? Buffer.alloc(262145, name.length) : name);
     return { name, size: Buffer.byteLength(name), path };
   });
   store.insertMessage({ thread, ts: "upload-entry", authorKind: "person", author: "lin@example.com", text: "Direct upload", attachments: attachments.slice(1) });
@@ -280,15 +280,22 @@ test("light backup restores small files and remaps cached images and posters wit
   store.close();
   mkdirSync(join(data, "thumbs"), { recursive: true });
   const id = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
-  for (const [name, ext] of [["image.png", "jpg"], ["movie.mp4", "poster.jpg"]] as const)
-    writeFileSync(join(data, "thumbs", id(join(uploads, name)) + "." + ext), ext);
-
   const replica = join(data, "replica-test");
   const exporter = new MbExport(db, replica, data, {});
   await exporter.ask({ type: "places", places });
   for (let pass = await exporter.ask({ type: "pass", told: nothingTold() }); pass.more; ) {
     pass = await exporter.ask({ type: "pass", told: nothingTold() });
   }
+  const before = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(Object.keys(before.heads[HOME].lightFiles).length, 2);
+  for (const [name, ext] of [["image.png", "jpg"], ["movie.mp4", "poster.jpg"]] as const)
+    writeFileSync(join(data, "thumbs", id(join(uploads, name)) + "." + ext), ext);
+
+  const after = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(Object.keys(after.heads[HOME].lightFiles).length, 4);
+  assert.ok(after.heads[HOME].to > before.heads[HOME].to);
+  const idle = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(idle.heads[HOME].to, after.heads[HOME].to);
   await exporter.ask({ type: "close" });
 
   for (const restore of [takeBackSoon, takeBack]) {

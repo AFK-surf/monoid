@@ -284,8 +284,23 @@ test "one isolated relay yields to direct and LAN, and its rolling budget surviv
   debug_assert(c.targets(RW3_HOME) == [peers[1]],"no relay")
   c.paths.set(peers[2],"lan")
   debug_assert(c.targets(RW3_HOME) == [peers[2],peers[1]],"prefer LAN")
+  c.not_lan.set(peers[1],RG_T0)
+  c.not_lan.set(peers[3],RG_T0)
+  debug_assert(c.hand_eligible(peers) == [peers[0],peers[2]],"direct and relay cannot displace a LAN keeper")
   debug_assert(relay_charge(data,[],RG_T0,11L),"charge actual bytes")
   debug_assert(relay_window(data,RG_T0+RELAY_DAY-1L,10L) == Err(RELAY_QUOTA),"quota after reload")
   debug_assert(relay_window(data,RG_T0+RELAY_DAY,10L) == Ok([]),"expired")
   let _ = remove_tree_under_root(parent,data)
+}
+
+test "every handover stream requires LAN and relay retries charge both directions once" {
+  for path in ["direct","relay","unknown","lan"] {
+    debug_assert(backup_limit("handover",path) == "lan","handover requires LAN")
+  }
+  let m = host_mesh::AskMeter::new()
+  let _ = m.sent.fetch_add(10)
+  let before = relay_bytes(m)
+  let _ = m.sent.fetch_add(3)
+  let _ = m.recv.fetch_add(8)
+  debug_assert(relay_bytes(m) - before == 11L,"charge the new request and response")
 }

@@ -446,7 +446,7 @@ fn Copies::hand_eligible(self : Copies, roster : Array[String]) -> Array[String]
         eligible.push(s)
         here_in = true
       }
-    } else if self.accepts.get(s) != Some(false) && (!self.not_lan.contains(s) || self.paths.get(s) == Some("direct")) {
+    } else if self.accepts.get(s) != Some(false) && !self.not_lan.contains(s) {
       eligible.push(s)
     }
   }

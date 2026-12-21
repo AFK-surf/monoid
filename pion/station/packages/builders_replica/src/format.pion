@@ -843,6 +843,7 @@ pub fn Folded::each_row(self : Folded, f : (String) -> Result[Unit, String]) -> 
 let NAMED_FILE : String = "EXISTS (SELECT 1 FROM attached a LEFT JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread)))"
 
 fn Folded::each_light(self : Folded, visit : (String,Double) -> Unit) -> Result[Unit,String] {
+  self.flush_rows()?
   fold_stream(self.db,"SELECT f.path,f.hash,f.size,coalesce(t.hash,''),t.size FROM files f LEFT JOIN thumbs t ON t.path=f.path WHERE " + NAMED_FILE + " ORDER BY f.seq",fn(c : sql_db::RowCursor) -> Result[Unit,String] {
     if c.str(3) != "" { visit(c.str(3),c.double(4)) }
     else if small_original(c.str(0),c.double(2)) { visit(c.str(1),c.double(2)) }

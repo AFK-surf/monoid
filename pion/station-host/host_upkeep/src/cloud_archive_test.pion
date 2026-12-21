@@ -329,6 +329,7 @@ fn ca_test_locate(home_dir : String) -> (Array[locate::Source], Array[String]) -
 
 fn CaRig::cloud(
   self : CaRig,
+  include_attachments : Bool = true,
   s3_on : Bool = true,
   include_transcripts : Bool = true,
   days : Int = station_replica::default_evict_archived_after_days,
@@ -361,7 +362,11 @@ fn CaRig::cloud(
     home: fn() -> Option[String] { Some("ws") },
     formerly: fn() -> Array[String] { formerly },
     backup: fn() -> station_replica::NormalizedBackupConfig {
-      ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=if prefix_now.length() > 0 { prefix_now[0] } else { prefix })
+      let cfg = ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=if prefix_now.length() > 0 { prefix_now[0] } else { prefix })
+      if !include_attachments && cfg.s3.length() > 0 {
+        cfg.s3[0] = station_replica::NormalizedS3Target::{..cfg.s3[0],include_attachments:false}
+      }
+      cfg
     },
     now: fn() -> Int64 { self.now_ref[0] },
     send: self.bucket.send(bucket_name),
