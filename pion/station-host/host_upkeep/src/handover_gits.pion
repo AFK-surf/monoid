@@ -456,6 +456,7 @@ fn rebuild_gits(
   run_git : (String, Array[String]) -> Result[String, String],
   allowed_rooms : Option[Array[String]],
   on_made : (MadeGit) -> Result[Unit, String],
+  prior_local_dirs : Map[String, Bool] = Map::new(),
 ) -> (Int, Int) {
   let mut made = 0
   let mut failed = 0
@@ -684,7 +685,7 @@ fn rebuild_gits(
       Some(b) if !is_valid_git_branch(b) => { failed += 1; continue }
       _ => ()
     }
-    let dir = files.resolve(builders_replica::carried_to(files, raw_dir, from_data, data, None))
+    let dir = files.resolve(iw_moved(files, raw_dir, from_data, data))
     if !files.carried_place(data, files.join([dir, ".git"])) {
       failed += 1
       continue
@@ -708,6 +709,10 @@ fn rebuild_gits(
         _ => { failed += 1; continue }
       }
       None => None
+    }
+    if prior_local_dirs.contains(files.key(files.resolve(dir))) {
+      failed += 1
+      continue
     }
     if files.exists(files.join([dir, ".git"])) {
       made += 1

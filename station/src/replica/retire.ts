@@ -41,7 +41,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, readFileSync, readdirSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { createZstdDecompress } from "node:zlib";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import type { Store } from "../store/store.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
@@ -1801,7 +1801,8 @@ export class Retire {
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
 export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null; localAdmin?: string; localCommon?: string; localPtrs?: string[]; localDirs?: string[] };
 
-export const pathKey = (p: string): string => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+export const pathKey = (p: string, win = process.platform === "win32"): string =>
+  win ? win32.resolve(p).toLowerCase() : resolve(p);
 
 export function mergeMadeGitRecords(records: readonly MadeGit[]): Map<string, MadeGit> {
   const gits = new Map<string, MadeGit>();
@@ -1911,7 +1912,7 @@ async function writePointerAtomic(path: string, content: string): Promise<void> 
   }
 }
 
-export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number; localFailed: number }> {
+export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[]; priorLocalDirs?: ReadonlySet<string> } = {}): Promise<{ made: number; failed: number; localFailed: number }> {
   let made = 0;
   let failed = 0;
   let localFailed = 0;
@@ -2102,7 +2103,7 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
       dir = await safePlaceUnder(dataDir, moved(g.dir, carry.dataDir, dataDir));
       const r = sessionRoomOfPath(dataDir, dir);
       if (r === null) throw new Error("checkout dir is not under a session room");
-      if (allowedSet !== null && !allowedSet.has(resolve(r))) throw new Error("checkout dir outside authorized handover rooms");
+      if (allowedSet !== null && !allowedSet.has(pathKey(r))) throw new Error("checkout dir outside authorized handover rooms");
       room = r;
       const dirSt = await lstat(dir).catch(() => null);
       if (dirSt !== null && (!dirSt.isDirectory() || dirSt.isSymbolicLink())) {
@@ -2123,6 +2124,12 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
       continue;
     }
     try {
+      if (opts.priorLocalDirs?.has(pathKey(dir))) {
+        failed++;
+        localFailed++;
+        log.warn("retire", "refused local-to-external git worktree switch at same path", { dir: g.dir });
+        continue;
+      }
       if (await there(join(dir, ".git"))) {
         made++;
         continue;

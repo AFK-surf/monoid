@@ -264,6 +264,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
       Arr(gs) if gs.length() > 0 => {
         let room_list : Array[String] = []
         for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
+        let prior_local = prior_local_git_dirs(files, data, id)?
         let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
         let rebuilt = rebuild_gits(
           files,
@@ -275,6 +276,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
           fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
           Some(room_list),
           fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
+          prior_local_dirs=prior_local,
         )
         if stop is None { host_runtime::cancel(tok) }
         let (_, failed_gits) = rebuilt

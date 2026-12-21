@@ -7,18 +7,71 @@ import "station_sys"
 // linked git worktrees (`repos`), routed/non-routed connects (`connects`), running/kept/moved jobs (`jobs`),
 // vault owners (`vault`), and station settings (`settings`).
 
+fn win_drive_root_len(p : String) -> Int {
+  if p.length() >= 3 && p.code_unit_at(1) == 58 {
+    let c = p.code_unit_at(0)
+    let s = p.code_unit_at(2)
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && (s == 47 || s == 92) {
+      return 3
+    }
+  }
+  0
+}
+
+fn path_trim_end_seps(p : String) -> String {
+  let root_len = win_drive_root_len(p)
+  let win = root_len > 0 || p.contains("\\")
+  let min_len = if root_len > 0 { 3 } else { 1 }
+  let mut n = p.length()
+  while n > min_len {
+    let c = p.code_unit_at(n - 1)
+    if c == 47 || (win && c == 92) { n -= 1 } else { break }
+  }
+  if n == p.length() { p } else { p.slice(0, n) }
+}
+
 fn path_parent(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = path_trim_end_seps(p)
+  let root_len = win_drive_root_len(trimmed)
+  let win = root_len > 0 || trimmed.contains("\\")
+  if root_len > 0 && trimmed.length() <= root_len { return trimmed }
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || (win && c == 92) { idx = i }
+  }
+  if root_len > 0 {
+    if idx < root_len { return trimmed.slice(0, root_len) }
+    return trimmed.slice(0, idx)
+  }
   if idx <= 0 { "/" } else { trimmed.slice(0, idx) }
 }
 
 fn path_base(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = path_trim_end_seps(p)
+  let root_len = win_drive_root_len(trimmed)
+  let win = root_len > 0 || trimmed.contains("\\")
+  if root_len > 0 && trimmed.length() <= root_len { return "" }
+  if trimmed == "/" { return "" }
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || (win && c == 92) { idx = i }
+  }
   if idx < 0 { trimmed } else { trimmed.slice(idx + 1, trimmed.length()) }
+}
+
+fn path_join_child(dir : String, name : String) -> String {
+  let d = path_trim_end_seps(dir)
+  if d == "" { return name }
+  let win = win_drive_root_len(d) > 0 || d.contains("\\")
+  let sep = if win { "\\" } else { "/" }
+  let last = d.code_unit_at(d.length() - 1)
+  if last == 47 || (win && last == 92) { d + name } else { d + sep + name }
+}
+
+fn room_of_workspace(wd : String) -> String {
+  if path_base(wd) == "workspace" { path_parent(wd) } else { path_trim_end_seps(wd) }
 }
 
 // Parses `[remote "origin"] ... url = ...` from a git config file (Node `repos.ts:79-81`).
@@ -135,7 +188,7 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
     Some(st) if st.starts_with("dir|") => ()
     _ => return out
   }
-  let room = if path_base(wd) == "workspace" { path_parent(wd) } else { wd }
+  let room = room_of_workspace(wd)
   let room_real = station_sys::realpath(room).unwrap_or(room)
   let add = fn(dir : String) -> Unit {
     match worktree_info(dir) {
@@ -155,7 +208,7 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
   add(wd)
   for e in station_sys::read_dir(wd).unwrap_or([]) {
     if e == "" || e.starts_with(".") { continue }
-    let sub = wd + "/" + e
+    let sub = path_join_child(wd, e)
     match station_sys::lstat_raw(sub) {
       Some(st) if st.starts_with("dir|") => add(sub)
       _ => ()

@@ -343,3 +343,68 @@ test "D8b R3: worktree deleted between passes unlinks stale pointers directly wi
   })
   let _ = remove_tree_under_root(parent, base)
 }
+
+test "D8b R4: local to external worktree switch at same path fails closed" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm4-loc2ext")
+  let dst = base + "/dst"
+  let room = dst + "/sessions/chat/k1"
+  let ws = room + "/workspace"
+  let repo = ws + "/repo"
+  let wt = ws + "/wt"
+  let from_dir = base + "/from"
+  iwm2_init_repo(repo, "", "loc2ext")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  let head_sha = iwm2_git_ok(wt, ["rev-parse", "HEAD"], "rev-parse HEAD")
+  iwm2_must(station_sys::mkdir_p(from_dir), "mkdir from_dir")
+  let bundle_hash = sha256_hex_str("dummy-bundle")
+  iwm2_must(station_sys::write_file_atomic(from_dir + "/" + bundle_hash, "dummy-bundle".to_bytes()), "write bundle")
+  let ho_id = "ho-r4-l2e"
+  let _ = with_files(dst, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    // Pass 1 recorded a local worktree at `wt`.
+    iwm2_must(record_made_git(dst, ho_id, MadeGit::{
+      dir: wt, repo: "", branch: None, ref_name: None, beside: None,
+      local_admin: Some(repo + "/.git/worktrees/wt"), local_common: None, local_ptrs: Some([wt + "/.git"]), local_dirs: None,
+    }).is_ok(), "record pass 1 local")
+    let prior_local = match prior_local_git_dirs(files, dst, ho_id) {
+      Ok(m) => m
+      Err(e) => panic("prior_local_git_dirs: " + e)
+    }
+    iwm2_must(prior_local.contains(files.key(files.resolve(wt))), "prior local contains wt")
+    // Pass 2 switches same path `wt` to an external worktree entry -> MUST fail closed without bundle fallback.
+    let ext_entry = base_codec::json_obj([
+      ("dir", base_codec::json_str(wt)),
+      ("remote", base_codec::json_str("https://example.com/repo.git")),
+      ("branch", base_codec::json_null()),
+      ("head", base_codec::json_str(head_sha)),
+      ("bundle", base_codec::json_str(bundle_hash)),
+    ])
+    let (m, f) = rebuild_gits(
+      files, dst, dst + "/repos", dst, [ext_entry], from_dir,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("must not call git") },
+      Some([room]),
+      fn(_mg : MadeGit) -> Result[Unit, String] { panic("must not record on refused switch") },
+      prior_local_dirs=prior_local,
+    )
+    iwm2_must(m == 0 && f == 1, "expected 0/1 on local->external switch, got " + m.to_string() + "/" + f.to_string())
+    iwm2_must(!files.exists(wt + ".carried.bundle"), "must not copy fallback bundle on refused switch")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R4: move_plan_modules Windows path helpers and drive roots" (_w : World) {
+  iwm2_must(path_base("C:\\data\\sessions\\chat\\k1\\workspace\\") == "workspace", "win base trailing backslash")
+  iwm2_must(path_parent("C:\\data\\sessions\\chat\\k1\\workspace\\") == "C:\\data\\sessions\\chat\\k1", "win parent trailing backslash")
+  iwm2_must(path_parent("C:\\foo") == "C:\\", "win parent drive root")
+  iwm2_must(path_parent("C:\\") == "C:\\", "win drive root parent is itself")
+  iwm2_must(path_base("C:\\") == "", "win drive root base is empty")
+  iwm2_must(path_base("C:/") == "", "win slash drive root base is empty")
+  iwm2_must(path_parent("C:/") == "C:/", "win slash drive root parent is itself")
+  let room = room_of_workspace("C:\\data\\sessions\\chat\\k1\\workspace\\")
+  iwm2_must(room == "C:\\data\\sessions\\chat\\k1", "room_of_workspace win: " + room)
+  iwm2_must(path_join_child("C:\\data\\sessions\\chat\\k1\\workspace\\", "sub") == "C:\\data\\sessions\\chat\\k1\\workspace\\sub", "path_join_child win")
+  iwm2_must(path_join_child("C:\\", "sub") == "C:\\sub", "path_join_child drive root")
+  iwm2_must(strict_within_room("C:\\data\\sessions\\chat\\k1\\repo\\.git", room), "k1 repo within k1 room")
+  iwm2_must(!strict_within_room("C:\\data\\sessions\\chat\\k2\\repo\\.git", room), "k2 repo outside k1 room")
+}

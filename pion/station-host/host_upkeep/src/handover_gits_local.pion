@@ -128,6 +128,25 @@ fn load_merged_made_gits(
   Ok(Some((order, merged)))
 }
 
+fn prior_local_git_dirs(files : builders_replica::Files, data : String, id : String) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  match load_merged_made_gits(files, data, id)? {
+    None => ()
+    Some((order, merged)) => {
+      for key in order {
+        match merged.get(key) {
+          Some(m) => match m.local_admin {
+            Some(a) if a != "" => out.set(key, true)
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  Ok(out)
+}
+
 fn iw_moved(files : builders_replica::Files, path : String, from : String, to : String) -> String {
   if !files.win() || from == "" { return builders_replica::carried_to(files, path, from, to, None) }
   let r = builders_replica::carried_to(files, path, from, to, None)

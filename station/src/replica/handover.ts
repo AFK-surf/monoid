@@ -2327,6 +2327,22 @@ export class Handover {
     );
     // (each worktree git makes for it kept, as the files it makes are: a drop takes it out again)
     const gits = inGits(this.#d.data, i.id);
+    const priorGits = await this.#readMergedGits(i.id);
+    const priorLocalDirs = new Set<string>();
+    for (const m of priorGits.values()) {
+      if (typeof m.localAdmin === "string" && m.localAdmin !== "") priorLocalDirs.add(pathKey(m.dir));
+    }
+    const externalCollision =
+      this.#d.git === undefined &&
+      priorLocalDirs.size > 0 &&
+      c.gits.some((g) => {
+        if (typeof g.localAdmin === "string" && g.localAdmin !== "") return false;
+        if (!g.dir) return false;
+        return priorLocalDirs.has(pathKey(moved(g.dir, c.dataDir, this.#d.data)));
+      });
+    if (externalCollision) {
+      throw new Error("git worktree rebuild failed (local-to-external switch without git)");
+    }
     const hasLocalGits = c.gits.some((g) => typeof g.localAdmin === "string" && g.localAdmin !== "");
     if (c.gits.length > 0 && (this.#d.git !== undefined || hasLocalGits)) {
       const targetCarry = this.#d.git !== undefined
@@ -2336,6 +2352,7 @@ export class Handover {
       const rebuilt = await rebuildGits(this.#d.data, this.#d.reposDir, targetCarry, files, gitFn, {
         clone: false,
         allowedRooms: Object.values(allowedRoomsMap),
+        priorLocalDirs,
         made: (m) => appendFile(gits, `${JSON.stringify(m)}\n`),
       });
       if (rebuilt.localFailed > 0) {
@@ -2391,28 +2408,7 @@ export class Handover {
     // Reconcile pass-1 local git pointers BEFORE gathering so deleted worktrees don't hide their leftovers.
     const staleDirs: string[] = [];
     const seenStaleDirs = new Set<string>();
-    const gitsPath = inGits(this.#d.data, i.id);
-    const gitsRaw = await readFile(gitsPath, "utf8").catch((e) => {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
-      throw e;
-    });
-    const parsedGits: MadeGit[] = [];
-    for (const line of gitsRaw.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed === "") continue;
-      let p: any;
-      try {
-        p = JSON.parse(trimmed);
-      } catch {
-        throw new Error("ambiguous or corrupt gits.txt rollback log; stopping prune to preserve state");
-      }
-      if (p !== null && typeof p === "object" && typeof p.dir === "string" && typeof p.repo === "string" && (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))) {
-        parsedGits.push(p as MadeGit);
-      } else {
-        throw new Error("invalid gits.txt rollback record; stopping prune to preserve state");
-      }
-    }
-    const mergedGits = mergeMadeGitRecords(parsedGits);
+    const mergedGits = await this.#readMergedGits(i.id);
     for (const m of mergedGits.values()) {
       if (typeof m.localAdmin !== "string" || m.localAdmin === "") continue;
       // Never touch legacy entries that omit `localPtrs`.
@@ -2493,6 +2489,7 @@ export class Handover {
       // (a conversation's `brain/<id>/` left empty goes too; a room's directories stay as they are)
       if (cli(path)) await this.#emptied(dirname(path));
     };
+    const pruned = new Set<string>();
     for (const s of own.sessions) {
       for (const line of (await readFile(s.at, "utf8").catch(() => "")).split("\n")) {
         if (line === "") continue;
@@ -2503,11 +2500,11 @@ export class Handover {
           continue;
         }
         const pk = pathKey(path);
-        if (named.has(pk) || localKeep.has(pk) || !(path.startsWith(s.room + sep) || cli(path))) continue;
+        if (named.has(pk) || pruned.has(pk) || localKeep.has(pk) || !(path.startsWith(s.room + sep) || cli(path))) continue;
         // (a linked worktree's `.git`, which this station's git made as the chat's worktree was added here, names a
         // repository of this station's: the lists sent never name it, and it stays)
         if (basename(path) === ".git") continue;
-        named.add(pk);
+        pruned.add(pk);
         await prune(path);
       }
     }
@@ -2523,8 +2520,9 @@ export class Handover {
         } catch {
           continue;
         }
-        if (path === "" || named.has(pathKey(path)) || !cli(path)) continue;
-        named.add(pathKey(path));
+        const pk = pathKey(path);
+        if (path === "" || named.has(pk) || pruned.has(pk) || !cli(path)) continue;
+        pruned.add(pk);
         await prune(path);
       }
     }
@@ -2984,6 +2982,36 @@ export class Handover {
     return run;
   }
 
+  async #readMergedGits(id: string): Promise<Map<string, MadeGit>> {
+    const gitsPath = inGits(this.#d.data, id);
+    const raw = await readFile(gitsPath, "utf8").catch((e) => {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw e;
+    });
+    const out: MadeGit[] = [];
+    for (const line of raw.split("\n")) {
+      if (line === "") continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error("ambiguous or corrupt gits.txt rollback log; stopping rollback to preserve state");
+      }
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        typeof parsed.dir === "string" &&
+        typeof parsed.repo === "string" &&
+        (parsed.repo !== "" || (typeof parsed.localAdmin === "string" && parsed.localAdmin !== ""))
+      ) {
+        out.push(parsed as MadeGit);
+      } else {
+        throw new Error("invalid gits.txt rollback record; stopping rollback to preserve state");
+      }
+    }
+    return mergeMadeGitRecords(out);
+  }
+
   async #dropIn(i: In): Promise<Json> {
     if (i.step === "dropped") return { ok: true };
     if (i.step === "shown") throw new Refused(why("shownHere"));
@@ -3097,17 +3125,7 @@ export class Handover {
       asideEntries.push({ path: entry.path, name: entry.name, alreadyRestored: false });
     }
     const gitsPath = inGits(this.#d.data, i.id);
-    const gits = mergeMadeGitRecords(
-      await parseJsonlLog(gitsPath, "gits.txt", (p) =>
-        p !== null &&
-        typeof p === "object" &&
-        typeof p.dir === "string" &&
-        typeof p.repo === "string" &&
-        (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))
-          ? (p as MadeGit)
-          : null,
-      ),
-    );
+    const gits = await this.#readMergedGits(i.id);
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it, the
     // branch and the ref it made there deleted; never swallow failures — keep unfinished entries for retry.
