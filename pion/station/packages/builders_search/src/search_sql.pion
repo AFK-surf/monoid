@@ -307,6 +307,10 @@ pub fn small_job_scope_of(
         }
       }
       let scopes : Array[(Int, String)] = [(1, asker.workspace)]
+      match sql_db::handed_ws_key(asker.workspace) {
+        Some(hw) => scopes.push((1, hw))
+        None => ()
+      }
       if asker.workspace != "*" {
         scopes.push((1, "*"))
       }

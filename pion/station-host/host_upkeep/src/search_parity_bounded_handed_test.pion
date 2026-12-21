@@ -263,7 +263,7 @@ test "parity(search-handed): run_local_search_with and HistorySessionSnapshot ex
       debug_assert(chat_ids == want_chats, phase + " chats home=" + is_home.to_string() + " got=" + chat_ids)
       debug_assert(job_keys.join(",") == want_jobs, phase + " jobs home=" + is_home.to_string() + " got=" + job_keys.join(","))
 
-      // HistorySessionSnapshot exclusion.
+      // HistorySessionSnapshot also excludes both handed_over sessions.
       let asker = builders_search::Asker::{ workspace: "w", home: is_home, scopes: [] }
       let snap = match builders_search::HistorySessionSnapshot::open(db, asker) { Ok(s) => s; Err(e) => panic(e) }
       let hkeys : Array[String] = []

@@ -388,10 +388,33 @@ fn peer_configure_at(
     }
     _ => ()
   }
-  let thread = match peer_thread(db_conn,cloud,ws,field(ask,"chat").trim()) {
+  let chat_ref = field(ask,"chat").trim()
+  let thread = match peer_thread(db_conn,cloud,ws,chat_ref) {
     Ok(t) => t
     Err(e) if e.message == "unknown chat in this workspace" => {
-      let stripped = field(ask,"chat").trim().split("?")[0]
+      match resolve_handed_chat(db_conn, cloud, ws, chat_ref)? {
+        Some(info) => {
+          let read_only = base_codec::json_get(ask, "title").is_none() && prop(ask, "change") is Null && prop(ask, "lead") is Null
+          if !read_only {
+            return Err(reject(handed_configure_refusal(info)))
+          }
+          let hkey_j = base_codec::json_str(info.key)
+          let described = describe(db_conn, hkey_j)?
+          let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1", [hkey_j])? { Some(sr) => text_column(sr, "title"); None => "" }
+          return Ok(base_codec::json_obj([
+            ("text", base_codec::json_str(base_codec::json_stringify(described))),
+            ("target", hkey_j),
+            ("title", nullable_text(sess_title)),
+            ("link", nullable_text(peer_chat_link(cloud, ws, info.key))),
+            ("leadChanged", base_codec::json_bool(false)),
+          ]))
+        }
+        None => ()
+      }
+      if session_is_coming_in_ws(db_conn, ws, chat_ref)? {
+        return Err(e)
+      }
+      let stripped = chat_ref.split("?")[0]
       let k = match peer_chat_location(stripped) { Some((_,_,x)) => x; None => stripped }
       if db_conn.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(k)])?.is_some() {
         return Err(reject("that chat is in another workspace"))

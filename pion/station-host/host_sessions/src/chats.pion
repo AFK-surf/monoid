@@ -803,7 +803,14 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
     let target_key = linked_target.unwrap_or(stripped_target)
     match db.first("SELECT ws FROM sessions WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)",[base_codec::json_str(target_key)])? {
       Some(sr) => {
-        let target_ws = optional(text_column(sr,"ws")).unwrap_or(home_ws)
+        let raw_ws = optional(text_column(sr,"ws"))
+        if sql_db::handed_ws_matches(raw_ws, caller_ws) {
+          return Err(reject(handed_configure_refusal(HandedChatInfo::{ key: target_key, station: "", there: "" }, action="archive")))
+        }
+        if sql_db::coming_ws_matches(raw_ws, caller_ws) {
+          return Err(reject("unknown chat"))
+        }
+        let target_ws = raw_ws.unwrap_or(home_ws)
         if target_ws != caller_ws {
           return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
         }
