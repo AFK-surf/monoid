@@ -358,6 +358,52 @@ pub fn match_close_card_option(card : base_codec::Json, option : String, option_
   None
 }
 
+fn mcp_card_still_pending(db : sql_db::Db, tid_i64 : Int64, ts : String, ask_id : String) -> station_tools::McpCardCheck {
+  if tid_i64 <= 0L || ts == "" || ask_id == "" { return station_tools::McpCardCheck::Ended }
+  let tj = sql_db::int64_to_json(tid_i64)
+  let row = match db.first(
+    "SELECT n, card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' AND author_kind='agent' LIMIT 1",
+    [tj, base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return station_tools::McpCardCheck::Ended
+    Err(_) => return station_tools::McpCardCheck::Unknown
+  }
+  let card = match base_codec::json_parse(text_column(row, "card")) {
+    Ok(c) => c
+    Err(_) => return station_tools::McpCardCheck::Ended
+  }
+  let card_ask = match base_codec::json_get(card, "mcpServer") {
+    Some(ms) => match base_codec::json_get(ms, "ask") {
+      Some(Str(s)) => s
+      _ => return station_tools::McpCardCheck::Ended
+    }
+    None => return station_tools::McpCardCheck::Ended
+  }
+  if card_ask != ask_id { return station_tools::McpCardCheck::Ended }
+  let nj = sql_db::row_val(row, "n")
+  match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tj, nj]) {
+    Ok(Some(_)) => return station_tools::McpCardCheck::Ended
+    Ok(None) => ()
+    Err(_) => return station_tools::McpCardCheck::Unknown
+  }
+  match card_ended_after_in_tx(db, tj, nj) {
+    Ok(false) => station_tools::McpCardCheck::Pending
+    Ok(true) => station_tools::McpCardCheck::Ended
+    Err(_) => station_tools::McpCardCheck::Unknown
+  }
+}
+
+fn withdraw_mcp_card(db : sql_db::Db, session : String, tid_i64 : Int64, ts : String, now_ms : Int64) -> Unit {
+  if tid_i64 <= 0L || ts == "" || session == "" { return }
+  let tj = sql_db::int64_to_json(tid_i64)
+  let _ = db.run_thread_entry_json(
+    "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND kind='message' AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",
+    [base_codec::json_str(session), sql_db::int64_to_json(now_ms), tj, base_codec::json_str(ts)],
+    tj,
+  )
+}
+
 fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64) -> Result[String, sql_db::SqlError] {
   match close_card_in_tx_db_matched(db, tid_i64, n_i64, option, viewer, now_ms, None) {
     Ok((card_ts, _, _)) => Ok(card_ts)
@@ -486,6 +532,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           m.chosen(w,db,o,c,viewer,kept_label,tid_i64,ts,matched_id)
           o.inbox_changed = true
         }
+        (Some((m,_,_)),Some(o)) if card_ts == "" => {
+          m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
+        }
         _ => ()
       }
       match (move_card, owner) {
@@ -522,6 +571,12 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
       reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
     }
     Err(err) => if err.message == "card does not offer that choice" || err.message == "the card has changed" {
+      if err.message == "the card has changed" {
+        match (mcp_card, owner) {
+          (Some((m, _, _)), Some(o)) => m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
+          _ => ()
+        }
+      }
       said_coded(words, 409, "station.admin.waitChanged")
     } else {
       said(409, err.message)

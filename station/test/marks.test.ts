@@ -2,13 +2,19 @@ import { legacyFolderId, mergeUserFolders, userFoldersOf } from "../../shared/fo
 // What a viewer marks, as admin/mod.rs answers it: read positions, names, pins, keeping, dismissing, closing a card,
 // widget states.
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Admin, readOnlyMay } from "../src/api/admin.ts";
 import type { Request } from "../src/api/request.ts";
+import { ConfigFile } from "../src/ops/config.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { StationParts } from "../src/parts.ts";
 import { CodedRefusal, code } from "../src/ops/notice-code.ts";
 import { choiceConfirms, matchCloseCardOption } from "../src/store/card-choice.ts";
+import { ManagedMcp } from "../src/tools/managed-mcp.ts";
+import { ManagedMcpAsks } from "../src/tools/managed-mcp-tool.ts";
 
 const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
 const readers: any = { names: new Map(), read: async (op: string, a: any) => JSON.stringify({ op, id: a.id }) };
@@ -262,4 +268,163 @@ test("folder limits hold on input and on union without silently dropping a recor
     return [id,{ ...folder(id), prompt: "界".repeat(2000) }];
   })) });
   assert.throws(() => mergeUserFolders(large(0),large(100)), RangeError);
+});
+
+test("closing an MCP card distinguishes closed/already/rejected, ignores stale double-close, and preserves fresh approval with subscribe pruning", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-marks-mcp-"));
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(join(dir, "config.json"));
+  const mgr = new ManagedMcp({ config });
+  try {
+    store.insertSession({ key: "s1", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/s1", token: "t", createdAt: 1, lastActiveAt: 1 });
+    const chat = store.openThread("ember", "CHAT", "1.1", null, "owner@example.com");
+    const owner = { sub: "u", email: "owner@example.com", name: "O", role: "owner", workspace: "w", device: "d" };
+    const staleCard = {
+      type: "options",
+      options: [
+        { id: "confirm", label: "Approve and apply", action: "close", recommended: true },
+        { id: "decline", label: "Refuse", action: "close" },
+      ],
+      mcpServer: { ask: "mcp_stale1", action: "upsert", name: "docs" },
+    };
+    const [staleN] = store.insertMessage({ ...newMessage(chat.id, "1.2", "agent", "s1", "Add docs?"), card: staleCard });
+
+    // 1. closeCardWithResult distinguishes closed, already, and rejected.
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, 999, "Refuse", "en", "decline"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Nope", "en", "bogus"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Refuse", "en", "decline"), "closed");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Approve and apply", "en", "confirm"), "already");
+
+    // 2. Route-level stale restore: mcp-asks.json still says "asked" while SQLite already closed the card.
+    const asksFile = join(dir, "mcp-asks.json");
+    writeFileSync(asksFile, JSON.stringify([{
+      id: "mcp_stale1",
+      session: "s1",
+      ws: "w",
+      action: "upsert",
+      name: "docs",
+      patch: { docs: { type: "http", url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer stale-secret" } } },
+      confirmLabel: "Approve and apply",
+      state: "asked",
+      thread: chat.id,
+      ts: "1.2",
+      by: null,
+    }]));
+    const notices: string[] = [];
+    const noticeWaiters: (() => void)[] = [];
+    const waitNotice = (count: number) =>
+      new Promise<void>((resolve) => {
+        const check = () => (notices.length >= count ? resolve() : void noticeWaiters.push(check));
+        check();
+      });
+    const mcpAsks = new ManagedMcpAsks({
+      managedMcp: mgr,
+      config,
+      data: dir,
+      wsOf: (s) => (s === "s1" ? "w" : null),
+      cards: {
+        post: async (session, text, card) => {
+          const ts = `1.${Date.now()}${Math.floor(Math.random() * 1000)}`;
+          store.insertMessage({ ...newMessage(chat.id, ts, "agent", session, text), card: card as Record<string, unknown> });
+          return { thread: chat.id, ts };
+        },
+        isPending: (thread, ts, askId) => store.isPendingMcpCard(thread, ts, askId),
+        withdraw: (session, thread, ts) => { store.withdrawCard(session, thread, ts); },
+      },
+      notify: (_session, text) => {
+        notices.push(text);
+        for (const w of noticeWaiters.splice(0)) w();
+      },
+    });
+    let chosenCalls = 0;
+    const parts = new StationParts();
+    parts.cardChoice("mcpServer", {
+      may: (v, c, at) => mcpAsks.may(v, c, at),
+      chosen: (v, c, option, at, optionId) => {
+        chosenCalls += 1;
+        mcpAsks.chosen(v, c, option, at, optionId);
+      },
+    });
+    // Wire a fresh stale instance WITHOUT isPending reconciliation so `may` still passes, matching the stale-restore race.
+    // Load `staleOnly` before `mcpAsks` so `mcpAsks.load()` has not yet scrubbed `mcp_stale1` on disk.
+    const staleOnly = new ManagedMcpAsks({
+      managedMcp: mgr,
+      config,
+      data: dir,
+      wsOf: (s) => (s === "s1" ? "w" : null),
+      cards: {
+        post: async () => null,
+      },
+      notify: (_session, text) => void notices.push(text),
+    });
+    await staleOnly.load();
+    const staleParts = new StationParts();
+    staleParts.cardChoice("mcpServer", {
+      may: (v, c, at) => staleOnly.may(v, c, at),
+      chosen: (v, c, option, at, optionId) => {
+        chosenCalls += 1;
+        staleOnly.chosen(v, c, option, at, optionId);
+      },
+    });
+    const staleAdmin = new Admin(readers, { store, parts: staleParts });
+    const staleRes = await staleAdmin.handle({
+      method: "PUT",
+      path: `/threads/${chat.id}/closed-card`,
+      query: [],
+      headers: {},
+      body: Buffer.from(JSON.stringify({ n: staleN, option: "Approve and apply", optionId: "confirm" })),
+      viewer: owner,
+      lang: "en",
+    });
+    assert.equal(staleRes.status, 200);
+    assert.equal(chosenCalls, 0, "already-closed card must not call chosen()");
+    assert.equal(config.raw().mcpServers, undefined, "stale double-close must not write config.json");
+    assert.equal(notices.length, 0);
+
+    await mcpAsks.load();
+    // 3. Fresh approval with agents.ts store.subscribe queueMicrotask defer still applies chosen() cleanly.
+    const stopSub = store.subscribe((change) => {
+      if (change.type !== "thread") return;
+      if (change.entries.length > 0 || change.answered !== undefined) {
+        mcpAsks.pruneEnded(change.id);
+      } else if (change.closed !== undefined) {
+        const threadId = change.id;
+        queueMicrotask(() => mcpAsks.pruneEnded(threadId));
+      }
+    });
+    try {
+      const posted = await mcpAsks.tool("s1", {
+        action: "upsert",
+        args: { name: "fresh", type: "http", url: "https://fresh.example.com/mcp", headers: { Authorization: "Bearer fresh-secret" } },
+      }) as { ask: string };
+      const freshEntry = store.db.prepare("SELECT n, card FROM entries WHERE thread = ? ORDER BY n DESC LIMIT 1").get(chat.id) as { n: number; card: string };
+      assert.equal(JSON.parse(freshEntry.card).mcpServer.ask, posted.ask);
+      const admin = new Admin(readers, { store, parts });
+      const approveRes = await admin.handle({
+        method: "PUT",
+        path: `/threads/${chat.id}/closed-card`,
+        query: [],
+        headers: {},
+        body: Buffer.from(JSON.stringify({ n: freshEntry.n, option: "Approve and apply", optionId: "confirm" })),
+        viewer: owner,
+        lang: "en",
+      });
+      assert.equal(approveRes.status, 200);
+      assert.equal(chosenCalls, 1, "fresh close must invoke chosen() before microtask prune");
+      await Promise.resolve();
+      await mcpAsks.written();
+      await waitNotice(1);
+      const cfgServers = config.raw().mcpServers as Record<string, { headers?: Record<string, string> }> | undefined;
+      assert.equal(cfgServers?.fresh?.headers?.Authorization, "Bearer fresh-secret");
+      const persisted = readFileSync(asksFile, "utf8");
+      assert.ok(persisted.includes("\"confirmed\""));
+      assert.ok(!persisted.includes("fresh-secret"));
+    } finally {
+      stopSub();
+    }
+  } finally {
+    await mgr.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

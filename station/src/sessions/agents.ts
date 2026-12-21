@@ -835,6 +835,7 @@ export const AgentsLive = (control: Control) =>
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,
         config,
+        data,
         wsOf: (session) => hub.wsOf(session),
         cards: {
           post: async (session, text, card) => {
@@ -850,9 +851,18 @@ export const AgentsLive = (control: Control) =>
             const ts = await postCard(hub as unknown as CardHub, session, thread, text, card, (why) => new Refused(why));
             return ts === null ? null : { thread: thread.thread.id, ts };
           },
+          isPending: (thread, ts, askId) => store.isPendingMcpCard(thread, ts, askId),
+          withdraw: (session, thread, ts) => {
+            store.withdrawCard(session, thread, ts);
+          },
         },
         notify: (session, text) => hub.notify(session, text),
       });
+      let unsubMcpAsks: (() => void) | null = null;
+      yield* Effect.addFinalizer(() => Effect.sync(() => {
+        unsubMcpAsks?.();
+        unsubMcpAsks = null;
+      }));
       parts.cardChoice("mcpServer", {
         may: (viewer, card, at) => mcpAsks.may(viewer, card, at),
         chosen: (viewer, card, option, at, optionId) => mcpAsks.chosen(viewer, card, option, at, optionId),
@@ -1316,6 +1326,17 @@ export const AgentsLive = (control: Control) =>
           if (!(yield* SubscriptionRef.get(up))) yield* SubscriptionRef.changes(up).pipe(Stream.filter((now) => now), Stream.runHead);
         }));
         await previous;
+        await mcpAsks.load();
+        unsubMcpAsks = store.subscribe((change) => {
+          if (change.type !== "thread") return;
+          if (change.entries.length > 0 || change.answered !== undefined) {
+            mcpAsks.pruneEnded(change.id);
+          } else if (change.closed !== undefined) {
+            // Defer so synchronous `closeCardWithResult` -> `chosen` runs before pruning the card just clicked.
+            const threadId = change.id;
+            queueMicrotask(() => mcpAsks.pruneEnded(threadId));
+          }
+        });
         control.taking();
         await accounts.restoreKiroSignIns();
         mkdirSync(run, { recursive: true });
@@ -1567,6 +1588,9 @@ export const AgentsLive = (control: Control) =>
             doorWasClosed = true;
             for (const fn of afterDoorClosed.splice(0)) await step("afterDoorClosed", () => fn().catch((error) => log.warn("station", "a part let go after the agents' door failed", { error: (error as Error).message })));
             await step("managedMcp", () => managedMcp.close());
+            unsubMcpAsks?.();
+            unsubMcpAsks = null;
+            await step("mcpAsks", () => mcpAsks.written());
             await step("forwards", () => forwards.close());
             await step("workload", () => host.flushWorkloadOnShutdown());
           };

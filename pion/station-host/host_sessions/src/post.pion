@@ -750,6 +750,12 @@ fn post_state_core(
             progress_seq=committed_prog_seq,
             db=Some(db),
           )
+          if posted.length() > 0 || field(args, "withdraw").trim() != "" {
+            match owner.mcp {
+              Some(m) if m.asks.has_any_pending() => m.prune_ended_in_thread(m.writer.w, db, owner.data, None)
+              _ => ()
+            }
+          }
         }
         None => ()
       }

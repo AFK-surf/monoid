@@ -721,7 +721,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "mcp_servers" => match owner.mcp {
-        Some(m) => m.tool(w, db, owner.data, session, Some(workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))), coerced)
+        Some(m) => match m.tool_later(w, db, owner.data, session, Some(workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))), coerced, id, done) {
+          Some(res) => res
+          None => return None
+        }
         None => return Some(failure(id,-32601,"managed MCP servers unavailable"))
       }
       "password_use" | "password_run" | "password_cancel" => {

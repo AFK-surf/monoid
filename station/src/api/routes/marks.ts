@@ -242,11 +242,14 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
               const why = own?.may(r.viewer, card, at) ?? null;
               if (why !== null) throw typeof why === "string" ? new Refused(403, why) : new Refused(403, why.message, { errorCode: why.errorCode });
               checkWrite(s, members(s, r.viewer, t.id));
-              if (!s.closeCard(viewer, t.id, n, option, r.lang, optionId || undefined)) throw saidRefusal(r.lang, 409, "station.admin.waitChanged");
-              // (the part is told the card's own label and only an id the card gives that option, never the words a
-              // device showed it in: an id asked for on a card from before ids decides nothing)
-              const matched = card !== undefined && card !== null ? matchCloseCardOption(card, option, optionId || undefined) : null;
-              own?.chosen(r.viewer, card, matched?.label ?? option, at, matched?.id);
+              const closed = s.closeCardWithResult(viewer, t.id, n, option, r.lang, optionId || undefined);
+              if (closed === "rejected") throw saidRefusal(r.lang, 409, "station.admin.waitChanged");
+              if (closed === "closed") {
+                // (the part is told the card's own label and only an id the card gives that option, never the words a
+                // device showed it in: an id asked for on a card from before ids decides nothing)
+                const matched = card !== undefined && card !== null ? matchCloseCardOption(card, option, optionId || undefined) : null;
+                own?.chosen(r.viewer, card, matched?.label ?? option, at, matched?.id);
+              }
               s.setRead(viewer, t.id, n);
               return withEvent(ok({ closedCard: { thread: t.id, n } }), await events?.whenSharedFlushed() ?? null);
             }

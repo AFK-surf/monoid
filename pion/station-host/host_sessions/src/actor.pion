@@ -206,7 +206,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
+    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     owner.failover.load_spent(db, owner.wall_ms(w))
@@ -233,6 +233,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         return
       }
     }
+    match owner.mcp { Some(m) => m.reconcile_startup(w, db, data); None => () }
     let _ = ready.send(true)
     // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
     // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
@@ -390,6 +391,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true)
+      match owner.mcp { Some(m) => m.start_writer(s, box); None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
       // (at most 8 replays are under way at once: host_upkeep cloud_replay.pion)
@@ -1264,10 +1266,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+                match owner.mcp { Some(m) => m.prune_ended_in_thread(w, db, owner.data, None); None => () }
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
                   None => ()
                 }
+              }
+              Some(McpAsksWritten) => {
+                match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }
               }
               Some(PublishOverview) => {
                 // Only refresh agent-home skills off-actor when config.json actually changed.
@@ -1748,6 +1754,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
         drain_delete_usage_flushes(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, copies, devices=devices, remoting=Some(remoting)); upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }
         say_station_said(w, db, owner, sayer, take_station_said(db))
       }
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
@@ -1775,6 +1782,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)
       owner.once.stopping()
+      match owner.mcp { Some(m) => m.drain_writes(w, db, data); None => () }
       let handed_leases = hand_over(w,data,db,owner,left_turns,told,watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
       let _ = host_upkeep::stop_step(w, "sessions handover", lengths_done)
       watch.at_sub(SUB_STOP_POOLS)

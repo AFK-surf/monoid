@@ -260,6 +260,8 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
   { name: "transcript-marks", class: "bounded-ephemeral", what: "where transcripts' entries are (read/transcripts.ts)", reclaim: "Upkeep orphanMarks" },
+  { name: "mcp-asks.json", class: "bounded-ephemeral", what: "pending and recent managed MCP server confirmation cards (tools/managed-mcp-tool.ts)", maxBytes: MiB, reclaim: "tools/managed-mcp-tool.ts ManagedMcpAsks" },
+  { name: "mcp-asks.json.corrupt", class: "bounded-ephemeral", what: "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (tools/managed-mcp-tool.ts)", reclaim: "replaced when a subsequent corrupt or oversized mcp-asks.json is set aside" },
   { name: ".retiring", class: "bounded-ephemeral", what: "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim: "sessions/lifecycle.ts runBatchFsCleanup, ops/storage.ts cleanRetiring" },
 ];
 
