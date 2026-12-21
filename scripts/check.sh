@@ -10,7 +10,7 @@
 #   sh scripts/check.sh full <range>  full, on what the range changed
 #   sh scripts/check.sh all           full, as if every file changed
 #
-# STILLFAIL_CHECK_PART="<part> …" (ts, cloud-tests, server, station, station-tests, core) runs only those parts of
+# STILLFAIL_CHECK_PART="<part> …" (ts, cloud-tests, station, station-tests, core) runs only those parts of
 # it: ts the icons, the clients' types and bindings, TypeScript, release notes and the tests run by node (web, scripts;
 # cloud's too when no part is named); cloud-tests the cloud's tests (cloud/test);
 # station the station (station/: its typecheck) and its native parts' own
@@ -400,7 +400,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js pion/org-console/web/org_bridge.mjs bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -817,8 +817,8 @@ if part ts; then
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
   # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
-  # pion/ui/packages, pion/org-console/packages or pion/tui/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,org-console,pion-tui}-words.allow), which only falls; a person's words go through the
+  # pion/ui/packages or pion/tui/packages beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,pion-tui}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -865,13 +865,6 @@ if part ts; then
   if touches '^pion/ui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-ui-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion ui words: no Chinese literal in pion/ui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-ui $words_args
-  fi
-  if touches '^pion/org-console/packages/|^scripts/i18n-words\.ts$|^scripts/org-console-words\.allow$'; then
-    # shellcheck disable=SC2086
-    step "org console words: no Chinese literal in pion/org-console/packages beyond the list that only falls" node scripts/i18n-words.ts --target org-console $words_args
-  fi
-  if touches '^client/i18n/catalog/[^/]+/org\.json$|^pion/org-console/'; then
-    step "org console words.pion is what the catalog generates" python3 pion/org-console/scripts/words.py --check
   fi
   if touches '^pion/tui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-tui-words\.allow$'; then
     # shellcheck disable=SC2086
@@ -1283,18 +1276,6 @@ if [ $full = 1 ]; then
   # `stillfail` through bin/stillfail, held call by call to the sh it was.
   if part station && [ -n "$g3_host" ] && touches '^pion/cli/|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^bin/stillfail$|^pion/station/(TOOLCHAIN|scripts/ensure-pionc\.sh)$'; then
     step "pion/cli: stillfail-cli's checks, build, stillfail-job and stillfail tests" bash pion/cli/scripts/test.sh
-  fi
-  # Gleam + OTP 29 / beamc enterprise Org control plane (`server/check.sh quick`):
-  # triggered by server/, transitive Pion deps, org PBT, or check.sh itself.
-  # When running locally (neither STILLFAIL_CHECK_PART nor CI set), skip with a notice if
-  # OTP 29 / gleam / beamc are not installed; fail hard when STILLFAIL_CHECK_PART=server or CI=true.
-  server_paths='^(server/|pion/rules/|pion/sched/packages/sched_core/|pion/base/packages/base_codec/|pion/station-main/packages/(station_common|station_rules_bridge)/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/(js_json|host_shim|sql_db|sqlite_ffi|station_fs_ops)/)|cloud/test/(org-pbt\.test|_org-pbt-harness)\.ts$|cloud/src/directory/(orgs|org-iam)\.ts$|scripts/check\.sh$)'
-  if part server && touches "$server_paths"; then
-    if [ -z "${STILLFAIL_CHECK_PART:-}" ] && [ "${CI:-}" != "true" ] && { ! has gleam || ! has erl || ! has beamc; }; then
-      echo "SKIP: server/check.sh quick (local run without STILLFAIL_CHECK_PART/CI; gleam/erl/beamc not all installed)"
-    else
-      step "server: Gleam + OTP 29 / beamc org control-plane quick gate" bash server/check.sh quick
-    fi
   fi
   if [ "${STILLFAIL_CHECK_PART:-}" = rust ] && touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$' && has node; then
     step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts

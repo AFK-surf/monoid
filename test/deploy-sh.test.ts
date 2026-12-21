@@ -42,7 +42,7 @@ if [ "$FAIL" = "$part" ]; then exit 27; fi
 test("deploy installs only cloud dependencies when no root build runs", () => {
   for (const args of [
     ["api"], ["--skip-build", "web-beta"], ["--google", "/tmp/g.json", "api"], ["--google=web", "api"],
-    ["--check"], ["promote-web", "web"], ["refresh-ci-r2-signer"], ["relay", "org", "status", "site", "site-beta"],
+    ["--check"], ["promote-web", "web"], ["refresh-ci-r2-signer"], ["relay", "status", "site", "site-beta"],
   ]) deploy(args, false);
   deploy(["api"], false, "cloud");
 });

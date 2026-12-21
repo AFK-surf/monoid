@@ -93,14 +93,6 @@ def workflow_triggers_for(path: str, patterns: list[str]) -> bool:
 
 
 class PlanPionUiTest(unittest.TestCase):
-    def test_org_console_checks_both_hosts(self):
-        for path in ("pion/org-console/packages/org_console/src/app.pion", "pion/org-console/web/index.html",
-                     "client/i18n/catalog/zh/org.json", "website/assets/fonts/inter-latin.woff2",
-                     "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf"):
-            for event in ("pull_request", "merge_group", "push"):
-                planned = plan_paths([path], event=event)
-                self.assertTrue(planned["ui_check"] and planned["web_build"], (path, event))
-
     def test_force_all(self) -> None:
         self.assertEqual(plan_paths([], force_all=True), {k: True for k in ALL_KEYS})
 
@@ -2848,7 +2840,6 @@ class MainPushTest(unittest.TestCase):
             ("app/packages/sfbase", {"ui_check"}),
             ("app/packages/stillfail_host", {"host"}),
             ("ui/packages/sf", {"ui_check"}),
-            ("org-console/packages/org_console", {"ui_check"}),
             ("fullstack/packages/sffullstack", {"fullstack"}),
             ("client-core/packages/store", {"client_core_test"}),
             ("base/packages/mesh", set()),
@@ -2912,7 +2903,6 @@ class MainPushTest(unittest.TestCase):
         ):
             self.assertEqual(set(m._cache_seed_dirty([path])), expected, path)
         for path, expected in (
-            ("pion/org-console/src/a.pion", {"ui_check", "web_build"}),
             ("pion/station-main/packages/station_sys/src/a.pion", {"fullstack"}),
             ("pion/sched/src/a.pion", set()),
             ("pion/app/README.md", set()),

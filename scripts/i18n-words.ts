@@ -210,21 +210,6 @@ export const TARGETS: Record<string, Target> = {
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },
-  "org-console": {
-    dir: "pion/org-console/packages",
-    list: "scripts/org-console-words.allow",
-    exts: [".pion"],
-    excludeDirs: [],
-    // (org_console's src, not the generated words.pion nor demo.pion's made-up organization for the pictures and tests)
-    reads: (path) => path.split("/")[1] === "src" && !/^org_console\/src\/(words|demo)\.pion$/.test(path),
-    message: `the console's words go through tr(a, "…") with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/org.json (python3 pion/org-console/scripts/words.py), never as a literal. If never shown to a person, mark the line with "// non-ui: <reason>" instead of adding to scripts/org-console-words.allow.`,
-    header: `# Chinese (or Japanese, Korean) string literal lines of pion/org-console/packages that are not a person's words
-# (scripts/i18n-words.ts --target org-console). This list only falls: \`node scripts/i18n-words.ts --target org-console
-# --update\` takes out what the code no longer says. A person's words go through tr() and
-# client/i18n/catalog/<lang>/org.json, never in here. For new non-user-facing literals, mark the line with
-# \`// non-ui: <reason>\` instead of adding here.
-`,
-  },
   "pion-tui": {
     dir: "pion/tui/packages",
     list: "scripts/pion-tui-words.allow",

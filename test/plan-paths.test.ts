@@ -147,29 +147,16 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 });
 
 test("the web beta includes changes to the static build, the packer and its file list", () => {
-  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin org preview");
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
   assert.equal(plan("shared/brotli-cache.ts").parts, "web-beta");
   assert.equal(plan("shared/brotli-cache.ts").bundle, "true");
   // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
-  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin org");
-  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin org");
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin");
+  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin");
   // (the console's Worker: its own, which the API's deploy does not carry)
-  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin org");
+  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin");
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
-});
-
-test("the organization console ships its own workspace and the Worker dependencies", () => {
-  for (const f of ["pion/org-console/packages/org_console/src/app.pion", "pion/org-console/web/index.html", "cloud/src/org-web.ts", "cloud/wrangler.org.jsonc"]) {
-    assert.deepEqual(parts(plan(f)), ["org"], f);
-    assert.equal(plan(f).api, "false", f);
-  }
-  for (const f of ["website/assets/fonts/inter-latin.woff2", "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf", "cloud/src/hsts.ts", "cloud/src/compat.ts", "cloud/src/web.ts", "pion/app/TOOLCHAIN_SEED", "client/i18n/brand.ts", "client/i18n/catalog/en/org.json"]) {
-    assert.ok(parts(plan(f)).includes("org"), f);
-  }
-  for (const f of ["pion/org-console/packages/org_console_film/src/main.pion", "pion/org-console/packages/org_console/src/app_test.pion", "web/src/admin/app.tsx", "web/src/app/boot.ts"]) {
-    assert.ok(!parts(plan(f)).includes("org"), f);
-  }
 });
 
 test("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", () => {
@@ -360,7 +347,7 @@ test("new base shortcuts require exact endpoints, a Linux job and no selected ba
   const range = "a".repeat(40) + ".." + "b".repeat(40);
   for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
     const env = { GITHUB_EVENT_NAME, range };
-    for (const file of ["client/i18n/catalog/en/org.json", "pion/launcher/scripts/test-launcher.sh",
+    for (const file of ["client/i18n/catalog/en/web-pages.json", "pion/launcher/scripts/test-launcher.sh",
       "pion/client-core/test/chat-counts-scale.ts", "web/public/privacy.html"]) {
       const changed = file + "\ntest/pipeline-gates.test.ts";
       const flags = plan(changed, env);

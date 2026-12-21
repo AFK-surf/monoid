@@ -5,7 +5,6 @@ rename to still.fail, as do their Durable Objects, bucket and secrets: renaming 
   relay     stillfail-relay     the relay and its container (wrangler.relay.jsonc)
   web       stillfail-web       the web app, static (wrangler.web.jsonc): app.still.fail, the stable one
   web-beta  stillfail-web-beta  the same build on app.youdid.wtf, the test channel (wrangler.web-beta.jsonc)
-  org       stillfail-org       the organization console (wrangler.org.jsonc)
   admin     stillfail-admin     the admin's console: its files and src/admin-web.ts (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
@@ -20,7 +19,7 @@ The web app goes to the test channel first: a deploy without parts deploys web-b
 deployed in <deploy>/builds/<commit>/cloud-web (the newest ten). Once tried there, that very build (not a new one) goes
 to app.still.fail with promote-web. `web` named deploys a new build to app.still.fail straight away.
 
-    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, admin, org, preview, status, site
+    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, admin, preview, status, site
     python3 deploy.py api web-beta      # only these (the static ones are built first)
     python3 deploy.py web               # a new build to app.still.fail, without the test channel
     python3 deploy.py promote-web <dir> # a build already made (a directory, or a commit kept in <deploy>/builds) to app.still.fail
@@ -147,7 +146,7 @@ def write_private(path: Path, value) -> None:
     os.replace(tmp, path)
 
 
-PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "org": "wrangler.org.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
+PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
 # What a deploy without parts deploys: the web app only to the test channel (promote-web takes it on); not youdid.wtf's
 # site.
 DEFAULT_PARTS = [p for p in PARTS if p not in ("web", "site-beta")]
@@ -206,14 +205,14 @@ def rehost(text: str, cloud: str = CLOUD) -> str:
 STILLFAIL_NAME = re.compile(r"(?<![\w./@-])still\.fail(?![\w-]|\.\w)")
 
 
-STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-org", "cloud-preview")
+STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-preview")
 
 
 def static_build_commands(parts) -> list[tuple[str, list[str]]]:
     """What builds the static sites `parts` take, each a site of dist/ and the command that builds it, in order: the
     web app (the browser's iroh, vite's cloud build, its boot files packed), the operator's console (vite's
     cloud-admin build) and the preview host, each only for its own part. An admin or preview deploy builds no web app,
-    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all four, for selfhost)."""
+    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all three, for selfhost)."""
     commands: list[tuple[str, list[str]]] = []
     if {"web", "web-beta"} & set(parts):
         commands += [
@@ -798,7 +797,7 @@ def main() -> None:
         if not args.parts and "web-beta" in skipped:
             parts.insert(parts.index("admin"), "web")
             print("note: deploying web (app.still.fail) instead of web-beta", flush=True)
-    if not args.skip_build and {"web", "web-beta", "admin", "org", "preview"} & set(parts):
+    if not args.skip_build and {"web", "web-beta", "admin", "preview"} & set(parts):
         env = dict(os.environ)
         if CLOUD:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
@@ -820,22 +819,10 @@ def main() -> None:
         else:
             # (a dry run's bundle, without the app: pion-ui.yml's pion-app-web-build builds it on every push)
             print("note: no pionc; building without the app (no web app deployed)", flush=True)
-        if "org" in parts:
-            if (REPO / "dist/cloud-org/index.html").is_file():
-                print("note: reusing dist/cloud-org/index.html", flush=True)
-            elif os.environ.get("PIONC") or shutil.which("pionc"):
-                subprocess.run(["bash", "pion/org-console/scripts/build-web.sh"], cwd=REPO, env=env, check=True)
-            elif not args.dry_run:
-                sys.exit("no pionc and no dist/cloud-org/index.html: set PIONC to build the organization console")
-            else:
-                print("note: no pionc; skipping cloud-org in dry run", flush=True)
-                parts = [part for part in parts if part != "org"]
         commands = static_build_commands(parts)
         for _, command in commands:
             subprocess.run(command, cwd=REPO, env=env, check=True)
         sites = list(dict.fromkeys(site for site, _ in commands))
-        if "org" in parts:
-            sites.append("cloud-org")
         if sites:
             rebrand_static(sites=tuple(sites))
     # The official sites (website/build.mjs SITES): this cloud's (still.fail, monoid.build) into dist/site, its test
@@ -920,7 +907,6 @@ def main() -> None:
         "relay": [f"{origin}/ping", f"{old}/ping"],
         "web": [f"{origin}/", f"{old}/"],
         "web-beta": [f"{template['vars'].get('BETA_ORIGIN', 'https://app.youdid.wtf')}/"],
-        "org": [template["vars"].get("ORG_ORIGIN", "https://org.still.fail") + "/"],
         "admin": [f"{admin}/", f"{old_admin}/"],
         "preview": ["https://preview.still.fail/_stillfail/frame", "https://preview.ember.3720.org/_stillfail/frame"],
         "status": ["https://still.fail/status"],

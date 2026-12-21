@@ -2049,15 +2049,15 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         mg = self.base("c" * 40, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
         return self.run_main(runs, jobs=jobs, mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
 
-    def test_org_console_does_not_select_station_or_bypass_cache_refresh(self) -> None:
-        org = "pion/org-console/packages/org_console/src/actions.pion"
-        self.assertEqual(planner._input_changes([org, "pion/org-console/pion.lock"]), {})
-        mixed = planner._input_changes([org, "station/test/front-wire-golden.json"])
+    def test_ui_does_not_select_station_or_bypass_cache_refresh(self) -> None:
+        ui = "pion/ui/packages/sf/src/example.pion"
+        self.assertEqual(planner._input_changes([ui, "pion/ui/pion.lock"]), {})
+        mixed = planner._input_changes([ui, "station/test/front-wire-golden.json"])
         self.assertEqual(set(mixed), {"host_upkeep"})
-        unknown = planner._input_changes([org, "pion/org-console-new/src/app.pion"])
+        unknown = planner._input_changes([ui, "pion/ui-new/src/app.pion"])
         self.assertEqual(set(unknown), set(planner.ALL_WORK_KEYS))
 
-        self.commit(org)
+        self.commit(ui)
         for hour, refresh in (("07", False), ("03", True)):
             with self.subTest(hour=hour):
                 got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{hour}:00:00Z")])
