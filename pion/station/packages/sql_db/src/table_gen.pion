@@ -13,7 +13,7 @@ pub fn outflow_chats_write_gen() -> Int { SHARED_OUTFLOW_CHATS_GEN.load() }
 // What each commit that moved `SHARED_OUTFLOW_CHATS_GEN` may have changed of an answer, chat by chat
 // (`outflow_chats_touched_since`, for readops_usage outflow_chats_cache.pion): the threads a write named
 // (`Db::run_thread_entry`, `Db::run_outflow_thread`: each row it and its triggers write is of that thread), the sessions
-// one named (`Db::run_outflow_session`: a turn of that session alone, which an answer reads as one of the session's
+// one named (session metadata via the opened view or a turn via `Db::run_outflow_session`, read as one of the session's
 // chats' latest turn), or every chat. The generation moves with the ring under its lock, so a reader takes both as one
 // (`Db::outflow_chats_cache_gen`); a commit is held as committing from before SQLite commits it till it is told.
 let SHARED_OUTFLOW_CHATS_COMMITTING : AtomicInt = AtomicInt::new(0)
@@ -178,7 +178,17 @@ fn is_outflow_session_sql(sql : String) -> Bool {
   let (w1, _) = tg_next_word(sql, p0)
   match w0 {
     "delete" => is_plain_delete_sql(sql, "turns")
-    "insert" => w1 == "into"
+    // A conflicting id can belong to another session even if SET leaves the key alone.
+    "insert" => w1 == "into" && match sql_on_conflict_at(sql) {
+      Some(None) => true
+      Some(Some(pos)) => {
+        let after = match tg_column_list(sql, pos) { Some((_, end)) => end; None => pos }
+        let (action, next) = tg_next_word(sql, after)
+        let (verb, _) = tg_next_word(sql, next)
+        action == "do" && verb == "nothing"
+      }
+      None => false
+    }
     "update" =>
     w1 == "turns" &&
     (match update_set_columns(sql) {
@@ -869,8 +879,10 @@ fn is_job_insert_sql(sql : String) -> Bool {
   has_values
 }
 
-// The opened chats view (readops_chats opened_view_cache.pion) reads only `opened_chats` and, of `sessions`, the
-// columns `OPENED_VIEW_SESSIONS_COLUMNS` name. No trigger writes `opened_chats` nor those columns
+// The opened chats view and chat search share this ring for session metadata.
+// Search ignores outflow's session touches (including every turn), so every
+// column of SEARCH_CORPUS_SESSIONS_ALL_SQL must be in OPENED_VIEW_SESSIONS_COLUMNS.
+// The opened view also reads opened_chats. No trigger writes `opened_chats` nor those columns
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
 // commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
@@ -1089,7 +1101,7 @@ fn capture_opened_view_gen() -> Option[Int] {
   }
 }
 
-let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "ws", "model", "created_by", "rowid", "_rowid_", "oid"]
 let OPENED_VIEW_CHILD_WAITING_COLUMNS : ImmArray[String] = [
   "state", "led", "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
 ]
@@ -2603,6 +2615,7 @@ fn Db::note_outflow_returning_rows(self : Db, rows : Array[Map[String, base_code
   let column = match self.outflow_returning {
     1 => "id"
     2 => "thread"
+    4 => "key"
     _ => "session_key"
   }
   // No returned rows can also mean the writer omitted RETURNING entirely.
@@ -2612,7 +2625,7 @@ fn Db::note_outflow_returning_rows(self : Db, rows : Array[Map[String, base_code
   }
   for row in rows {
     if self.pending_outflow_all { break }
-    if self.outflow_returning == 3 {
+    if self.outflow_returning == 3 || self.outflow_returning == 4 {
       let session = match row.get(column) {
         Some(base_codec::Json::Str(k)) if k != "" && !k.contains("\u{0}") => Some(k)
         _ => None

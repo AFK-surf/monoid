@@ -3,7 +3,7 @@
 // O(1) `fold_gen` file dedup, and `--test-faults`).
 // Zero raw transaction SQL:
 // - Source `stillfail.db`: `sql_db::Db::attach(wait_ms=5000)` + `deferred_tx_err`
-// - State `export.db`: `sql_db::Db::create(wait_ms=EXPORT_STATE_WAIT_MS)` + `tx_err`
+// - State `export.db`: `sql_db::Db::create_isolated(wait_ms=EXPORT_STATE_WAIT_MS)` + `tx_err`
 // - Temporary `Folded`: `Folded::with_open` (`with_temp_write_tx`)
 
 import "base_codec"
@@ -488,7 +488,7 @@ pub fn Exporter::new(
       return Err(e)
     }
   }
-  let state = match sql_db::Db::create(files.join([replica, "export.db"]), wait_ms=EXPORT_STATE_WAIT_MS) {
+  let state = match sql_db::Db::create_isolated(files.join([replica, "export.db"]), wait_ms=EXPORT_STATE_WAIT_MS) {
     Ok(d) => d
     Err(e) => {
       reading.close()

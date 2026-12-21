@@ -818,7 +818,7 @@ test "jobs_schedule_write_gen publishes changes to the schedule index at commit"
   }
 }
 
-test "opened_view_write_gen moves for opened_chats and for the columns of sessions the opened chats view reads" {
+test "opened_view_write_gen moves for opened_chats and for the columns of sessions the opened chats view and search read" {
   let writer = Db::mock_for_test(6L)
   let moves = [
     "INSERT INTO opened_chats(child_station, child) VALUES('', 'c')", "INSERT OR REPLACE INTO opened_chats(child) VALUES('c')",
@@ -827,6 +827,8 @@ test "opened_view_write_gen moves for opened_chats and for the columns of sessio
     "UPDATE sessions SET title=?1 WHERE key=?2", "UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime",
     "UPDATE sessions SET key=?1 WHERE key=?2", "UPDATE sessions SET rowid=5", "update Sessions set Archived_At = 1",
     "UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7",
+    "UPDATE sessions SET ws=?1 WHERE key=?2", "UPDATE sessions SET model=?1, profile=?2, token=?3 WHERE key=?4",
+    "UPDATE sessions SET created_by=?1 WHERE key=?2",
     // not read for certain: taken as touching
     "UPDATE OR REPLACE sessions SET last_active_at=1", "UPDATE sessions AS s SET last_active_at=1", "UPDATE sessions SET \"running\"=1",
     "UPDATE sessions SET last_active_at=1 -- , title=2",
@@ -843,8 +845,7 @@ test "opened_view_write_gen moves for opened_chats and for the columns of sessio
   }
   let stays = [
     "UPDATE sessions SET last_active_at=?1 WHERE key=?2", "UPDATE sessions SET running=1, turns=turns+1 WHERE key=?1",
-    "UPDATE sessions SET runtime=?1 WHERE key=?2", "UPDATE sessions SET model=?1, profile=?2, token=?3 WHERE key=?4",
-    "UPDATE sessions SET ws=?1 WHERE key=?2", "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
+    "UPDATE sessions SET runtime=?1 WHERE key=?2", "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
     "UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", "INSERT INTO entries(thread) VALUES(1)",
     "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET state=1", "DELETE FROM deliveries", "UPDATE threads SET title=?1",
     "INSERT INTO thread_sessions(thread, session) VALUES(1, 's')", "SELECT title FROM sessions", "SELECT * FROM opened_chats",
@@ -2020,6 +2021,12 @@ test "file_stamp helpers: stamp_stepped_by and untracked SQL detection" {
   expect(sql_creates_temp_or_attach("CREATE TEMPORARY TABLE t(x INT)"), "create temporary")
   expect(sql_creates_temp_or_attach("ATTACH DATABASE ':memory:' AS aux"), "attach")
   expect(!sql_creates_temp_or_attach("INSERT INTO entries(id) VALUES(1)"), "normal insert")
+  for name in ["temp", "\"TeMp\"", "`temp`", "[TEMP]", "'temp'"] {
+    let ddl = "CREATE /* ' */ TABLE IF NOT EXISTS " + name + " /* ; */ .x(y)"
+    expect(sql_creates_temp_or_attach(ddl) && sql_creates_temp_or_attach("SELECT 1; -- ' \n" + ddl), ddl)
+  }
+  expect(sql_creates_temp_or_attach("BEGIN; /* ' */ ATTACH ':memory:' AS aux"), "batch attach")
+  expect(!sql_creates_temp_or_attach("CREATE TABLE a(x); /* temp */ CREATE INDEX a_x ON a(x)"), "main only")
   expect(is_begin_or_savepoint_word("BEGIN IMMEDIATE"), "begin immediate")
   expect(is_begin_or_savepoint_word("  begin"), "begin lowercase")
   expect(is_begin_or_savepoint_word("SAVEPOINT sp1"), "savepoint")
@@ -2590,4 +2597,37 @@ test "outflow touches: all_outflow_sessions takes distinct session keys from RET
   db.note_table_write("ROLLBACK", true)
   db.publish_shared_writes()
   expect(outflow_chats_touched_since(rollback).is_none(), "rollback")
+}
+
+test "only reserved history snapshots on clean connections bypass write accounting" {
+  let name = "history_session_snapshot_1"
+  let create = "CREATE TEMP TABLE " + name + " AS SELECT 1"
+  let drop = "DROP TABLE IF EXISTS temp." + name
+  expect(is_pure_temp_table_as_select_sql(create + ";"), "create")
+  expect(is_pure_temp_table_as_select_sql("create temporary table if not exists history_runtime_snapshot_12 as with c as (select 'delete') select * from c"), "with")
+  expect(is_drop_temp_table_sql(drop) && is_drop_temp_table_sql("drop table temp.history_runtime_snapshot_12;"), "drop")
+  for sql in [create + "; SELECT 1", create + " -- c", create + " /* c */", drop + "; DELETE FROM t", drop + " -- c",
+    "DROP TABLE foo", "DROP TABLE " + name, "DROP TABLE temp.sessions", "CREATE TEMP TABLE main.foo AS SELECT 1",
+    "CREATE TEMP TABLE sessions AS SELECT 1 AS different", "CREATE TEMP TABLE history_session_snapshot_ AS SELECT 1",
+    "CREATE TEMP TABLE history_session_snapshot_2a AS SELECT 1", "CREATE TEMP TABLE " + name + " AS WITH x AS (SELECT 1) DELETE FROM t",
+    "CREATE TEMP TRIGGER tr AFTER DELETE ON t BEGIN SELECT 1; END", "ATTACH ':memory:' AS aux", "CREATE TABLE \"temp\".t(x)"] {
+    let db = Db::mock_for_test(20L)
+    expect(!db.note_snapshot_sql(sql, false) && db.conn_has_untrusted_temp, sql)
+    expect(!db.note_snapshot_sql("ROLLBACK", true) && !db.note_snapshot_sql(create, false) && !db.note_snapshot_sql(drop, false), "sticky " + sql)
+  }
+  let exposed = Db::mock_for_test(22L)
+  expect(exposed.id() == 22L && !exposed.note_snapshot_sql(create, false), "raw handle exposed")
+  let clean = Db::mock_for_test(21L)
+  expect(clean.note_snapshot_sql(create, false) && clean.conn_has_temp && !clean.conn_has_untrusted_temp, "temp tracked")
+  expect(clean.note_snapshot_sql(drop, false) && clean.note_file_write_sql("UPDATE t SET n=1"), "later DML conservative")
+}
+
+test "a conflicting turn id may belong to another session" {
+  let insert = "INSERT INTO turns(id,session_key) VALUES('t','B')"
+  expect(is_outflow_session_sql(insert) && is_outflow_session_sql(insert + " ON CONFLICT DO NOTHING") &&
+    is_outflow_session_sql(insert + " ON CONFLICT(id) DO NOTHING"), "plain insert or ignore")
+  for suffix in [" ON CONFLICT(id) DO UPDATE SET ended_at=3", " ON CONFLICT DO UPDATE SET session_key='B'",
+    " ON CONFLICT(id) DO NOTHING ON CONFLICT DO NOTHING", " /* comment */"] {
+    expect(!is_outflow_session_sql(insert + suffix), suffix)
+  }
 }

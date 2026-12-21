@@ -376,6 +376,16 @@ fn is_pure_dml_sql(sql : String) -> Bool {
 /// read-only, runs here through `exec`, and where it is prepared it has the cookie read again.
 fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   self.start_tx_notes(sql)
+  if self.note_snapshot_sql(sql, sqlite_readonly) { return }
+  // After binding, every autocommit writer steps next (including streaming RETURNING).
+  // Budget probes that only prepare a write run inside a transaction.
+  if !sqlite_readonly && self.raw.autocommit() {
+    let touches = match sql_write_target_table(sql) {
+      Some(tbl) => sessions_conv_write_touches(tbl, sql)
+      None => true
+    }
+    if touches { self.begin_sessions_conv_commit() }
+  }
   let reads_only = sqlite_readonly && !sql_starts(sql, "attach")
   if !reads_only || (self.query_only && sql_starts(sql, "pragma")) { let _ = self.before_pragma(sql) }
   if !reads_only && self.readonly_temp_probe(sql) { self.skipped_readonly_temp_probe = true; return }
