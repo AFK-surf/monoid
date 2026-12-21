@@ -154,11 +154,19 @@ pub fn excerpt(body : String, words : Array[String]) -> String {
   js_json::sanitize_str(excerpt_units(body, words))
 }
 
-/// match.ts `sees`.
+/// match.ts `sees`, extended to include same-workspace `handed:<ws>` pre-handover history
+/// while strictly excluding other workspaces, `coming:<ws>`, and `retired:<ws>`.
 pub fn sees(ws : Option[String], doc_scope : Option[String], asker : Asker) -> Bool {
   let place = match ws {
     Some("*") => true
-    Some(w) => w == asker.workspace
+    Some(w) =>
+    if sql_db::is_coming_ws(w) || sql_db::is_retired_ws(w) {
+      false
+    } else if sql_db::is_handed_ws(w) {
+      sql_db::handed_ws_matches(Some(w), asker.workspace)
+    } else {
+      w == asker.workspace
+    }
     None => asker.home
   }
   if !place {

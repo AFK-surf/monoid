@@ -80,7 +80,7 @@ fn ReadingStepper::job_window(
       None => {
         let key = row_field(row, "session_key")
         match read_job_session_with(db, key, columns)? {
-          Some(s) if sees(s.ws, None, self.asker) => init_session_jobs(db, key, s)?
+          Some(s) if self.session_visible(db, s.ws, key)? => init_session_jobs(db, key, s)?
           _ => None
         }
       }
@@ -127,7 +127,7 @@ fn ReadingStepper::step_bounded_jobs_turn(
         for one in seen {
           let (text, value) = one
           match exact_session_row(tx, value, text, columns)? {
-            Some(s) if sees(s.ws, None, asker) => ()
+            Some(s) if sees(s.ws, None, asker) && !session_is_handed_over_in_db(tx, s.ws, value, text~)? => ()
             _ => return Err(BOUNDED_SESSION_CHANGED)
           }
         }
@@ -170,7 +170,7 @@ fn exact_job_session(
   asker : Asker,
 ) -> Result[Option[(JobSessionRow, Option[base_codec::Json])], String] {
   let s = match exact_session_row(db, value, text, columns)? {
-    Some(s) if sees(s.ws, None, asker) => s
+    Some(s) if sees(s.ws, None, asker) && !session_is_handed_over_in_db(db, s.ws, value, text~)? => s
     _ => return Ok(None)
   }
   // Its latest chat as `jobs_window_chats_sql`'s reader takes it: the greatest (joined_at, rowid), no sort in SQLite.
