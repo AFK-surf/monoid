@@ -193,6 +193,27 @@ let drag_flush_cleared : signals::Ref[Bool] = signals::ref_new(false)
 /// drags (a test's, a replay's), every message taken as it comes.
 let drag_flush_scheduler : signals::Ref[Option[(Int, () -> Unit) -> Unit]] = signals::ref_new(Option::None)
 
+// drag_defer.pion: drag_flush_kind
+let drag_flush_kind : signals::Ref[DragFlushKind] = signals::ref_new(DragFlushKind::Manual)
+
+// drag_defer.pion: drag_flush_subs
+let drag_flush_subs : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_items
+let drag_flush_top_items : signals::Ref[Int] = signals::ref_new(0)
+
+// drag_defer.pion: drag_flush_top_topic
+let drag_flush_top_topic : signals::Ref[String] = signals::ref_new("")
+
+// drag_defer.pion: drag_fx_worst
+let drag_fx_worst : signals::Ref[Option[DragFxWorst]] = signals::ref_new(Option::None)
+
+// drag_defer.pion: drag_fx_ru_before
+let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(3, 0.0)
+
+// drag_defer.pion: drag_fx_ru_after
+let drag_fx_ru_after : FixedArray[Double] = FixedArray::make(3, 0.0)
+
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 

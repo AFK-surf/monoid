@@ -168,7 +168,42 @@ fn hang_window_ms(now : Double, start : signals::Ref[Double]) -> Double {
 }
 
 ///|
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0) -> codec::Json {
+fn report_hang_summary(s : ui::HangSummary) -> Unit {
+  report_bar_tick()
+  report_memory_runaway_live()
+  let peak_ms = max_hang_ms.v
+  max_hang_ms.v = 0.0
+  let decode_ms = hang_window_ms(core::decode_fg_ms_total(), hang_decode_start_ms)
+  let bus_decode_ms = hang_window_ms(core::bus_decode_fg_ms_total(), hang_bus_decode_start_ms)
+  // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
+  let wire = core::parsed_said()
+  let (moved_top, moved_max) = core::parsed_moved_top()
+  let drag_fx = core::take_drag_fx_worst()
+  // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
+  let drag_sampled = hang_drag_window_sampled(s)
+  if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
+    core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb(), drag_fx=drag_fx))
+  }
+}
+
+///|
+fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Json], drag_fx : Option[core::DragFxWorst]) -> Unit {
+  guard drag_fx is Some(w) && w.wall_ms >= 4.0 && w.wall_ms <= hang_outlier_ms else { return }
+  attrs.set("drag_fx_ms", codec::Json::Number(bar_round2(w.wall_ms), Option::None))
+  if w.cpu_ms >= 0.0 && w.cpu_ms <= hang_outlier_ms {
+    attrs.set("drag_fx_cpu_ms", codec::Json::Number(bar_round2(w.cpu_ms), Option::None))
+  }
+  if w.vcsw >= 0 { attrs.set("drag_fx_vcsw", codec::Json::Number(w.vcsw.to_double(), Option::None)) }
+  if w.icsw >= 0 { attrs.set("drag_fx_icsw", codec::Json::Number(w.icsw.to_double(), Option::None)) }
+  if w.majf >= 0 { attrs.set("drag_fx_majf", codec::Json::Number(w.majf.to_double(), Option::None)) }
+  if w.kind != "" { attrs.set("drag_fx_kind", codec::Json::String(w.kind)) }
+  if w.subs > 0 { attrs.set("drag_fx_subs", codec::Json::Number(w.subs.to_double(), Option::None)) }
+  if w.items > 0 { attrs.set("drag_fx_items", codec::Json::Number(w.items.to_double(), Option::None)) }
+  if w.topic != "" { attrs.set("drag_fx_topic", codec::Json::String(w.topic)) }
+}
+
+///|
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0, drag_fx : Option[core::DragFxWorst] = Option::None) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -189,6 +224,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("moved_core_msgs", codec::Json::Number(wire.2.to_double(), Option::None)),
     ("moved_core_bytes", codec::Json::Number(wire.3.to_double(), Option::None)),
   ])
+  hang_summary_drag_fx_params(attrs, drag_fx)
   if moved_top != "" {
     attrs.set("moved_core_top", codec::Json::String(moved_top))
   }
@@ -1186,22 +1222,7 @@ fn reports_start() -> Unit {
     }))
   }
   listen_for_hangs()
-  ui::hang_summary_told(Some(fn(s) {
-    report_bar_tick()
-    report_memory_runaway_live()
-    let peak_ms = max_hang_ms.v
-    max_hang_ms.v = 0.0
-    let decode_ms = hang_window_ms(core::decode_fg_ms_total(), hang_decode_start_ms)
-    let bus_decode_ms = hang_window_ms(core::bus_decode_fg_ms_total(), hang_bus_decode_start_ms)
-    // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
-    let wire = core::parsed_said()
-    let (moved_top, moved_max) = core::parsed_moved_top()
-    // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
-    let drag_sampled = hang_drag_window_sampled(s)
-    if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb()))
-    }
-  }))
+  ui::hang_summary_told(Some(report_hang_summary))
   // (each chat subscription by id, at most 32: asked at, its first value at and whether that waited for the frame)
   let chat_timed = fn(id : Int, topic : String, first : Bool) {
     match collections::ordered_map_get_mapkey(chat_sub_times, id) {
