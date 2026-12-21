@@ -303,6 +303,18 @@ fn stage(a : App, page : String) -> Unit {
     }
     // (the sign-in's first moments and an account with no organization: the landing alone, as `body` shows it)
     "loading" | "none" => a.page = page
+    "none_member" => {
+      a.page = "none"
+      a.member_orgs = [json(obj([("name", q("Acme Robotics")), ("roles", "[]")]))]
+    }
+    "adopt_import" => {
+      a.page = "workspaces"
+      let guests = list_of([obj([("email", q("maya@example.com")), ("role", q("member"))])])
+      let shared = list_of([obj([("name", q("studio-mac"))])])
+      let pending = list_of([obj([("name", q("design-lab"))])])
+      open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("workspace_name", q("Acme Studio")), ("guests", guests), ("shared_stations", shared), ("unclaimed_stations", pending)])))
+      a.selected = ["maya@example.com"]
+    }
     // (enrolling from a pool's own page, a workspace's (one with no agent station yet), the agents' tab, the overview)
     "enroll" => { a.page = "infra"; open_dialog(a, "enroll", json(obj([("mode", q("compute")), ("pool", q("p_build"))]))) }
     "enroll_ws" => {

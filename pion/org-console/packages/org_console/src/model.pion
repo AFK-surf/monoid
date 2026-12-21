@@ -139,6 +139,7 @@ struct App {
   mut error : String
   mut page : String
   mut org : String
+  mut member_orgs : Array[codec::Json]
   mut orgs : Array[codec::Json]
   // `GET /v1/orgs/:org`: its name, quotas, guardrails and the caller's own control roles.
   mut info : codec::Json
@@ -167,6 +168,7 @@ struct App {
   mut dialog : String
   mut item : codec::Json
   mut preserve_ui_config : Bool
+  mut adopt_note : String
   mut claim_stations : Bool
   mut checked : Bool
   mut role : String
@@ -213,7 +215,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, support_org: "", support_until: 0, support_expires: 0, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, orgs_pending: false, last_err: "", changed: "", animate: false, busy: false, data_tick: 0, error: "", page: "loading", org: "", orgs: [], member_orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), preserve_ui_config: true, claim_stations: false, adopt_note: "", checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, support_org: "", support_until: 0, support_expires: 0, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new(), pending_detail: "", pending_item: "", pending_pop: None}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -914,6 +916,7 @@ fn close(a : App) -> Unit {
   a.checked = false
   a.preserve_ui_config = true
   a.claim_stations = false
+  a.adopt_note = ""
   a.selected = []
   a.team_added = []
   a.error = ""
@@ -1189,6 +1192,7 @@ fn signed_out(a : App, data : codec::Json) -> Unit {
   set_support(a, codec::Json::Null)
   clear_org(a)
   a.orgs = []
+  a.member_orgs = []
   a.org = ""
   a.page = "login"
   apply_auth(a, data)
@@ -1425,6 +1429,7 @@ fn leave_lost_org(a : App) -> Unit {
   clear_org(a)
   a.org = ""
   a.orgs = []
+  a.member_orgs = []
   a.page = "none"
   enter_first_org(a)
 }
@@ -1671,8 +1676,17 @@ fn console_orgs(v : codec::Json) -> Array[codec::Json] {
   out
 }
 
+fn non_console_orgs(v : codec::Json) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for o in rows(v, "orgs") { if !console_access(o) { out.push(o) } }
+  out
+}
+
 fn read_orgs(a : App) -> Unit {
-  ask(a, "api", [("path", q("/v1/orgs"))], fn(v) { a.orgs = console_orgs(v) })
+  ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
+    a.orgs = console_orgs(v)
+    a.member_orgs = non_console_orgs(v)
+  })
 }
 
 // The switcher read again for an organization event heard while busy, once nothing is in hand (no read, write or dialog).
@@ -1687,6 +1701,7 @@ fn enter_first_org(a : App) -> Unit {
   a.orgs_pending = false
   ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
     a.orgs = console_orgs(v)
+    a.member_orgs = non_console_orgs(v)
     if a.orgs.length() > 0 { choose(a, str(a.orgs[0], "id"), "overview") }
   })
 }
@@ -1734,6 +1749,7 @@ fn signed(a : App, at~ : codec::Json = codec::Json::Null) -> Unit {
     if is_support(a) {
       a.mine = []
       a.orgs = []
+      a.member_orgs = []
       choose_route(a, a.support_org, tab, str(at, "ws"), str(at, "pool"), str(at, "sub"), "", "")
       return
     }
@@ -1745,6 +1761,7 @@ fn signed(a : App, at~ : codec::Json = codec::Json::Null) -> Unit {
     ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
       // (an organization the account only belongs to has no console for it)
       a.orgs = console_orgs(v)
+      a.member_orgs = non_console_orgs(v)
       let mut id = ""
       for o in a.orgs { if id == "" || str(o, "id") == a.org { id = str(o, "id") } }
       // (with none, its events still heard: one given an organization is taken into it)

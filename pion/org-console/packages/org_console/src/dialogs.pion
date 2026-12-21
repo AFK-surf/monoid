@@ -254,7 +254,59 @@ fn byod_notice(a : App) -> String {
   tr(a, "err.org_byod_required") + (if parts.length() == 0 { "" } else { " " + parts.join(tr(a, "addDone.sep")) })
 }
 
-fn adoption_guards(n : view::View, a : App) -> Unit {
+fn adoption_button(n : view::View, a : App, label : () -> String, press : () -> Unit, primary~ : Bool = false, needs_selection~ : Bool = false) -> Unit {
+  let height = if a.narrow { 44.0 } else { 32.0 }
+  let disabled = fn() { let _ = a.form_tick.get(); locked(a) || (needs_selection && a.selected.length() == 0) }
+  if primary {
+    ink_button(n, a, label, press, disabled=disabled, height=height) |> ignore
+  } else {
+    comma_ui::button_node(n, label, press, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Xs, height=height, disabled=disabled) |> ignore
+  }
+}
+
+fn preview_again(n : view::View, a : App) -> Unit {
+  adoption_button(n, a, fn() { tr(a, "previewAgain") }, fn() { preview_adoption(a, str(a.item, "workspace")) })
+}
+
+// Returns whether the preview offers an import action.
+fn adoption_guests(n : view::View, a : App, guests : Array[codec::Json]) -> Bool {
+  if guests.length() == 0 { return false }
+  let c = page_colors()
+  if !can_adopt_import(a) {
+    let who : Array[String] = []
+    for guest in guests {
+      let email = str(guest, "email")
+      let label = if email == "" { str(guest, "sub") } else { email }
+      if label == "" { continue }
+      if who.length() == 5 { who.push("…"); break }
+      who.push(label)
+    }
+    if who.length() > 0 { text(n, who.join(", "), c.text_secondary) }
+    if guests_blocked(a) { text(n, tr(a, "adoptImportAdmin"), c.text_secondary) }
+    return false
+  }
+  let seen : Array[String] = []
+  for guest in guests {
+    let email = lower_email(str(guest, "email").trim())
+    if email == "" {
+      if str(guest, "sub") != "" { text(n, str(guest, "sub"), c.text_secondary) }
+      continue
+    }
+    if has(seen, email) { continue }
+    seen.push(email)
+    let role = str(guest, "role")
+    let hint = match role { "owner" | "admin" | "member" => tr(a, "ws." + role), _ => "" }
+    option_row(n, a, email, fn() { has(a.selected, email) }, fn() { a.selected = toggle(a.selected, email); draw(a) }, hint=hint)
+  }
+  if seen.length() == 0 {
+    if guests_blocked(a) { text(n, tr(a, "adoptImportAdmin"), c.text_secondary) }
+    return false
+  }
+  adoption_button(n, a, fn() { let _ = a.form_tick.get(); tr(a, "importSelected").replace("{n}", a.selected.length().to_string()) }, fn() { import_adopt_guests(a) }, primary=guests_blocked(a), needs_selection=true)
+  true
+}
+
+fn adoption_guards(n : view::View, a : App, offers_import : Bool) -> Unit {
   if guests_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
   let shared = shared_stations(a.item)
   if shared.length() > 0 {
@@ -262,10 +314,11 @@ fn adoption_guards(n : view::View, a : App) -> Unit {
     for s in shared { names.push(preview_station_name(s)) }
     caution(n, tr(a, "sharedStations").replace("{names}", names.join(tr(a, "addDone.sep"))))
   }
+  if shared.length() > 0 || (guests_blocked(a) && !offers_import) { preview_again(n, a) }
   if has_byod_required(a.item) {
     caution(n, byod_notice(a))
     if can_enable_byod(a) {
-      ink_button(n, a, fn() { tr(a, if a.mode == "refreshByod" { "preview" } else { "enableByod" }) }, fn() { enable_byod(a) }, disabled=fn() { let _ = a.form_tick.get(); locked(a) }, height=if a.narrow { 44.0 } else { 32.0 }) |> ignore
+      adoption_button(n, a, fn() { tr(a, if a.mode == "refreshByod" { "preview" } else { "enableByod" }) }, fn() { enable_byod(a) }, primary=!(offers_import && guests_blocked(a)))
     } else { text(n, tr(a, "byodAdmin"), page_colors().text_secondary) }
   }
 }
@@ -482,18 +535,9 @@ fn form(n : view::View, a : App) -> Unit {
       subject(n, a, adopt_workspace_name(a, it), str(it, "workspace"))
       let guest_rows = rows(it, "guests")
       text(n, tr(a, "adoptGuests").replace("{n}", guest_rows.length().to_string()), c.text_primary)
-      if guest_rows.length() > 0 {
-        let who : Array[String] = []
-        for guest in guest_rows {
-          let email = str(guest, "email")
-          let label = if email == "" { str(guest, "sub") } else { email }
-          if label == "" { continue }
-          if who.length() == 5 { who.push("…"); break }
-          who.push(label)
-        }
-        if who.length() > 0 { text(n, who.join(", "), c.text_secondary) }
-      }
-      adoption_guards(n, a)
+      if a.adopt_note != "" { text(n, a.adopt_note, c.text_secondary) }
+      let offers_import = adoption_guests(n, a, guest_rows)
+      adoption_guards(n, a, offers_import)
       let pending = rows(it, "unclaimed_stations")
       if pending.length() > 0 {
         let names : Array[String] = []
@@ -503,6 +547,9 @@ fn form(n : view::View, a : App) -> Unit {
         }
         text(n, tr(a, "unclaimedCount").replace("{n}", pending.length().to_string()), c.text_primary)
         text(n, names.join(tr(a, "addDone.sep")), c.text_secondary)
+        if str(a.info, "allow_byod_station") != "true" {
+          n.show(fn() { let _ = a.form_tick.get(); !a.claim_stations }, fn(box) { text(box, tr(a, "claimByodHint"), c.text_secondary) })
+        }
       }
       option_row(n, a, tr(a, "preserveUi"), fn() { a.preserve_ui_config }, fn() { a.preserve_ui_config = !a.preserve_ui_config; draw(a) }, hint=preserve_hint(a))
       if pending.length() > 0 {

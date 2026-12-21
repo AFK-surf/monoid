@@ -56,6 +56,7 @@ fn logout(a : App) -> Unit {
   clear_org(a)
   a.org = ""
   a.orgs = []
+  a.member_orgs = []
   a.me = json("{}")
   a.page = "login"
   a.send(obj([("op", q("logout")), ("id", q("logout"))]))
@@ -280,7 +281,12 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
         // (under the brand, each line in the middle as the brand is)
         text(p,tr(a,a.page),c.text_secondary,centered=true)
         if a.page=="none" {
-          text(p,tr(a,"noOrgHint"),c.text_tertiary,centered=true)
+          let email = str(a.me, "email")
+          if email != "" { text(p, tr(a, "noOrgSignedAs").replace("{email}", email), c.text_secondary, centered=true) }
+          if a.member_orgs.length() > 0 {
+            text(p, tr(a, "noOrgMemberOf").replace("{orgs}", membership_names(a)), c.text_secondary, centered=true)
+            text(p, tr(a, "noOrgRoleHint"), c.text_tertiary, centered=true)
+          } else { text(p, tr(a, "noOrgNotMember"), c.text_tertiary, centered=true) }
           // (an organization given since: read again by hand too, as its event would)
           command(p,a,tr(a,"reload"),fn(){ if !a.busy && !a.writing {enter_first_org(a)} },primary=true)
           command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)
@@ -345,7 +351,8 @@ fn render(root : view::View, a : App) -> Unit {
   root.pick(fn() {
     let _ = a.redraw.get()
     let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + get(a.info, "roles").stringify() + perm_key(a) }
-    (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
+    let membership = if a.page == "none" { str(a.me, "email") + "|" + membership_names(a) } else { "" }
+    (shell + membership + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
   }, fn(n, state) {
     a.narrow = state.1
     a.tight = state.2
@@ -555,4 +562,13 @@ fn support_banner(n : view::View, a : App) -> Unit {
     })
     comma_ui::divider_node(bar)
   })
+}
+
+fn membership_names(a : App) -> String {
+  let names : Array[String] = []
+  for o in a.member_orgs {
+    let name = str(o, "name").trim()
+    names.push(if name == "" || name == str(o, "id") { tr(a, "org") } else { name })
+  }
+  names.join(tr(a, "addDone.sep"))
 }

@@ -1,6 +1,7 @@
 // Every write the console makes: dialogs' submissions and the pages' own inline saves, each waiting for the server
 // and refreshing the lists it changed (cloud/src/org-api.ts, the bodies directory/orgs.ts reads).
 import "codec"
+import "signals"
 import "ui"
 
 fn has(xs : Array[String], key : String) -> Bool {
@@ -281,10 +282,14 @@ let named_dialogs : Array[String] = ["create", "teamNew", "teamEdit", "poolNew",
 
 // An invitation's body as it is sent.
 fn invite_body(a : App) -> String {
+  members_body(emails(a), a.selected)
+}
+
+fn members_body(addresses : Array[String], targets : Array[String]) -> String {
   let list : Array[String] = []
-  for e in emails(a) { list.push(q(e)) }
+  for e in addresses { list.push(q(e)) }
   let teams : Array[String] = []
-  for t in a.selected { teams.push(q(t)) }
+  for t in targets { teams.push(q(t)) }
   obj([("emails", list_of(list)), ("teams", list_of(teams))])
 }
 
@@ -443,15 +448,37 @@ fn adopt_body(a : App, workspace : String, preview : Bool) -> String {
   obj(pairs)
 }
 
-fn preview_adoption(a : App, target : String) -> Unit {
+fn can_adopt_import(a : App) -> Bool {
+  writer(a) && (has_org_perm(a, "people.manage") || (a.reach != "" && can_team(a, "people.manage", a.reach)))
+}
+
+fn import_adopt_guests(a : App) -> Unit {
+  if a.busy || a.dialog != "adoptConfirm" || !can_adopt_import(a) || a.selected.length() == 0 { return }
+  let body = members_body(a.selected, if has_org_perm(a, "people.manage") { [] } else { [a.reach] })
+  if body.to_bytes().length() > body_most { a.error = tr(a, "inviteTooLarge"); draw(a); return }
+  ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/members")), ("body", body)], fn(data) {
+    let note = added_summary(a, data)
+    preview_adoption(a, str(a.item, "workspace"), note=note)
+  })
+}
+
+fn preview_adoption(a : App, target : String, note~ : String = "") -> Unit {
   ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", adopt_body(a, target, true))], fn(data) {
     let team = a.reach
     let preserve = a.preserve_ui_config
     let claim = a.claim_stations
-    open_dialog(a, "adoptConfirm", data)
-    a.reach = team
-    a.preserve_ui_config = preserve
-    a.claim_stations = claim
+    // open_dialog draws immediately. Restore the team and receipt before the form chooses its controls.
+    signals::batch(fn() {
+      open_dialog(a, "adoptConfirm", data)
+      a.reach = team
+      a.preserve_ui_config = preserve
+      a.claim_stations = claim
+      a.adopt_note = note
+      for guest in rows(data, "guests") {
+        let email = lower_email(str(guest, "email").trim())
+        if email != "" && !has(a.selected, email) { a.selected.push(email) }
+      }
+    })
   })
 }
 
