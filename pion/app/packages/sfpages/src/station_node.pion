@@ -2259,6 +2259,16 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
 }
 
 ///|
+/// Optical trailing outset for a software row's `⋯` (`icon_action_opens_node`): `icon_action_opens_node` centers
+/// the 20pt/16pt `more` glyph (whose dots span ~20/24 of the icon box) inside a 44pt (finger) / 32pt (pointer)
+/// square hit target, leaving ~13pt / ~9pt of blank room to the right of the rightmost dot. Pulling only the
+/// trailing margin into `item_row_node`'s 16pt (`text_in`) right padding aligns the visible `⋯` dots flush with
+/// sibling trailing actions (`安装`) while keeping the hit target inside `item_row_node`'s clip bounds.
+fn sw_more_end_outset() -> Double {
+  if sf::native_input() is .Finger { 13.0 } else { 9.0 }
+}
+
+///|
 /// One piece of software (software_row's): its mark; its name and version (hidden when not installed, dimmed in place)
 /// with an inline install action or a runtime's ⋯ at its first line's end; what is newer with updating it, what an
 /// update under way or done says, why it cannot be updated, and the station's own switches (its channel, updating by
@@ -2398,6 +2408,7 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
               }
               sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
             }, loc="src/sfpages/station_node.pion@stillfail")
+            .margin(.Is((0.0, 0.0, -sw_more_end_outset(), 0.0)), loc="src/sfpages/station_node.pion@stillfail")
             |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
             |> ignore
           }, loc="src/sfpages/station_node.pion@stillfail")
