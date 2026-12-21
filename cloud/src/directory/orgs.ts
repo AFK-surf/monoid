@@ -1713,7 +1713,7 @@ export class DirectoryOrgs {
       }
     });
     this.#announce(moved);
-    if (expires !== null) await this.#host.orgExpiry(expires);
+    if (expires !== null) await this.#host.scheduleExpiry(expires);
     if (role.kind === "workspace") {
       if (intervene) this.#notifyIntervention(id, auditBy(sub), mine, { ws: scope.id, expires, reason });
       else for (const step of entered) this.#notifyIntervention(id, auditBy(sub), mine, step);

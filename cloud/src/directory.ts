@@ -43,7 +43,8 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { type OrgCaller, DirectoryOrgs, orgOfWorkspace, orgWritable } from "./directory/orgs";
+import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
+export type { Directory } from "./local-enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -56,7 +57,7 @@ export {
   type AddedMail, type Delivery, type DirectoryLoad, type Plan, type PushDevice, type PushRegistration, type Role,
 } from "./directory/types";
 
-export class Directory extends DurableObject<Env> {
+export class CoreDirectory extends DurableObject<Env> {
   /** Workspaces whose kept chain was checked while this object lives (directory/locks.ts). */
   protected readonly lockSeen = new Set<string>();
 
@@ -75,7 +76,11 @@ export class Directory extends DurableObject<Env> {
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
-  #orgs: DirectoryOrgs;
+  protected readonly enterprise: DirectoryEnterprise;
+
+  protected createEnterprise(db: DirectoryDb, host: DirectoryHost): DirectoryEnterprise {
+    return NO_ENTERPRISE;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -83,7 +88,9 @@ export class Directory extends DurableObject<Env> {
     setCloud(env.PUBLIC_ORIGIN);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.#db = new DirectoryDb(ctx, env);
+    const db = this.#db;
     const host: DirectoryHost = {
+      get enterprise() { return db.enterprise; },
       tell: (subs, ...events) => this.#sockets.tell(subs, ...events),
       tellEphemeral: (subs, ...events) => this.#sockets.tellEphemeral(subs, ...events),
       tellAll: (event, station, how) => this.tellAll(event, station, how),
@@ -114,8 +121,6 @@ export class Directory extends DurableObject<Env> {
       notifyStationPeers: (workspace, skip) => this.#workspaces.notifyStationPeers(workspace, skip),
       view: (sub, id, kept, includeMemberships) => this.#workspaces.view(sub, id, kept, includeMemberships),
       removeWorkspace: (id, force, actor) => this.#workspaces.remove(id, force, actor),
-      orgWorkspaceDeletedTx: (id, ws, name, actor) => this.#orgs.orgWorkspaceDeletedTx(id, ws, name, actor),
-      orgWorkspaceRemoved: (id) => this.#orgs.orgWorkspaceRemoved(id),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
@@ -164,16 +169,7 @@ export class Directory extends DurableObject<Env> {
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
       stationGardenFor: (workspace) => this.#garden.stationGarden(workspace),
       gardenRemoved: (workspace) => this.#garden.removed(workspace),
-      redeemOrgEnrollment: (hash, station, version, join) => this.#orgs.redeemOrgEnrollment(hash, station, version, join),
-      orgEnrolled: (org, station, name, by, workspace) => this.#orgs.orgEnrolled(org, station, name, by, workspace),
-      joinOrgInvited: (sub, email) => this.#orgs.joinOrgInvited(sub, email),
-      orgExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
-      orgCredentialLimit: (sub, workspace, now) => this.#orgs.credentialLimit(sub, workspace, now),
-      orgAccountGoing: (sub) => this.#orgs.orgAccountGoing(sub),
-      orgAccountGoneTx: (sub, email) => this.#orgs.orgAccountGoneTx(sub, email),
-      orgsTold: (orgs) => this.#orgs.orgsTold(orgs),
-      orgUserGoneTx: (workspace, sub) => this.#orgs.orgUserGoneTx(workspace, sub),
-      orgWorkspacesTold: (org) => this.#orgs.orgWorkspacesTold(org),
+      scheduleExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
     };
     this.#locks = new DirectoryLocks(this.#db, host, this.lockSeen);
     this.#relays = new DirectoryRelays(this.#db, host, this.#meshEvents);
@@ -196,12 +192,12 @@ export class Directory extends DurableObject<Env> {
     this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
-    this.#orgs = new DirectoryOrgs(this.#db, host);
+    this.enterprise = db.enterprise = this.createEnterprise(db, host);
 
-    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() });
+    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
     if (sockets.where(env) === "objects") this.handOff();
     // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
-    const ends = this.#db.one("SELECT MIN(expires_at) AS at FROM org_role_bindings WHERE expires_at IS NOT NULL")?.at;
+    const ends = this.enterprise.earliestExpiry(db);
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
@@ -231,7 +227,7 @@ export class Directory extends DurableObject<Env> {
 
   /** One delivery to an object (a test makes it fail). */
   protected send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }> {
-    if (kind === "org_audit") return this.env.ORG_AUDIT.getByName(key).deliver(key, body);
+    if (kind === "org_audit") return this.enterprise.sendOutbox(this.env, kind, key, body);
     return kind === "account" ? this.env.ACCOUNTS.getByName(key).deliver(key, body) : this.env.STATIONS.getByName(key).deliver(key, body);
   }
 
@@ -256,7 +252,7 @@ export class Directory extends DurableObject<Env> {
    * `sweepExpiredBindings`).
    */
   protected sweep(now: number): boolean {
-    const next = this.#orgs.sweepExpiredBindings(nowSeconds());
+    const next = this.enterprise.sweepExpiredBindings(nowSeconds());
     if (next !== null) void this.#sockets.activityExpiry(next * 1000);
     return this.#sockets.sweep(now);
   }
@@ -525,12 +521,7 @@ export class Directory extends DurableObject<Env> {
    * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told. */
   credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; credential_expires_at?: number } & ReturnType<typeof relays> {
     const role = this.#stations.memberRole(sub, workspace);
-    // (a suspended org's workspaces give no credentials, nor do they to a suspended member: directory/orgs.ts)
-    const org = orgOfWorkspace(this.#db, workspace);
-    orgWritable(org);
-    if (org && this.#db.one("SELECT 1 FROM org_members WHERE org = ? AND sub = ? AND status = 'suspended'", org.id, sub)) fail(403, "forbidden");
-    // (one let in by rules: the role they give now, until the last of those giving it ends, grants.ts signCredential)
-    const limit = org ? this.#orgs.credentialLimit(sub, workspace) : undefined;
+    const limit = this.enterprise.checkCredentialAllowed(sub, workspace);
     return { role: limit?.role ?? role, ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
   }
 
@@ -1021,256 +1012,6 @@ export class Directory extends DurableObject<Env> {
     return this.#hub.tokenMaterialForStation(station);
   }
 
-  // ── enterprise orgs (directory/orgs.ts) ───────────────────────────────
-
-  adminCreateOrg(by: string, input: Record<string, unknown>) {
-    return this.#orgs.adminCreateOrg(by, input);
-  }
-
-  adminListOrgs() {
-    return this.#orgs.adminListOrgs();
-  }
-
-  adminGetOrg(id: string) {
-    return this.#orgs.adminGetOrg(id);
-  }
-
-  adminUpdateOrg(id: string, input: Record<string, unknown>) {
-    return this.#orgs.adminUpdateOrg(id, input);
-  }
-
-  enablePlatformAccess(caller: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.enablePlatformAccess(caller, id, input);
-  }
-
-  revokePlatformAccess(caller: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.revokePlatformAccess(caller, id, input);
-  }
-
-  createOrgSupportSession(sub: string, email: string, id: string, auditBy = email) {
-    return this.#orgs.createOrgSupportSession(sub, email, id, auditBy);
-  }
-
-  exchangeOrgSupportCode(hash: string) {
-    return this.#orgs.exchangeOrgSupportCode(hash);
-  }
-
-  supportMe(org: string, gen: number) {
-    return this.#orgs.supportMe(org, gen);
-  }
-
-  supportOrgSummary(org: string, gen: number) {
-    return this.#orgs.supportOrgSummary(org, gen);
-  }
-
-  orgProvisionTargets(sub: string) {
-    return this.#orgs.orgProvisionTargets(sub);
-  }
-
-  orgsOf(sub: string) {
-    return this.#orgs.orgsOf(sub);
-  }
-
-  org(sub: OrgCaller, id: string) {
-    return this.#orgs.org(sub, id);
-  }
-
-  orgRead(sub: OrgCaller, id: string): void {
-    this.#orgs.orgRead(sub, id);
-  }
-
-  updateOrg(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.updateOrg(sub, id, input);
-  }
-
-  orgTeams(sub: OrgCaller, id: string) {
-    return this.#orgs.orgTeams(sub, id);
-  }
-
-  createTeam(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createTeam(sub, id, input);
-  }
-
-  updateTeam(sub: OrgCaller, id: string, team: string, input: Record<string, unknown>) {
-    return this.#orgs.updateTeam(sub, id, team, input);
-  }
-
-  deleteTeam(sub: OrgCaller, id: string, team: string) {
-    return this.#orgs.deleteTeam(sub, id, team);
-  }
-
-  setTeamMember(sub: OrgCaller, id: string, team: string, target: string, on: boolean) {
-    return this.#orgs.setTeamMember(sub, id, team, target, on);
-  }
-
-  orgGrants(sub: OrgCaller, id: string) {
-    return this.#orgs.orgGrants(sub, id);
-  }
-
-  addGrant(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.addGrant(sub, id, input);
-  }
-
-  removeGrant(sub: OrgCaller, id: string, grant: string) {
-    return this.#orgs.removeGrant(sub, id, grant);
-  }
-
-  orgRoles(sub: OrgCaller, id: string) {
-    return this.#orgs.orgRoles(sub, id);
-  }
-
-  createRole(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createRole(sub, id, input);
-  }
-
-  updateRole(sub: OrgCaller, id: string, role: string, input: Record<string, unknown>) {
-    return this.#orgs.updateRole(sub, id, role, input);
-  }
-
-  deleteRole(sub: OrgCaller, id: string, role: string): void {
-    this.#orgs.deleteRole(sub, id, role);
-  }
-
-  orgBindings(sub: OrgCaller, id: string) {
-    return this.#orgs.orgBindings(sub, id);
-  }
-
-  addBinding(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.addBinding(sub, id, input);
-  }
-
-  removeBinding(sub: OrgCaller, id: string, binding: string) {
-    return this.#orgs.removeBinding(sub, id, binding);
-  }
-
-  orgWorkspaces(sub: OrgCaller, id: string) {
-    return this.#orgs.orgWorkspaces(sub, id);
-  }
-
-  createOrgWorkspace(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createOrgWorkspace(sub, id, input);
-  }
-
-  updateOrgWorkspace(sub: OrgCaller, id: string, ws: string, input: Record<string, unknown>) {
-    return this.#orgs.updateOrgWorkspace(sub, id, ws, input);
-  }
-
-  deleteOrgWorkspace(sub: OrgCaller, id: string, ws: string) {
-    return this.#orgs.deleteOrgWorkspace(sub, id, ws);
-  }
-
-  adminImportOrgMembers(sub: string, id: string, input: Record<string, unknown>) {
-    return this.#orgs.addOrgMembers(sub, id, input, true);
-  }
-
-  adminAdoptWorkspace(sub: string, id: string, input: Record<string, unknown>) {
-    return this.#orgs.adoptWorkspace(sub, id, input, true);
-  }
-
-  adminClaimOrgStations(sub: string, id: string, input: Record<string, unknown>) {
-    return this.#orgs.claimOrgStations(sub, id, input, true);
-  }
-
-  claimOrgStations(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.claimOrgStations(sub, id, input);
-  }
-
-  adoptWorkspace(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.adoptWorkspace(sub, id, input);
-  }
-
-  accessRules(sub: OrgCaller, id: string, ws: string) {
-    return this.#orgs.accessRules(sub, id, ws);
-  }
-
-  addAccess(sub: OrgCaller, id: string, ws: string, input: Record<string, unknown>) {
-    return this.#orgs.addAccess(sub, id, ws, input);
-  }
-
-  removeAccess(sub: OrgCaller, id: string, ws: string, rule: string) {
-    return this.#orgs.removeAccess(sub, id, ws, rule);
-  }
-
-  accessReview(sub: OrgCaller, id: string, query: { workspace?: string | null; pool?: string | null }) {
-    return this.#orgs.accessReview(sub, id, query);
-  }
-
-  removeOrgInvited(sub: OrgCaller, id: string, email: string) {
-    this.#orgs.removeOrgInvited(sub, id, email);
-  }
-
-  orgMembers(sub: OrgCaller, id: string) {
-    return this.#orgs.orgMembers(sub, id);
-  }
-
-  addOrgMembers(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.addOrgMembers(sub, id, input);
-  }
-
-  updateOrgMember(sub: OrgCaller, id: string, target: string, input: Record<string, unknown>) {
-    return this.#orgs.updateOrgMember(sub, id, target, input);
-  }
-
-  offboardMember(sub: OrgCaller, id: string, target: string, mode: unknown) {
-    return this.#orgs.offboardMember(sub, id, target, mode);
-  }
-
-  orgPools(sub: OrgCaller, id: string) {
-    return this.#orgs.orgPools(sub, id);
-  }
-
-  createPool(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createPool(sub, id, input);
-  }
-
-  updatePool(sub: OrgCaller, id: string, pool: string, input: Record<string, unknown>) {
-    return this.#orgs.updatePool(sub, id, pool, input);
-  }
-
-  deletePool(sub: OrgCaller, id: string, pool: string) {
-    return this.#orgs.deletePool(sub, id, pool);
-  }
-
-  bindPool(sub: OrgCaller, id: string, pool: string, ws: string, input: Record<string, unknown> | null) {
-    return this.#orgs.bindPool(sub, id, pool, ws, input);
-  }
-
-  orgStations(sub: OrgCaller, id: string) {
-    return this.#orgs.orgStations(sub, id);
-  }
-
-  updateOrgStation(sub: OrgCaller, id: string, station: string, input: Record<string, unknown>) {
-    return this.#orgs.updateOrgStation(sub, id, station, input);
-  }
-
-  removeOrgStation(sub: OrgCaller, id: string, station: string) {
-    return this.#orgs.removeOrgStation(sub, id, station);
-  }
-
-  createOrgEnrollment(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createOrgEnrollment(sub, id, input);
-  }
-
-  orgProvisionKeys(sub: OrgCaller, id: string) {
-    return this.#orgs.orgProvisionKeys(sub, id);
-  }
-
-  createOrgProvisionKey(sub: OrgCaller, id: string, input: Record<string, unknown>) {
-    return this.#orgs.createOrgProvisionKey(sub, id, input);
-  }
-
-  revokeOrgProvisionKey(sub: OrgCaller, id: string, keyId: string) {
-    return this.#orgs.revokeOrgProvisionKey(sub, id, keyId);
-  }
-
-  verifyOrgProvisionKey(hash: string) {
-    return this.#orgs.verifyOrgProvisionKey(hash);
-  }
-
-  createOrgProvisionedEnrollment(hash: string, input: Record<string, unknown>) {
-    return this.#orgs.createOrgProvisionedEnrollment(hash, input);
-  }
-
   // ── bug reports (feedback) ──────────────────────────────────────────────
 
   addFeedback(input: FeedbackInput): { id: string; number: number; duplicate: boolean } | null {
@@ -1328,16 +1069,19 @@ export class Directory extends DurableObject<Env> {
 }
 
 /** Each directory's calls since they were last kept, by `hour family`: counted in memory, so a call that only reads writes nothing. */
-const counted = new WeakMap<Directory, Map<string, number>>();
-for (const name of Object.getOwnPropertyNames(Directory.prototype)) {
-  const prototype = Directory.prototype as unknown as Record<string, unknown>;
-  const method = prototype[name];
-  if (UNCOUNTED.has(name) || typeof method !== "function") continue;
-  const family = FAMILIES[name] ?? "other";
-  prototype[name] = function (this: Directory, ...args: unknown[]) {
-    const counts = counted.get(this) ?? counted.set(this, new Map()).get(this)!;
-    const k = `${Math.floor(nowSeconds() / 3600)} ${family}`;
-    counts.set(k, (counts.get(k) ?? 0) + 1);
-    return (method as (...a: unknown[]) => unknown).apply(this, args);
-  };
+const counted = new WeakMap<CoreDirectory, Map<string, number>>();
+export function countDirectoryCalls(target: CoreDirectory): void {
+  for (const name of Object.getOwnPropertyNames(target)) {
+    const prototype = target as unknown as Record<string, unknown>;
+    const method = prototype[name];
+    if (name === "createEnterprise" || UNCOUNTED.has(name) || typeof method !== "function") continue;
+    const family = FAMILIES[name] ?? "other";
+    prototype[name] = function (this: CoreDirectory, ...args: unknown[]) {
+      const counts = counted.get(this) ?? counted.set(this, new Map()).get(this)!;
+      const k = `${Math.floor(nowSeconds() / 3600)} ${family}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+      return (method as (...a: unknown[]) => unknown).apply(this, args);
+    };
+  }
 }
+countDirectoryCalls(CoreDirectory.prototype);

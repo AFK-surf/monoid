@@ -8,7 +8,7 @@ import { stationCaps } from "./station-caps";
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
 import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, isSupportToken, verifySupportToken, signSupportToken, nowSeconds, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -38,12 +38,10 @@ import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
-import { orgApi, orgAdminApi, ORG_PROVISION_KEY } from "./org-api";
+import { cloudEnterprise } from "./enterprise";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  platform_access_disabled: 403, platform_access_ended: 401, platform_admin_self_grant_forbidden: 403,
-  invalid_support_code: 401, org_origin_not_configured: 503,
   workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
@@ -53,15 +51,6 @@ const STATUS: Record<string, number> = {
   referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, invalid_scopes: 400, too_many_keys: 409, key_not_found: 404,
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
-  org_managed_workspace: 403, org_iam_managed_member: 403, team_not_found: 404, pool_not_found: 404, grant_not_found: 404, access_not_found: 404,
-  team_depth_exceeded: 400, team_cycle: 409, team_has_children: 409, shared_pool_no_vault: 409, pool_has_stations: 409, name_taken: 409,
-  agent_station_single_workspace: 409, compute_station_pool_managed: 409, workspace_has_external_members: 409, org_byod_required: 409, org_policy_locked: 409,
-  invalid_policy: 400, invalid_expires: 400, org_not_found: 404, org_suspended: 403, org_guests_disabled: 403, org_managed_stations_only: 403, org_station_boundary: 403, org_managed_no_lock: 409,
-  locked_workspace_must_unlock_first: 409, workspace_in_other_org: 409, already_in_org: 409, workspace_owner_required: 403, last_org_owner: 409,
-  org_seats_full: 429, org_workspaces_full: 429, reason_required: 400, invalid_status: 400, invalid_mode: 400,
-  binding_not_found: 404, station_in_other_org: 409, station_outside_org: 409, station_changed: 409,
-  station_already_managed: 409, station_owner_not_in_org: 409, reason_too_long: 400, description_too_long: 400,
-  invalid_scope: 400, invalid_permissions: 400, builtin_role: 400, role_not_found: 404, role_in_use: 409, role_unreadable: 409,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
@@ -121,11 +110,17 @@ export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: A
 
 /** Whether an error from a Directory call is an application refusal rather than a lost Durable Object/connection. */
 const isDirectoryRefusal = (error: unknown): boolean =>
-  error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && Object.hasOwn(STATUS, error.message));
+  error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && errorStatus(error.message) !== undefined);
 
 /** One idempotent call to the Directory, asked once more on a fresh stub when the object moved or restarted. */
 export const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
   onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
+
+function errorStatus(code: string): number | undefined {
+  if (Object.hasOwn(STATUS, code)) return STATUS[code];
+  const extra = cloudEnterprise().extraErrorStatus;
+  return extra && Object.hasOwn(extra, code) ? extra[code] : undefined;
+}
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
@@ -135,9 +130,10 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
     const code = error instanceof Error ? error.message : "";
-    if (Object.hasOwn(STATUS, code)) {
+    const mapped = errorStatus(code);
+    if (mapped !== undefined) {
       const headers: HeadersInit = code === "hub_kick_cooldown" ? { "retry-after": "1" } : {};
-      return reply({ error: code }, STATUS[code], headers);
+      return reply({ error: code }, mapped, headers);
     }
     throw error;
   }
@@ -248,6 +244,7 @@ const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
+  const enterprise = cloudEnterprise();
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
   if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
@@ -441,7 +438,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return registration(request, env, claims.sub, claims.sid);
   }
 
-  if ((path === "/v1/events" || path.startsWith("/v1/admin/")) && isSupportToken(bearerToken(request))) return denied();
+  if ((path === "/v1/events" || path.startsWith("/v1/admin/")) && cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
 
   if (path === "/v1/events" && method === "GET") {
     // Why an opening was refused, for its span and WARN line (index.ts `observe`): never the token or whose it is.
@@ -473,39 +470,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/provision/verify" || path === "/v1/provision/enrollments") {
     const unauthorized = () => reply({ error: "unauthorized" }, 401);
     const supplied = bearerToken(request);
-    if (!supplied || !(PROVISION_KEY.test(supplied) || ORG_PROVISION_KEY.test(supplied))) return unauthorized();
+    const orgKey = supplied && enterprise.isOrgProvisionKey?.(supplied);
+    if (!supplied || !(PROVISION_KEY.test(supplied) || orgKey)) return unauthorized();
     const rate = await checkApiKeyRate(env, request, "sfpk");
     if (!rate.ok) return limited(rate.retryAfter);
     const dir = env.DIRECTORY.getByName("primary");
     const hash = await digest(supplied);
-    // (an org's key, `sfopk_`: a station of the org's inventory, or of a workspace of it, at a time: org-api.ts)
-    if (ORG_PROVISION_KEY.test(supplied)) {
-      if (path === "/v1/provision/verify" && method === "GET") {
-        const found = await readDirectory(env, (d) => d.verifyOrgProvisionKey(hash));
-        if (!found) {
-          await recordApiKeyFailure(env, request, "sfpk");
-          return unauthorized();
-        }
-        return reply(found);
-      }
-      if (path === "/v1/provision/enrollments" && method === "POST") {
-        const input = await readJson(request, 4096).catch(() => null);
-        if (!input) return reply({ error: "invalid_request" }, 400);
-        let failedAuth = false;
-        const response = await directory(async () => {
-          const made = await dir.createOrgProvisionedEnrollment(hash, input);
-          if (!made) {
-            failedAuth = true;
-            fail(401, "unauthorized");
-          }
-          const beta = betaOrigin(env);
-          return { org: made!.org, mode: made!.mode, workspace: made!.workspace, pool: made!.pool, ...withCommands(env, { token: made!.token, expires_at: made!.expires_at }, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
-        });
-        if (failedAuth) await recordApiKeyFailure(env, request, "sfpk");
-        return response;
-      }
-      return reply({ error: "not_found" }, 404);
-    }
+    if (orgKey) return enterprise.handleOrgProvisionKey?.(request, env, url, hash) ?? unauthorized();
     if (path === "/v1/provision/verify" && method === "GET") {
       return directory(async () => {
         const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
@@ -536,55 +507,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return reply({ error: "not_found" }, 404);
   }
 
-  if (path === "/v1/orgs/support/exchange" && method === "POST") {
-    const rate = await checkApiKeyRate(env, request, "sfsc");
-    if (!rate.ok) return limited(rate.retryAfter);
-    const input = await body(request).catch(() => null);
-    const code = input?.code;
-    if (typeof code !== "string" || !/^sfsc_[A-Za-z0-9_-]{43}$/.test(code)) {
-      await recordApiKeyFailure(env, request, "sfsc");
-      return reply({ error: "invalid_request" }, 400);
-    }
-    const response = await directory(async () => {
-      const result = await env.DIRECTORY.getByName("primary").exchangeOrgSupportCode(await digest(code));
-      const { org, expires_at, platform_access_until } = result;
-      const access_token = await signSupportToken(env, { org, type: "org_support", iat: nowSeconds(), exp: expires_at,
-        gen: result.gen, sub: result.operator_sub, email: result.operator_email, audit_by: result.audit_by });
-      return reply({ access_token, org, expires_at, platform_access_until }, 200, { "cache-control": "no-store" });
-    });
-    if (!response.ok) await recordApiKeyFailure(env, request, "sfsc");
-    return response;
-  }
-
-  const orgRoute = path === "/v1/orgs" || path.startsWith("/v1/orgs/");
-  if (orgRoute || (path === "/v1/me" && method === "GET")) {
-    const token = bearerToken(request);
-    if (isSupportToken(token)) {
-      const support = await verifySupportToken(env, token);
-      if (!support) return reply({ error: "platform_access_ended" }, 401);
-      const { org, sub, email } = support;
-      if (path === "/v1/me") return directory(async () => ({
-        user: { sub: "operator", email: "", name: "" }, workspaces: [], invitations: [], operator: false,
-        support: { org, expires_at: support.exp, ...await readDirectory(env, (d) => d.supportMe(org, support.gen)) },
-      }));
-      if (path === "/v1/orgs" && method === "GET") return directory(async () => ({
-        orgs: [await readDirectory(env, (d) => d.supportOrgSummary(org, support.gen))],
-      }));
-      if (!/^\/v1\/orgs\/org_[0-9A-HJKMNP-TV-Z]{26}(?:\/|$)/.test(path)) return reply({ error: "invalid_token" }, 401);
-      const [, , , target, kind] = path.split("/");
-      if (target !== org) return reply({ error: "forbidden" }, 403);
-      const run = () => orgApi(request, env, url, { kind: "support", org, sub, email, gen: support.gen });
-      return method === "GET" ? run() : audited(env, support.audit_by ?? email, "org.support." + (kind || "org"), "org:" + org, method + " " + path, run);
-    }
-    if (orgRoute) {
-      const claims = await account(token, env, request);
-      if (claims instanceof Response) return claims;
-      if (path === "/v1/orgs/provision-targets" && method === "GET") {
-        return directory(async () => ({ targets: await readDirectory(env, (d) => d.orgProvisionTargets(claims.sub)) }));
-      }
-      return orgApi(request, env, url, claims.sub);
-    }
-  }
+  const extension = await enterprise.handleSupportExchange?.(request, env, url)
+    ?? await enterprise.handleRestrictedToken?.(request, env, url)
+    ?? await enterprise.handleOrgApi?.(request, env, url);
+  if (extension) return extension;
 
   // ── accounts ────────────────────────────────────────────────────────────
   const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
@@ -1090,7 +1016,7 @@ const isMissingRpcMethod = (error: unknown, method: string): boolean => {
 };
 
 export async function adminApi(request: Request, env: Env, path: string): Promise<Response> {
-  if (isSupportToken(bearerToken(request))) return denied();
+  if (cloudEnterprise().isRestrictedToken?.(bearerToken(request))) return denied();
   const method = request.method;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) {
@@ -1425,7 +1351,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
   // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
   // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).
-  const orgs = await orgAdminApi(env, path, method, input, actor.sub, by, actor.email);
+  const orgs = await cloudEnterprise().handleAdminOrgApi?.(env, path, method, input, actor.sub, by, actor.email);
   if (orgs) return orgs;
   if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
   if (path === "/v1/admin/hub" && method === "POST") {

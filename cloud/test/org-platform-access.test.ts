@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminRouteScope, adminRouteTemplate } from "../src/admin.ts";
+import { adminRouteScope, adminRouteTemplate } from "../src/org-admin-routes.ts";
 import { orgActor } from "../src/directory/orgs.ts";
 import { API_KEY_RATE } from "../src/limits.ts";
 import { harness } from "./harness.ts";

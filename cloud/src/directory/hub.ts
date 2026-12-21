@@ -12,7 +12,7 @@ import {
 } from "../hub-identity";
 import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry, WorkspaceTransportMode } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { DirectoryError, LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode } from "./types";
+import { LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
 export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
@@ -383,18 +383,17 @@ export class DirectoryHub {
 
     const member = this.#db.one(
       `SELECT w.hub_enabled FROM station_members m JOIN workspaces w ON w.id = m.workspace
-       WHERE m.workspace = ? AND m.station = ? AND m.rig IS NULL
-         AND (w.org IS NULL OR EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active'))`,
+       WHERE m.workspace = ? AND m.station = ? AND m.rig IS NULL`,
       workspace,
       station,
     );
-    if (!member || !this.urlForWorkspace(member.hub_enabled)) return { error: "station_not_member" } as const;
+    if (!member || !this.#db.enterprise.isWorkspaceHubActive(workspace) || !this.urlForWorkspace(member.hub_enabled)) return { error: "station_not_member" } as const;
     return this.#host.managedWakeTarget(workspace, station);
   }
 
   /** Toggles a workspace on or off the Hub allowlist (and optionally its org `transport_mode`) from the Admin Console, immediately pushing to stations & members. */
   setWorkspaceHub(workspace: string, enabled: boolean, rawTransportMode?: unknown): { id: string; hub_enabled: boolean; transport_mode?: WorkspaceTransportMode } {
-    const ws = this.#db.one("SELECT org, hub_enabled, transport_mode FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const ws = this.#db.one(`SELECT ${this.#db.enterprise.hasOrgSchema ? "org" : "NULL AS org"}, hub_enabled, transport_mode FROM workspaces WHERE id = ?`, workspace) ?? fail(404, "workspace_not_found");
     const parsedMode = rawTransportMode === undefined ? undefined : parseTransportMode(rawTransportMode);
     if (parsedMode === "hub_only" && !ws.org) fail(400, "transport_mode_requires_org");
     const prevHub = ws.hub_enabled === 1 ? 1 : null;
@@ -446,6 +445,7 @@ export class DirectoryHub {
     if (!url || mode === "off" || !seed || !keyId) return false;
     const aud = hubKickUrl(url, allowInsecure);
     if (!aud) return false;
+    if (!this.#db.enterprise.hasOrgSchema) return false;
     const ws = this.#db.one("SELECT org, hub_enabled FROM workspaces WHERE id = ?", workspace);
     if (!ws) return false;
     // Only enterprise org workspaces receive Hub kicks; personal workspaces are untouched.
@@ -704,32 +704,16 @@ export class DirectoryHub {
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const list = this.#db.rows(
-      `SELECT w.id, m.role, w.hub_enabled, w.org, m.source FROM members m JOIN workspaces w ON w.id = m.workspace
-       WHERE m.sub = ? AND (w.org IS NULL OR (EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active')
-         AND NOT EXISTS (SELECT 1 FROM org_members WHERE org = w.org AND sub = m.sub AND status = 'suspended')))
+      `SELECT w.id, m.role, w.hub_enabled, ${this.#db.enterprise.hasOrgSchema ? "w.org, m.source" : "NULL AS org"} FROM members m JOIN workspaces w ON w.id = m.workspace
+       WHERE m.sub = ?${this.#db.enterprise.hasOrgSchema ? ` AND (w.org IS NULL OR (EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active')
+         AND NOT EXISTS (SELECT 1 FROM org_members WHERE org = w.org AND sub = m.sub AND status = 'suspended')))` : ""}
        ORDER BY w.created_at`,
       sub,
     );
     const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
     if (requestedWs && matched.length === 0) fail(403, "forbidden");
-    // (an org's workspace one is in by its rules: as its credential would, the role they give now, until they end; one
-    // they let in no longer left out, or refused where asked for by name)
-    let expiresAt: number | undefined;
-    const enabled = (row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1)).filter((w) => {
-      if (w.org === null || w.source !== "iam") return true;
-      let limit: { role: string; expiresAt?: number } | undefined;
-      try {
-        limit = this.#host.orgCredentialLimit(sub, w.id as string, iat);
-      } catch (error) {
-        if (requestedWs !== null || !(error instanceof DirectoryError)) throw error;
-        return false;
-      }
-      if (limit) {
-        w.role = limit.role;
-        if (limit.expiresAt !== undefined) expiresAt = Math.min(expiresAt ?? Infinity, limit.expiresAt);
-      }
-      return true;
-    });
+    const eligible = row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1);
+    const { enabled, expiresAt } = this.#db.enterprise.hubUserWorkspaceFilter(sub, eligible, iat, requestedWs !== null);
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     const workspaces = enabled.map((w) => w.id as string);
     const orgWorkspaces = enabled.filter((w) => w.org !== null).map((w) => w.id as string);
@@ -768,11 +752,10 @@ export class DirectoryHub {
        FROM station_members m
        JOIN workspaces w ON w.id = m.workspace
        WHERE m.station = ? AND m.rig IS NULL
-         AND (w.org IS NULL OR EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active'))
        ORDER BY m.enrolled_at, m.rowid`,
       station,
     );
-    const enabled = row.mode === "all" ? rows : rows.filter((r) => r.hub_enabled === 1);
+    const enabled = this.#db.enterprise.hubStationWorkspaceFilter(row.mode === "all" ? rows : rows.filter((r) => r.hub_enabled === 1));
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     return {
       hubUrl: row.url,

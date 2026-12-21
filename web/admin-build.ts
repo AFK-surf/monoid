@@ -1,6 +1,6 @@
 // The console keeps its own preferences and loads only the words it uses. Find each key or prefix
 // in the modules in its build, and emit one table per language with catalog fallback applied.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -11,11 +11,15 @@ export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
 type Words = Record<string, unknown>;
 
-/** Every word of the catalog in `lang` (client/i18n/catalog/<lang>/*.json, one file a part). */
-export function catalog(lang: Lang, dir = here("../client/i18n/catalog")): Words {
+/** Read the base first. Later catalogs override earlier ones and can omit a language. */
+export function catalog(lang: Lang, dir = here("../client/i18n/catalog"), extraDirs: readonly string[] = []): Words {
   const out: Words = {};
-  for (const file of readdirSync(join(dir, lang)).filter((f) => f.endsWith(".json")).sort()) {
-    Object.assign(out, JSON.parse(readFileSync(join(dir, lang, file), "utf8")) as Words);
+  for (const root of [dir, ...extraDirs]) {
+    const folder = join(root, lang);
+    if (!existsSync(folder)) continue;
+    for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort()) {
+      Object.assign(out, JSON.parse(readFileSync(join(folder, file), "utf8")) as Words);
+    }
   }
   return out;
 }
@@ -51,12 +55,12 @@ const VIRTUAL = "virtual:admin-words/";
 const MARK = "__STILLFAIL_ADMIN_WORDS__";
 
 /** The console's words, and its stand-ins for what would start a core. */
-export function adminPlugins(): Plugin[] {
+export function adminPlugins(options?: { extraCatalogDirs?: readonly string[] }): Plugin[] {
   const prefs = here("src/prefs.ts");
   const adminPrefs = here("src/admin/prefs.ts");
   const codes = new Map<string, string>();
   let all: Record<Lang, Words> | null = null;
-  const catalogs = () => (all ??= Object.fromEntries(LANGS.map((l) => [l, catalog(l)])) as Record<Lang, Words>);
+  const catalogs = () => (all ??= Object.fromEntries(LANGS.map((l) => [l, catalog(l, undefined, options?.extraCatalogDirs)])) as Record<Lang, Words>);
   const everyKey = () => [...new Set(LANGS.flatMap((l) => Object.keys(catalogs()[l])))];
   let serving = false;
   return [

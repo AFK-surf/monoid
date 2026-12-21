@@ -3,7 +3,8 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 import { clock, nowSeconds } from "../src/auth.ts";
 import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
 import { DirectoryOrgs } from "../src/directory/orgs.ts";
-import { initSchema } from "../src/directory/schema.ts";
+import { createLocalDirectoryEnterprise } from "../src/local-directory.ts";
+import { initSchema, migrateOrgs } from "../src/directory/schema.ts";
 import { DirectoryStations } from "../src/directory/stations.ts";
 import { DirectoryWorkspaces } from "../src/directory/workspaces.ts";
 import type { Delivery } from "../src/directory/types.ts";
@@ -117,7 +118,7 @@ export class Fixture {
 
   constructor() {
     const noop = () => {};
-    initSchema(this.db, { freePlan: noop, stationMembers: noop, stationCapFloor: noop });
+    initSchema(this.db, { freePlan: noop, stationMembers: noop, stationCapFloor: noop }, migrateOrgs);
     this.tables = this.db.rows("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").map(r => String(r.name));
     const host = {
       adminChanged: noop, sendState: noop, resetDevicesSeen: noop,
@@ -127,7 +128,7 @@ export class Fixture {
       },
       disconnect: noop, notifyStationPeers: noop, gardenRemoved: noop, wakePersonLocks: noop, hubChanged: noop,
       delivered: async () => {}, locked: () => false,
-      orgExpiry: async (at: number) => { this.alarm = Math.min(this.alarm ?? Infinity, at); },
+      scheduleExpiry: async (at: number) => { this.alarm = Math.min(this.alarm ?? Infinity, at); },
       revoke: (ws: string, kind: string, id: string) => this.revoked.add([ws, kind, id].join(":")),
       deliver: (kind: string, org: string, body: Delivery) => {
         if (kind !== "org_audit") return;
@@ -140,19 +141,17 @@ export class Fixture {
         this.logs.get(org)!.store.deliver(org, body);
       },
     } as unknown as DirectoryHost;
-    this.orgs = new DirectoryOrgs(this.db, host);
+    const enterprise = createLocalDirectoryEnterprise(this.db, host);
+    Object.assign(host, { enterprise });
+    this.db.enterprise = enterprise;
+    this.orgs = enterprise.orgs;
     const stations = this.stations = new DirectoryStations(this.db, host);
     const workspaces = new DirectoryWorkspaces(this.db, host);
     host.managedEnrolled = noop;
-    host.redeemOrgEnrollment = this.orgs.redeemOrgEnrollment.bind(this.orgs);
-    host.orgEnrolled = this.orgs.orgEnrolled.bind(this.orgs);
-    host.orgsTold = this.orgs.orgsTold.bind(this.orgs);
     host.rigsGone = stations.rigsGone.bind(stations);
     host.left = stations.left.bind(stations);
     host.stationCap = workspaces.stationCap.bind(workspaces);
     host.removeWorkspace = workspaces.remove.bind(workspaces);
-    host.orgWorkspaceDeletedTx = this.orgs.orgWorkspaceDeletedTx.bind(this.orgs);
-    host.orgWorkspaceRemoved = this.orgs.orgWorkspaceRemoved.bind(this.orgs);
   }
 
   // Include every Directory table and the entire physical audit log, even hidden

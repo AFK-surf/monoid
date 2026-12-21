@@ -261,7 +261,7 @@ export class DirectorySockets {
           const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
           const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
           const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-          const body: Delivery = kind === "org_audit" ? { audit: bodies.flatMap((b) => b.audit ?? []) } : {
+          const body: Delivery = this.#db.enterprise.mergeOutboxBodies?.(kind, bodies) ?? {
             frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
             ...(beta === undefined ? {} : { beta }),
             // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
@@ -665,22 +665,7 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    // An org's station is told its org (`mode`: an agent station serving one workspace, or a compute node of a pool),
-    // and whether it may share outside it: an agent station as its org (or, where its org says so, its workspace)
-    // lets it, a compute node never.
-    const owner = this.#db.one(`SELECT o.id, o.name, o.status, o.xshare_policy, s.mode, w.allow_external_xshare_override AS ws_xshare
-      FROM org_stations s JOIN orgs o ON o.id = s.org LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.station = ?`, station);
-    const xshare = owner?.mode === "agent" && (owner.xshare_policy === "allow" || (owner.xshare_policy === "by_workspace" && owner.ws_xshare === 1));
-    const org = owner && { id: owner.id, name: owner.name, managed: true, mode: owner.mode, allow_external_xshare: xshare,
-      workspaces: this.#db.rows("SELECT id FROM workspaces WHERE org = ? ORDER BY id", owner.id).map((r) => r.id) };
-    const capable = owner && this.#db.stationHasOrgOneway(station);
-    const oneWay = owner?.status === "active" && capable;
-    // (a node's vault: only its sandboxed pool's binding letting it take the workspace's secrets, `vault_allow`)
-    const found = this.#db.rows(`SELECT m.access, (p.isolation_mode = 'sandboxed' AND pw.allow_vault_inject = 1) AS vault, m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
-      LEFT JOIN org_stations os ON os.station = m.station AND m.access = 'oneway' LEFT JOIN org_pools p ON p.org = os.org AND p.id = os.pool_id
-      LEFT JOIN org_pool_workspaces pw ON pw.org = os.org AND pw.pool_id = os.pool_id AND pw.workspace = m.workspace
-      WHERE m.station = ? AND (m.access IS NOT 'oneway' OR w.org = ?)
-      ORDER BY (m.rig IS NOT NULL OR m.access IS 'oneway'), m.enrolled_at, m.rowid`, station, oneWay ? owner.id : null);
+    const { found, capable, org } = this.#db.enterprise.stationFrameData(station, this.#db);
     if (!found.length) {
       // An organization still owns a suspended or unbound station. Withdraw the last binding without marking it removed.
       if (!capable) return null;
@@ -705,7 +690,7 @@ export class DirectorySockets {
         ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
         ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
         ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-        peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL AND m.access IS NOT 'oneway' ORDER BY m.enrolled_at, m.rowid", row.workspace),
+        peers: this.#db.rows(`SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL${this.#db.enterprise.hasOrgSchema ? " AND m.access IS NOT 'oneway'" : ""} ORDER BY m.enrolled_at, m.rowid`, row.workspace),
         ...(access === "oneway" ? { access, vault_allow: vault === 1, membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
         revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
         lock: this.#host.lockHead(row.workspace as string),

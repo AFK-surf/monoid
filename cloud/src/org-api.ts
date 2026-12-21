@@ -6,7 +6,7 @@ import { audited, body, directory, enrollLang, readDirectory, withCommands } fro
 import { reply, ORG_ID } from "./auth";
 import { betaOrigin, header, orgOrigin } from "./compat";
 import { ORG_PROVISION_KEY_PREFIX, type OrgCaller } from "./directory/orgs";
-import { RE_ORG_ITEM, RE_ORG_MIGRATION, RE_ORG_SUPPORT_SESSION } from "./admin";
+import { RE_ORG_ITEM, RE_ORG_MIGRATION, RE_ORG_SUPPORT_SESSION } from "./org-admin-routes";
 import type { Env } from "./env";
 import { isLang, requestLang } from "./i18n.ts";
 import type { OrgAuditQuery } from "./org-audit";
