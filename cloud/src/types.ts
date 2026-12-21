@@ -543,6 +543,8 @@ export interface OrgWorkspaceView {
   allow_external_xshare_override: boolean | null;
   /** Its one agent station, if any. */
   agent_station: string | null;
+  agent_stations: string[];
+  unclaimed_stations: Pick<StationView, "id" | "name" | "last_seen" | "version">[];
   /** The compute pools serving it. */
   pools: { id: string; allow_vault_inject: boolean }[];
   /** What of its members' app is turned off, as kept (`WorkspaceUiPolicy`); null with nothing. */

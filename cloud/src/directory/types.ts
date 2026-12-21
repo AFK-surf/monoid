@@ -154,10 +154,10 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
-  "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "accessRules", "addAccess", "removeAccess", "accessReview",
+  "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
   "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",
   "orgStations", "updateOrgStation", "removeOrgStation", "createOrgEnrollment", "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
-for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg"]) FAMILIES[name] = "admin";
+for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg", "adminImportOrgMembers", "adminAdoptWorkspace", "adminClaimOrgStations"]) FAMILIES[name] = "admin";
 FAMILIES.verifyOrgProvisionKey = "stations";
 FAMILIES.createOrgProvisionedEnrollment = "stations";
 FAMILIES.hubKeys = "me";
@@ -295,6 +295,13 @@ export const AUDIENCE_TEAMS_MAX = 200;
 export const AUDIENCE_USERS_MAX = 500;
 
 type FeatureRule = ClientFeatureRule;
+/** Make the standalone defaults explicit before the workspace starts inheriting the org defaults. */
+export function preserveUiPolicyForOrg(current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
+  const features = { ...current?.features };
+  for (const key of ORG_DEFAULT_OFF_FEATURES) features[key] ??= "all";
+  return orgPolicyOf({ chats_mine_only: current?.chats_mine_only === true, features });
+}
+
 const ORG_DEFAULT_OFF: ReadonlySet<ClientFeatureKey> = new Set(ORG_DEFAULT_OFF_FEATURES);
 
 /** What a feature is with nothing kept for it: an org's workspace keeps what runs and manages it off

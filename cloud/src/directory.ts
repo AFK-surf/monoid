@@ -1131,6 +1131,22 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.deleteOrgWorkspace(sub, id, ws);
   }
 
+  adminImportOrgMembers(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.addOrgMembers(sub, id, input, true);
+  }
+
+  adminAdoptWorkspace(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.adoptWorkspace(sub, id, input, true);
+  }
+
+  adminClaimOrgStations(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.claimOrgStations(sub, id, input, true);
+  }
+
+  claimOrgStations(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.claimOrgStations(sub, id, input);
+  }
+
   adoptWorkspace(sub: string, id: string, input: Record<string, unknown>) {
     return this.#orgs.adoptWorkspace(sub, id, input);
   }
