@@ -159,7 +159,7 @@ fn codex_emit_live(turn : ThreadTurn, method : String, params : base_codec::Json
   let redact : Array[String] = []
   if turn.request.input.credential != "" { redact.push(turn.request.input.credential) }
   for i in 0..<events.length() {
-    let _ = bridge_emit_live(turn.request.input, js_json::stringify(events[i]), redact)
+    bridge_emit_live(turn.request.input, js_json::stringify(events[i]), redact)
   }
 }
 

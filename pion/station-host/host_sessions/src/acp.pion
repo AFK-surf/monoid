@@ -124,7 +124,7 @@ fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profi
 
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
 fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Unit {
-  fn(ev : String) -> Unit { let _ = bridge_emit_live(input,ev,secrets) }
+  fn(ev : String) -> Unit { bridge_emit_live(input,ev,secrets) }
 }
 
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for

@@ -485,7 +485,7 @@ pub fn hub_encode(frame : base_codec::Json) -> Result[String, (Int, Int)] {
     match base_codec::json_get(frame, "items") {
       Some(base_codec::Json::Arr(items)) => {
         for i in 0..<items.length() {
-          let n = hub_json_text(items[i]).to_bytes().length()
+          let n = hub_json_text(items[i]).length()
           if n > most {
             return Err((n, most))
           }
@@ -496,7 +496,7 @@ pub fn hub_encode(frame : base_codec::Json) -> Result[String, (Int, Int)] {
     return Ok(hub_json_text(frame))
   }
   let text = hub_json_text(frame)
-  let n = text.to_bytes().length()
+  let n = text.length()
   if n > most {
     return Err((n, most))
   }
