@@ -5,8 +5,8 @@
 //! run/station.json names, and runs the station's process under it (run.rs), starting a new one beside it on
 //! SIGUSR2 and letting the old one go once the new one is ready. Every other command is the station's: exec'd with the
 //! same arguments. `station_of(app, data, invocation)` unifies engine selection across `run` and CLI commands
-//! (`STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > the platform's default: `"pion"` on Unix, `"node"` on
-//! Windows), gating `"pion"` behind a cached,
+//! (`STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > "pion" on all platforms).
+//! The launcher checks Pion with a cached,
 //! bounded `stillfail-station-pion --version` capability probe (`roles:` for `run`, `commands:` per CLI command),
 //! with `STILLFAIL_STATION_PION` binary override and `STILLFAIL_STATION_ENGINE_STRICT=1` fail-loud mode.
 //! `handoff-version` says 4: a Rust station asked to hand over to this binary does not exec it (it does only
@@ -443,17 +443,10 @@ impl Station {
     }
 }
 
-/// The engine a station runs when neither `STILLFAIL_STATION_ENGINE` nor `config.json` names one: Pion on Unix, Node on
-/// Windows until its Pion station is the default there too. Kept equal to `pion/launcher` `default_engine`.
+/// All platforms use Pion unless the environment or config.json names an engine.
+/// Keep this in sync with `pion/launcher` `default_engine`.
 fn default_engine() -> &'static str {
-    #[cfg(unix)]
-    {
-        "pion"
-    }
-    #[cfg(not(unix))]
-    {
-        "node"
-    }
+    "pion"
 }
 
 /// Unified station engine, role, and per-command resolver for `run` and CLI subcommands.
@@ -538,9 +531,8 @@ fn station_role(data: &Path) -> &'static str {
     if data::is_rig(data) { "rig" } else { "whole" }
 }
 
-/// The engine asked for (`STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > `default_engine()`), and whether it
-/// is a non-`"pion"` one named or defaulted to (which clears a persisted breaker); config.json's error where it cannot be
-/// read.
+/// Return the requested engine and whether an explicit non-Pion choice clears the persisted breaker.
+/// The environment takes precedence over config.json. The Pion default keeps the breaker.
 fn requested_engine(data: &Path, env_engine: Option<&OsStr>) -> Result<(String, bool), String> {
     let env_choice = env_engine
         .and_then(OsStr::to_str)
@@ -548,7 +540,6 @@ fn requested_engine(data: &Path, env_engine: Option<&OsStr>) -> Result<(String, 
         .filter(|s| !s.is_empty());
     let engine = match env_choice {
         Some(engine) => engine,
-        // A default of Pion keeps a persisted breaker; a default of Node clears it as a named "node" does.
         None => data::read_engine(data)?.unwrap_or_else(|| default_engine().to_string()),
     };
     let non_pion = engine != "pion";
@@ -1153,7 +1144,7 @@ pub(crate) mod tests {
         let pion = dir.join(PION_STATION_IN_APP);
         write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:channel");
 
-        // With no config.json, Unix defaults to Pion when its binary advertises the command.
+        // With no config.json, the launcher defaults to Pion when its binary advertises the command.
         let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
         assert_eq!((st.program.clone(), st.script.clone()), (pion.clone(), None));
         assert_eq!(st.engine_label(), "Pion");
@@ -1235,7 +1226,7 @@ pub(crate) mod tests {
         };
         data::write_engine_circuit_breaker(&run, &record).unwrap();
 
-        // No "engine" anywhere: the Unix default is Pion, so the tripped breaker holds and the station runs Node.
+        // No "engine" anywhere: the default is Pion, so the tripped breaker holds and the station runs Node.
         for config in [None, Some("{}")] {
             match config {
                 Some(text) => std::fs::write(data.join("config.json"), text).unwrap(),
@@ -1258,23 +1249,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn default_engine_is_pion_on_unix_and_node_elsewhere() {
-        assert_eq!(default_engine(), if cfg!(unix) { "pion" } else { "node" });
+    fn default_engine_is_pion_on_all_platforms() {
+        assert_eq!(default_engine(), "pion");
     }
 
     #[cfg(not(unix))]
     #[test]
-    fn windows_default_stays_node_even_with_a_pion_binary() {
+    fn windows_default_uses_pion_and_respects_node_override() {
         let dir = temp_dir("default-windows");
         let data = dir.join("data");
         std::fs::write(dir.join("station/main.js"), "").unwrap();
         std::fs::write(dir.join(PION_STATION_IN_APP), "").unwrap();
-        let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
-        assert_eq!(st.engine_label(), "Node");
-        assert_eq!(
-            pion_status_with_now(&dir, &data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now()),
-            data::PionStatus::ConfiguredNonPion
-        );
+        let resolve = |engine, strict| {
+            station_of_with(&dir, &data, Invocation::Command("channel"), engine, None, strict, HELD, PROBE_TIMEOUT_COOLDOWN)
+        };
+        let status = |engine| pion_status_with_now(&dir, &data, engine, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now());
+
+        // An empty executable fails the probe. Falling back to Node must keep the breaker.
+        assert!(resolve(None, true).is_err());
+        assert_eq!(resolve(None, false).unwrap().engine_label(), "Node");
+        assert_eq!(status(None), data::PionStatus::Unavailable);
+
+        let node = Some(OsStr::new("node"));
+        assert_eq!(resolve(node, true).unwrap().engine_label(), "Node");
+        assert_eq!(status(node), data::PionStatus::ConfiguredNonPion);
+
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        assert_eq!(resolve(None, true).unwrap().engine_label(), "Node");
+        assert_eq!(status(None), data::PionStatus::ConfiguredNonPion);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1690,7 +1693,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("station/main.js"), "").unwrap();
         let pion = dir.join(PION_STATION_IN_APP);
         let status = || pion_status_with_now(&dir, &data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now());
-        // A whole station (no config.json: the Unix default) and a release Pion of only the rig role: unavailable, so
+        // A whole station (no config.json: the default) and a release Pion of only the rig role: unavailable, so
         // what serves in its stead (the last known good Pion, or Node) is never kept as it.
         write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:rig commands:status");
         assert_eq!(status(), data::PionStatus::Unavailable);
@@ -1738,7 +1741,7 @@ pub(crate) mod tests {
             station_while_with_now(&dir, &data, fallback, env_engine.map(OsStr::new), None, strict, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now())
         };
 
-        // Asking for Pion (the Unix default, or named) with a release Pion that runs: the latch applies.
+        // Asking for Pion (the default, or named) with a release Pion that runs: the latch applies.
         assert_eq!(at(&prev, None, false).unwrap(), kept);
         assert_eq!(at(&prev, None, true).unwrap(), kept);
         assert_eq!(at(&to_node, None, true).unwrap(), node);

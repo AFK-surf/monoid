@@ -252,7 +252,7 @@ impl PionIdentity {
 pub enum PionStatus {
     /// Configured engine is `"pion"` and the binary was probed successfully.
     Pion(PionIdentity),
-    /// Configured engine is non-`"pion"` (`"node"`, a retired one, or `"engine"` omitted where the default is `"node"`).
+    /// Configured engine is non-`"pion"` (`"node"` or a retired engine).
     ConfiguredNonPion,
     /// Config could not be read cleanly or the Pion binary could not be probed right now; never clears breaker.
     Unavailable,
