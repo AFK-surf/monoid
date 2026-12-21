@@ -228,12 +228,12 @@ export function workspaceCounts(all: SaidTarget[]): { workspace: string; told: n
 /// The pool's state kept within POOL_STATE_BUDGET bytes of JSON (UTF-8), whatever it says (Pion
 /// `pool_state_budgeted`). Within it, it is left as it is. Over it, each account's `active_targets` names only the
 /// stations told by a whole workspace's target (`via_workspace`; those its lease names are all said in `named_told`),
-/// then, each step only while still over: fewer of them, one an account at the least; no `plan`, `workspace_name`, `check_text`; `label` and
+/// then, each step only while still over: fewer of them, one an account at the least; no `plan`, `workspace_name`, `station_name`, `check_text`; `label` and
 /// `email` cut to 48 characters, then none; no `quota_summary`; a pool's `borrowed_leases` none; within it now, as many
 /// of those stations again as fit (sought by halves). Else, against what nothing above brings within it: none of them,
 /// fewer `borrowed_leases`, fewer `workspace_counts` an account, no `named_told`, fewer accounts.
 /// `said`: each account's stations, named and of whole workspaces alone.
-export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[]; logins?: Json[]; applied_profile_ops?: string[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
+export function poolStateWithin(out: { role?: string; workspace_name?: string; station_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[]; logins?: Json[]; applied_profile_ops?: string[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
   const over = () => Buffer.byteLength(JSON.stringify(out)) > POOL_STATE_BUDGET;
   if (!over()) return;
   const told = new Map<Json, SaidTarget[]>();
@@ -255,6 +255,7 @@ export function poolStateWithin(out: { role?: string; workspace_name?: string; a
   };
   each((a) => delete a.plan);
   if (over()) delete out.workspace_name;
+  if (over()) delete out.station_name;
   each((a) => (a.check_text = null));
   each((a) => {
     a.label = clipped(a.label, 48);

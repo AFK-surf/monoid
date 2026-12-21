@@ -24,6 +24,8 @@ test("the local status counts agents at work, warm and waiting, each once, and l
   assert.equal(s.waiting, 1, "one at work again is not waiting");
   assert.equal(s.enrolled, true);
   assert.equal(s.workspaceName, "Lab");
+  assert.equal(s.stationName, null);
+  assert.equal(statusOf(input({ cloud: { origin: "https://cloud.example", workspace: "w1", station: "st", name: "lab-box" } })).stationName, "lab-box");
   assert.deepEqual(s.tasks.map((t) => [t.session, t.state]), [["b", "working"], ["a", "working"], ["d", "working"], ["e", "waiting"]]);
   assert.equal(s.tasks.at(-1)?.need, "may I deploy");
 });

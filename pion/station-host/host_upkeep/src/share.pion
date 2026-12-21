@@ -108,6 +108,7 @@ pub struct ShareHandle {
 struct Rosters {
   known : Bool
   station : String
+  station_name : String
   home : String
   home_name : String
   removed : Bool
@@ -238,7 +239,7 @@ struct Sharing {
   pool_c : PoolConsumer
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",station_name:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
 // Seed this station's own place from `<data>/mesh/cloud.json` via `host_native::cloud_snapshot` before the plane
 // answers its first `rosters` (Node `station/src/share/index.ts` reads `cloud.state` synchronously), keeping
@@ -252,7 +253,7 @@ fn initial_rosters(data : String) -> (Rosters, Bool) {
         let removed = st.removed_at.is_some()
         let home = if removed { "" } else { st.workspace }
         let rig = st.access == "oneway" || st.rig.is_some()
-        (Rosters::{ ..no_rosters(), station: st.station, home: home, home_name: st.workspace_name, removed: removed, rig: rig, origin: st.origin }, false)
+        (Rosters::{ ..no_rosters(), station: st.station, station_name: st.name, home: home, home_name: st.workspace_name, removed: removed, rig: rig, origin: st.origin }, false)
       }
       Err(_) => (no_rosters(), true)
     }
@@ -498,7 +499,7 @@ fn parse_rosters(j : base_codec::Json) -> Rosters {
   let mt_j = jget(j,"membership_token")
   let mt = jstr(mt_j,"token")
   let me = match jget(mt_j,"expires_at") { Num(n,_) => n.to_int64(); _ => 0L }
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys"),membership_token:mt,membership_expires_at:me}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),station_name:jstr(j,"station_name"),home:jstr(j,"home"),home_name:jstr(j,"home_name"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys"),membership_token:mt,membership_expires_at:me}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {
@@ -648,7 +649,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
       }
       next
     }
-    Err(_) => Rosters::{ ..no_rosters(), station: self.rosters.station, home: self.rosters.home, home_name: self.rosters.home_name, removed: self.rosters.removed, rig: self.rosters.rig, origin: self.rosters.origin }
+    Err(_) => Rosters::{ ..no_rosters(), station: self.rosters.station, station_name: self.rosters.station_name, home: self.rosters.home, home_name: self.rosters.home_name, removed: self.rosters.removed, rig: self.rosters.rig, origin: self.rosters.origin }
   }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
