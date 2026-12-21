@@ -749,24 +749,46 @@ fn remote_machine_slot(p : view::View, name : () -> String, look : () -> ui::Tex
 let remote_under_machine_most : Double = 88.0
 
 ///|
+/// How far a finger's row × (remote_close_key_node's) reaches past its face at its end: half of what a finger's room
+/// is wider than the face, no further than `end_room` lets it.
+fn remote_close_key_end_past(end_room : Option[Double]) -> Double {
+  let past = (remote_key_reach() - row_key_side) / 2.0
+  match end_room { Some(r) if r < past => r; _ => past }
+}
+
+///|
+/// How far a row's × (remote_close_key_node's, `end_room` as it is given there) reaches before its face: a finger's
+/// the rest of its room (what its end could not take), a pointer's none. What stands before it on its row keeps clear
+/// of this too, or a press there would land on the ×.
+fn remote_close_key_start_past(end_room : Option[Double]) -> Double {
+  if !remote_key_finger() {
+    return 0.0
+  }
+  remote_key_reach() - row_key_side - remote_close_key_end_past(end_room)
+}
+
+///|
 /// A row's × in `k` (`label` read out, its tip in `tips`; pressed, `press`; `disabled`, faded and taking no
-/// press): a pointer's the library's icon button, row_key_side round. A finger's one button pressed in as wide and
+/// press; `icon`, the mark it shows now, × where none is said; `radius`, a pointer's ground's corner where its row's
+/// asks one of its own): a pointer's the library's icon button, row_key_side round. A finger's one button pressed in as wide and
 /// high as a finger takes (remote_key_reach: 44, Android's 48) about it, its face the same × in its middle lit under
 /// the press, standing where a pointer's does (`out` past its end; `end_room` the most it may reach past it there, the
 /// rest of its room before it, so nothing of it is cut by a card): what is past the face pressed as the face is, never
 /// what it stands on.
-fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Unit, tips : sf::TipLayer, out? : Double, end_room? : Double, disabled? : () -> Bool) -> Unit {
+fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Unit, tips : sf::TipLayer, out? : Double, end_room? : Double, disabled? : () -> Bool, icon? : () -> String, radius? : () -> Double) -> Unit {
   let out = out.unwrap_or(0.0)
   let disabled = disabled.unwrap_or(fn() { false })
+  // (the same key whatever it shows: its mark turned (− to ×) in place, it keeps the hand over it and the focus)
+  let icon = icon.unwrap_or(fn() { "close" })
   if !signals::untracked(remote_key_finger) {
     if out != 0.0 { k.margin(.Is((0.0, 0.0, -out, 0.0)), loc="src/sfpages/remote_node.pion@stillfail") |> ignore }
-    sf::icon_button_node(k, "close", label, press, tips=tips, size=row_key_side, icon_size=row_icon, disabled=disabled, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+    sf::icon_button_node(k, "close", label, press, tips=tips, size=row_key_side, icon_size=row_icon, icon_now=icon, disabled=disabled, radius?=radius, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
     return
   }
   let reach = remote_key_reach()
   let past = (reach - row_key_side) / 2.0
-  let end_past = match end_room { Some(r) if r < past => r; _ => past }
-  let start_past = reach - row_key_side - end_past
+  let end_past = remote_close_key_end_past(end_room)
+  let start_past = remote_close_key_start_past(end_room)
   let key = sf::action_box_node(k, label, fn(_) { if !signals::untracked(disabled) { press() } }, fn(b) {
     b
     .row(.Is(true), loc="src/sfpages/remote_node.pion@stillfail")
@@ -788,7 +810,7 @@ fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Uni
       .points(.Is(false))
       .ground(.By(fn() { if b.press_shown() || sf::lit_node(b) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore
-      sf::icon_node(f, "close", row_icon, .By(fn() { if b.press_shown() || sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+      sf::icon_node(f, "close", row_icon, .By(fn() { if b.press_shown() || sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/remote_node.pion@stillfail")

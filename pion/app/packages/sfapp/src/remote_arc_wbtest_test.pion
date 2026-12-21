@@ -317,3 +317,29 @@ test "大屏 远程: with no folders, an open tab drags straight onto 已固定 
     panic("top-level pinned item menu should offer 取消固定")
   }
 }
+
+///|
+test "大屏 远程's canvas bar: a bookmark's tab's close its −, 断开 (its tab ended, the bookmark kept); a tab of 已打开's its ×, 关闭标签, one step" {
+  let (t, src) = fdesk("place-remote-folders")
+  let bar_key = fn(label : String) { collections::arr_find_first(t.all(.Button), fn(b) { b.label == label && !b.hidden && b.rect.0 > 460.0 }) }
+  // (Willow's desktop shown, its bookmark's: −)
+  if sfbase::remote_space_active("ws1") != ftab(f_desk) { panic("Willow's desktop shown") }
+  if bar_key("断开") is Option::None || bar_key("关闭标签") is Some(_) { panic("a bookmark's tab: −, 断开") }
+  // (~/still.fail of 已打开 shown: ×, 关闭标签)
+  t.click(.Link, label="~/still.fail")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_active("ws1") != ftab(f_term) { panic("~/still.fail shown") }
+  if bar_key("关闭标签") is Option::None || bar_key("断开") is Some(_) { panic("a tab of 已打开: ×, 关闭标签") }
+  t.click(.Button, label="关闭标签")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(f_term) { panic("关闭标签: closed at once") }
+  // (back to Willow's desktop: its − ends its tab, the bookmark kept)
+  t.click(.Link, label="Willow 的桌面")
+  t.run_for(ui::move_most_ms)
+  match bar_key("断开") {
+    Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    Option::None => panic("Willow's desktop again: −")
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_has(f_desk) || fnamed(src, "Willow 的桌面") is Option::None { panic("断开: its tab ended, the bookmark kept") }
+}
