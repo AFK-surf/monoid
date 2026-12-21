@@ -293,13 +293,18 @@ test "engine config errors never print input values" {
   }
 }
 
-test "Unix defaults to Pion and Windows keeps Node unless an engine is named" {
-  debug_assert(default_engine_for(false) == "pion", "unix")
-  debug_assert(default_engine_for(true) == "node", "windows")
-  debug_assert(default_engine() == (if win { "node" } else { "pion" }), "this platform")
+test "all platforms default to Pion unless an engine is named" (w : World) {
+  debug_assert(default_engine() == "pion", "default engine")
+  let c = fixture().c
+  if env(w, "STATION_ENGINE", "").trim() == "" && !fs_exists(w, config_file(w, c)) {
+    match engine_choice(w, c) {
+      Ok(name) => debug_assert(name == "pion", "missing config")
+      Err(_) => debug_assert(false, "missing config is valid")
+    }
+  }
   for raw in ["{}", "{\"other\":1}"] {
     match config_engine(parse(raw)) {
-      Ok(name) => debug_assert(name == default_engine(), "omitted engine")
+      Ok(name) => debug_assert(name == "pion", "omitted engine")
       Err(_) => debug_assert(false, "omitted engine is valid")
     }
   }
