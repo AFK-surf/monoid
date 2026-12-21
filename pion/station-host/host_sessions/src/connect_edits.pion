@@ -56,7 +56,7 @@ fn insert_edit_entry_in_tx(
     Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => target_n + 1L }
     None => target_n + 1L
   }
-  let _ = t.run(
+  let _ = t.run_thread_entry(
     "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
     [
       tid_j,
@@ -69,6 +69,7 @@ fn insert_edit_entry_in_tx(
       sql_db::int64_to_json(now),
       target_n_j,
     ],
+    tid,
   )?
   Ok(next_n)
 }

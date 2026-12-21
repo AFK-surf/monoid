@@ -87,9 +87,10 @@ fn thread_command_id(id : String) -> Bool {
 fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None) -> Bool {
   let k = base_codec::json_str(key)
   let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
-    let c = t.run(
+    let c = t.run_thread_entry(
       "UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",
       [sql_db::int64_to_json(at), k, sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
+      thread,
     )?
     if c != 1 { return Ok(None) }
     Ok(Some(station_store::count_pending_in_tx(t, key)?))

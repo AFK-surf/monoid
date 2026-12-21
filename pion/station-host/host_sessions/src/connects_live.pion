@@ -189,8 +189,8 @@ fn restore_session_conversation_in_tx(
       key,
       true,
     )?
-    let _ = t.run(
-      "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home=?2",
+    let _ = t.all_projects_live_threads(
+      "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home=?2 RETURNING id",
       [at, kj],
     )?
     return Ok(())
@@ -201,8 +201,8 @@ fn restore_session_conversation_in_tx(
     [at, kj, vws, hws],
     true,
   )?
-  let _ = t.run(
-    "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home IN (SELECT key FROM sessions WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))))",
+  let _ = t.all_projects_live_threads(
+    "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home IN (SELECT key FROM sessions WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2)))) RETURNING id",
     [at, kj, vws, hws],
   )?
   Ok(())

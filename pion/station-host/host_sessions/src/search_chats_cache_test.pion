@@ -8,6 +8,8 @@ import "base_codec"
 import "jscase"
 import "readops_chats"
 import "readops_core"
+import "sessions_actors"
+import "sessions_core"
 import "sql_db"
 import "sqlite_ffi"
 import "station_store"
@@ -405,4 +407,145 @@ test "search_chats_cache: ring overflow, old schema, and over-16MiB corpus degra
   let _ = scc_oracle_check(db3, scc_args([("query", base_codec::json_str("needlebig")), ("limit", base_codec::json_int(5))]), SCC_NOW, "big corpus fallback")
   debug_assert(readops_chats::search_chats_kept_files() == 0, "over-16MiB corpus not cached")
   db3.close()
+}
+
+test "search_chats_cache: actor deliveries refresh one chat and turns refresh none" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("actor-writes")
+  let db = ot_store(dir)
+  for ddl in [
+    "CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)",
+    "CREATE INDEX IF NOT EXISTS entries_people_since ON entries(thread,at) WHERE author_kind='person' AND kind='message'",
+    "CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL",
+  ] {
+    if db.exec(ddl).is_err() { panic(ddl) }
+  }
+  ot_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(7,1,'s7')")
+  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
+  let gen = sessions_actors::ActorsGen::new_with_store(host, sessions_core::HubGen::new(host, 0), "/", sessions_actors::ActorRunHandlers::stub(), Some(sessions_actors::StoreDb::from_db(db)))
+  let ids = aw_ids(AW_THREADS)
+  readops_chats::clear_answers_cache()
+  readops_chats::clear_search_chats_cache()
+  let _ = aw_agrees(db, ids, AW_NOW, "cold")
+  let _ = ot_agrees(db, dir, ot_whole(), "cold")
+  let args = scc_args([("query", base_codec::json_str("chat"))])
+  let _ = scc_oracle_check(db, args, SCC_NOW, "cold")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let handed = base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(7)), ("n", base_codec::json_int(1))])])
+  for op in ["markDelivered", "markUndelivered"] {
+    match gen.local_store(op, [base_codec::json_str("s7"), handed]) {
+      Ok(Some(_)) => ()
+      Err(e) => panic(op + ": " + e.message)
+      _ => panic(op)
+    }
+    let taken = db.first("SELECT 1 FROM deliveries WHERE thread=7 AND delivered_at IS NOT NULL", [])
+    ot_check((taken is Ok(Some(_))) == (op == "markDelivered"), op)
+    let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
+    ot_check(full == 0 && refresh == 1, op + ": single search refresh")
+    ot_check(aw_filled(db, ids, AW_NOW) == "[7]" && aw_agrees(db, ids, AW_NOW, op) == 0, op + ": only chat 7 answers")
+    let (hits, misses, lists, _) = ot_agrees(db, dir, ot_whole(), op)
+    // The fixture also has three chats which are never kept.
+    ot_check(misses == 4 && hits == ot_listed() - 4 && lists == [4], op + ": only chat 7 beyond uncached chats")
+  }
+  let turn = base_codec::json_str("t7")
+  for op in ["setWaitFor", "setAbout", "setNeed"] {
+    let value = if op == "setAbout" {
+      base_codec::json_arr([base_codec::json_int(7), base_codec::json_int(1), base_codec::json_str("7.1")])
+    } else { base_codec::json_str("next") }
+    match gen.local_store(op, [turn, value]) {
+      Ok(Some(_)) => ()
+      Err(e) => panic(op + ": " + e.message)
+      _ => panic(op)
+    }
+    let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
+    ot_check(full == 0 && refresh == 0, op + ": no search refresh")
+  }
+  ot_check(readops_chats::search_chats_cache_counts().1 == fills, "no refill")
+  db.close()
+  ot_rm(dir)
+}
+
+test "search_chats_cache: classification, conversation restore and related chat writes stay incremental" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-scoped")
+  mk_sess(db, "a:C1:42", "a", 1000L)
+  mk_sess(db, "b:C1:42", "b", 2000L)
+  ot_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,hidden_at,hidden_by) VALUES(107,'slack','C1','42',1,NULL,NULL,NULL),(108,'chat','CHAT','t-108',2,'a:C1:42',5000,'auto')")
+  ot_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(107,'a:C1:42','a',1),(107,'b:C1:42','b',2)")
+  ot_run(db, "UPDATE threads SET title='Deploy Home' WHERE id=108")
+  let query = ("query", base_codec::json_str("deploy"))
+  let args = scc_args([query, ("archived", base_codec::json_bool(false))])
+  let (cold_full, _, _) = scc_oracle_check(db, args, SCC_NOW, "cold")
+  ot_check(cold_full == 1, "cold search fills the corpus")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let check = fn(q : base_codec::Json, label : String) -> Unit {
+    let (full, refresh, _) = scc_oracle_check(db, q, SCC_NOW, label)
+    ot_check(full == 0 && refresh == 1 && readops_chats::search_chats_cache_counts().1 == fills, label + ": full=" + full.to_string() + " refresh=" + refresh.to_string() + " fills delta=" + (readops_chats::search_chats_cache_counts().1 - fills).to_string())
+  }
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  let events = mk_test_member_events(dir, db)
+  let reply = classify_thread(db, events, dir, "ws-a", "101", "{\"project\":null,\"tags\":[\"new\"]}", 1L)
+  ot_check(reply.status == 200, reply.body)
+  check(scc_args([query, ("project", base_codec::json_str("deploy-p"))]), "project removed")
+  settle_tid(db, 107L, 6000L)
+  ot_check(db.first("SELECT 1 FROM threads WHERE id=108 AND hidden_at IS NULL", []) is Ok(Some(_)), "home shown")
+  check(args, "conversation visible")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    restore_session_conversation_in_tx(t, "s-1", "ws-a", "ws-home", 7000L)
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  check(args, "restore by home")
+  for sql in [
+    "UPDATE thread_state SET said_other_n=1, said_other_known=1 WHERE thread=101 AND said_n=2",
+    "INSERT INTO comma_router_connects(thread,connect,at) VALUES(101,'c',1) ON CONFLICT(thread,connect) DO UPDATE SET at=excluded.at",
+    "INSERT INTO comma_task_participants(thread,connect,email,at) VALUES(101,'c','lin@example.com',1) ON CONFLICT(thread,connect,email) DO UPDATE SET at=excluded.at",
+  ] {
+    scc_ok(db.run_outflow_thread_json(sql, [], base_codec::json_int(101)), sql)
+    check(args, sql)
+  }
+  scc_ok(db.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(101,2,'',3)", [], 101L), "close")
+  check(args, "closed card")
+  db.close()
+  lw_rm(dir)
+}
+
+test "outflow touches: all_outflow_sessions reports the written keys or discards all on missing keys and rollback" (w : World) {
+  let dir = lw_temp_dir(w, "return-sessions")
+  let db = match sql_db::Db::create(dir + "/turns.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ot_check(db.exec("CREATE TABLE turns(id TEXT PRIMARY KEY, session_key, need TEXT); INSERT INTO turns VALUES('a','s1',NULL),('b','s2',NULL)").is_ok(), "turns")
+  let write = fn(sql : String) -> Int {
+    match db.all_outflow_sessions(sql, []) { Ok(rows) => rows.length(); Err(e) => panic(sql + ": " + e.message) }
+  }
+  let generation = fn() -> (Int, Int) {
+    match db.outflow_chats_cache_gen() { Some(g) => g; None => panic("no generation") }
+  }
+  let seq = generation().1
+  ot_check(write("UPDATE turns SET need='one' WHERE id='a' RETURNING session_key") == 1, "one row")
+  ot_check(sql_db::outflow_chats_touched_since(seq) == Some((seq + 1, [], ["s1"])), "one session")
+  let before = generation()
+  ot_check(write("UPDATE turns SET need='none' WHERE id='missing' RETURNING session_key") == 0 && generation() == before, "no matches")
+  for sql in [
+    "UPDATE turns SET need='missing' WHERE id='a'",
+    "UPDATE turns SET need='wrong' WHERE id='a' RETURNING id",
+    "UPDATE turns SET session_key='moved' WHERE id='a' RETURNING session_key",
+    "UPDATE turns SET id='c' WHERE id='b' RETURNING session_key",
+    "UPDATE turns SET rowid=10 WHERE id='c' RETURNING session_key",
+  ] {
+    let start = generation().1
+    let _ = write(sql)
+    ot_check(sql_db::outflow_chats_touched_since(start).is_none(), sql)
+  }
+  for key in ["NULL", "123", "''", "char(0)"] {
+    ot_check(db.run("UPDATE turns SET session_key=" + key + " WHERE id='a'", []).is_ok(), "set invalid key")
+    let start = generation().1
+    let _ = write("UPDATE turns SET need='x' WHERE id='a' RETURNING session_key")
+    ot_check(sql_db::outflow_chats_touched_since(start).is_none(), "invalid key " + key)
+  }
+  let start = generation().1
+  let rolled = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.all_outflow_sessions("UPDATE turns SET need='rollback' WHERE id='c' RETURNING session_key", [])?
+    Err(sql_db::sql_error(1, "abort"))
+  })
+  ot_check(rolled.is_err() && sql_db::outflow_chats_touched_since(start).is_none(), "rollback")
+  db.close()
+  lw_rm(dir)
 }

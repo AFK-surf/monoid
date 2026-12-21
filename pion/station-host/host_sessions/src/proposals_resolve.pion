@@ -305,7 +305,7 @@ fn resolve_proposal_in_db(db : sql_db::Db, raw_thread : String, raw_entry : Stri
         }
         Some(_) => { db_refs = Some("[]"); out_refs = Some(base_codec::json_null()) }
       }
-      let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1 WHERE id = ?2",[base_codec::json_str(tgt),tid])?
+      let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1 WHERE id = ?2",[base_codec::json_str(tgt),tid], tid)?
     } else {
       status = "dismissed"
       if mark_cross { resolved_project = Some("") }

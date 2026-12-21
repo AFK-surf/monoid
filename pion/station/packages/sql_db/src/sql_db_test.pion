@@ -1120,6 +1120,7 @@ test "answers: a thread's own write tells that thread alone, any other write tha
   let own = [
     "INSERT INTO entries (thread, n, kind) VALUES (?1, ?2, 'message')", "INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)",
     "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?, ?, ?, ?)",
+    "UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ?",
     "UPDATE entries SET text = ?1 WHERE thread = ?2 AND n = ?3", "DELETE FROM entries WHERE thread = ?1 AND n = ?2",
   ]
   for sql in own {
@@ -1138,7 +1139,7 @@ test "answers: a thread's own write tells that thread alone, any other write tha
   let every = [
     "UPDATE entries SET thread = ?1 WHERE thread = ?2", "UPDATE entries SET rowid = 9", "UPDATE OR REPLACE entries SET text = 1",
     "INSERT OR REPLACE INTO entries (thread, n) VALUES (1, 2)", "REPLACE INTO deliveries (thread, n) VALUES (1, 2)",
-    "DELETE FROM closed_cards WHERE thread = 1 -- comment", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
+    "DELETE FROM closed_cards WHERE thread = 1 -- comment", "UPDATE deliveries SET thread = 9 WHERE thread = 3", "UPDATE deliveries SET rowid = 9 WHERE thread = 3", "UPDATE deliveries SET _rowid_ = 9 WHERE thread = 3", "UPDATE deliveries SET oid = 9 WHERE thread = 3", "UPDATE OR REPLACE deliveries SET delivered_at=1", "UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ?; DELETE FROM deliveries", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
     "UPDATE card_post_scopes SET phase = 2", "DELETE FROM legacy_edit_dirty", "INSERT INTO legacy_closed_scopes (thread) VALUES (1)",
     "UPDATE threads SET surface = 'chat' WHERE id = 1", "INSERT INTO threads (id) VALUES (1)", "DELETE FROM threads WHERE id = 1",
     "ROLLBACK", "CREATE INDEX x ON entries(n)", "INSERT INTO entries (thread) VALUES (1); DELETE FROM entries",
@@ -1377,6 +1378,12 @@ fn outflow_told(writer : Db, writes : Array[(String, OutflowTouch)]) -> Option[(
 test "outflow touches: a thread's or session's own write tells it alone, any other write that may change an answer every chat" {
   let writer = Db::mock_for_test(31L)
   let own_threads = [
+    "UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ?",
+    "UPDATE thread_state SET said_other_n=?, said_other_known=1 WHERE thread=? AND said_n=?",
+    "INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET at=excluded.at",
+    "INSERT OR IGNORE INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?)",
+    "INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET at=excluded.at",
+    "INSERT OR IGNORE INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?)",
     "INSERT INTO entries (thread, n, kind) VALUES (?1, ?2, 'message')", "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
     "UPDATE entries SET text = ?1 WHERE thread = ?2 AND n = ?3", "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
     "UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", "DELETE FROM outflow_chat_order WHERE thread = ?1",
@@ -1415,12 +1422,36 @@ test "outflow touches: a thread's or session's own write tells it alone, any oth
   }
   // (a statement its writer may not name as one chat's: every chat, whatever was named)
   let every = [
+    ("UPDATE deliveries SET thread = 9 WHERE thread = 3", OutflowTouch::Thread(3L)),
+    ("UPDATE deliveries SET rowid = 9 WHERE thread = 3", OutflowTouch::Thread(3L)),
+    ("UPDATE deliveries SET _rowid_ = 9 WHERE thread = 3", OutflowTouch::Thread(3L)),
+    ("UPDATE deliveries SET oid = 9 WHERE thread = 3", OutflowTouch::Thread(3L)),
+    ("UPDATE OR REPLACE deliveries SET delivered_at=1", OutflowTouch::Thread(3L)),
+    ("UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ?; DELETE FROM deliveries", OutflowTouch::Thread(3L)),
+    ("INSERT INTO thread_state(thread,last_n,said_n,letters) VALUES(3,2,2,0) ON CONFLICT(thread) DO UPDATE SET thread=9,said_n=excluded.said_n", OutflowTouch::Thread(3L)),
+    ("UPDATE thread_state SET thread=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET thread=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET connect=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET rowid=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET _rowid_=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET oid=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON CONFLICT(thread, connect) DO UPDATE SET at=1; DELETE FROM comma_router_connects", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?, ?, ?) ON /* x */ CONFLICT(thread, connect) DO UPDATE SET thread=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET thread=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET connect=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET email=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET rowid=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET _rowid_=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET oid=9", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON CONFLICT(thread, connect, email) DO UPDATE SET at=1; DELETE FROM comma_task_participants", OutflowTouch::Thread(3L)),
+    ("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?, ?, ?, ?) ON /* x */ CONFLICT(thread, connect, email) DO UPDATE SET thread=9", OutflowTouch::Thread(3L)),
     ("UPDATE reads SET thread = ?1 WHERE thread = ?2", OutflowTouch::Thread(3L)), ("UPDATE outflow_chat_order SET rowid = 9", OutflowTouch::Thread(3L)),
     ("UPDATE OR REPLACE reads SET n = 1", OutflowTouch::Thread(3L)), ("INSERT INTO reads (viewer) VALUES (1); DELETE FROM reads", OutflowTouch::Thread(3L)),
     ("WITH x AS (SELECT 1) INSERT INTO reads (viewer) SELECT 1 FROM x", OutflowTouch::Thread(3L)), ("INSERT INTO outflow_chat_progress (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("INSERT INTO thread_people (thread, author) VALUES (1, 'a')", OutflowTouch::Thread(3L)), ("UPDATE turns SET session_key = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
     ("UPDATE turns SET id = ?1 WHERE id = ?2", OutflowTouch::Session("chat:a")),
     ("INSERT OR REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")), ("REPLACE INTO turns (id) VALUES (1)", OutflowTouch::Session("chat:a")),
+    ("UPDATE turns SET need=1 RETURNING session_key; DELETE FROM turns", OutflowTouch::Session("chat:a")),
     ("UPDATE turns SET declared = 1; DELETE FROM turns", OutflowTouch::Session("chat:a")), ("INSERT INTO reads (viewer, thread) VALUES (1, 2)", OutflowTouch::Session("chat:a")),
     ("INSERT INTO turns (id) VALUES (1)", OutflowTouch::Thread(3L)),
     ("UPDATE threads SET home = ?1 WHERE home = ?2", OutflowTouch::All),
@@ -2273,7 +2304,7 @@ test "outflow touches: returning holds the commit before rows, no rows tell noth
   db.note_table_write(sql, false)
   db.guard_outflow_commit(false, true)
   expect(outflow_chats_committing() && capture_outflow_gen() == None, "returning barrier before step")
-  db.note_outflow_returning_rows([])
+  db.note_outflow_returning_rows([], ["thread"])
   db.note_answers_returning_rows([])
   db.publish_shared_writes()
   db.end_outflow_commit()
@@ -2285,7 +2316,7 @@ test "outflow touches: returning holds the commit before rows, no rows tell noth
     rows.push(row)
   }
   db.note_table_write(sql, false)
-  db.note_outflow_returning_rows([rows[1], rows[1], rows[2]])
+  db.note_outflow_returning_rows([rows[1], rows[1], rows[2]], ["thread"])
   db.note_answers_returning_rows([rows[1], rows[1], rows[2]])
   db.publish_shared_writes()
   match outflow_chats_touched_since(seq) {
@@ -2304,7 +2335,7 @@ test "outflow touches: returning holds the commit before rows, no rows tell noth
       db.note_outflow_returning_failed()
       db.note_answers_returning_failed()
     } else {
-      db.note_outflow_returning_rows(batch)
+      db.note_outflow_returning_rows(batch, ["thread"])
       db.note_answers_returning_rows(batch)
     }
     db.publish_shared_writes()
@@ -2319,7 +2350,7 @@ test "outflow touches: only named thread creation and deletion share the project
   let g = thread_project_write_gen()
   db.outflow_returning = 1
   db.note_table_write(add, false)
-  db.note_outflow_returning_rows([])
+  db.note_outflow_returning_rows([], ["id"])
   db.outflow_returning = 0
   db.outflow_thread = Some(1L)
   db.note_table_write(drop, false)
@@ -2521,4 +2552,42 @@ test "transaction note syntax and strict query-only probe classification" {
   expect(!db.before_pragma("PRAGMA main.query_only(0)") && !db.query_only, "parameter")
   let rows = control_tokens("SAVEPOINT 'A;B'; /* ; */ ROLLBACK TO [a;b]; RELEASE `a;b`")
   expect(rows.length() == 3 && rows[0][1].0 == rows[1][2].0 && rows[2][1].0 == "a;b", "quoted names")
+}
+
+test "outflow touches: all_outflow_sessions takes distinct session keys from RETURNING and drops all on bad results" {
+  let db = Db::mock_for_test(97L)
+  db.outflow_returning = 3
+  let sql = "UPDATE turns SET need=? WHERE id=? RETURNING session_key"
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("session_key", base_codec::json_str("s1"))
+  let seq = og().1
+  db.note_table_write(sql, false)
+  db.note_outflow_returning_rows([row, row], ["session_key"])
+  db.publish_shared_writes()
+  expect(outflow_chats_touched_since(seq) == Some((seq + 1, [], ["s1"])), "one session")
+  let before = og()
+  db.note_table_write(sql, false)
+  db.note_outflow_returning_rows([], ["session_key"])
+  db.publish_shared_writes()
+  expect(og() == before, "no matching rows")
+  for key in [base_codec::json_null(), base_codec::json_str(""), base_codec::json_int(1), base_codec::json_str("s\u{0}1")] {
+    let start = og().1
+    row.set("session_key", key)
+    db.note_table_write(sql, false)
+    db.note_outflow_returning_rows([row], ["session_key"])
+    db.publish_shared_writes()
+    expect(outflow_chats_touched_since(start).is_none(), "invalid session key")
+  }
+  let missing = og().1
+  db.note_table_write("UPDATE turns SET need=?", false)
+  db.note_outflow_returning_rows([], [])
+  db.publish_shared_writes()
+  expect(outflow_chats_touched_since(missing).is_none(), "no RETURNING clause")
+  let rollback = og().1
+  db.note_table_write(sql, false)
+  db.note_outflow_returning_rows([], ["session_key"])
+  db.outflow_returning = 0
+  db.note_table_write("ROLLBACK", true)
+  db.publish_shared_writes()
+  expect(outflow_chats_touched_since(rollback).is_none(), "rollback")
 }

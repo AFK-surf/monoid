@@ -715,15 +715,17 @@ fn comma_router_say_in_db(
       card: None, options: None, proposal: None, at: now,
     }
     let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
-    let _ = t.run(
+    let _ = t.run_outflow_thread_json(
       "INSERT INTO comma_router_connects(thread, connect, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread, connect) DO UPDATE SET at=excluded.at",
       [sql_db::int64_to_json(tid), base_codec::json_str(scope_key), sql_db::int64_to_json(now)],
+      sql_db::int64_to_json(tid),
     )?
     match valid_email {
       Some(em) => {
-        let _ = t.run(
+        let _ = t.run_outflow_thread_json(
           "INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread, connect, email) DO UPDATE SET at=excluded.at",
           [sql_db::int64_to_json(tid), base_codec::json_str(scope_key), base_codec::json_str(em), sql_db::int64_to_json(now)],
+          sql_db::int64_to_json(tid),
         )?
       }
       None => ()

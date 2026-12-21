@@ -111,7 +111,7 @@ fn ServeRunner::mark(
           Ok(rs) => {
             if rs.length() > 0 {
               let home_id = sql_db::row_val(rs[0], "id")
-              match tx.run("UPDATE threads SET title = ?1 WHERE id = ?2", [name, home_id]) {
+              match tx.run_outflow_thread_json("UPDATE threads SET title = ?1 WHERE id = ?2", [name, home_id], home_id) {
                 Ok(_) => Ok(home_id)
                 Err(e) => Err(e.message)
               }
@@ -253,7 +253,7 @@ fn ServeRunner::mark(
     let name = title_of(input)
     match db.tx_err(
       fn(tx : sql_db::Db) -> Result[Unit, String] {
-        match tx.run("UPDATE threads SET title = ?1 WHERE id = ?2", [name, thread]) {
+        match tx.run_outflow_thread_json("UPDATE threads SET title = ?1 WHERE id = ?2", [name, thread], thread) {
           Ok(_) => Ok(())
           Err(e) => Err(e.message)
         }
