@@ -72,3 +72,17 @@ test("creation omits default guardrails, edits send only changes including false
   assert.deepEqual(saveInput(org, { ...form, guardrails: { ...guardrails, allow_byod_station: false, xshare_policy: "by_workspace" } }),
     { allow_byod_station: false, xshare_policy: "by_workspace" });
 });
+
+test("only creation can grant platform access, and only for the selected duration", () => {
+  const form = { name: "Acme Labs", owner: "lin@example.com", active: true, values: written(PRESETS.team) };
+  const org = { name: "Acme", status: "active" as const, max: PRESETS.team, platform_access_until: 123 };
+  for (const platformAccessDays of [0, 7, 30] as const) {
+    const input = { ...form, platformAccessDays };
+    const create = saveInput(null, input)!;
+    assert.equal("platform_access_until" in create, false);
+    assert.equal("platform_access_days" in create, platformAccessDays > 0);
+    if (platformAccessDays) assert.equal(create.platform_access_days, platformAccessDays);
+    assert.deepEqual(saveInput(org, input), { name: form.name });
+    assert.equal(saveInput(org, { ...input, name: org.name }), null);
+  }
+});

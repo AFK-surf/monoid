@@ -5,6 +5,7 @@ import type { FeedbackStatus } from "../../../cloud/src/types.ts";
 
 export type List = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
 export type Timed = { time?: Record<string, Stamp> };
+export type PlatformAccess = { platform_access_until?: number | null };
 export type Mark = { label: string; tone: Tone };
 export type PersonLike = { name: string; email: string; picture: string };
 export type Row = Timed & {

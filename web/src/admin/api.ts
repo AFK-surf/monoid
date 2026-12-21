@@ -65,6 +65,8 @@ const WORDS: Record<string, string> = {
   agent_station_single_workspace: "web-pages.admin.orgs.error.agent_station_single_workspace",
   station_already_managed: "web-pages.admin.orgs.error.station_already_managed",
   station_owner_not_in_org: "web-pages.admin.orgs.error.station_owner_not_in_org",
+  platform_access_disabled: "web-pages.admin.orgs.error.platform_access_disabled",
+  org_origin_not_configured: "web-pages.admin.orgs.error.org_origin_not_configured",
   invalid_policy: "web-pages.admin.orgs.error.invalid_policy",
   org_not_found: "core-misc.cloud.org_not_found",
   invalid_status: "core-misc.cloud.invalid_status",
@@ -211,6 +213,9 @@ type Guest = { sub: string | null; email: string; role: string };
 export const admin = {
   saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number | boolean>) =>
     id ? write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, input, (a) => text(a.id)) : post(sub, "/v1/admin/orgs", input, (a) => text(a.id)),
+  startOrgSupportSession: (sub: string, orgId: string) =>
+    post<{ code: string; org: string; expires_at: number; url: string }>(sub, `/v1/admin/orgs/${at(orgId)}/support-session`, {},
+      (a) => text(a.code) && text(a.org) && typeof a.expires_at === "number" && text(a.url)),
   importOrgMembers: (sub: string, orgId: string, emails: string[]) =>
     post<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/members/import`, { emails },
       (a) => texts(a.joined) && texts(a.invited) && texts(a.already) && texts(a.suspended)),
