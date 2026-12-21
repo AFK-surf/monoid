@@ -112,6 +112,9 @@ test "opened summary: column decisions agree with full records" {
   let fail = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'outcome':'failed','endedAt':3}}"
   let block = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'ending':'block','endedAt':3}}"
   let card = ",'card':{'seq':1,'card':{},'message':{'text':'go'}}"
+  let done = "{'runtime':'claude','lastTurn':{'ending':'all_done','endedAt':3,'need':'已完成'}}"
+  let aborted = "{'runtime':'claude','lastTurn':{'outcome':'aborted','endedAt':3}"
+  let queued = "{'runtime':'claude','pending':1}"
   for row in [
     ("'failed',0,8", fail, card, false), ("'run',0,-8", run, "", false),
     ("'run',1,8", wait, "", false), ("'run',1,8", watch + "," + wait, "", false),
@@ -124,6 +127,15 @@ test "opened summary: column decisions agree with full records" {
     ("'failed',0,8", fail.replace("claude", "future"), "", false),
     ("'run',0,8", run.replace("claude", "future"), "", false),
     ("NULL,0,7", run, "", false), ("NULL,0,8", "", ",'\\u0064ecision':{'seq':1}", false),
+    ("NULL,0,8", done, "", true), ("NULL,0,8", done, ",'title':'\\u0061','last':{'seq':1,'text':'\\u0062'}", false),
+    ("NULL,0,8", done, ",'card':null", true), ("'run',0,8", run, ",'last':{}", false),
+    ("'run',0,8", run, ",'last':{'seq':0.5}", false),
+    ("'run',0,8", run.replace("'running'", "'running','lastTurn':{'startedAt':0.5}"), "", false),
+    ("NULL,0,8", aborted + "}", "", true), ("NULL,0,8", aborted + ",'statusLead':'need'}", "", false),
+    ("NULL,0,8", aborted + ",'\\u0073tatusLead':'need'}", "", false),
+    ("'run',1,8", aborted + ",'statusLead':'wait'}," + wait, "", false),
+    ("NULL,0,8", aborted + ",'statusLead':'need'}", ",'decision':{'seq':1,'dismissed':true}", false),
+    ("NULL,0,8", "{'runtime':'claude','watch':{}}", "", true), ("'run',0,8", queued, "", false),
     ("NULL,0,8", "", "array", false),
   ] {
     let doc = if row.2 == "array" { "[]" } else { ("{'agents':[" + row.1 + "]" + row.2 + "}").replace("'", "\"") }
@@ -136,6 +148,13 @@ test "opened summary: column decisions agree with full records" {
     let full = pcb_ok(store::chat_named_many(c.db, pairs, false))
     let f = c.opened_kept.opened_found_of(key, full.get(key))
     let item = present::opened_item_shaped_ctx(child, CO_ST, "sub-2", f, None, present::OpenedItemCtx::of(c.lang), None).0
+    let tone = opened_item_tone(item)
+    let malformed = row.1 == "{'process':'running'}" || row.1.starts_with("{'lastTurn'") || row.1.contains("'future'") ||
+    row.2.starts_with(",'last'") || doc.contains("startedAt")
+    om_must(present::opened_row_summary_tone(b6a_q(doc)) == (if malformed { None } else { Some(tone) }), "row tone " + doc + " item=" + b6a_json(item))
+    if row.3 || row.1 == done { om_must(tone == "", "empty tone " + doc) }
+    if row.1 == queued { om_must(tone == "run", "queued " + doc) }
+    if row.1.starts_with(aborted) && row.1.contains("'need'") { om_must(tone == "need", "aborted lead " + doc) }
     let view = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, None)
     om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + b6a_json(item))
   }

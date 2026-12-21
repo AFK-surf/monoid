@@ -1138,17 +1138,11 @@ pub fn chat_listed_active_matches(db : sql::Sql, targets : Array[(String, String
 fn listed_matches(db : sql::Sql, targets : Array[(String, String)], ids : Map[String, String]) -> sql::SqlResult[Array[(String, String)]] {
   let wanted : Map[String, Bool] = Map::new()
   let unique : Array[(String, String)] = []
-  let seen : Map[String, Bool] = Map::new()
-  let stations : Array[base_codec::Json] = []
   for t in targets {
     let k = t.0 + "\u{1}" + t.1
     if wanted.contains(k) { continue }
     wanted.set(k, false)
     unique.push(t)
-    if !seen.contains(t.0) {
-      seen.set(t.0, true)
-      stations.push(base_codec::json_str(t.0))
-    }
   }
   let out : Array[(String, String)] = []
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
@@ -1167,36 +1161,8 @@ fn listed_matches(db : sql::Sql, targets : Array[(String, String)], ids : Map[St
       out.push((st, id))
     }
   }
-  // For a few names, point reads cost less than walking a dense active index.
-  if unique.length() >= 16 && chat_running_listed_ready(db) {
-    // Build each IN list once. The same name can occur at several stations,
-    // so take still checks the pair before accepting a match.
-    let names : Array[base_codec::Json] = []
-    let distinct : Map[String, Bool] = Map::new()
-    for t in unique {
-      if distinct.contains(t.1) { continue }
-      distinct.set(t.1, true)
-      names.push(base_codec::json_str(t.1))
-    }
-    let stmt = "SELECT c.station, c.id, c.session FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT value FROM json_each(?2)) OR c.session IN (SELECT value FROM json_each(?2)))"
-    let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))]
-    return match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
-      let station = r.col_text(0)
-      let id = r.col_text(1)
-      take(station, id, id)
-      if r.col_opt_text(2) is Some(session) && session != id { take(station, session, id) }
-      true
-    }) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
-    }
-  }
-  let pairs : Array[base_codec::Json] = []
-  for t in unique {
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
-  }
-  let stmt = "SELECT c.station, c.id, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.session, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.archived = 0 AND c.id <> c.session"
-  match db.query_each(job_creator_sql(db, stmt, false), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  let stmt = "SELECT c.station, c.id, c.id FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived IN (0, 0) AND c.id = k.value UNION ALL SELECT c.station, c.session, c.id FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
+  match db.query_each(job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(unique))], fn(r : sql::SqlRow) -> Bool {
     take(r.col_text(0), r.col_text(1), r.col_text(2))
     true
   }) {
@@ -1210,9 +1176,8 @@ pub struct SummaryChild {
   record : Option[String]
 }
 
-// A led row's asks and tone columns are not maintained. Keep cards, escaped keys,
-// non-idle agents and old derivations on the full presentation path. An unknown
-// runtime can invalidate the entire shaped item, including a failure mark.
+// A led row's asks and tone columns are not maintained. Read the record when a top-level
+// ask, an agent lead, or an escaped field can affect its summary.
 pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, SummaryChild]] {
   let ids : Map[String, String] = Map::new()
   let active = match listed_matches(db, targets, ids) {
@@ -1220,13 +1185,20 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let out : Map[String, SummaryChild] = Map::new()
-  let keys : Array[base_codec::Json] = []
+  let keys : Array[(String, String)] = []
+  let by_id : Map[String, Array[String]] = Map::new()
   let ambiguous : Array[(String, String)] = []
   for pair in active {
     let key = pair.0 + "\u{1}" + pair.1
     let id = ids.get(key).unwrap_or("")
     if id == "" { ambiguous.push(pair) }
-    else { keys.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(id), base_codec::json_str(key)])) }
+    else {
+      let actual = pair.0 + "\u{1}" + id
+      match by_id.get(actual) {
+        Some(names) => names.push(key)
+        None => { keys.push((pair.0, id)); by_id.set(actual, [key]) }
+      }
+    }
   }
   if ambiguous.length() > 0 {
     match chat_named_many(db, ambiguous, false) {
@@ -1237,9 +1209,13 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
     }
   }
   if keys.length() == 0 { return sql::SqlResult::Ok(out) }
-  let stmt = "SELECT json_extract(k.value,'$[2]'), c.id, CASE WHEN c.state IS NULL AND c.made IN (8,-8) AND substr(ltrim(c.json, ' \t\r\n'),1,1)='{' AND NOT (instr(c.json,'\"card\"') OR instr(c.json,'\"decision\"') OR instr(c.json,'\"need\"') OR instr(c.json,'\\u')) THEN NULL ELSE c.json END FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station=json_extract(k.value,'$[0]') AND c.archived=0 AND c.id=json_extract(k.value,'$[1]')"
-  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
-    out.set(r.col_text(0), SummaryChild::{ id: r.col_text(1), record: r.col_opt_text(2) })
+  let stmt = "SELECT s.key, c.id, CASE WHEN c.state IS NULL AND c.made IN (8,-8) AND substr(ltrim(c.json, ' \t\r\n'),1,1)='{' AND NOT instr(c.json,'\\u') AND (NOT (instr(c.json,'\"card\"') OR instr(c.json,'\"decision\"') OR instr(c.json,'\"need\"')) OR (NOT instr(c.json,'\"statusLead\"') AND json_valid(c.json) AND json_extract(c.json,'$.card','$.decision','$.need') = '[null,null,null]')) THEN NULL ELSE c.json END FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c WHERE c.station=s.key AND c.archived=0 AND c.id=k.value"
+  match db.query_each(stmt, [sql::SqlParam::Text(grouped_station_keys_json(keys))], fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(1)
+    let child = SummaryChild::{ id, record: r.col_opt_text(2) }
+    if by_id.get(r.col_text(0) + "\u{1}" + id) is Some(names) {
+      for key in names { out.set(key, child) }
+    }
     true
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
