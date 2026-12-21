@@ -368,6 +368,166 @@ fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
   }
 }
 
+// Only fixed column names from pick_targeted_chat_update, in binding order.
+// SQLite plans index and trigger work from the SET list even for equal values.
+fn sql_chat_targeted_update(cols : Array[String]) -> String {
+  let sets : Array[String] = ["UPDATE chat SET json = ?1"]
+  for i in 0..<cols.length() {
+    sets.push(cols[i] + " = ?" + (i + 2).to_string())
+  }
+  let k = cols.length() + 2
+  sets.join(", ") + ", made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station = ?" + k.to_string() +
+  " AND archived = ?" + (k + 1).to_string() + " AND id = ?" + (k + 2).to_string() +
+  " AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?" + k.to_string() + " AND session = ?" + (k + 3).to_string() + ")"
+}
+
+let sql_chat_update_json : String = sql_chat_targeted_update([])
+let sql_chat_update_json_active : String = sql_chat_targeted_update(["last_active"])
+
+fn pick_targeted_chat_update(
+  existing : Option[ChatExistingRow],
+  station : String,
+  archived : Int,
+  cid : String,
+  merged : base_codec::Json,
+  raw : String,
+  ord : Double,
+  thread : Option[Int64],
+  session : Option[String],
+  client_key : Option[String],
+  last_active : Int64,
+  pinned_at : Option[Int64],
+  unread : Option[Int64],
+  mine : Int,
+  running : Int,
+  tone : Option[String],
+  asks : Int,
+  desk : Int,
+  state : Option[String],
+  watched : Bool,
+  waiting : Bool,
+) -> Option[(String, Array[sql::SqlParam])] {
+  let t = match existing {
+    Some(row) => match row.target {
+      Some(t) if row.creator_and_time_unchanged(merged) => t
+      _ => return None
+    }
+    None => return None
+  }
+  // Gate: only rows already derived by this core (`made IN (8, -8)`, `store::CHAT_MADE`) may take targeted UPDATE.
+  match t.made {
+    Some(Some(m)) if m == 8L || m == -8L => ()
+    _ => return None
+  }
+  // 1:1 mirror of `store::chat_columns`.
+  let d = chat_made_cols(merged)
+  // A partial write leaves these structural columns untouched.
+  let watched_i64 : Int64 = if watched { 1L } else { 0L }
+  if t.mine != Some(Some(mine.to_int64())) ||
+  t.pinned_at != Some(pinned_at) ||
+  t.desk != Some(Some(desk.to_int64())) ||
+  t.thread != Some(thread) ||
+  t.session != Some(session) ||
+  t.client_key != Some(client_key) ||
+  t.hidden != Some(Some(d.hidden)) ||
+  t.led != Some(Some(d.led)) ||
+  t.archived_mark != Some(Some(d.archived_mark)) ||
+  t.archived_at != Some(d.archived_at) ||
+  t.project != Some(d.project) ||
+  t.origin_thread != Some(d.origin_thread) ||
+  t.tags_json != Some(d.tags_json) ||
+  t.agents_json != Some(d.agents_json) {
+    return None
+  }
+  // Strict type check on dynamic columns before diffing.
+  let prev_unread = match t.unread { Some(v) => v; None => return None }
+  let prev_running = match t.running { Some(v) => v; None => return None }
+  let prev_tone = match t.tone { Some(v) => v; None => return None }
+  let prev_asks = match t.asks { Some(v) => v; None => return None }
+  let prev_last_active = match t.last_active { Some(v) => v; None => return None }
+  let prev_state = match t.state { Some(v) => v; None => return None }
+  let prev_waiting = match t.waiting { Some(v) => v; None => return None }
+
+  let waiting_int = if waiting { 1 } else { 0 }
+  let prev_ord = match t.ord {
+    Some(Some(v)) if v == v && ord == ord => v
+    _ => return None
+  }
+  let prev_title = match t.title { Some(v) => v; None => return None }
+  let prev_watched = match t.watched { Some(v) => v; None => return None }
+  let ord_changed = prev_ord != ord
+  let last_active_changed = prev_last_active != Some(last_active)
+  let state_changed = prev_state != state
+  let running_changed = prev_running != Some(running.to_int64())
+  let waiting_changed = prev_waiting != Some(waiting_int.to_int64())
+  let tone_changed = prev_tone != tone
+  let asks_changed = prev_asks != Some(asks.to_int64())
+  let unread_changed = prev_unread != unread
+  let title_changed = prev_title != d.title
+  let watched_changed = prev_watched != Some(watched_i64)
+  let doc = sql::SqlParam::Text(raw)
+  let st = sql::SqlParam::Text(station)
+  let arch = sql::SqlParam::Int(archived)
+  let id = sql::SqlParam::Text(cid)
+  let sess = opt_str_p(session)
+  // The two common fixed statements need no column list or growing bind array.
+  if !ord_changed && !state_changed && !running_changed && !waiting_changed &&
+  !tone_changed && !asks_changed && !unread_changed && !title_changed && !watched_changed {
+    if last_active_changed {
+      return Some((sql_chat_update_json_active, [doc, sql::SqlParam::Int64(last_active), st, arch, id, sess]))
+    }
+    return Some((sql_chat_update_json, [doc, st, arch, id, sess]))
+  }
+  let cols : Array[String] = []
+  let params : Array[sql::SqlParam] = Array::with_capacity(8)
+  params.push(doc)
+  if ord_changed {
+    cols.push("ord")
+    params.push(sql::SqlParam::Double(ord))
+  }
+  if last_active_changed {
+    cols.push("last_active")
+    params.push(sql::SqlParam::Int64(last_active))
+  }
+  if state_changed {
+    cols.push("state")
+    params.push(opt_str_p(state))
+  }
+  if running_changed {
+    cols.push("running")
+    params.push(sql::SqlParam::Int(running))
+  }
+  if waiting_changed {
+    cols.push("waiting")
+    params.push(sql::SqlParam::Int(waiting_int))
+  }
+  if tone_changed {
+    cols.push("tone")
+    params.push(opt_str_p(tone))
+  }
+  if asks_changed {
+    cols.push("asks")
+    params.push(sql::SqlParam::Int(asks))
+  }
+  if unread_changed {
+    cols.push("unread")
+    params.push(opt_i64_p(unread))
+  }
+  if title_changed {
+    cols.push("title")
+    params.push(opt_str_p(d.title))
+  }
+  if watched_changed {
+    cols.push("watched")
+    params.push(sql::SqlParam::Int64(watched_i64))
+  }
+  params.push(st)
+  params.push(arch)
+  params.push(id)
+  params.push(sess)
+  Some((sql_chat_targeted_update(cols), params))
+}
+
 // A single-row edit still invalidates other readers. Only the inbox can use these lookup keys.
 struct UntrackedKept {
   mut all : Bool
