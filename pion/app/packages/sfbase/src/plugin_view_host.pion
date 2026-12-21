@@ -151,6 +151,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
   let store = VizWidgetStore::{
     key: key,
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
     pending_echoes: [],
     edited_keys: collections::ordered_map_new(),

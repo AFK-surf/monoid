@@ -279,12 +279,13 @@ test "a chart's title written as a template shows as it says something and goes 
 
 ///|
 test "a chart read under the pointer: a line's series at its nearest label, a scatter's nearest point" {
-  let raw = "{\"root\":{\"type\":\"col\",\"children\":[" +
-  "{\"type\":\"chart\",\"chart\":\"line\",\"title\":\"Trend\",\"labels\":[\"Jan\",\"Feb\",\"Mar\"],\"series\":[{\"name\":\"Up\",\"values\":[1,2,3]},{\"name\":\"Down\",\"values\":[30,20,10]}]}]}}"
+  let raw = "{\"state\":{\"up\":3},\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"chart\",\"chart\":\"line\",\"title\":\"Trend\",\"labels\":[\"Jan\",\"Feb\",\"Mar\"],\"series\":[{\"name\":\"Up\",\"values\":[1,2,\"{up}\"]},{\"name\":\"Down\",\"values\":[30,20,10]}]}]}}"
   let widget = collections::opt_unwrap(sfbase::viz_widget_parse("hover.mbui", raw))
+  let outside = signals::signal(codec::Json::Null)
   new_run()
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
-    sfbase::viz_widget_node(root, "test:state:hover", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+    sfbase::viz_widget_node(root, "test:state:hover", widget, fn() { outside.get() }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
   }, w=420.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:262@stillfail")
   t.frame()
   if t.find("Mar  Up 3  Down 10") is Some(_) { panic("nothing read at rest") }
@@ -292,9 +293,14 @@ test "a chart read under the pointer: a line's series at its nearest label, a sc
   t.move_to(mar.0, mar.1 - 40.0)
   t.frame()
   if t.find("Mar  Up 3  Down 10") is None { panic("read at the nearest label: " + collections::arr_map(collections::arr_filter(t.drawn(), fn(d) { d.words != "" }), fn(d) { d.words }).join("|")) }
+  // (the pointer still, the chart changed from outside: what is read follows it)
+  outside.set(codec::Json::Object(collections::ordered_map_from_array([("up", codec::Json::Number(5.0, Option::None))])))
+  t.frame()
+  t.frame()
+  if t.find("Mar  Up 5  Down 10") is None { panic("read anew as the chart changes: " + collections::arr_map(collections::arr_filter(t.drawn(), fn(d) { d.words != "" }), fn(d) { d.words }).join("|")) }
   t.move_to(mar.0, mar.1 + 200.0)
   t.frame()
-  if t.find("Mar  Up 3  Down 10") is Some(_) { panic("gone as the pointer leaves") }
+  if t.find("Mar  Up 5  Down 10") is Some(_) { panic("gone as the pointer leaves") }
 }
 
 ///|
@@ -373,4 +379,65 @@ test "a chart's centre gives way to the point read under the pointer and comes b
   t.move_to(mar.0, mar.1 + 200.0)
   t.frame()
   if t.find("Mar  Up 3") is Some(_) || t.find("42 total") is None { panic("the centre back as the pointer leaves") }
+}
+
+///|
+test "a key let go of as a larger state is read keeps the signal its control shows, and comes back to it" {
+  new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("chat-widget")
+  let bytes = utf16::encode_utf8(
+    #|{"title":"计数","root":{"type":"card","children":[{"type":"stepper","key":"n","label":"N","value":5,"min":0,"max":9},{"type":"button","label":"Make room","action":{"set":{"pad":"","n":7}}}]}}
+  )
+  // (16,370 bytes of words: with the stepper's `n` past 16,384, so what was read is taken whole in its place)
+  let pad_b = StringBuilder::new()
+  for _ in 0..<16370 {
+    pad_b.write_string("x")
+  }
+  let pad = pad_b.to_string()
+  let states : Array[() -> Unit] = []
+  let sets : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "widget.state" {
+      states.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("pad", codec::Json::String(pad))])))])))) })
+    } else if name == "widget.setState" {
+      sets.push(params)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, read_bytes: fn(name, params, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == "release.mbui" {
+      done(Ok((codec::Json::Null, bytes)))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(dk_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/viz_state_wbtest_test.pion:420@stillfail")
+  t.frame()
+  t.frame()
+  let said = fn() { collections::arr_map(collections::arr_filter(t.drawn(), fn(d) { d.words != "" }), fn(d) { d.words }) }
+  if !said().contains("5") { panic("its control's own default at first: " + said().join("|")) }
+  if states.length() != 1 { panic("its state asked once, got \{states.length()}") }
+  ui::answered_from_outside(states[0])
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if !said().contains("5") || sets.length() != 0 { panic("still 5 and nothing written: \{sets.length()} " + said().join("|")) }
+  t.tap_text("Make room")
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if !said().contains("7") { panic("the same signal shows the key come back: " + said().join("|")) }
+  t.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if !said().contains("8") { panic("stepped on from what it shows: " + said().join("|")) }
+  let last = match sets[sets.length() - 1] {
+    codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "state").unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
+  }
+  if vs_num(last, "n") != 8.0 { panic("8 kept: " + last.stringify()) }
 }

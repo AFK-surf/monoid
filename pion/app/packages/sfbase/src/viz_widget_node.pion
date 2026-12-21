@@ -33,7 +33,11 @@ pub struct VizWidget {
 ///|
 struct VizWidgetStore {
   key : String
+  // The keys its state has now (what is kept, sent and counted against its bounds), each by the signal it is shown by.
   signals : collections::OrderedMap[String, signals::Signal[codec::Json]]
+  // Every signal a key was ever shown by, never let go while the store is: a key let go of its state keeps its signal,
+  // so what shows it, mounted, follows it as it comes back (viz_state_keep).
+  shown : collections::OrderedMap[String, signals::Signal[codec::Json]]
   mut synced_raw : codec::Json
   pending_echoes : Array[codec::Json]
   edited_keys : collections::OrderedMap[String, Bool]
@@ -47,7 +51,8 @@ struct VizWidgetStore {
   // A state said elsewhere too large for these bounds, whole: nothing written from here over it (what is kept there
   // never overwritten by less).
   mut held : Bool
-  // Its state as written (`state`): what a key let go of shows again (viz_state_replace).
+  // What each key is before anything is kept of it (its `state`, else the default its control is mounted with): what a
+  // key let go of shows again (viz_state_replace).
   defaults : collections::OrderedMap[String, codec::Json]
   mut dirty_persist : Bool
   mut flush_cancel : Option[() -> Unit]
@@ -1187,16 +1192,11 @@ fn viz_state_replace(store : VizWidgetStore, remote : collections::OrderedMap[St
   store.held = false
   let gone = collections::arr_filter(collections::ordered_map_iter_lazy(store.signals).to_array(), fn(p : (String, signals::Signal[codec::Json])) { !collections::ordered_map_contains_mapkey(whole, p.0) })
   for p in gone {
-    // (what shows it, mounted, back to what it was written as before it is let go of)
+    // (let go of the state alone: its signal, still what shows it, back to its default)
     p.1.set(collections::ordered_map_get_mapkey(store.defaults, p.0).unwrap_or(codec::Json::Null))
     store.signals.remove(p.0) |> ignore
   }
-  { let it = collections::ordered_map_iter_lazy(whole); while true { match (it.next)() { Some((k, v)) => {
-    match collections::ordered_map_get_mapkey(store.signals, k) {
-      Some(sig) => if sig.untracked() != v { sig.set(v) }
-      Option::None => store.signals.set(k, signals::signal(v))
-    }
-  }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(whole); while true { match (it.next)() { Some((k, v)) => viz_state_keep(store, k, v) |> ignore, None => break } } }
   store.tree_ver.set(store.tree_ver.untracked() + 1)
   true
 }
@@ -1247,14 +1247,7 @@ fn viz_state_apply(store : VizWidgetStore, incoming : collections::OrderedMap[St
   }
   let mut added = false
   for pair in taken {
-    let (k, v) = pair
-    match collections::ordered_map_get_mapkey(store.signals, k) {
-      Some(sig) => if sig.untracked() != v { sig.set(v) }
-      Option::None => {
-        store.signals.set(k, signals::signal(v))
-        added = true
-      }
-    }
+    if viz_state_keep(store, pair.0, pair.1) { added = true }
   }
   if added {
     store.tree_ver.set(store.tree_ver.untracked() + 1)
@@ -1280,6 +1273,7 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
   let store : VizWidgetStore = VizWidgetStore::{
     key: key,
     signals: signals,
+    shown: signals.copy(),
     synced_raw: external_state,
     pending_echoes: [],
     edited_keys: collections::ordered_map_new(),
@@ -1287,7 +1281,7 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
     state_most: viz_max_state,
     keys_most: viz_max_state_keys,
     held: false,
-    defaults: widget.init_state,
+    defaults: widget.init_state.copy(),
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,
@@ -1318,16 +1312,46 @@ fn viz_state_sig(store : VizWidgetStore, key : String, fallback : codec::Json) -
   match collections::ordered_map_get_mapkey(store.signals, key) {
     Some(sig) => sig
     Option::None => {
-      if store.signals.length() >= store.keys_most {
-        return signals::signal(fallback)
+      // (the default its control is mounted with, where its `state` says none: what it shows again as let go of)
+      if !collections::ordered_map_contains_mapkey(store.defaults, key) {
+        store.defaults.set(key, fallback)
       }
-      let cand = viz_state_snapshot_with(store, key, fallback)
-      if utf16::encode_utf8(cand.stringify()).length() > store.state_most {
-        return signals::signal(fallback)
+      // (kept in its state where that still fits its bounds; shown by its one signal either way)
+      let fits = store.signals.length() < store.keys_most &&
+      utf16::encode_utf8(viz_state_snapshot_with(store, key, fallback).stringify()).length() <= store.state_most
+      if fits {
+        viz_state_keep(store, key, fallback) |> ignore
+      } else if !collections::ordered_map_contains_mapkey(store.shown, key) {
+        store.shown.set(key, signals::signal(fallback))
       }
-      let sig = signals::signal(fallback)
-      store.signals.set(key, sig)
-      sig
+      collections::opt_unwrap(collections::ordered_map_get_mapkey(store.shown, key))
+    }
+  }
+}
+
+///|
+/// Key `k` put in the store's state as `v`, by the one signal it is ever shown by (VizWidgetStore's `shown`): the
+/// same as before where it was let go of. Whether it is new to the state.
+fn viz_state_keep(store : VizWidgetStore, k : String, v : codec::Json) -> Bool {
+  match collections::ordered_map_get_mapkey(store.signals, k) {
+    Some(sig) => {
+      if sig.untracked() != v { sig.set(v) }
+      false
+    }
+    Option::None => {
+      let sig = match collections::ordered_map_get_mapkey(store.shown, k) {
+        Some(sig) => {
+          if sig.untracked() != v { sig.set(v) }
+          sig
+        }
+        Option::None => {
+          let sig = signals::signal(v)
+          store.shown.set(k, sig)
+          sig
+        }
+      }
+      store.signals.set(k, sig)
+      true
     }
   }
 }
@@ -1434,13 +1458,7 @@ fn viz_write_many(store : VizWidgetStore, chat : Option[VizInline], pairs : Arra
   for pair in pairs {
     let (key, value) = pair
     if key == "__error" { continue }
-    match collections::ordered_map_get_mapkey(store.signals, key) {
-      Some(sig) => sig.set(value)
-      Option::None => {
-        store.signals.set(key, signals::signal(value))
-        added = true
-      }
-    }
+    if viz_state_keep(store, key, value) { added = true }
     store.edited_keys.set(key, true)
     store.unsent.set(key, true)
     if chat is Some(c) && !c.load.state_read.untracked() {

@@ -90,6 +90,7 @@ test "viz state: a plugin view keeps 64 KiB of state with no count of keys" {
   let st = VizWidgetStore::{
     key: "bounds:plugin",
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
     pending_echoes: [],
     edited_keys: collections::ordered_map_new(),

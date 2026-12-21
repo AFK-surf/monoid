@@ -279,6 +279,7 @@ test "a mini-program that put its functions in an imported table is let go of as
   viz_widget_stores.push(VizWidgetStore::{
     key: "test:viz-vm:kept",
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
     pending_echoes: [],
     edited_keys: collections::ordered_map_new(),
