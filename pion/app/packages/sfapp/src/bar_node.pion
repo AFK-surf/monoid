@@ -450,6 +450,18 @@ fn bar_fg_alpha(v : view::View) -> Double {
 }
 
 ///|
+/// Liquid and frosted glass apply the morph opacity twice, once to the children and once
+/// through the foreground lens. Solid glass has no lens, so apply both factors here to
+/// keep tab captions and menu rows from showing through each other during the crossfade.
+fn bar_morph_alpha(v : view::View, shown : Double) -> Double {
+  if v.glass_solid() {
+    shown * shown
+  } else {
+    shown
+  }
+}
+
+///|
 /// The bar in `holder` (its glass, what the glass holds), where it is told: going down out of the way and back up,
 /// drawn so, laid out where it rests.
 fn bar_holder_node(holder : view::View, src : sfbase::Source, ws : () -> Option[sfbase::Workspace]) -> Unit {
@@ -1096,7 +1108,7 @@ fn bar_rows_node(holder : view::View) -> Unit {
           }), loc="src/sfapp/bar_node.pion@stillfail")
           .height(.By(fn() { Some(bar_laid_now().panel) }), loc="src/sfapp/bar_node.pion@stillfail")
           .offset(.By(fn() { (0.0, -row_top()) }), loc="src/sfapp/bar_node.pion@stillfail")
-          .alpha(.By(fn() { shown(rows) * bar_fg_alpha(rows) }), loc="src/sfapp/bar_node.pion@stillfail")
+          .alpha(.By(fn() { bar_morph_alpha(rows, shown(rows)) * bar_fg_alpha(rows) }), loc="src/sfapp/bar_node.pion@stillfail")
           .content_lens(.By(fn() {
             sf::bar_morph_lens(shown(rows), morph_blur)
           }), loc="src/sfapp/bar_node.pion@stillfail")
@@ -1120,7 +1132,7 @@ fn bar_rows_node(holder : view::View) -> Unit {
             let i = fn() { collections::arr_search(bar_laid_now().menu, key).unwrap_or(0) }
             let own = fn(n : view::View) { menu.row_at(i(), bar_moment(n, BarPart::Menu, bar_menu_until())) }
             row
-            .alpha(.By(fn() { own(row).1 }), loc="src/sfapp/bar_node.pion@stillfail")
+            .alpha(.By(fn() { bar_morph_alpha(row, own(row).1) }), loc="src/sfapp/bar_node.pion@stillfail")
             .content_lens(.By(fn() { sf::bar_morph_lens(own(row).1, morph_blur) }), loc="src/sfapp/bar_node.pion@stillfail")
             |> ignore
             bar_moved(row, BarPart::Menu, bar_menu_until, fn(t) { (0.0, menu.row_at(i(), t).0) })
@@ -1465,7 +1477,7 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
         Option::None
       }
     }), loc="src/sfapp/bar_node.pion@stillfail")
-    .alpha(.By(fn() { shown() * bar_fg_alpha(row) }), loc="src/sfapp/bar_node.pion@stillfail")
+    .alpha(.By(fn() { bar_morph_alpha(row, shown()) * bar_fg_alpha(row) }), loc="src/sfapp/bar_node.pion@stillfail")
     .content_lens(.By(fn() { sf::bar_morph_lens(shown(), morph_blur) }), loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
     row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {

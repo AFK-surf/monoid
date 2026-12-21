@@ -5,7 +5,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "ui"
 import "utf16"
 
 // What the files' pages (文件, a station's drive: files_page_node.mbt) keep and do, with no view of their own: the
@@ -404,29 +403,10 @@ pub fn save_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::Type
 }
 
 ///|
-/// A file of the drive handed to another app (分享): read through the core a part at a time, how far on its row
-/// meanwhile (drive_fetch), then the system's share sheet; said when nothing takes it.
+/// Share through core downloads with purpose "share", following the same row as a save.
 pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Unit {
   let root = at.root.unwrap_or("")
-  let all = collections::bytes_buf_new_with_capacity(if e.size > 0.0 { e.size.to_int() } else { 0 })
-  sfbase::drive_fetch(src, at.station, root, sfbase::dv_join(at.path, e.name), fn(b) {
-    all.write_bytesview(b)
-    true
-  }, fn(err) {
-    match err {
-      Option::None => {
-        let data = all.to_bytes()
-        if !ui::share("", e.name, e.mime, data) {
-          if ui::platform() == 4 {
-            sfbase::keep_now(e.name, e.mime, data)
-          } else {
-            sfbase::toast_later(sf::t("android-misc.drive.noApp"))
-          }
-        }
-      }
-      Some(err) => sfbase::toast_later(sf::t("android-misc.drive.fetchFailed", args=[("name", e.name), ("error", sfbase::dv_error(err))]))
-    }
-  }, listed=Some((e.mtime, e.size)))
+  sfbase::download_start_drive(src, at.station, root, sfbase::dv_join(at.path, e.name), e.name, e.size, e.mtime, purpose="share", mime=e.mime)
 }
 
 ///|

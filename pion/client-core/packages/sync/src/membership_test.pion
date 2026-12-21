@@ -1428,6 +1428,8 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
   ))
   core.downloads.serial += 1
   core.downloads.put(Download::{
+    purpose: "save",
+    persist: true,
     serial: core.downloads.serial,
     id: "chat\n" + ULID_WS1 + "/st-1\nchat:c-alice\nalice-secret-2.pdf",
     station: ULID_WS1 + "/st-1",
