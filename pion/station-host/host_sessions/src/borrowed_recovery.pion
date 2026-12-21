@@ -281,6 +281,7 @@ fn ProfileDoor::apply_host_said_core(
   now_ms : Int64,
   coalesce~ : Bool = false,
   now_mono~ : Int64 = 0L,
+  background~ : Bool = false,
 ) -> Result[(Bool, base_codec::Json), (Int, String)] {
   self.release_borrowed_host_slot(token)
   let _ = self.tokens.borrowed.lent_gate.rechecking_borrowed.remove(id)
@@ -306,7 +307,7 @@ fn ProfileDoor::apply_host_said_core(
     return Err((502, why))
   }
   let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  self.keep_host_status(db, id, said, as_check, explicit, unrestrict, now_ms, prev_check, prev_quota, deferred, now_mono)
+  self.keep_host_status(db, id, said, as_check, explicit, unrestrict, now_ms, prev_check, prev_quota, deferred, now_mono, background~)
 }
 
 // A placement has no RPC token. It cannot complete or release a concurrent host ask.
@@ -337,6 +338,7 @@ fn ProfileDoor::keep_host_status(
   prev_quota : Option[base_codec::Json],
   deferred : Bool,
   now_mono : Int64,
+  background~ : Bool = false,
 ) -> Result[(Bool, base_codec::Json), (Int, String)] {
   let raw_check = match prop(said, "check") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
   let raw_quota = match prop(said, "quota") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
@@ -389,6 +391,9 @@ fn ProfileDoor::keep_host_status(
         Some(q) => explicit || !same_profile_quota(prev_quota, q, prev_check, now_ms)
         None => false
       }
+      if background && !explicit && !as_check && !check_changed && !quota_urgent_transition(prev_quota, quota) {
+        self.tokens.last_done_urgent = false
+      }
       let changed = db_changed && (check_changed || quota_changed)
       let ans = if as_check {
         match check {
@@ -417,6 +422,7 @@ fn ProfileDoor::handle_host_said(
   text : String,
   why : String,
   now_mono : Int64,
+  background : Bool,
 ) -> Bool {
   let ask = self.asker(token)
   if self.tokens.status_writes.rows.contains(id) && (self.tokens.borrowed.recheck_prior.contains(token) || self.tokens.borrowed.lent_gate.restricted_asks.contains(token)) {
@@ -445,7 +451,7 @@ fn ProfileDoor::handle_host_said(
   } else {
     ""
   }
-  match self.apply_host_said_core(db, token, id, as_check, text, why, ask.is_some(), offline_detail, clock_now_ms(w), coalesce=ask.is_none(), now_mono=now_mono) {
+  match self.apply_host_said_core(db, token, id, as_check, text, why, ask.is_some(), offline_detail, clock_now_ms(w), coalesce=ask.is_none(), now_mono=now_mono, background~) {
     Ok((changed, out)) => {
       answer_json(ask, out)
       changed
