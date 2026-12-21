@@ -6777,3 +6777,17 @@ test("a new chat's first message, given while its process still opens, keeps the
   assert.ok(!r.hub.atWork(), "idle again once the turn ended, the process kept warm");
   await r.close();
 });
+
+test("a message whose process failed to start is left for a person and keeps no serverless station at work", async () => {
+  // (a start that failed settles its task; only the message stays, which a person answers: agents.ts `busy`)
+  const r = new Rig({ maxNudges: 0 });
+  r.claude.refuses = "the account cannot start";
+  const m = message({ text: "left for a person" });
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  assert.equal(r.hub.readProcesses().get(key), "coldFailed");
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(!r.hub.atWork(), "a failed start is no work the station waits on");
+  await r.close();
+});
