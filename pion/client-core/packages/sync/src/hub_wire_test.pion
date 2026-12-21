@@ -1017,7 +1017,7 @@ test "Hub connector negotiation gates control calls and filters status by worksp
       h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(sent, "id") + "\",\"connects\":[]}")
       hub_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "reply matched its caller")
     } else {
-      hub_must(!h.pool.connectors_available("a") && changes.length() == 0, "old Hub leaves connector views untouched")
+      hub_must(!h.pool.connectors_available("a") && changes.length() == 2 && changes[0] == ("a", false) && changes[1] == ("b", false), "old Hub notifies connectors unavailable")
       for frame in h.text { hub_must(j_str(frame, "type") != "connect.list", "old Hub receives no connector request") }
       hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(_), "old Hub refused locally")
     }
