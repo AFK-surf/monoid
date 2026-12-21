@@ -63,6 +63,11 @@ struct CachedSearchSession {
   archived_at : CachedAtom
 }
 
+enum CorpusOverflow {
+  Threads
+  Bytes
+}
+
 struct SearchCorpusFile {
   outflow_gen : Int
   outflow_ring : Int
@@ -76,6 +81,7 @@ struct SearchCorpusFile {
   checked_at_ms : Int64
   seq : Int
   words_mode : Int
+  overflow : Option[CorpusOverflow]
   by_thread : Map[Int64, CachedSearchThread]
   members_by_thread : Map[Int64, Array[CachedSearchMember]]
   sessions_by_key : Map[String, CachedSearchSession]
@@ -100,6 +106,9 @@ struct RawSearchThread {
 }
 
 let SEARCH_CORPUS_KEPT : Mutex[Map[String, SearchCorpusFile]] = Mutex::new(Map::new())
+
+// Closing a path's channel wakes all readers. Never wait under a lock.
+let SEARCH_CORPUS_FILLING : Mutex[Map[String, Channel[Bool]]] = Mutex::new(Map::new())
 
 let SEARCH_CORPUS_SEQ : AtomicInt = AtomicInt::new(0)
 
@@ -130,7 +139,11 @@ pub fn search_chats_cache_counts() -> (Int, Int, Int) {
 /// How many stores' corpora are kept (tests).
 pub fn search_chats_kept_files() -> Int {
   let mut n = 0
-  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit { n = m.length() })
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    for key in m.keys() {
+      if m[key].overflow is None { n += 1 }
+    }
+  })
   n
 }
 
@@ -246,13 +259,12 @@ let SEARCH_CORPUS_MEMBERS_OF_SQL : String = "SELECT m.thread, m.session, m.joine
 fn search_corpus_members(sp_db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[Int64, Array[CachedSearchMember]]], readops_core::ReadError] {
   let members_by_thread : Map[Int64, Array[CachedSearchMember]] = Map::new()
   let mut bad_member = false
-  match sp_db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
-    if bad_member { return }
+  match sp_db.each_row_while(sql, params, fn(cur : sql_db::RowCursor) -> Bool {
     let tid = match cur.opt_i64(0) {
       Some(v) => v
       None => {
         bad_member = true
-        return
+        return false
       }
     }
     let sess = cur.json(1)
@@ -268,6 +280,7 @@ fn search_corpus_members(sp_db : sql_db::Db, sql : String, params : Array[base_c
       Some(ms) => ms.push(m)
       None => members_by_thread.set(tid, [m])
     }
+    true
   }) {
     Ok(_) => ()
     Err(e) => return Err(readops_core::map_sql_err(e))
@@ -302,6 +315,87 @@ fn same_members(a : Array[CachedSearchMember], b : Array[CachedSearchMember]) ->
   true
 }
 
+// Only a proven size limit may suppress a subsequent fill.
+enum CorpusScan {
+  Invalid
+  Complete(Int)
+  Overflow(CorpusOverflow)
+}
+
+fn scan_corpus_threads(
+  db : sql_db::Db,
+  words : Int,
+  params : Array[base_codec::Json],
+  threads : Map[Int64, CachedSearchThread],
+  initial : Int,
+) -> Result[CorpusScan, readops_core::ReadError] {
+  // A dirty thread can have its first edit since a direct fill. Always look
+  // up its edits on refresh. A full direct fill already proved there are none.
+  let refresh = params.length() > 0
+  let edits : Map[Int64, (Option[base_codec::Json], Option[base_codec::Json])] = Map::new()
+  if words == WORDS_OVER || (refresh && words == WORDS_DIRECT) {
+    let edit_sql = if refresh { EDITS_OVER_OF_SQL } else { EDITS_OVER_SQL }
+    let mut invalid = false
+    match db.each_row_while(edit_sql, params, fn(cur : sql_db::RowCursor) -> Bool {
+      let tid = match cur.opt_i64(0) {
+        Some(v) => v
+        None => { invalid = true; return false }
+      }
+      let (first, said) = edits.get(tid).unwrap_or((None, None))
+      // An edited SQL NULL is distinct from a field with no edit.
+      let f = if cur.is_truthy(2) { Some(cur.json(4)) } else { first }
+      let s = if cur.is_truthy(1) { Some(cur.json(3)) } else { said }
+      edits.set(tid, (f, s))
+      true
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    if invalid { return Ok(CorpusScan::Invalid) }
+  }
+  let sql = if refresh {
+    if words == WORDS_MERGED { SEARCH_CORPUS_REFRESH_MERGED_SQL } else { SEARCH_CORPUS_REFRESH_DIRECT_SQL }
+  } else {
+    if words == WORDS_MERGED { SEARCH_CORPUS_THREADS_MERGED_SQL } else { SEARCH_CORPUS_THREADS_DIRECT_SQL }
+  }
+  let mut bytes = initial
+  let mut outcome = CorpusScan::Complete(initial)
+  match db.each_row_while(sql, params, fn(cur : sql_db::RowCursor) -> Bool {
+    let tid = match cur.opt_i64(0) {
+      Some(v) => v
+      None => { outcome = CorpusScan::Invalid; return false }
+    }
+    if threads.length() >= SEARCH_CORPUS_MAX_THREADS {
+      outcome = CorpusScan::Overflow(CorpusOverflow::Threads)
+      return false
+    }
+    let (first, said) = edits.get(tid).unwrap_or((None, None))
+    let r = RawSearchThread::{
+      id: cur.json(0), id_i64: tid, title: cur.json(1), auto_title: cur.json(2),
+      created_by: cur.json(3), created_at: cur.json(4), home: cur.json(5),
+      hidden_at: cur.json(6), project: cur.json(7), project_is_text: cur.is_one(8),
+      stamp: cur.json(9), said: cur.json(10), said_text: match said { Some(v) => v; None => cur.json(11) },
+      first_text: match first { Some(v) => v; None => cur.json(12) },
+    }
+    let row = build_cached_thread(r, r.first_text, r.said_text)
+    if row.bytes > SEARCH_CORPUS_MAX_BYTES - bytes {
+      outcome = CorpusScan::Overflow(CorpusOverflow::Bytes)
+      return false
+    }
+    bytes += row.bytes
+    threads.set(tid, row)
+    true
+  }) {
+    Ok(_) => ()
+    Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => return Ok(CorpusScan::Invalid)
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  match outcome {
+    CorpusScan::Complete(_) => Ok(CorpusScan::Complete(bytes))
+    _ => Ok(outcome)
+  }
+}
+
 fn search_corpus_fill(
   sp_db : sql_db::Db,
   conn_id : Int64,
@@ -319,84 +413,26 @@ fn search_corpus_fill(
     Ok(w) => w
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let sql = if words == WORDS_MERGED { SEARCH_CORPUS_THREADS_MERGED_SQL } else { SEARCH_CORPUS_THREADS_DIRECT_SQL }
-  let raw_rows : Array[RawSearchThread] = []
-  let mut overflow = false
-  let mut rough_bytes = 0
-  match sp_db.each_row(sql, [], fn(cur : sql_db::RowCursor) -> Unit {
-    if overflow { return }
-    let id_i64 = match cur.opt_i64(0) {
-      Some(v) => v
-      None => {
-        overflow = true
-        return
-      }
-    }
-    if raw_rows.length() >= SEARCH_CORPUS_MAX_THREADS {
-      overflow = true
-      return
-    }
-    let title = cur.json(1)
-    let auto_title = cur.json(2)
-    let said_text = cur.json(11)
-    let first_text = cur.json(12)
-    rough_bytes = rough_bytes +
-    readops_core::js_text(title).length() +
-    readops_core::js_text(auto_title).length() +
-    readops_core::js_text(said_text).length() +
-    readops_core::js_text(first_text).length()
-    if rough_bytes > SEARCH_CORPUS_MAX_BYTES * 2 {
-      overflow = true
-      return
-    }
-    raw_rows.push(RawSearchThread::{
-      id: cur.json(0),
-      id_i64,
-      title,
-      auto_title,
-      created_by: cur.json(3),
-      created_at: cur.json(4),
-      home: cur.json(5),
-      hidden_at: cur.json(6),
-      project: cur.json(7),
-      project_is_text: cur.is_one(8),
-      stamp: cur.json(9),
-      said: cur.json(10),
-      said_text,
-      first_text,
-    })
-  }) {
-    Ok(_) => ()
-    Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => return Ok(None)
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  if overflow {
-    return Ok(None)
-  }
-  let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-  if words == WORDS_OVER && raw_rows.length() > 0 {
-    for r in raw_rows {
-      over.set(readops_core::id_key(r.id), (r.first_text, r.said_text))
-    }
-    match lay_edits(sp_db, over) {
-      Ok(_) => ()
+  // Apply sparse edits before charging the lowercased text. For dense edits
+  // use the view to bound the number of edits held in memory.
+  let mode = if words == WORDS_OVER {
+    match sp_db.first(MANY_EDITS_AT_SQL, [base_codec::json_int(EDITS_OVER_MOST)]) {
+      Ok(Some(_)) => WORDS_MERGED
+      Ok(None) => WORDS_OVER
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
+  } else { words }
+  let empty = SearchCorpusFile::{
+    outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
+    proj_gen: pg, proj_ring: pring, conn: conn_id, dv, ext_token: own_ext_token(ext_token),
+    checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), words_mode: mode, overflow: None,
+    by_thread: Map::new(), members_by_thread: Map::new(), sessions_by_key: Map::new(), total_bytes: 0,
   }
   let by_thread : Map[Int64, CachedSearchThread] = Map::new()
-  let mut total_bytes = 0
-  for r in raw_rows {
-    let (ft, st) = if words == WORDS_OVER {
-      over.get(readops_core::id_key(r.id)).unwrap_or((r.first_text, r.said_text))
-    } else {
-      (r.first_text, r.said_text)
-    }
-    let ct = build_cached_thread(r, ft, st)
-    total_bytes = total_bytes + ct.bytes
-    if total_bytes > SEARCH_CORPUS_MAX_BYTES {
-      return Ok(None)
-    }
-    by_thread.set(r.id_i64, ct)
+  let total_bytes = match scan_corpus_threads(sp_db, mode, [], by_thread, 0)? {
+    CorpusScan::Complete(bytes) => bytes
+    CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{ ..empty, overflow: Some(reason) }))
+    CorpusScan::Invalid => return Ok(None)
   }
   let sessions_by_key : Map[String, CachedSearchSession] = Map::new()
   match sp_db.each_row(SEARCH_CORPUS_SESSIONS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
@@ -411,24 +447,7 @@ fn search_corpus_fill(
     None => return Ok(None)
   }
   let _ = SEARCH_CORPUS_FILLS.fetch_add(1)
-  Ok(Some(SearchCorpusFile::{
-    outflow_gen: og,
-    outflow_ring: oring,
-    opened_gen: vg,
-    opened_ring: vring,
-    proj_gen: pg,
-    proj_ring: pring,
-    conn: conn_id,
-    dv,
-    ext_token: own_ext_token(ext_token),
-    checked_at_ms: now_ms,
-    seq: SEARCH_CORPUS_SEQ.fetch_add(1),
-    words_mode: words,
-    by_thread,
-    members_by_thread,
-    sessions_by_key,
-    total_bytes,
-  }))
+  Ok(Some(SearchCorpusFile::{ ..empty, by_thread, members_by_thread, sessions_by_key, total_bytes }))
 }
 
 fn search_corpus_refresh(
@@ -457,91 +476,22 @@ fn search_corpus_refresh(
       id_js.push(base_codec::json_str(tid.to_string()))
     }
     let ids_param = readops_core::ids_json(id_js)
-    let sql = if f.words_mode == WORDS_MERGED { SEARCH_CORPUS_REFRESH_MERGED_SQL } else { SEARCH_CORPUS_REFRESH_DIRECT_SQL }
-    let raw_rows : Array[RawSearchThread] = []
-    let mut bad = false
-    match sp_db.each_row(sql, [ids_param], fn(cur : sql_db::RowCursor) -> Unit {
-      if bad { return }
-      let id_i64 = match cur.opt_i64(0) {
-        Some(v) => v
-        None => {
-          bad = true
-          return
-        }
-      }
-      raw_rows.push(RawSearchThread::{
-        id: cur.json(0),
-        id_i64,
-        title: cur.json(1),
-        auto_title: cur.json(2),
-        created_by: cur.json(3),
-        created_at: cur.json(4),
-        home: cur.json(5),
-        hidden_at: cur.json(6),
-        project: cur.json(7),
-        project_is_text: cur.is_one(8),
-        stamp: cur.json(9),
-        said: cur.json(10),
-        said_text: cur.json(11),
-        first_text: cur.json(12),
-      })
-    }) {
-      Ok(_) => ()
-      Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => return Ok(None)
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    if bad {
-      return Ok(None)
-    }
-    let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-    if f.words_mode != WORDS_MERGED && raw_rows.length() > 0 {
-      for r in raw_rows {
-        over.set(readops_core::id_key(r.id), (r.first_text, r.said_text))
-      }
-      match sp_db.each_row(EDITS_OVER_OF_SQL, [ids_param], fn(cur : sql_db::RowCursor) -> Unit {
-        let k = readops_core::id_key(cur.json(0))
-        match over.get(k) {
-          Some((first, said)) => {
-            let s = if cur.is_truthy(1) { cur.json(3) } else { said }
-            let fst = if cur.is_truthy(2) { cur.json(4) } else { first }
-            over.set(k, (fst, s))
-          }
-          None => ()
-        }
-      }) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-    }
-    let found_ids : Map[Int64, Bool] = Map::new()
-    for r in raw_rows {
-      found_ids.set(r.id_i64, true)
-      let (ft, st) = if f.words_mode != WORDS_MERGED {
-        over.get(readops_core::id_key(r.id)).unwrap_or((r.first_text, r.said_text))
-      } else {
-        (r.first_text, r.said_text)
-      }
-      let ct = build_cached_thread(r, ft, st)
-      match copied.get(r.id_i64) {
-        Some(old) => next_bytes = next_bytes - old.bytes
-        None => ()
-      }
-      next_bytes = next_bytes + ct.bytes
-      copied.set(r.id_i64, ct)
-    }
+    // Remove the whole dirty set before charging replacements. A deletion
+    // later in the batch must not produce a transient overflow.
     for tid in dirty_threads {
-      if !found_ids.contains(tid) {
-        match copied.get(tid) {
-          Some(old) => {
-            next_bytes = next_bytes - old.bytes
-            let _ = copied.remove(tid)
-          }
-          None => ()
-        }
+      if let Some(old) = copied.get(tid) {
+        next_bytes -= old.bytes
+        let _ = copied.remove(tid)
       }
     }
-    if copied.length() > SEARCH_CORPUS_MAX_THREADS || next_bytes > SEARCH_CORPUS_MAX_BYTES {
-      return Ok(None)
+    match scan_corpus_threads(sp_db, f.words_mode, [ids_param], copied, next_bytes)? {
+      CorpusScan::Invalid => return Ok(None)
+      CorpusScan::Complete(bytes) => next_bytes = bytes
+      CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{
+        ..f, outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
+        proj_gen: pg, proj_ring: pring, checked_at_ms: checked_ms, overflow: Some(reason),
+        by_thread: Map::new(), members_by_thread: Map::new(), sessions_by_key: Map::new(), total_bytes: 0,
+      }))
     }
     next_threads = copied
     let fresh = match search_corpus_members(sp_db, SEARCH_CORPUS_MEMBERS_OF_SQL, [ids_param])? {
@@ -711,7 +661,7 @@ fn search_corpus_standing(
       if dv_ok {
         let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
         if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
-          let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+          if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
           if !in_window {
             let updated = SearchCorpusFile::{ ..f, checked_at_ms: checked_ms }
             search_corpus_keep(path, updated, from_key)
@@ -752,9 +702,22 @@ fn search_corpus_standing(
             _ => can_inc = false
           }
         }
+        if f.overflow is Some(_) {
+          // Session writes cannot change the number or text of threads.
+          if !can_inc || dirty_threads.length() > 0 {
+            can_inc = false
+            if f.overflow is Some(CorpusOverflow::Threads) {
+              match sp_db.first("SELECT COUNT(*) AS n FROM threads", []) {
+                Ok(Some(row)) => can_inc = readops_core::num(sql_db::row_val(row, "n")) > SEARCH_CORPUS_MAX_THREADS.to_double()
+                Ok(None) => ()
+                Err(e) => return Err(readops_core::map_sql_err(e))
+              }
+            }
+          }
+        }
         if can_inc {
-          if dirty_threads.length() == 0 && dirty_sessions.length() == 0 {
-            let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+          if f.overflow is Some(_) || (dirty_threads.length() == 0 && dirty_sessions.length() == 0) {
+            if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
             let updated = SearchCorpusFile::{
               ..f,
               outflow_gen: og,
@@ -770,7 +733,7 @@ fn search_corpus_standing(
           }
           match search_corpus_refresh(sp_db, f, dirty_threads, dirty_sessions, og, oring, vg, vring, pg, pring, checked_ms) {
             Ok(Some(refreshed)) => {
-              let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+              if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
               search_corpus_keep(path, refreshed, from_key)
               return Ok(Some(refreshed))
             }
@@ -785,6 +748,45 @@ fn search_corpus_standing(
     }
     _ => ()
   }
+  let done : Channel[Bool] = Channel::new(1)
+  let mut pending : Option[Channel[Bool]] = None
+  SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, Channel[Bool]]) -> Unit {
+    pending = active.get(path)
+    if pending is None { active.set(own_str(path), done) }
+  })
+  // A cancelled or stalled owner cannot hold a request indefinitely. A timeout,
+  // failed fill or different snapshot takes the caller's ordinary search path.
+  if let Some(signal) = pending { let _ = signal.recv_timeout(1000L) }
+  let mut published : Option[SearchCorpusFile] = None
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    if let Some(fresh) = m.get(path) {
+      let changed = match hit { Some(old) => old.seq != fresh.seq; None => true }
+      if changed && fresh.outflow_gen == og && fresh.outflow_ring == oring &&
+      fresh.opened_gen == vg && fresh.opened_ring == vring &&
+      fresh.proj_gen == pg && fresh.proj_ring == pring &&
+      fresh.checked_at_ms > now_ms - SEARCH_CORPUS_RECHECK_MS &&
+      fresh.checked_at_ms < now_ms + SEARCH_CORPUS_RECHECK_MS &&
+      search_corpus_gens_stand(og, vg, pg) {
+        published = Some(fresh)
+      }
+    }
+  })
+  if pending is Some(_) { return Ok(published) }
+  let result = if published is Some(_) { Ok(published) } else {
+    search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read)
+  }
+  SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, Channel[Bool]]) -> Unit {
+    let _ = active.remove(path)
+  })
+  done.close()
+  result
+}
+
+fn search_corpus_rebuild(
+  sp_db : sql_db::Db, path : String, conn_id : Int64,
+  og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
+  now_ms : Int64, dv_read : Option[Int64],
+) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
   let ext_tok = sp_db.external_write_token()
   let dv = match ext_tok {
     Some(_) => 0L
@@ -1015,6 +1017,7 @@ fn search_chat_list_cached(
   offset : Int,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms) {
+    Ok(Some(c)) if c.overflow is Some(_) => return Ok(None)
     Ok(Some(c)) => c
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)

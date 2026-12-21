@@ -274,6 +274,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",
     "pion/station-host/tests/e2e/dirsync-remote-task.test.ts",
     "pion/station-host/tests/e2e/drive-transfers-stations.test.ts",
+    "pion/station-host/tests/e2e/extreme-env-budget.test.ts",
     "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
     "pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts",
     "pion/station-host/tests/e2e/fault-replica-retire-move.test.ts",

@@ -81,3 +81,24 @@ test "upkeep watchdog distinguishes a missing heartbeat from progress early afte
   debug_assert(upkeep_stalled(started, stale, None), "no heartbeat at timeout")
   debug_assert(!upkeep_stalled(started, stale, Some(started - 1000L)), "recent heartbeat")
 }
+
+test "upkeep deletes a large mirror and keeps the active pass alive across worker yields" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("upkeep-large-tree")
+  let st = ds_open_station("room", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  let walk = UpkeepWalk::new(remote.stop_tok)
+  remote.upkeep_walk = Some(walk)
+  let path = root + "/room"
+  for i in 0..<2048 { ds_write(path + "/f" + i.to_string(), "data") }
+  watchdog_op(st, "removeMirror", path, true, upkeep=true)
+  ds_must(walk.progress.with_lock(fn(at) { at[0].is_some() }), "worker reported progress")
+  ds_must(ds_read(path + "/f2047").is_none(), "mirror removed")
+  remote.upkeep_progress_at = remote.upkeep_active_since
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(old.result().is_none(), "the walk heartbeat protected the pass")
+  remote.abandon_upkeep()
+  st.close()
+  ds_rm_rf(root)
+}

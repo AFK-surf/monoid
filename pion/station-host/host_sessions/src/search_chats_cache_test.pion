@@ -549,3 +549,135 @@ test "outflow touches: all_outflow_sessions reports the written keys or discards
   db.close()
   lw_rm(dir)
 }
+
+fn scc_probe(db : sql_db::Db, now : Int64) -> (Int, Int, Int) {
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut rows = 0
+  let mut counts = 0
+  let mut scans = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], n : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+      scans += 1
+      rows += n
+    }
+    if sql == "SELECT COUNT(*) AS n FROM threads" { counts += 1 }
+  }))
+  let got = readops_chats::search_chat_list_at(db, args, now)
+  db.set_query_observer(None)
+  debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "overflow matches uncached bytes")
+  (scans, rows, counts)
+}
+
+test "search_chats_cache: thread overflow stops stepping, counts after writes and recovers at the exact cap" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-many")
+  scc_ok(db.run("WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<17000) INSERT INTO threads(surface,channel,thread_ts,title,created_at) SELECT 'ember','CHAT','more-'||i,'ordinary',i FROM x", []), "seed")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16385, 0), "stopped after the first excess row")
+  debug_assert(readops_chats::search_chats_kept_files() == 0, "no corpus")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_opened_view_session("UPDATE sessions SET title='renamed' WHERE key='s-1'", [], "s-1", false), "session")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "session writes do not change the thread cap")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "thread")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 1), "only count")
+  scc_ok(db.run("DELETE FROM threads WHERE id>16484", []), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 16384, 1), "exactly at cap")
+  debug_assert(readops_chats::search_chats_kept_files() == 1, "cache recovered")
+  db.close()
+}
+
+test "search_chats_cache: byte overflow skips the tail, expires after shrink and drops a growing refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-long")
+  let grow = "UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=101"
+  scc_ok(db.run(grow, []), "grow")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 1, 0), "no tail")
+  debug_assert(scc_probe(db, SCC_NOW) == (0, 0, 0), "no repeat fill")
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title='small' WHERE id=101", [], 101L), "shrink")
+  debug_assert(scc_probe(db, SCC_NOW) == (1, 6, 0), "refill")
+  let hits = readops_chats::search_chats_cache_counts().2
+  scc_ok(db.run_outflow_thread(grow, [], 101L), "grow again")
+  let _ = scc_probe(db, SCC_NOW)
+  debug_assert(readops_chats::search_chats_kept_files() == 0 && scc_probe(db, SCC_NOW) == (0, 0, 0), "no old corpus")
+  debug_assert(readops_chats::search_chats_cache_counts().2 == hits, "overflow refresh and reuse are not hits")
+  db.close()
+}
+
+test "search_chats_cache: eight cold readers share one fill and return the oracle bytes" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-race")
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(_) => panic("oracle")
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let ready : Channel[Bool] = Channel::new(8)
+  let start : Channel[Bool] = Channel::new(8)
+  let finished : Channel[Bool] = Channel::new(8)
+  let scans = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<8 {
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t") && sql.contains("typeof(t.project)") && sql.contains("LEFT JOIN thread_state") {
+            let _ = scans.fetch_add(1)
+          }
+        }))
+        let _ = ready.send(true)
+        debug_assert(start.recv_timeout(10000L) == Ok(Some(true)), "start")
+        let result = readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW)
+        let _ = finished.send(match result { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false })
+        reader.close()
+      })
+    }
+    for _ in 0..<8 { debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "ready") }
+    for _ in 0..<8 { let _ = start.send(true) }
+    for _ in 0..<8 { debug_assert(finished.recv_timeout(10000L) == Ok(Some(true)), "reader completed") }
+  })
+  debug_assert(scans.load() == 1, "one SQL fill")
+  db.close()
+}
+
+test "search_chats_cache: sparse edits shorten oversized text before direct fill and refresh" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-sparse")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(8388609)) WHERE thread=102 AND n=1", []), "large original")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','lin@example.com','shortened message',2100,1)",
+    [], 102L,
+  ), "short edit")
+  let args = scc_args([("query", base_codec::json_str("shortened"))])
+  for i in 0..<2 {
+    if i == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=102", [], 102L), "refresh")
+    }
+    readops_chats::set_search_chats_cache_off(true)
+    let want = match readops_chats::search_chat_list_at(db, args, SCC_NOW) {
+      Ok(v) => sql_db::stringify_json(v)
+      Err(_) => panic("oracle")
+    }
+    readops_chats::set_search_chats_cache_off(false)
+    let mut direct = 0
+    let mut merged = 0
+    let mut overlay = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("typeof(t.project)") {
+        if sql.contains("FROM merged") { merged += 1 } else { direct += 1 }
+      }
+      if sql.contains("AS first_text") && sql.contains("entries_edits") { overlay += 1 }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(direct == 1 && merged == 0 && overlay == 1, "direct with sparse edits")
+    debug_assert(readops_chats::search_chats_kept_files() == 1, "edited text fits")
+    debug_assert(match got { Ok(v) => sql_db::stringify_json(v) == want; Err(_) => false }, "edited bytes")
+  }
+  db.close()
+}

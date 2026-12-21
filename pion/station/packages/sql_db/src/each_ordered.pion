@@ -8,6 +8,15 @@ import "sqlite_ffi"
 /// Stream every row directly from SQLite without allocating per-row `Json`/`Array`/`Map` containers.
 /// The callback must not re-execute the same `sql` string on `self` while iterating.
 pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
+  self.each_row_while(sql, params, fn(cur : RowCursor) -> Bool {
+    on_row(cur)
+    true
+  })
+}
+
+/// Stream until the callback declines another row. A stopped read has the same
+/// cleanup and observer accounting as a read that exhausted its result.
+pub fn Db::each_row_while(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Bool) -> Result[Unit, SqlError] {
   let ms0 = self.meter_start()
   let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
@@ -35,7 +44,7 @@ pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], o
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
       count = count + 1
-      on_row(cur)
+      if !on_row(cur) { break }
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
