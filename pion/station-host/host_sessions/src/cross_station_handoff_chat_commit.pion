@@ -154,7 +154,10 @@ fn handle_native_chat_handoff_prepared(
   outcome : NativeChatHandoffOutcome,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
-    let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    if owner.failover.handoff_in_flight.get(outcome.key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    }
+    handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
     return
   }
@@ -164,6 +167,7 @@ fn handle_native_chat_handoff_prepared(
   let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+    handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     match outcome.pending_reply {
       Some(done) => {
         complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
@@ -206,6 +210,9 @@ fn handle_native_chat_handoff_prepared(
               _ => ()
             }
           }
+        } else if outcome.reason == "manual" {
+          io_eprintln(w, "manual handoff failed for " + outcome.key + ": " + err)
+          told_rows(owner, [comma_session_row(outcome.key)])
         }
       }
     }
@@ -274,8 +281,9 @@ fn handle_native_chat_handoff_prepared(
   }
   // The source CAS is the commit point. Activation after it is recoverable,
   // including when the pool is full. Only a manual move waits for that phase.
-  let manual = match outcome.pending_reply {
-    Some(ManualMove(p)) => Some(p)
+  let manual : Option[HandoffWaiter] = match outcome.pending_reply {
+    Some(ManualMove(p)) => Some(HandoffWaiter::Http(p))
+    Some(MemberHandoff(a)) => Some(HandoffWaiter::Member(a))
     Some(done) => {
       let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.key,outcome.target_link,outcome.handoff_id))
       None
@@ -299,6 +307,7 @@ fn handle_native_chat_handoff_prepared(
   match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => {
       if !pool.submit(Job::HandoffWork(HandoffPoolJob::ActivateChat(NativeChatActivateJob::{
+        token: outcome.token,
         data, ws: outcome.ws, home_ws: outcome.home_ws, to: outcome.to, handoff_id: outcome.handoff_id,
         session: outcome.key, thread_a: outcome.thread_a, thread_b: outcome.thread_b,
         target_link: outcome.target_link, out_file, delta_entries_json: de_json,
@@ -307,12 +316,14 @@ fn handle_native_chat_handoff_prepared(
         pending_reply: manual,
       }))) {
         let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+        handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
         handoff_schedule_recover_backoff(owner, owner.mono_ms())
         send_activating_202()
       }
     }
     _ => {
       let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+      handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
       handoff_schedule_recover_backoff(owner, owner.mono_ms())
       send_activating_202()
     }
@@ -338,7 +349,7 @@ fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
   let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None)
   let ok = match rep.result { Ok(_) => true; Err(_) => false }
   if job.box.send(Request::HandoffChatActivateDone(
-    job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply,
+    job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply, job.token,
   )) {
     wake()
   }
@@ -359,8 +370,17 @@ fn handle_native_chat_activate_done(
   thread_b : Int64,
   target_link : String,
   ok : Bool,
-  pending_reply : Option[host_http::Pending],
+  pending_reply : Option[HandoffWaiter],
+  token : Int64,
 ) -> Unit {
+  if owner.failover.handoff_in_flight.get(key) != Some(token) {
+    if owner.failover.handoff_in_flight.get(key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(key)
+    }
+    handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
+    match pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
+    return
+  }
   let _ = owner.failover.handoff_active_jobs.remove(key)
   let handoff_id = match handoff_read_json(handoff_out_path(data, key)) {
     Some(rec) => field(rec, "handoffId")
@@ -372,11 +392,13 @@ fn handle_native_chat_activate_done(
     cancel_waiting(owner, key)
     detach_warm_for_retry(owner, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+    told_rows(owner, [comma_session_row(key)])
     let _ = station_sys::unlink(handoff_out_path(data, key))
     let _ = owner.failover.handoff_in_flight.remove(key)
   } else {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   }
+  handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
   match pending_reply {
     Some(done) => {
       let fields : Array[(String, base_codec::Json)] = [

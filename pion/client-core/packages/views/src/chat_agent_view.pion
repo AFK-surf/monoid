@@ -839,6 +839,10 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
   out.push(("wait", agent_wait(raw, lang)))
   out.push(("started", base_codec::json_null()))
   out.push(("jobs", base_codec::json_arr(jobs.unwrap_or(j_arr(raw_json, "jobs")))))
+  match ca_bool(raw_json, "stationAuto") {
+    Some(b) => out.push(("stationAuto", base_codec::json_bool(b)))
+    None => ()
+  }
   ShownChatAgent::{ json: ca_obj(out) }
 }
 

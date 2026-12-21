@@ -50,6 +50,7 @@ pub enum Entry {
   Working(Agent)
   CacheCold(String, String, String, Bool)
   MoveFailed(String, String, String, Double)
+  SwitchStation(ChatSwitchStation)
   Archived
   /// Its station is not reached (and is not updating): said at the foot of its list, with the way on from there.
   Away
@@ -73,6 +74,7 @@ pub fn Entry::id(self : Entry) -> String {
     .Working(a) => "act:" + a.key
     .CacheCold(_, _, _, _) => "cache_cold"
     .MoveFailed(_, _, _, _) => "move_failed"
+    .SwitchStation(_) => "switch_station"
     Entry::Archived => "archived"
     Entry::Away => "away"
     .Feedback => "feedback"
@@ -641,6 +643,12 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   if !v.newer && v.moving is Option::None {
     match v.move_failed {
       Some((to_id, to_name, err, at)) => out.push(Entry::MoveFailed(to_id, to_name, err, at))
+      Option::None => ()
+    }
+  }
+  if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
+    match v.switch_station {
+      Some(sw) => out.push(Entry::SwitchStation(sw))
       Option::None => ()
     }
   }

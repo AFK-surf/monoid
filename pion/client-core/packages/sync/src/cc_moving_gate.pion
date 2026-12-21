@@ -235,7 +235,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   add(cj_string(params, "session"))
   add(cj_string(params, "chat"))
   match name {
-    "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" |
+    "session.stop" | "session.cancelRetry" | "session.retry" | "session.reassign" | "session.handoff" |
     "session.warm" | "session.evict" | "session.compact" | "session.clear" |
     "session.delete" | "session.deletePreview" | "session.settings" | "widget.setState" => add(cj_string(params, "key"))
     _ => ()
