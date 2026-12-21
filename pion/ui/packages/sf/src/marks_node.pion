@@ -1,5 +1,5 @@
 import "collections"
-import "comma_tokens"
+import "comma_icons"
 import "comma_ui"
 import "dmath"
 import "paint"
@@ -54,10 +54,19 @@ pub fn spokes_look(v : view::View) -> Unit {
 }
 
 ///|
-/// Comma's task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
-/// `kind`: `"busy"` (spinning `InProgress`), `"wait"` (`NeedsReview`), `"done"` (`Done`),
-/// `"alert"` (`Cancelled`), `"watch"` (`Loops`).
-pub fn comma_task_status_node(parent : view::View, kind : String, side : Double, spins~ : Bool = true, loc~ : String = "") -> Unit {
+/// Static half-filled pie icon for busy chat marks in Comma look.
+/// The outer ring matches `comma_icons::outlined_circle_check` (`r = 9`, `stroke-width = 2`).
+/// The inner right semicircle (`r = 5.2`) renders at 0 Hz with no resident frame wakeups.
+let comma_busy_half_pie : comma_icons::Icon = comma_icons::Icon::{
+  view: 24.0,
+  svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C16.9706 3 21 7.02944 21 12Z\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M12 6.8C14.8719 6.8 17.2 9.1281 17.2 12C17.2 14.8719 14.8719 17.2 12 17.2Z\" fill=\"currentColor\"/></svg>",
+}
+
+///|
+/// Render a Comma task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
+/// `kind`: `"busy"` (static half-filled pie in `InProgress` ink), `"wait"` (`NeedsReview`),
+/// `"done"` (`Done`), `"alert"` (`Cancelled`), `"watch"` (`Loops`).
+pub fn comma_task_status_node(parent : view::View, kind : String, side : Double) -> Unit {
   let st = match kind {
     "busy" => comma_ui::TaskStatus::InProgress
     "wait" => comma_ui::TaskStatus::NeedsReview
@@ -66,10 +75,8 @@ pub fn comma_task_status_node(parent : view::View, kind : String, side : Double,
     "watch" => comma_ui::TaskStatus::Loops
     _ => return
   }
-  let v = comma_ui::icon_node(parent, st.glyph(), side, fn() { st.look().1 })
-  if spins && kind == "busy" {
-    ui::cycle_look(v, comma_tokens::ms_task_status_spin, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, loc=loc)
-  }
+  let glyph = if kind == "busy" { comma_busy_half_pie } else { st.glyph() }
+  comma_ui::icon_node(parent, glyph, side, fn() { st.look().1 }) |> ignore
 }
 
 ///|
