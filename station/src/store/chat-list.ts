@@ -160,7 +160,10 @@ const SEARCH_CHAT_FIRST_TEXT = "SELECT substr(m.text, 1, 300) AS t FROM thread_s
 const SEARCH_TEXT_BATCH_SIZE = 500;
 // The search reads each scoped chat's narrow keys and its words once, with no order, no `t.*` and no members: the matched
 // alone are ordered in memory (`hitOrder`), and only the page's rows read whole.
-const SEARCH_SCAN_KEYS = "t.id, t.title, t.auto_title, t.created_by, t.created_at, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said";
+// entries.text precedes entries.at on disk. Read text first so SQLite can reuse
+// the overflow page offsets for at with SQLITE_DIRECT_OVERFLOW_READ enabled.
+const SEARCH_SCAN_HEAD = "t.id, t.title, t.auto_title, t.created_by, t.created_at";
+const SEARCH_SCAN_STAMPS = ", COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said";
 // A schema missing a column the narrow scan names, or a filter SQL cannot take, reads `t.*`, filtered in memory as before.
 const SEARCH_SCAN_WIDE = "t.*, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said";
 const SEARCH_SCAN_TEXTS = `,
@@ -179,9 +182,10 @@ const SEARCH_ARCHIVED_IS = `(t.hidden_at IS NOT NULL OR
 export function searchScan(wide: boolean, texts: boolean | "direct", ...filters: [boolean, boolean] | [ProjectMode, ArchivedMode, boolean?]): string {
   const [project, archived, scoped = true] = filters;
   const words = texts === "direct" ? SEARCH_SCAN_TEXTS_DIRECT : texts ? SEARCH_SCAN_TEXTS : "";
+  const cols = wide ? SEARCH_SCAN_WIDE + words : SEARCH_SCAN_HEAD + words + SEARCH_SCAN_STAMPS;
   if (typeof project === "string" && typeof archived === "string")
-    return `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${words}\n  ${chatFrom(scoped, archived)}` + searchWhere(scoped, project, archived).where;
-  let sql = `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${words}\n  ${CHAT_FROM}`;
+    return `SELECT ${cols}\n  ${chatFrom(scoped, archived)}` + searchWhere(scoped, project, archived).where;
+  let sql = `SELECT ${cols}\n  ${CHAT_FROM}`;
   sql += `\n  WHERE (${CHAT_SCOPE})`;
   let n = 3;
   if (project) sql += `\n    AND ${SEARCH_PROJECT_IS}${n++}`;
