@@ -385,10 +385,26 @@ let ITEMS_MADE_HELD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.o
 
 let ITEMS_MADE_COLD_SQL : String = ITEMS_MADE_CTE + "SELECT t.address,t.cnt,pi.ord,pi.digest,pi.row " + ITEMS_MADE_TAIL
 
-fn slot_pairs_json(pairs : Array[(String, Int)]) -> String {
-  let arr : Array[base_codec::Json] = Array::with_capacity(pairs.length())
-  for pair in pairs {
-    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_int(pair.1)]))
+fn profile_writes(db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]], run_writes : ((String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
+  // A plain run_typed would commit a pending deferred batch after its first write.
+  match db.in_transaction() {
+    sql::SqlResult::Ok(true) if !db.has_soon_open() || in_soon.is_none() => run_writes(fn(s, p) { db.run_typed(s, params=p) })
+    _ => {
+      let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] { run_writes(fn(s, p) { b.run_typed(s, params=p) }) }
+      match in_soon {
+        Some(defer_write) => defer_write(write)
+        None => sql::Burst::new(db).in_tx(write)
+      }
+    }
+  }
+}
+
+let ITEMS_MADE_YIELD_CHUNK : Int = 32
+fn slot_pairs_json(pairs : Array[(String, Int)], start : Int = 0, count : Int = -1) -> String {
+  let n = if count < 0 { pairs.length() } else { count }
+  let arr : Array[base_codec::Json] = Array::with_capacity(n)
+  for i in start..<(start + n) {
+    arr.push(base_codec::json_arr([base_codec::json_str(pairs[i].0), base_codec::json_int(pairs[i].1)]))
   }
   base_codec::json_stringify(base_codec::json_arr(arr))
 }
@@ -404,6 +420,8 @@ fn slot_pairs_json(pairs : Array[(String, Int)]) -> String {
 fn items_made(
   db : sql::Sql, key : String, addresses : Array[String], memo : Option[ProfilePartsMemo], lang : String, served : (String) -> Bool,
   decorate : (base_codec::Json) -> base_codec::Json, out : Map[String, ItemRows],
+  in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
+  yield_now : Option[() -> Bool] = None, yielded : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Unit] {
   if addresses.length() == 0 || !db.verified_tables.contains("profile_item") || !db.verified_tables.contains("station_profile") { return sql::SqlResult::Ok(()) }
   let held_addrs : Array[base_codec::Json] = []
@@ -423,10 +441,12 @@ fn items_made(
   }
   let cnts : Map[String, Int] = Map::new()
   let pi_maps : Map[String, Map[Int, (String, Option[String])]] = Map::new()
-  if held_addrs.length() > 0 {
+  for held in [true, false] {
+    let addrs = if held { held_addrs } else { cold_addrs }
+    if addrs.is_empty() { continue }
     match db.query_each(
-      ITEMS_MADE_HELD_SQL,
-      [sql::SqlParam::Text(key), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(held_addrs)))],
+      if held { ITEMS_MADE_HELD_SQL } else { ITEMS_MADE_COLD_SQL },
+      [sql::SqlParam::Text(key), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
       fn(r : sql::SqlRow) -> Bool {
         let c = r.col_int64(1)
         if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
@@ -435,30 +455,7 @@ fn items_made(
         match r.col_opt_text(3) {
           Some(digest) => {
             let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
-            m.set(r.col_int(2), (digest, None))
-          }
-          None => ()
-        }
-        true
-      },
-    ) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-  }
-  if cold_addrs.length() > 0 {
-    match db.query_each(
-      ITEMS_MADE_COLD_SQL,
-      [sql::SqlParam::Text(key), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(cold_addrs)))],
-      fn(r : sql::SqlRow) -> Bool {
-        let c = r.col_int64(1)
-        if c <= 0L || c > ITEMS_MADE_MAX_SLOTS { return true }
-        let a = r.col_text(0)
-        if !cnts.contains(a) { cnts.set(a, c.to_int()) }
-        match r.col_opt_text(3) {
-          Some(digest) => {
-            let m = match pi_maps.get(a) { Some(m) => m; None => { let m = Map::new(); pi_maps.set(a, m); m } }
-            m.set(r.col_int(2), (digest, r.col_opt_text(4)))
+            m.set(r.col_int(2), (digest, if held { None } else { r.col_opt_text(4) }))
           }
           None => ()
         }
@@ -547,36 +544,57 @@ fn items_made(
       }
     }
   }
-  if need_sp.length() > 0 {
+  let on_row = fn(r : sql::SqlRow) -> Bool {
+    let a = r.col_text(0)
+    let ord = r.col_int(1)
+    let json = r.col_text(2)
+    match stations.get(a) {
+      Some(st) if ord >= 0 && ord < st.cnt =>
+      match base_codec::json_parse(json) {
+        base_codec::JsonParseResult::Ok(p) => {
+          let item = prepare_profile(a, decorate(p), lang, served)
+          let text = base_codec::json_stringify(item)
+          let d = crypto::sha256(text.to_bytes())
+          st.items[ord] = Some(item)
+          st.digests[ord] = Some(d)
+          st.puts.set(ord, (base_codec::hex_encode(d), text))
+          st.parsed = true
+        }
+        _ => st.ok = false
+      }
+      _ => ()
+    }
+    true
+  }
+  let mut offset = 0
+  while offset < need_sp.length() {
+    let count = match (yield_now, yielded) {
+      (Some(check), Some(y)) if !db.is_read_only() => {
+        if check() {
+          let puts : Array[(String, Int, String, String)] = []
+          for a in out.keys() { if out.get(a) is Some(rows) { for p in rows.puts { puts.push((a, p.0, p.1, p.2)) } } }
+          for i in 0..<offset {
+            let (a, ord) = need_sp[i]
+            if stations.get(a) is Some(st) && st.puts.get(ord) is Some(put) { puts.push((a, ord, put.0, put.1)) }
+          }
+          if puts.length() > 0 {
+            match profile_writes(db, in_soon, fn(run) { profile_items_put(run, key, puts) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+          }
+          y[0] = true
+          return sql::SqlResult::Ok(())
+        }
+        (need_sp.length() - offset).min(ITEMS_MADE_YIELD_CHUNK)
+      }
+      _ => need_sp.length()
+    }
     match db.query_each(
       "SELECT sp.address,sp.ord,sp.json FROM json_each(?1) j CROSS JOIN station_profile sp ON sp.address=j.value->>0 AND sp.ord=j.value->>1",
-      [sql::SqlParam::Text(slot_pairs_json(need_sp))],
-      fn(r : sql::SqlRow) -> Bool {
-        let a = r.col_text(0)
-        let ord = r.col_int(1)
-        let json = r.col_text(2)
-        match stations.get(a) {
-          Some(st) if ord >= 0 && ord < st.cnt =>
-          match base_codec::json_parse(json) {
-            base_codec::JsonParseResult::Ok(p) => {
-              let item = prepare_profile(a, decorate(p), lang, served)
-              let text = base_codec::json_stringify(item)
-              let d = crypto::sha256(text.to_bytes())
-              st.items[ord] = Some(item)
-              st.digests[ord] = Some(d)
-              st.puts.set(ord, (base_codec::hex_encode(d), text))
-              st.parsed = true
-            }
-            _ => st.ok = false
-          }
-          _ => ()
-        }
-        true
-      },
-    ) {
+      [sql::SqlParam::Text(slot_pairs_json(need_sp, start=offset, count=count))],
+      on_row) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
+    offset += count
   }
   for a in addresses {
     match stations.get(a) {
@@ -617,6 +635,7 @@ fn kept_stations_for_profiles(
   memo : Option[ProfilePartsMemo] = None,
   said : Option[StringBuilder] = None,
   in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
+  yield_now : Option[() -> Bool] = None, yielded : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Array[store::StationDocRow]] {
   if !db.is_read_only() { store::kept_for_language(db, lang) }
   let key = profile_rows_key(lang)
@@ -669,7 +688,8 @@ fn kept_stations_for_profiles(
       }
     }
     let missed : Array[String] = []
-    match items_made(db, key, slim_addrs, memo, lang, served, decorate, itemized) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match items_made(db, key, slim_addrs, memo, lang, served, decorate, itemized, in_soon~, yield_now~, yielded~) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    if yielded is Some(y) && y[0] { return sql::SqlResult::Ok([]) }
     let rest : Array[String] = []
     for a in slim_addrs { if !itemized.contains(a) { rest.push(a) } }
     if rest.length() > 0 {
@@ -713,7 +733,8 @@ fn kept_stations_for_profiles(
     let text = if memo.is_some() { rows_texts.get(address) } else { sql::col_opt_text(r, 3) }
     if text == Some("") && (match allowed { Some(f) => f(address); _ => true }) { kept.push(address) }
   }
-  match items_made(db, key, kept, memo, lang, served, decorate, itemized) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match items_made(db, key, kept, memo, lang, served, decorate, itemized, in_soon~, yield_now~, yielded~) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  if yielded is Some(y) && y[0] { return sql::SqlResult::Ok([]) }
   let overviews : Array[store::StationDocRow] = []
   let seen : Map[String, Bool] = Map::new()
   let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []
@@ -878,17 +899,7 @@ fn kept_stations_for_profiles(
       }
       profile_items_put(run, key, puts)
     }
-    // A plain run_typed would commit a pending deferred batch after its first write.
-    let flushed = match db.in_transaction() {
-      sql::SqlResult::Ok(true) if !db.has_soon_open() || in_soon.is_none() => run_writes(fn(s, p) { db.run_typed(s, params=p) })
-      _ => {
-        let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] { run_writes(fn(s, p) { b.run_typed(s, params=p) }) }
-        match in_soon {
-          Some(defer_write) => defer_write(write)
-          None => sql::Burst::new(db).in_tx(write)
-        }
-      }
-    }
+    let flushed = profile_writes(db, in_soon, run_writes)
     match (flushed, memo) {
       (sql::SqlResult::Ok(_), Some(m)) => {
         for i in 0..<committed_digests.length() {
@@ -1086,6 +1097,7 @@ pub fn profile_station_parts(
   keep_rows : Bool = false,
   memo : Option[ProfilePartsMemo] = None,
   in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
+  yield_now : Option[() -> Bool] = None, yielded : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Array[(String, base_codec::Json, Array[base_codec::Json])]] {
   let prepared : Map[String, Array[base_codec::Json]] = Map::new()
   // (the stations whose overview is read: the roster names others too, none of whose part is held)
@@ -1104,7 +1116,7 @@ pub fn profile_station_parts(
   }
   let source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
-    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if said.is_some() { memo } else { None }, said=said, in_soon~)
+    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if said.is_some() { memo } else { None }, said=said, in_soon~, yield_now~, yielded~)
     _ =>
     match store::station_page_documents(db, ws_scope, "profiles") {
       sql::SqlResult::Ok(overviews) => {
@@ -1116,6 +1128,7 @@ pub fn profile_station_parts(
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     }
   }
+  if yielded is Some(y) && y[0] { return sql::SqlResult::Ok([]) }
   let rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs

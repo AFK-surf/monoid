@@ -351,6 +351,7 @@ fn runtime_subscribe(
 /// lets the runtime's go (its chat's window and pages, what its stations' streams are asked for, its transcripts),
 /// else as `ClientCore::drop_router_sub` lets the router's go.
 fn release_sub_id(sess : RuntimeSession, id : Int64) -> Unit {
+  let _ = drop_deferred(sess, id)
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
