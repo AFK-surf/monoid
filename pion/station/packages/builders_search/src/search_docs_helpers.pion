@@ -1119,12 +1119,19 @@ fn ReadingStepper::read_thread_window(
     } else {
       "slack"
     }
+    let handed = match t.ws {
+      Some(w) => sql_db::is_handed_ws(w)
+      None => false
+    }
     let refs : Array[(String, base_codec::Json)] = [
       ("thread", t.id),
       ("chat", chat),
       ("surface", base_codec::json_str(surface)),
       ("archived", base_codec::json_bool(t.archived)),
     ]
+    if handed {
+      refs.push(("handedOver", base_codec::json_bool(true)))
+    }
     match t.row.channel {
       base_codec::Json::Str(c) => if c != "" { refs.push(("channel", base_codec::json_str(c))) }
       base_codec::Json::Num(n, _) => if n != 0.0 && n == n { refs.push(("channel", sql_db::double_to_json(n))) }

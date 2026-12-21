@@ -493,6 +493,10 @@ fn HistoriesStepper::collect_session_entries_with(
     }
     fields.push(("chat", key))
     fields.push(("chatTitle", base_codec::json_str(chat_title)))
+    match json_text_of(row_field(session, "ws")) {
+      Some(w) if sql_db::is_handed_ws(w) => fields.push(("handedOver", base_codec::json_bool(true)))
+      _ => ()
+    }
     match thread_row {
       Some(t) => fields.push(("thread", row_field(t, "id")))
       None => ()

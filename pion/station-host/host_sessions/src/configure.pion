@@ -125,7 +125,13 @@ fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array
 }
 
 fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  let row = match db.first("SELECT s.*,o.led,o.parent,o.parent_station FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key WHERE s.key=?",[key])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+  let has_handed_tbl = db.has_schema("table", "handed_over")?
+  let sql = if has_handed_tbl {
+    "SELECT s.*,o.led,o.parent,o.parent_station,h.station AS handed_station,h.there AS handed_there FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?"
+  } else {
+    "SELECT s.*,o.led,o.parent,o.parent_station FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key WHERE s.key=?"
+  }
+  let row = match db.first(sql,[key])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   let fields : Array[(String,base_codec::Json)] = [("session",key)]
   for name in ["runtime","model","effort","speed","context","profile","created_by"] { fields.push((name,sql_db::row_val(row,name))) }
   let led = match sql_db::row_val(row,"led") { Num(n,_) => n != 0.0; _ => false }
@@ -147,6 +153,14 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
     None => base_codec::json_arr([])
   }
   fields.push(("tags",tags))
+  let sws = text_column(row,"ws")
+  let handed_station = text_column(row,"handed_station")
+  let handed_there = text_column(row,"handed_there")
+  if sql_db::is_handed_ws(sws) || handed_station != "" {
+    fields.push(("handedOver",base_codec::json_bool(true)))
+    if handed_station != "" { fields.push(("handedToStation",base_codec::json_str(handed_station))) }
+    if handed_there != "" { fields.push(("handedToSession",base_codec::json_str(handed_there))) }
+  }
   Ok(base_codec::json_obj(fields))
 }
 
@@ -491,6 +505,119 @@ fn lead_here(t : sql_db::Db, target : String, caller : String, mode : String, no
   Ok(true)
 }
 
+// Metadata for a session in the caller's workspace that was handed over to another station.
+struct HandedChatInfo {
+  key : String
+  station : String
+  there : String
+}
+
+fn handed_chat_info(db : sql_db::Db, key : String) -> Result[Option[HandedChatInfo],sql_db::SqlError] {
+  let has_handed_tbl = db.has_schema("table", "handed_over")?
+  let sql = if has_handed_tbl {
+    "SELECT s.ws, h.station, h.there FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?1 LIMIT 1"
+  } else {
+    "SELECT s.ws FROM sessions s WHERE s.key=?1 LIMIT 1"
+  }
+  match db.first(sql, [base_codec::json_str(key)])? {
+    Some(r) => {
+      let sws = text_column(r, "ws")
+      let st = text_column(r, "station")
+      let there = text_column(r, "there")
+      if sql_db::is_handed_ws(sws) || st != "" {
+        Ok(Some(HandedChatInfo::{ key: key, station: st, there: there }))
+      } else {
+        Ok(None)
+      }
+    }
+    None => Ok(None)
+  }
+}
+
+fn handed_configure_refusal(info : HandedChatInfo, action~ : String = "configure") -> String {
+  if info.station != "" {
+    "that chat was handed over to station " + info.station + "; " + action + " it on the target station"
+  } else {
+    "that chat was handed over to another station; " + action + " it on the target station"
+  }
+}
+
+// Resolve `chat` as a handed-over session belonging to workspace `ws` (never another workspace, never `coming:`).
+fn resolve_handed_chat(db : sql_db::Db, cloud : base_codec::Json, ws : String, chat : String) -> Result[Option[HandedChatInfo],sql_db::SqlError] {
+  let home = field(cloud, "workspace")
+  match peer_thread(db, cloud, ws, chat, include_handed=true) {
+    Ok(t) => {
+      let th_home = text_column(t, "home")
+      let key = if th_home != "" {
+        th_home
+      } else {
+        let agents = peer_thread_agents(db, sql_db::row_val(t, "id"), home, ws, include_handed=true)?
+        if agents.length() == 1 { text_column(agents[0], "key") } else { "" }
+      }
+      if key != "" {
+        match handed_chat_info(db, key)? {
+          Some(info) => return Ok(Some(info))
+          None => ()
+        }
+      }
+    }
+    Err(e) if e.message == "unknown chat in this workspace" => ()
+    Err(e) => return Err(e)
+  }
+  let reference = chat.split("?")[0]
+  let key_opt = match peer_link_key(cloud, ws, reference) {
+    Ok(Some(k)) => Some(k)
+    Ok(None) if !reference.contains("/") => Some(reference)
+    _ => None
+  }
+  match key_opt {
+    Some(key) => {
+      let has_handed_tbl = db.has_schema("table", "handed_over")?
+      let sql = if has_handed_tbl {
+        "SELECT s.ws, h.station, h.ws AS hws, h.there FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?1 LIMIT 1"
+      } else {
+        "SELECT s.ws FROM sessions s WHERE s.key=?1 LIMIT 1"
+      }
+      match db.first(sql, [base_codec::json_str(key)])? {
+        Some(r) => {
+          let sws = optional(text_column(r, "ws"))
+          let st = text_column(r, "station")
+          let hws = optional(text_column(r, "hws")).unwrap_or(home)
+          let belongs = sql_db::handed_ws_matches(sws, ws) || (st != "" && hws == ws)
+          if belongs {
+            return Ok(Some(HandedChatInfo::{ key: key, station: st, there: text_column(r, "there") }))
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  Ok(None)
+}
+
+// Whether `chat` names an in-flight `coming:<ws>` session/thread in `ws` (must not be exposed or misreported as another workspace).
+fn session_is_coming_in_ws(db : sql_db::Db, ws : String, chat : String) -> Result[Bool,sql_db::SqlError] {
+  let reference = chat.split("?")[0]
+  let linked = peer_chat_location(reference)
+  let key = match linked { Some((_, _, k)) => k; None => reference }
+  match db.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
+    Some(r) => if sql_db::coming_ws_matches(optional(text_column(r, "ws")), ws) { return Ok(true) }
+    None => ()
+  }
+  let slash = reference.index_of("/")
+  if linked.is_none() && slash > 0 && slash < reference.length() - 1 && !reference.contains("://") {
+    match db.first(
+      "SELECT s.ws FROM threads t JOIN sessions s ON s.key=t.home WHERE t.channel=substr(?1,1,instr(?1,'/')-1) AND t.thread_ts=substr(?1,instr(?1,'/')+1) LIMIT 1",
+      [base_codec::json_str(reference)],
+    )? {
+      Some(r) => if sql_db::coming_ws_matches(optional(text_column(r, "ws")), ws) { return Ok(true) }
+      None => ()
+    }
+  }
+  Ok(false)
+}
+
 // The chat an agent names here (chat-configure.ts `resolveHere`): itself ("" or "self"), a session key, a link of this
 // station's in its workspace, or a thread's address, never another workspace's.
 fn configured_chat(db : sql_db::Db, cloud : base_codec::Json, ws : String, caller : String, chat : String) -> Result[String,sql_db::SqlError] {
@@ -498,7 +625,7 @@ fn configured_chat(db : sql_db::Db, cloud : base_codec::Json, ws : String, calle
   let thread = match peer_thread(db,cloud,ws,chat) {
     Ok(t) => t
     // (none in this workspace: another's, or none at all, said as others.ts `named` says it; a failed read as it failed)
-    Err(e) if e.message == "unknown chat in this workspace" => return Err(reject(unconfigured(db,chat)?))
+    Err(e) if e.message == "unknown chat in this workspace" => return Err(reject(unconfigured(db,ws,chat)?))
     Err(e) => return Err(e)
   }
   let home = text_column(thread,"home")
@@ -511,8 +638,11 @@ fn configured_chat(db : sql_db::Db, cloud : base_codec::Json, ws : String, calle
 }
 
 // Why `chat` names no chat of this workspace here (chat-configure.ts `resolveHere`, others.ts `named`).
-fn unconfigured(db : sql_db::Db, chat : String) -> Result[String,sql_db::SqlError] {
+fn unconfigured(db : sql_db::Db, ws : String, chat : String) -> Result[String,sql_db::SqlError] {
   let reference = chat.split("?")[0]
+  if session_is_coming_in_ws(db, ws, reference)? {
+    return Ok("no conversation " + reference + " on this station")
+  }
   let linked = peer_chat_location(reference)
   let key = match linked { Some((_,_,k)) => k; None => reference }
   if db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)])?.is_some() {
@@ -550,9 +680,26 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
     Some(_) => return Err(reject("for must be \"me\" or \"person\""))
   }
   let change = parse_change(args,presets)?
-  let target = configured_chat(db,cloud,ws,caller,field(args,"chat").trim())?
-  let key = base_codec::json_str(target)
+  let chat_ref = field(args,"chat").trim()
   let empty_eff = ConfigureEffect::{ before: RunShown::empty(), after: RunShown::empty(), updated: false, afresh_only: false, by: "", afresh: None }
+  let target = match configured_chat(db,cloud,ws,caller,chat_ref) {
+    Ok(t) => t
+    Err(e) => {
+      if chat_ref != "" && station_common::ascii_lower(chat_ref) != "self" {
+        match resolve_handed_chat(db, cloud, ws, chat_ref)? {
+          Some(info) => {
+            if change.is_none() && mode == "" {
+              return Ok((info.key, describe(db, base_codec::json_str(info.key))?, None, empty_eff))
+            }
+            return Err(reject(handed_configure_refusal(info)))
+          }
+          None => ()
+        }
+      }
+      return Err(e)
+    }
+  }
+  let key = base_codec::json_str(target)
   if change.is_none() && mode == "" { return Ok((target,describe(db,key)?,None,empty_eff)) }
   let was = lead_was(db,target)
   let non_afresh = has_non_afresh_change(change)
@@ -581,7 +728,16 @@ fn configure_title(db : sql_db::Db, owner : TurnOwner, remoting : Remoting, work
   let chat = field(args,"chat").trim()
   if chat == "" || station_common::ascii_lower(chat) == "self" { return Err(reject("title renames a chat you lead; rename this chat with chat_post's title")) }
   let cloud = remoting.cloud_state()
-  let target = configured_chat(db,cloud,workspace.unwrap_or(field(cloud,"workspace")),caller,chat)?
+  let ws = workspace.unwrap_or(field(cloud,"workspace"))
+  let target = match configured_chat(db,cloud,ws,caller,chat) {
+    Ok(t) => t
+    Err(e) => {
+      match resolve_handed_chat(db, cloud, ws, chat)? {
+        Some(info) => return Err(reject(handed_configure_refusal(info, action="rename")))
+        None => return Err(e)
+      }
+    }
+  }
   let (text,thread) = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(t,target,"",caller,given) })?
   told_led_chat(owner,target,"",caller,thread)
   Ok(text)

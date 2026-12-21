@@ -334,6 +334,10 @@ fn ReadingStepper::scope_page(
         return Ok(None)
       }
       let scopes : Array[(Int, String)] = [(1, asker.workspace), (2, "")]
+      match sql_db::handed_ws_key(asker.workspace) {
+        Some(hw) => scopes.push((1, hw))
+        None => ()
+      }
       if asker.workspace != "*" {
         scopes.push((1, "*"))
       }
@@ -633,6 +637,10 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
     ("authorKind", author_kind),
     ("author", author),
   ]
+  match st.ws {
+    Some(w) if sql_db::is_handed_ws(w) => message_refs.push(("handedOver", base_codec::json_bool(true)))
+    _ => ()
+  }
   // As the chat's own refs do: a Slack DM's hit shows "私信"/"DM" in the viewer's language.
   match st.row.channel {
     base_codec::Json::Str(c) => if c != "" { message_refs.push(("channel", base_codec::json_str(c))) }

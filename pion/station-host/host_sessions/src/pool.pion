@@ -81,9 +81,11 @@ fn format_search_groups(raw : String, station_id : String = "") -> String {
                     let text = field(h, "text")
                     let link = field(h, "link")
                     let chat = field(h, "chat")
+                    let handed = prop(h, "handedOver") is Bool(true)
                     let mut line = "- "
                     if title != "" { line = line + title }
                     else if chat != "" { line = line + chat }
+                    if handed { line = line + " [handed over]" }
                     if snippet != "" { line = line + ": " + snippet }
                     else if text != "" { line = line + ": " + text }
                     if link != "" { line = line + " " + link }
