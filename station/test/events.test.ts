@@ -4478,3 +4478,42 @@ test("overview resume opt-in tells siblings only the current change and falls ba
     await sibling.close();
   }
 });
+
+test("shared slim separates live relay recipients and replay without changing the event log", async () => {
+  const { events, rows, change } = setup(testClock().clock);
+  const controller = new AbortController();
+  const sinks: string[][] = [];
+  const send = (ids: number[], text: string) => { for (const id of ids) sinks[id]!.push(text); };
+  const relay = async (slim: boolean, since: string | null) => {
+    const frames: string[] = [];
+    const hub = { id: sinks.push(frames) - 1, send };
+    const headers: Record<string, string> = slim ? { "Stillfail-Shared-Slim": "1" } : {};
+    const answer = await events.open(viewer("lin@example.com"), "en", false, [], [], since, false, [], false, null, { hub, headers, signal: controller.signal });
+    (answer.body as unknown as { relay(send: (s: string) => void, ended: () => void): void }).relay((text) => frames.push(text), () => {});
+    return frames;
+  };
+  try {
+    const full = await relay(false, null);
+    const compact = await relay(true, null);
+    change({ type: "session", key: "1" });
+    await settle();
+    const at = events.eventHead()!;
+    const row = { id: "2", ws: "w", opened: [{ led: true, active: true, asks: true }], answered: [], answeredBy: "lin@example.com" };
+    rows["a@x"]!.push(row);
+    change({ type: "session", key: "2" });
+    await settle();
+    const replay = await relay(true, at);
+    const legacy = await relay(false, at);
+    await settle();
+    const data = (xs: string[]) => xs.join("").split("event: chat-shared\ndata: ").at(-1)!.split("\n")[0];
+    assert.equal(data(full), JSON.stringify(row));
+    assert.equal(data(legacy), data(full));
+    const projected = JSON.parse(data(compact)!);
+    assert.deepEqual(projected.openedCounts, [1, 1, 1]);
+    assert.ok(projected.openedDigest && !projected.opened && !projected.answered);
+    assert.equal(projected.answeredBy, row.answeredBy);
+    assert.equal(data(replay), data(compact));
+  } finally {
+    controller.abort();
+  }
+});

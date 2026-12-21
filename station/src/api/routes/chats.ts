@@ -1,4 +1,5 @@
 // The chat list and a chat's messages (admin/mod.rs: GET /chats, GET /threads/:id/entries), and its letters.
+import { sharedSlim } from "../shared-slim.ts";
 import { type Request, codedError, param } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { changed } from "./changed.ts";
@@ -23,6 +24,11 @@ const scoped = (r: Request) => ({
 /// it heard meanwhile and drops them later (`station_shared_watermark.pion`). None while no stream follows the log.
 const wholeShared = (r: Request) => param(r, "shared") === "1" && param(r, "archived") !== "1" && !r.query.some(([k]) => k === "session" || k === "thread");
 
+function sharedArgs(r: Request) {
+  const slim = sharedSlim(r.headers) && param(r, "archived") !== "1" && !r.query.some(([k]) => k === "session" || k === "thread");
+  return { viewer: r.viewer, sessions: null, threads: null, ...(slim ? { slim: true } : {}) };
+}
+
 export const routes = ({ read, events }: Tools): Route[] => [
   {
     method: "GET",
@@ -36,7 +42,7 @@ export const routes = ({ read, events }: Tools): Route[] => [
       if (wholeShared(r)) {
         // (taken before the read begins: see `wholeShared`)
         const at = events?.eventHead() ?? null;
-        return withEvent(await read(r, "sharedChats", { viewer: r.viewer, sessions: null, threads: null }), at);
+        return withEvent(await read(r, "sharedChats", sharedArgs(r)), at);
       }
       if (param(r, "shared") === "1") return read(r, "sharedChats", some ? scoped(r) : { viewer: r.viewer, sessions: null, threads: null });
       return some ? read(r, "chatRows", scoped(r)) : read(r, "chats", chatsOf(r));
@@ -48,7 +54,7 @@ export const routes = ({ read, events }: Tools): Route[] => [
     pattern: /^\/changed\/shared$/,
     handle: async (r: Request) => {
       const at = events?.eventHead() ?? null;
-      return withEvent(await changed(read, r, "sharedChats", { viewer: r.viewer, sessions: null, threads: null }, "id"), at);
+      return withEvent(await changed(read, r, "sharedChats", sharedArgs(r), "id"), at);
     },
   },
   {

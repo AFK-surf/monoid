@@ -563,7 +563,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.link.begun()
     self.set_state(ConnectionState::Connecting)
   }
-  let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  let headers : Array[(String, String)] = [("accept", "text/event-stream"), ("stillfail-shared-slim", "1")]
   if self.next_hub_bypass {
     self.next_hub_bypass = false
     headers.push((HUB_BYPASS_HEADER, "1"))

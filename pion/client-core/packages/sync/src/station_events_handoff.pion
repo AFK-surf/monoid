@@ -337,7 +337,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
   }
   self.stop_probe_retry()
   let path = self.subscription_path(self.last_event_id)
-  let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  let headers : Array[(String, String)] = [("accept", "text/event-stream"), ("stillfail-shared-slim", "1")]
   // (a stream of its own: `station.connect`, from as it is asked for to as it opens, its `GET /events` under it)
   let trace = match self.woke.reports {
     Some(r) if r.enabled => {

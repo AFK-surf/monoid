@@ -558,7 +558,7 @@ fn ClientCore::answer_chat_view(
       }
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
       self.spent_end("chat.with_opened", opened_from)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)

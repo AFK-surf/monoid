@@ -1036,7 +1036,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
             archive_epoch[0] = self.events.reconcile_read_epoch()
-            req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+            req_fn("GET", "/chats?shared=1", [("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                 return
@@ -1094,7 +1094,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                   return
                 }
                 archive_epoch[0] = self.events.reconcile_read_epoch()
-                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                   if self.transport_epoch != enqueue_epoch || self.events.stopped {
                     fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                     return
@@ -1257,7 +1257,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           match saved_check_tag {
             Some((check_etag, check_scope)) => {
               archive_epoch[0] = self.events.reconcile_read_epoch()
-              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return

@@ -280,7 +280,13 @@ fn Reader::answer_in(
     "searchChatList" => readops_chats::search_chat_list(db, args)
     "threadList" => readops_chats::thread_list(db)
     "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask)
-    "sharedChats" => readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+    "sharedChats" => {
+      let result = readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+      match result {
+        Ok(rows) if readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true)) => Ok(readops_core::shared_slim_list(rows))
+        _ => result
+      }
+    }
     "chatMarks" => readops_views::chat_marks(db, self.client, self.data, self.sep, ask)
     "entries" => readops_views::thread_entries(db, self.client, self.data, self.sep, ask)
     "letters" => readops_views::thread_letters(db, self.client, self.data, self.sep, ask)
@@ -339,7 +345,7 @@ fn Reader::answer_in(
                     Some(rs) => readops_core::sorted_runtimes_csv(rs)
                     None => ""
                   }
-                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, lang + "\u{0}" + rt_csv, sql_db::stringify_json(projected_list)))
+                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, readops_core::shared_scope(lang, rt_csv, readops_core::json_val(inner_args, "slim") is Some(base_codec::Json::Bool(true))), sql_db::stringify_json(projected_list)))
                 }
                 Ok(readops_core::changed_of(list, list_val, args))
               }

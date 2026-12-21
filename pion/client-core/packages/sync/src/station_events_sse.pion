@@ -791,7 +791,7 @@ fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) 
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
-  "v1\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+  "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
 fn StationEvents::write_overview(

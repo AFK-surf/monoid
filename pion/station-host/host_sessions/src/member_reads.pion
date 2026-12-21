@@ -113,7 +113,7 @@ fn answer_member_s1a_or_projected(
         let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
         if ps == 200 {
           let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(heads))
-          let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), lang_of(ask.headers) + "\u{0}" + rt_csv, pb)
+          let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), readops_core::shared_scope(lang_of(ask.headers), rt_csv, header_ci_opt(heads, "stillfail-shared-slim") == Some("1")), pb)
           if readops_core::if_none_match_hit(inm, tag) {
             ask.answer_headers(304, with_event([("etag", tag)]), "")
           } else if s1a_query_has(pairs, "check", "1") {
@@ -188,9 +188,10 @@ fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, Strin
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)
+  let slim = header_ci_opt(heads, "stillfail-shared-slim") == Some("1")
   let routed = match changed {
-    Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads))
-    None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang)
+    Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads), slim~)
+    None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, slim~)
   }
   match routed_refusal(routed) { Some(r) => return Some(r); None => () }
   let (op, args) = match routed {

@@ -1186,3 +1186,31 @@ test "member event joins keep across the busiest writes to sessions, threads and
   check(thread, true, false)
   db.close()
 }
+
+test "shared slim live and replay keep the log full" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("shared-slim")
+  let inbox = host_mesh::PlaneInbox::new()
+  let open_stream = fn(token : Int64, query : String) -> String {
+    let ask = host_mesh::MemberAsk::new(viewer_of("w2", true, "member"), "GET", "/events?noping=1" + query, "{\"Stillfail-Shared-Slim\":\"1\"}", "", token, inbox)
+    ds_must(ev.open_ready(ask, true, fn(_) { None }), "stream")
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Streamed(_, 200, _, body, _))) => body
+      _ => panic("stream response")
+    }
+  }
+  let _ = open_stream(1L, "")
+  ev.tell("muted", to([]), to([]), None)
+  let _ = inbox.input.try_recv()
+  let at = ev.log.at()
+  let row = to([("id", base_codec::json_str("p")), ("opened", base_codec::json_arr([to([])]))])
+  ev.tell("chat-shared", row, sees("ws", base_codec::json_str("w2")), None)
+  let live = match inbox.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => text
+    _ => panic("live frame")
+  }
+  let replay = open_stream(2L, "&since=" + at)
+  ds_must(ev.log.after(at)[0].text.contains(base_codec::json_stringify(row)), "full log")
+  ds_must(live.contains("\"openedCounts\":[1,0,0]") && live.contains("\"openedDigest\""), "projected live: " + live)
+  ds_must(replay.contains(live), "same event and id on replay: " + replay)
+}
