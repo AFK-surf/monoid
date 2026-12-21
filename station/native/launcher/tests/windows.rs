@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-//! The no-Node tests run the launcher directly with a Rust stand-in for the Pion station.
+//! The no-Node tests run the launcher directly or through stillfail-station-w with a Rust stand-in for the Pion station.
 //! The Node tests cover the launcher run as Windows' scheduled task runs it (stillfail-station-w, its child stillfail-station), with the
 //! stand-in for the station's Node side (fixtures/main.js) on a real Node ($STILLFAIL_NODE, else `node` on PATH): an
 //! update whose release has another launcher, handed over to it (run_windows.rs `renew`) as the installer does it
@@ -125,7 +125,11 @@ impl Drop for Station {
     fn drop(&mut self) {
         if let Some(mut wrapper) = self.wrapper.take() {
             // Give the launcher a chance to reap the station even if an assertion failed.
-            if matches!(wrapper.try_wait(), Ok(None)) && Self::request(wrapper.id().into(), "stop").is_ok() {
+            let direct = u64::from(wrapper.id());
+            let launcher = self.said().and_then(|j| j["pid"].as_u64()).filter(|&pid| pid != direct);
+            if matches!(wrapper.try_wait(), Ok(None))
+                && (launcher.is_some_and(|pid| Self::request(pid, "stop").is_ok()) || Self::request(direct, "stop").is_ok())
+            {
                 let start = Instant::now();
                 self.until("launcher cleanup", |_| {
                     !matches!(wrapper.try_wait(), Ok(None)) || start.elapsed() >= Duration::from_secs(5)
@@ -139,7 +143,7 @@ impl Drop for Station {
     }
 }
 
-/// What a connection to `port` is answered: "<pid of the Node serving> <mcp|admin>".
+/// The serving process reports its pid, optional build, and endpoint.
 fn answer(port: u16) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut said = String::new();
@@ -251,10 +255,22 @@ const STAND_IN: &str = r##"
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 
 fn arg(name: &str) -> PathBuf {
     env::args_os().skip_while(|v| v != name).nth(1).unwrap().into()
+}
+
+fn serve(reply: String) -> io::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    Ok(port)
 }
 
 fn main() -> io::Result<()> {
@@ -270,21 +286,36 @@ fn main() -> io::Result<()> {
     if data.join(format!("crash-{build}")).exists() {
         std::process::exit(1);
     }
+    let pid = std::process::id();
+    let ports = if env::args().any(|a| a == "--launcher-ports") { arg("--launcher-ports") } else { PathBuf::new() };
+    writeln!(OpenOptions::new().create(true).append(true).open(data.join("pion-ports"))?, "{pid} {build} {}", ports.display())?;
+    let admin = serve(format!("{pid} {build} admin\n"))?;
+    let mcp = serve(format!("{pid} {build} mcp\n"))?;
     let mut pipe = OpenOptions::new().read(true).write(true).open(arg("--launcher-pipe"))?;
     writeln!(pipe, r#"{{"ready":true,"version":"0.1.{build}"}}"#)?;
+    writeln!(pipe, r#"{{"serving":"admin","port":{admin}}}"#)?;
+    writeln!(pipe, r#"{{"serving":"mcp","port":{mcp}}}"#)?;
     pipe.flush()?;
-    writeln!(pipe, r#"{{"serving":"admin","port":1}}"#)?;
-    pipe.flush()?;
-    writeln!(pipe, r#"{{"serving":"mcp","port":2}}"#)?;
-    pipe.flush()?;
-    for line in BufReader::new(pipe).lines() {
-        let line = line?;
-        if line.contains(r#""stop""#) || line.contains(r#""handover""#) {
+    let mut reader = BufReader::new(pipe);
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 {
+        if line.contains(r#""carried""#) {
+            write!(OpenOptions::new().create(true).append(true).open(data.join("carried"))?, "{pid} {build} {line}")?;
+        }
+        if line.contains(r#""handover""#) {
+            if env::args().any(|a| a == "--launcher-carries") {
+                writeln!(reader.get_mut(), r#"{{"carry":{{"from":{pid},"build":"{build}"}}}}"#)?;
+                reader.get_mut().flush()?;
+            }
+            break;
+        }
+        if line.contains(r#""stop""#) {
             break;
         }
         if line.contains(r#""drain""#) {
             std::process::exit(1);
         }
+        line.clear();
     }
     Ok(())
 }
@@ -308,9 +339,16 @@ fn stand_in(dir: &Path) -> &'static [u8] {
 
 impl Station {
     fn pion_release(&self, build: u32) {
+        self.pion_release_with(build, b"");
+    }
+
+    fn pion_release_with(&self, build: u32, extra: &[u8]) {
         std::fs::create_dir_all(self.app.join("station")).unwrap();
         std::fs::create_dir_all(self.app.join(IN_APP)).unwrap();
-        std::fs::copy(launcher(), self.app.join(IN_APP).join("stillfail-station.exe")).unwrap();
+        let mut image = std::fs::read(launcher()).unwrap();
+        image.extend_from_slice(extra);
+        std::fs::write(self.app.join(IN_APP).join("stillfail-station.exe"), image).unwrap();
+        std::fs::copy(wrapper(), self.app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();
         std::fs::write(self.app.join("BUILD"), format!("{build}\n")).unwrap();
         std::fs::write(self.app.join("VERSION"), format!("0.1.{build}")).unwrap();
         let mut image = stand_in(&self.dir).to_vec();
@@ -322,8 +360,9 @@ impl Station {
         assert!(!self.app.join("node/node.exe").exists() && !self.app.join("station/main.js").exists());
     }
 
-    fn start_pion(&mut self) -> u64 {
-        let child = Command::new(self.app.join(IN_APP).join("stillfail-station.exe"))
+    fn pion_command(&self, exe: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(exe);
+        command
             .args(["run", "--app"]).arg(&self.app).arg("--data").arg(&self.data).args(["--port", "0"])
             .env_remove("STILLFAIL_NODE")
             .env_remove("STILLFAIL_CONFIG")
@@ -333,13 +372,50 @@ impl Station {
             .env_remove("STILLFAIL_LAUNCHER_FOLLOWED")
             .env_remove("STILLFAIL_DATA")
             .env("STILLFAIL_NO_RESCUE", "1")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn start_pion_wrapped(&mut self) {
+        self.wrapper = Some(self.pion_command(self.app.join(IN_APP).join("stillfail-station-w.exe")).spawn().unwrap());
+    }
+
+    fn start_pion(&mut self) -> u64 {
+        let child = self.pion_command(self.app.join(IN_APP).join("stillfail-station.exe"))
             .env("STILLFAIL_LAUNCHER_TIMES", "backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000")
-            .stdin(Stdio::null())
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(self.data.join("stillfail.log")).unwrap())
             .spawn().unwrap();
         let pid = child.id();
         self.wrapper = Some(child);
         u64::from(pid)
+    }
+
+    fn pion_ports(&self, build: u32) -> (u16, u16) {
+        let log = self.file("pion-ports");
+        let build = build.to_string();
+        let line = log.lines().rev().find(|line| line.split_whitespace().nth(1) == Some(build.as_str())).expect(&log);
+        let (mcp, admin) = line.split_whitespace().nth(2).unwrap().split_once(',').unwrap();
+        (mcp.parse().unwrap(), admin.parse().unwrap())
+    }
+
+    fn pion_update(&self, first: u64) {
+        std::fs::rename(&self.app, self.dir.join("app.old-1")).unwrap();
+        self.pion_release_with(16818, b"another pion launcher");
+        self.ask(first, "handover");
+    }
+
+    fn check_pion_handover(&self, ports: (u16, u16), old: u32) {
+        assert_eq!(self.pion_ports(16818), ports);
+        let new = pion_answers(ports, 16818);
+        assert_ne!(new, old);
+        let prefix = format!("{new} 16818 ");
+        self.until("new Pion received the old Pion's state", |s| {
+            s.file("carried").lines().filter_map(|line| line.strip_prefix(&prefix)).any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|msg| {
+                    msg["op"] == "carried" && msg["carried"]["from"] == old && msg["carried"]["build"] == "16817"
+                })
+            })
+        });
     }
 
     fn stop_pion(&mut self) {
@@ -433,4 +509,64 @@ fn windows_no_node_same_version_transient_recovery() {
     assert!(trials.len() >= 2 && trials[1] >= trials[0] + failure["delayMs"].as_u64().unwrap() - 1, "{trials:?}");
     assert!(!s.data.join(BREAKER).try_exists().unwrap());
     s.stop_pion();
+}
+
+fn pion_answers((mcp, admin): (u16, u16), build: u32) -> u32 {
+    let reply = answer(admin);
+    let pid = reply.split_whitespace().next().unwrap().parse::<u32>().unwrap();
+    assert_eq!(reply, format!("{pid} {build} admin"));
+    assert_eq!(answer(mcp), format!("{pid} {build} mcp"));
+    pid
+}
+
+#[test]
+fn windows_pion_update_with_another_launcher_renews_ports_carry_and_lock_without_node() {
+    let mut station = Station::empty("pion-renew");
+    station.pion_release_with(16817, b"");
+    station.start_pion_wrapped();
+    let serving = |s: &Station, version: &str| {
+        s.said().is_some_and(|j| j["version"] == version && j["startedAt"].as_u64().unwrap_or_default() > 0)
+    };
+    station.until("first Pion serving", |s| serving(s, "0.1.16817"));
+    let first = station.said().unwrap()["pid"].as_u64().unwrap();
+    let ports = station.pion_ports(16817);
+    let old = pion_answers(ports, 16817);
+
+    station.pion_update(first);
+    station.until("new Pion serving", |s| serving(s, "0.1.16818"));
+    let said = station.said().unwrap();
+    let second = said["pid"].as_u64().unwrap();
+    assert_ne!(second, first, "{said}");
+    assert_eq!(said["renewedFrom"].as_u64(), Some(first), "{said}");
+    station.check_pion_handover(ports, old);
+    station.until("first launcher exited", |_| !alive(first));
+    assert!(station.wrapper.as_mut().unwrap().try_wait().unwrap().is_none());
+
+    let held = station.pion_command(launcher()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert_eq!(held.code(), Some(3), "the new launcher holds station.lock");
+    station.ask(second, "stop");
+    station.until("wrapper stopped", |_| !alive(second));
+    let status = station.wrapper.as_mut().unwrap().wait().unwrap();
+    let log = station.file("stillfail.log");
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert!(log.contains("takes the place of launcher"), "{log}");
+    assert!(log.contains("handing over from"), "{log}");
+}
+
+#[test]
+fn windows_pion_handover_without_renew_preserves_launcher_ports_and_carry_without_node() {
+    let mut station = Station::empty("pion-norenew");
+    station.pion_release_with(16817, b"");
+    let first = station.start_pion();
+    station.until("first Pion serving", |s| s.serving(first, "0.1.16817"));
+    let ports = station.pion_ports(16817);
+    let old = pion_answers(ports, 16817);
+
+    station.pion_update(first);
+    station.until("new Pion serving", |s| s.serving(first, "0.1.16818"));
+    let said = station.said().unwrap();
+    assert_eq!(said["pid"], first, "{said}");
+    assert!(said.get("renewedFrom").is_none(), "{said}");
+    station.check_pion_handover(ports, old);
+    station.stop_pion();
 }
