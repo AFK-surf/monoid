@@ -291,6 +291,8 @@ pub struct ClientCore {
   drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
   mut live : Bool
+  /// A silent push may read its own station before any live stream starts.
+  pub mut push_only : Bool
   pub router : protocol::Slice1Router
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
@@ -807,6 +809,7 @@ pub fn ClientCore::new(
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
+    push_only: false,
     router: router,
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),

@@ -255,6 +255,7 @@ fn slots_mounted(sess : RuntimeSession) -> Bool {
 fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::ClientCore) -> RuntimeSession {
   // A drain already in progress captured the slots before this one existed.
   if dev.slots.wake.draining { dev.slots.wake.opened = true }
+  core.push_only = dev.core.push_only
   core.router.set_unseen_later(true)
   RuntimeSession::{
     ..dev,
@@ -772,7 +773,7 @@ fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : St
   let _ = reconcile_station_autodial(slot)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`; nothing of the generations
   // moved, the others' pages as they were: a slot new to the account held nothing before it)
-  slot.core.personal_read_soon(None)
+  if !slot.core.push_only { slot.core.personal_read_soon(None) }
   replay_device_calls(slot)
   Ok(())
 }
@@ -979,7 +980,7 @@ fn startup_primary_sub(accounts : Array[AccountInfo], prefs_map : Map[String, ba
 fn open_startup_slots(sess : RuntimeSession, known_primary : Bool) -> Unit {
   let primary_sub = slot_sub(sess)
   for a in sess.accounts {
-    if a.sub != primary_sub && !sess.slots.deferred.contains(a.sub) {
+    if a.sub != primary_sub && slot_of(sess, a.sub).is_none() && !sess.slots.opening.contains(a.sub) && !sess.slots.deferred.contains(a.sub) {
       sess.slots.deferred.push(a.sub)
     }
   }
@@ -992,6 +993,7 @@ fn open_startup_slots(sess : RuntimeSession, known_primary : Bool) -> Unit {
 /// (the owner `device/choice` keeps for the workspace asked) next, the rest in sign-in order, each once the one
 /// opening before it is open or not; one that could not be mounted this run is not opened again here.
 fn open_deferred_slots(sess : RuntimeSession, prefer : Option[String] = None) -> Unit {
+  if sess.core.push_only { return }
   let dev = slot_dev(sess)
   if dev.stopped || dev.core.db_account_sub.is_none() {
     return

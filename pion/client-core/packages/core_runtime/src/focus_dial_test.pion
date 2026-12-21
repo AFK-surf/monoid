@@ -223,3 +223,19 @@ test "focus dial: a station's wait ending in a wake dials it and drains as ever"
   f.s.dispose()
   set_current_session(None)
 }
+
+test "focus dial: hide pauses other workspaces and show resumes them" {
+  let f = fdl_scene(1, 3, true)
+  fdl_send("{\"id\":71,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  f.h.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  let _ = f.h.rt.run_ready()
+  let _ = fdl_wakes(f)
+  fdl_must(f.sess.autodialed.length() == 1, "only the visible workspace remains linked")
+  fdl_focus(72, IT_WS1)
+  f.h.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  let _ = f.h.rt.run_ready()
+  let _ = fdl_wakes(f)
+  fdl_all_linked(f, 1, "after show")
+  f.s.dispose()
+  set_current_session(None)
+}

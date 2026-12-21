@@ -109,7 +109,15 @@ fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]]
     None
   }
   let routes : Map[String, String] = Map::new()
+  let targets : Map[String, Bool] = Map::new()
+  if sess.core.push_only {
+    for address in sess.mesh_transports.keys() {
+      let slash = address.index_of("/")
+      if slash > 0 { targets.set(address.slice(0, slash), true) }
+    }
+  }
   for ws in all_routes.keys() {
+    if sess.core.push_only && !targets.contains(ws) { continue }
     if !linked.contains(ws) {
       continue
     }
@@ -123,6 +131,7 @@ fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]]
 }
 
 fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
+  if sess.core.push_only { return }
   // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
   if sess.cloud.is_none() && sess.origin == "" {
     return
@@ -156,6 +165,9 @@ fn station_transport_for(
   mesh_transport : sync::StationTransport,
   get_cred : (String, Bool, sync::EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit,
 ) -> sync::Transport {
+  if sess.core.push_only && sess.hub_pool is Some(pool) {
+    pool.configure(linked_hub_routes(sess))
+  }
   let account_epoch = sess.core.account_epoch
   let eligible = fn() -> Bool {
     !sess.stopped && sess.core.account_epoch == account_epoch && sess.core.can_read_station(address)

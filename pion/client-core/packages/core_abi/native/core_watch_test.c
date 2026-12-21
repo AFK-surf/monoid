@@ -47,7 +47,7 @@ static void arm(void) { arms++; }
 static void starting(const char *dir, const char *origin, int beta, void *ctx) {
     (void)dir;
     (void)origin;
-    (void)beta;
+    check(beta == 0 && mb_core_started_for_push());
     (void)ctx;
     dispatch_semaphore_signal(taken);
     dispatch_semaphore_wait(release_worker, DISPATCH_TIME_FOREVER);
@@ -65,7 +65,7 @@ int main(void) {
     release_worker = dispatch_semaphore_create(0);
     mb_core_driver_t driver = {.on_start = starting, .on_send = hold, .on_stop = stopping};
     mb_core_register_driver(&driver);
-    mb_core_start(".", "", 0, NULL, NULL);
+    mb_core_start_push_only(".", "", 0, NULL, NULL);
     await_signal(taken);
     mb_core_wake();
     check(arms == 0 && !(mb_core_watch_ticket() & 1));

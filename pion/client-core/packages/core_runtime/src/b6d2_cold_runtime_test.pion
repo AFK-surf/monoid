@@ -155,7 +155,7 @@ fn ColdRun::value(self : ColdRun, id : Int) -> base_codec::Json {
   panic("missing value " + id.to_string())
 }
 
-fn cold_run(s : sqlite_shell::SqliteShell, drive : (ColdRun) -> Unit, storage : Map[String,Bytes] = Map::new(), multi : Bool = false, slow : Bool = false) -> ColdRun {
+fn cold_run(s : sqlite_shell::SqliteShell, drive : (ColdRun) -> Unit, storage : Map[String,Bytes] = Map::new(), multi : Bool = false, slow : Bool = false, push_only : Bool = false) -> ColdRun {
   let r = ColdRun::{opens:[],reads:[],writes:[],frames:[],entry_rows:0,made:0,index:-1,startup:0L,startup_reads:0,lookups:0,first_ms:0L}
   let rt = effect::Runtime::new_at(None,COLD_NOW)
   pion_rt_test_set_now_ms(COLD_NOW)
@@ -198,7 +198,7 @@ fn cold_run(s : sqlite_shell::SqliteShell, drive : (ColdRun) -> Unit, storage : 
     }
     done()
   }
-  let started = start_runtime_on_shell("/cold","",false,None,COLD_NOW,acquire_dir_owner_lock("/cold"),rt,sh,drain,fn() -> Unit {})
+  let started = start_runtime_on_shell("/cold",if push_only { IT_ORIGIN } else { "" },false,None,COLD_NOW,acquire_dir_owner_lock("/cold"),rt,sh,drain,fn() -> Unit {},push_only=push_only)
   cold_check(started == 1,emitted_text())
   r.startup = rt.now() - COLD_NOW
   r.startup_reads = r.reads.length()
@@ -654,5 +654,112 @@ test "b6d2: a chat subscription appends a new message and patches the same messa
   cold_eq(ca(expanded,"messages")[0],"seq",ci(1))
   cold_check(ca(expanded,"messages").length() == 61,"expanded")
   cold_eq(expanded,"more",base_codec::json_bool(false))
+  s.dispose()
+}
+
+fn push_seed(s : sqlite_shell::SqliteShell, sub : String, ws : String) -> Unit {
+  let db = cold_account(s, sub=sub)
+  cold_put(db, "INSERT INTO account_doc(name,json) VALUES ('me',?)", [cs(me_json(sub, [ws]))])
+  cold_put(db, "INSERT INTO workspace(id,json) VALUES (?,?)", [cs(ws), cs(workspace_json(ws, [IT_ST1, IT_ST2]))])
+  let st = ws + "/" + IT_ST1
+  cold_put(db, "INSERT INTO thread(station,id,listed,last,first_member,surface,json) VALUES (?,7,1,1,'s-1','chat',?)",
+    [cs(st), cs("{\"id\":7,\"last\":1,\"sessions\":[{\"session\":\"s-1\"}]}")])
+  cold_put(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,1,?)", [cs(st), cs("{\"kind\":\"message\",\"n\":1,\"text\":\"old\"}")])
+  db.close()
+}
+
+test "push only: cold wake attaches one transport, bring persists the entry before takeover" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s1", IT_WS1)
+  let address = IT_WS1 + "/" + IT_ST1
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let sess = match current_session() { Some(v) => v; None => panic("no session") }
+    let cloud = match sess.cloud { Some(v) => v; None => panic("no cloud") }
+    cold_wake()
+    cold_check(sess.autodial_runs == 0 && sess.autodial_wait_turn == 0 && sess.mesh_transports.length() == 0 && !cloud.is_events_ws_running(), "no background startup")
+    run.send("{\"id\":61,\"call\":\"client.wake\",\"params\":{\"station\":\"" + address + "\",\"away\":600000}}")
+    cold_wake()
+    cold_check(sess.mesh_transports.keys() == [address] && !sess.live_sync_enabled, "only target attached")
+    cold_check(sess.core.station_events(address) is Some(ev) && !ev.is_running(), "no event stream")
+    // Stand in only for the target's wire. The runtime still sees the station as offline.
+    let st = RgnStation::{ asked: [], answered: [] }
+    sess.core.attach_station_transport(address, st.transport(), workspace=IT_WS1)
+    run.send("{\"id\":62,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + address + "\",\"session\":\"s-1\",\"seq\":2}}")
+    cold_wake()
+    let path = "/threads/7/entries?after=1&limit=50"
+    cold_check(st.asked.length() == 1 && st.count("GET", path) == 1, "only requested page " + if st.asked.length() > 0 { st.asked[0].1 } else { "missing" })
+    let _ = st.answer("GET", path, 200, "{\"last\":2,\"entries\":[{\"thread\":7,\"kind\":\"message\",\"n\":2,\"text\":\"new\",\"at\":2}]}")
+    cold_wake()
+    cold_check(store::get_entry_json(sess.db, address, 7, 2) is sql::SqlResult::Ok(Some(_)), "saved new message")
+    cold_check(emitted("\"id\":62,\"ok\":null") == 1 && st.asked.length() == 1 && !cloud.is_events_ws_running(), "completed without live sync")
+    run.send("{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}")
+    cold_wake()
+    cold_check(sess.live_sync_enabled && sess.mesh_transports.length() == 2 && cloud.is_events_ws_running(), "full sync after takeover")
+    let runs = sess.autodial_runs
+    run.send("{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}")
+    cold_check(sess.autodial_runs == runs, "promote once")
+  }, push_only=true)
+  s.dispose()
+}
+
+test "push only: only the cached owner opens for notice.bring without a wake" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s2", IT_WS2)
+  push_seed(s, "s1", IT_WS1)
+  let storage : Map[String,Bytes] = Map::new()
+  storage.set("device/prefs", ("{\"device\":{\"workspace\":\"" + IT_WS2 + "\"}}").to_bytes())
+  storage.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\",\"" + IT_WS2 + "\":\"s2\"}}").to_bytes())
+  let address = IT_WS1 + "/" + IT_ST1
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    cold_check(slot_sub(dev) == "s2" && all_slots(dev).length() == 1 && !run.opens.contains("account-s1") && !run.opens.contains("account-s3"), "no deferred accounts")
+    run.send("{\"id\":63,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + address + "\",\"session\":\"s-1\",\"seq\":1}}")
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    let owner = match slot_of(dev, "s1") { Some(v) => v; None => panic("missing owner " + run.opens.join(",")) }
+    cold_check(owner.mesh_transports.keys() == [address] && dev.mesh_transports.length() == 0 && !run.opens.contains("account-s3"), "only owner and target " + run.opens.join(","))
+    cold_check(!owner.live_sync_enabled && owner.cloud is Some(c) && !c.is_events_ws_running(), "no live sync in secondary")
+  }, storage=storage, multi=true, push_only=true)
+  s.dispose()
+}
+
+test "push only: subscribe and explicit show also take over" {
+  for msg in ["{\"id\":20,\"subscribe\":{\"topic\":\"prefs\"}}", "{\"id\":21,\"call\":\"client.focus\",\"params\":{\"visible\":true}}"] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    push_seed(s, "s1", IT_WS1)
+    let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+      let dev = match current_session() { Some(v) => v; None => panic("no session") }
+      run.send("{\"id\":19,\"call\":\"client.focus\",\"params\":{\"visible\":false}}")
+      cold_check(dev.autodial_runs == 0, "hide preserves push mode")
+      run.send(msg)
+      cold_check(dev.live_sync_enabled && dev.mesh_transports.length() == 2, "takeover " + msg)
+    }, push_only=true)
+    s.dispose()
+  }
+}
+
+test "push only: notice.pushed routes by workspace and answers an unknown workspace without waiting" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s2", IT_WS2)
+  push_seed(s, "s1", IT_WS1)
+  let storage : Map[String,Bytes] = Map::new()
+  storage.set("device/prefs", ("{\"device\":{\"workspace\":\"" + IT_WS2 + "\"}}").to_bytes())
+  storage.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\",\"" + IT_WS2 + "\":\"s2\"}}").to_bytes())
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    cold_check(slot_sub(dev) == "s2" && all_slots(dev).length() == 1 && !run.opens.contains("account-s1") && !run.opens.contains("account-s3"), "no deferred accounts")
+    run.send("{\"id\":64,\"call\":\"notice.pushed\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+    cold_wake()
+    let owner = match slot_of(dev, "s1") { Some(v) => v; None => panic("push missed the cached owner") }
+    run.collect()
+    cold_check(base_codec::json_get(run.frame(64), "ok").is_some() && slots_multi(dev) && !run.opens.contains("account-s3"), "owner answered")
+    run.send("{\"id\":65,\"call\":\"notice.pushed\",\"params\":{\"workspace\":\"unknown\"}}")
+    cold_check(base_codec::json_get(run.frame(65), "ok").is_some() && !run.opens.contains("account-s3"), "unknown workspace answered immediately")
+    cold_check(dev.mesh_transports.length() == 0 && owner.mesh_transports.length() == 0, "no station for notice.pushed")
+  }, storage=storage, multi=true, push_only=true)
   s.dispose()
 }
