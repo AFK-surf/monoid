@@ -9,6 +9,9 @@ import "sql_db"
 import "station_mesh"
 import "station_sys"
 
+let HANDOFF_PERSON_MESSAGES : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.n ASC LIMIT 50"
+let HANDOFF_THREAD_MESSAGES : String = "SELECT e.ts,e.author,e.text,e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.thread=?2 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.n ASC"
+
 fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   match job {
     Start(j) => run_cross_station_handoff_job(w, j, sched_cache)
@@ -561,7 +564,7 @@ fn handoff_collect_window_triggers(
     }
   }
   match db.all(
-    "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.n ASC LIMIT 50",
+    HANDOFF_PERSON_MESSAGES,
     [base_codec::json_str(key)],
   ) {
     Ok(rows) => {
@@ -646,7 +649,7 @@ fn try_submit_cross_station_handoff(
     // starts after max_n, so include the backlog that predates this snapshot.
     let rows = if reason == "model_change" {
       match db.all(
-        "SELECT e.ts,e.author,e.text,e.attachments FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.thread=?2 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.n ASC",
+        HANDOFF_THREAD_MESSAGES,
         [base_codec::json_str(key),sql_db::int64_to_json(t.thread_id)],
       ) {
         Ok(rs) => rs

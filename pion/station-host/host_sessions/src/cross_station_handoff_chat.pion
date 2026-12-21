@@ -11,6 +11,9 @@ import "host_upkeep"
 import "sql_db"
 import "station_sys"
 
+let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
+let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
+
 let HANDOFF_CHAT_PREPARE : String = "session.handoff.chat.prepare"
 let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
 let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
@@ -468,7 +471,7 @@ fn handoff_chat_export_pages_ro_full(
     let mut del_n = -1L
     while true {
       let rows = match db.all(
-        "SELECT thread, n, session, delivered_at FROM deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4",
+        HANDOFF_DELIVERY_PAGE,
         [key_j, tid_j, sql_db::int64_to_json(del_n), lim_j],
       ) {
         Ok(rs) => rs
@@ -483,7 +486,7 @@ fn handoff_chat_export_pages_ro_full(
     let mut ldel_n = -1L
     while true {
       let rows = match db.all(
-        "SELECT thread, n, session, delivered_at FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4",
+        HANDOFF_LETTER_PAGE,
         [key_j, tid_j, sql_db::int64_to_json(ldel_n), lim_j],
       ) {
         Ok(rs) => rs

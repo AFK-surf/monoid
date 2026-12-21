@@ -8,6 +8,11 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+let HANDOFF_HAS_MESSAGE : String = "SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
+let HANDOFF_HAS_LETTER : String = "SELECT 1 FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
+let HANDOFF_DELETE_MESSAGES : String = "DELETE FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
+let HANDOFF_DELETE_LETTERS : String = "DELETE FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
+
 fn handoff_json_opt_val(obj : base_codec::Json, key : String) -> base_codec::Json {
   match base_codec::json_get(obj, key) { Some(v) => v; None => base_codec::json_null() }
 }
@@ -557,10 +562,10 @@ fn handoff_chat_activate_db(
     // P2-1: only fallback-queue the latest person message or incoming letter on `rate_limit` when unanswered.
     let reason = field(meta, "reason")
     if reason == "rate_limit" {
-      let has_pending = match t.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(session_key)]) {
+      let has_pending = match t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]) {
         Ok(Some(_)) => true
         _ => false
-      } || match t.first("SELECT 1 FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(session_key)]) {
+      } || match t.first(HANDOFF_HAS_LETTER, [base_codec::json_str(session_key)]) {
         Ok(Some(_)) => true
         _ => false
       }
@@ -821,8 +826,8 @@ fn handoff_chat_cleanup_prepared(
         true,
       )
       let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
-      let _ = t.run("DELETE FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
-      let _ = t.run("DELETE FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL", [k])
+      let _ = t.run(HANDOFF_DELETE_MESSAGES, [k])
+      let _ = t.run(HANDOFF_DELETE_LETTERS, [k])
       Ok(())
     }, fn(e : sql_db::SqlError) -> String { e.message })
     if cleanup.is_ok() { host_upkeep::invalidate_archive_watermark(); enqueue_usage_maintenance() }

@@ -107,7 +107,7 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
     }
     case "deliveries": {
       const [t, n] = (after as [number, number] | null) ?? [-1, -1];
-      return all("SELECT * FROM deliveries WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
+      return all("SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
     }
     case "usage": {
       // (by its session's index, usage_session (session, at), then its id)

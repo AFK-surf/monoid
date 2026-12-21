@@ -382,7 +382,7 @@ test "CMFT R6: single-read deliver_pending prepare fails closed on cloud_channel
   debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
   debug_assert(
     db.exec(
-      "CREATE TABLE IF NOT EXISTS handed_over (session TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS letters (thread INTEGER, n INTEGER, at INTEGER, text TEXT); CREATE TABLE IF NOT EXISTS letter_deliveries (session TEXT, thread INTEGER, n INTEGER, delivered_at INTEGER);",
+      "CREATE TABLE IF NOT EXISTS handed_over (session TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS letters (thread INTEGER, n INTEGER, at INTEGER, text TEXT); CREATE TABLE IF NOT EXISTS letter_deliveries (session TEXT, thread INTEGER, n INTEGER, delivered_at INTEGER); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;",
     ).is_ok(),
     "pending_batches auxiliary schema",
   )
