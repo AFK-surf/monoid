@@ -63,6 +63,7 @@ pub fn ClientCore::commit_cloud_me(
   previous_workspaces : Option[Array[String]] = None,
   patch_workspace : Option[String] = None,
   effective_me_out : Option[Array[base_codec::Json]] = None,
+  cached_station_counts : Option[Map[String, Int]] = None,
 ) -> Result[Bool, String] {
   if me.sub.length() == 0 {
     return Err("account_sub_mismatch: empty /v1/me sub")
@@ -241,12 +242,17 @@ pub fn ClientCore::commit_cloud_me(
   let ws_upserted_rows : Array[(String, base_codec::Json)] = []
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
+    // The list refresh can check open views against the rows we already read, without another query per workspace.
+    let existing_opt = if rejoined_set.contains(wid) { None } else { existing_ws_rows.get(wid) }
+    if cached_station_counts is Some(counts) && existing_opt is Some(row) &&
+    base_codec::json_get(row, "stations") is Some(base_codec::Json::Arr(stations)) {
+      counts.set(wid, stations.length())
+    }
     if !applies(wid) {
       continue
     }
     match raw_me_ws_items.get(wid) {
       Some(me_item) => {
-        let existing_opt = if rejoined_set.contains(wid) { None } else { existing_ws_rows.get(wid) }
         let merged_row = merge_me_summary_into_workspace_row(existing_opt, me_item)
         let unchanged = match existing_opt {
           Some(old) => present::cj_eq(old, merged_row)
