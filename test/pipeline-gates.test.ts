@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -1142,6 +1142,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
+    "publish-readers-now": "publish-reader-steps",
     "natives-build-wasm": "hosted-build-steps", "natives-build-android": "hosted-build-steps",
     "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
     "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
@@ -1171,6 +1172,11 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   }
   assert.match(jobBlock(pipeline, "natives-build-linux"), /^    steps: &hosted-build-steps$/m);
   assert.match(jobBlock(pipeline, "natives-readers-linux"), /^    steps: &hosted-reader-steps$/m);
+  assert.match(jobBlock(mainNatives, "publish-readers"), /^    steps: &publish-reader-steps$/m);
+  const now = jobBlock(mainNatives, "publish-readers-now");
+  assert.deepEqual(needsOf(now), ["plan"]);
+  assert.match(now, /^    steps: \*publish-reader-steps$/m);
+  assert.match(now, /fromJSON\(needs.plan.outputs.readers_now_matrix\)/);
   assert.match(jobBlock(stable, "station-natives-linux"), /^    steps: &station-natives-linux-steps$/m);
 });
 
@@ -1180,6 +1186,10 @@ test("beta-station: wait-natives waits out a cold publisher: 12 minutes, its dea
   assert.match(wait, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
   assert.ok(695 <= 12 * 60 - 5 - 10, "the deadline ends before the runner cuts the job");
   assert.match(wait, /grace=30/);
+  assert.match(wait, /last_liveness=0/);
+  assert.ok(wait.includes('if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge 15 ]; then'));
+  assert.match(wait, /last_liveness=\$now\s+pipe_json=\$\(gh api/);
+  assert.ok(wait.includes("sleep $(( rem < 5 ? rem : 5 ))"));
   assert.match(wait, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
   const timeouts = readFileSync(new URL("../scripts/ci-timeouts.py", import.meta.url), "utf8");
   assert.match(timeouts, /^    \("beta-station\.yml", "wait-natives"\): 12,$/m);
@@ -2785,6 +2795,43 @@ writeFileSync("deltas/${fragment}", "{}");`);
     assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
   });
 }
+
+test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {
+  const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
+  const name = "app-windows-arm64-${{ github.sha }}";
+  const upload = jobs["windows-arm64"]!.steps!.find(s => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === name);
+  const paths = String(upload?.with?.path).trim().split("\n");
+  assert.deepEqual(paths, [
+    "pion/app/out/setup-arm64/*.exe", "pion/app/out/setup-arm64/*.exe.raw.sha256",
+    "pion/app/out/reports-arm64/reports_test_win-arm64.exe", "pion/app/out/reports-arm64/reports_test_win-x64.exe",
+    "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs", "pion/updater/packages/updater_sys/native",
+  ]);
+  const steps = jobs["windows-arm64-setup"]!.steps!;
+  assert.match(steps[0]!.run!, /Add-MpPreference -ExclusionPath/);
+  assert.ok(!steps.some(s => s.uses?.startsWith("actions/checkout@") || s.run?.includes("rm -rf .git")));
+  const download = steps.find(s => s.uses?.startsWith("actions/download-artifact@"));
+  assert.equal(download?.with?.name, name);
+  assert.equal(download?.with?.path, "${{ runner.temp }}/setup");
+  const runs = steps.map(s => s.run).join("\n");
+  for (const path of paths.slice(2, 4)) assert.ok(runs.includes('"$RUNNER_TEMP/setup/' + path.slice(5) + '"'));
+  assert.ok(runs.includes('exe=$(ls "$RUNNER_TEMP"/setup/app/out/setup-arm64/stillfail-setup-*.exe)'));
+  assert.ok(runs.includes('bash "$RUNNER_TEMP/setup/app/e2e/win/setup.sh" "$exe"'));
+  const logs = steps.find(s => s.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(String(logs?.with?.path).trim().split("\n"), [
+    "${{ runner.temp }}/setup/app/out/setup-arm64/*.log", "${{ runner.temp }}/setup/app/out/setup-arm64/result.txt",
+  ]);
+
+  // The artifact strips the common pion/ directory.
+  const dir = mkdtempSync(join(tmpdir(), "arm64-setup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, path.slice(5)), { recursive: true });
+  const d = join(dir, "app/e2e/win");
+  const setup = readFileSync(join(d, "setup.sh"), "utf8");
+  for (const path of ["../../scripts/waitfor.mjs", "../../../updater/packages/updater_sys/native"]) {
+    assert.ok(setup.includes('"$D/' + path + '"'));
+    assert.ok(existsSync(join(d, path)), path);
+  }
+});
 
 test("preview publishes each successful Windows build only on main pushes", () => {
   const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
