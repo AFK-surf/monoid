@@ -486,18 +486,6 @@ fn pending_has_workspace(db : sql::Sql, cache_key : String, workspace : String) 
   false
 }
 
-// SQLite BINARY compares unsigned UTF-8 bytes, including across the BMP boundary.
-fn utf8_bytes_cmp(a : String, b : String) -> Int {
-  let x = a.to_bytes()
-  let y = b.to_bytes()
-  for i in 0..<x.length() {
-    if i == y.length() { return 1 }
-    let diff = x[i].to_int() - y[i].to_int()
-    if diff != 0 { return diff }
-  }
-  x.length() - y.length()
-}
-
 fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, prefix : String, end_exclusive : String) -> Bool {
   if let Some(map) = pending_map(db, cache_key) {
     for k in map.keys() {
@@ -505,7 +493,8 @@ fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, p
       if cut < 0 { continue }
       if k.slice(0, cut) != workspace { continue }
       let key = k.slice(cut + 1, k.length())
-      if utf8_bytes_cmp(key, prefix) >= 0 && utf8_bytes_cmp(key, end_exclusive) < 0 { return true }
+      // Pion compares strings by unsigned UTF-8 bytes (memcmp), as SQLite BINARY does.
+      if key >= prefix && key < end_exclusive { return true }
     }
   }
   false
@@ -576,9 +565,13 @@ fn pref_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
   pref_flush_pending(b)
 }
 
+fn pref_can_stage(key : String) -> Bool {
+  !is_vault_or_lock_pref_key(key) && !is_choice_usual_pref_key(key) && !key.starts_with("heard:")
+}
+
 pub fn pref_stage_in_soon(db : sql::Sql, workspace : String, key : String, raw : String) -> sql::SqlResult[Unit] {
   if db.is_read_only() || db.is_closed() { return sql::SqlResult::Ok(()) }
-  if !heard_can_hold(db) || is_vault_or_lock_pref_key(key) || is_choice_usual_pref_key(key) || key.starts_with("heard:") {
+  if !heard_can_hold(db) || !pref_can_stage(key) {
     return put_workspace_pref_in_burst(sql::Burst::in_step(db), workspace, key, raw)
   }
   match pref_pending_get(db, workspace, key) {
@@ -591,19 +584,62 @@ pub fn pref_stage_in_soon(db : sql::Sql, workspace : String, key : String, raw :
   sql::SqlResult::Ok(())
 }
 
+fn pref_unchanged(db : sql::Sql, workspace : String, key : String, raw : String) -> Bool {
+  if pref_pending_has(db, workspace, key) || heard_pending_get(db, workspace, key).is_some() { return false }
+  match row_cache_get_workspace_pref_tagged(db, workspace, key) {
+    Some((tag, prev)) => prev == raw && row_cache_skips_same(db, tag)
+    None => false
+  }
+}
+
 pub fn pref_put_soon_staged(
   db : sql::Sql, workspace : String, key : String, raw : String, schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
   if db.is_read_only() || db.is_closed() { return sql::SqlResult::Ok(()) }
-  if !pref_pending_has(db, workspace, key) && heard_pending_get(db, workspace, key).is_none() {
-    if let Some((tag, prev)) = row_cache_get_workspace_pref_tagged(db, workspace, key) {
-      if prev == raw && row_cache_skips_same(db, tag) { return sql::SqlResult::Ok(()) }
-    }
-  }
+  if pref_unchanged(db, workspace, key, raw) { return sql::SqlResult::Ok(()) }
   db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     pref_stage_in_soon(b.db, workspace, key, raw)
   }, deadline_ms=deadline_ms)
+}
+
+fn pref_can_stage_group(db : sql::Sql, pairs : Array[(String, String)]) -> Bool {
+  if db.in_savepoint() || !row_cache_trusted(db) { return false }
+  for pair in pairs { if !pref_can_stage(pair.0) { return false } }
+  true
+}
+
+/// Decide for the whole group before opening a batch. A failed SQLite write
+/// must roll back only this group's savepoint, so use Burst::in_soon_tx for
+/// writes that cannot be held. A host step owns its transaction and rollback.
+pub fn pref_put_many_soon_staged(
+  db : sql::Sql, workspace : String, pairs : Array[(String, String)], schedule : (() -> Unit) -> (() -> Unit),
+  deadline_ms : Option[Int64] = None,
+) -> sql::SqlResult[Unit] {
+  if db.is_read_only() || db.is_closed() || pairs.length() == 0 { return sql::SqlResult::Ok(()) }
+  let mut same = true
+  for pair in pairs {
+    if !pref_unchanged(db, workspace, pair.0, pair.1) { same = false; break }
+  }
+  if same { return sql::SqlResult::Ok(()) }
+  if pref_can_stage_group(db, pairs) {
+    return db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for pair in pairs {
+        if pref_stage_in_soon(b.db, workspace, pair.0, pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(())
+    }, deadline_ms=deadline_ms)
+  }
+  let write = fn(inner : sql::Burst) -> sql::SqlResult[Unit] {
+    for pair in pairs {
+      if put_workspace_pref_in_burst(inner, workspace, pair.0, pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(())
+  }
+  if !db.has_soon_open() && db.in_transaction() is sql::SqlResult::Ok(true) {
+    return write(sql::Burst::in_step(db))
+  }
+  sql::Burst::new(db).in_soon_tx(schedule, write, deadline_ms=deadline_ms)
 }
 
 pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResult[Unit] {

@@ -1,4 +1,6 @@
 import "base_codec"
+import "effect"
+import "sqlite_shell"
 import "store"
 
 test "w177 chats lru keeps two lists and evicts the oldest untouched rows after compaction" {
@@ -69,4 +71,43 @@ test "w177 personal arc collapsed summary matches sorted rows with open pin and 
     }
   }
   assert(seen)
+}
+
+test "w177 non-personal arc pins keep separate readers with and without apart rows" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "apart-readers")
+  let memo = RowsMemo::new()
+  let stations = [make_station("w/s", "s", "Station")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let read = fn(keys : Array[String]) -> ListReads {
+    let pg = group_paging_of("", None, Map::new())
+    assert(!pg.arc)
+    let _ = cab_ok(project_chats(db, "w", stations, 100L, memo, marks, paging=Some(pg), arc_pins=Some([]), arc_apart=(keys, [])))
+    guard pg.reads is Some(list) else { panic("no reader") }
+    list
+  }
+  let keys = ["w/s\u{1}1"]
+  let plain = read([])
+  let apart = read(keys)
+  assert(!physical_equal(plain, apart))
+  assert(physical_equal(plain, read([])) && physical_equal(apart, read(keys)))
+  assert(plain.same_arc_apart(([], [])) && apart.same_arc_apart((keys, [])))
+  db.close()
+  sh.dispose()
+}
+
+test "w177 collapsed folder focuses the first open row in expanded order" {
+  let body = parse_json_or_null("{\"days\":[{\"items\":[{\"id\":\"a\",\"session\":\"open\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":1},{\"id\":\"b\",\"session\":\"open\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":9}]}]}")
+  for manual in ["[]", "[\"s/a\"]", "[\"s/b\"]"] {
+    let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}},\"order\":{\"byFolder\":{\"f\":" + manual + "}}}")
+    let items = fn(collapsed : String) -> Array[base_codec::Json] {
+      let pg = group_paging_of(collapsed, Some(("s","open")), Map::new())
+      let made = personal_arc(body, doc, pg, "en", false, 40, Map::new())
+      j_arr(j_arr(made,"groups")[0],"items")
+    }
+    let full = items("")
+    let folded = items("{\"d\":true,\"x\":[]}")
+    assert(full.length() == 2 && folded.length() == 1)
+    assert_eq(base_codec::json_stringify(folded[0]), base_codec::json_stringify(full[0]))
+  }
 }

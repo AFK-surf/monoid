@@ -299,6 +299,11 @@ pub fn project_keys_by_name(names : Array[String]) -> Array[String] {
   group_order_of(keys)
 }
 
+fn arc_apart_sig(apart : (Array[String], Array[String])) -> String {
+  if apart.0.length() == 0 && apart.1.length() == 0 { return "" }
+  "\u{2}" + apart.0.join("\u{3}") + "\u{2}" + apart.1.join("\u{3}")
+}
+
 /// The Arc list's pinned named past its window (`apart`: `station\u{1}thread`, `station\u{1}session` keys) read apart
 /// as those overlaid here are (`#window`): kept from its window's read, read by their keys.
 fn arc_apart_in(apart : (Array[String], Array[String]), stations : Array[String], threads : Array[String], sessions : Array[String], changed : Array[String]) -> Unit {

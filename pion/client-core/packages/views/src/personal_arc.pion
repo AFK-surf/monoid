@@ -80,8 +80,19 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
       let raw_items = by.get(fid).unwrap_or([])
       let bucket = if collapsed { GroupBucket::{ items: raw_items, breaks: [] } } else { personal_bucket(raw_items,j_arr(manual,fid)) }
       if pg.has_open() {
+        let mut found = false
         for item in bucket.items {
-          if pg.is_open(item.row) { focused = Some((key,item.row)); break }
+          if !pg.is_open(item.row) { continue }
+          if found {
+            // Several rows can match the same session. Use the first in display order.
+            for ordered in personal_bucket(raw_items,j_arr(manual,fid)).items {
+              if pg.is_open(ordered.row) { focused = Some((key,ordered.row)); break }
+            }
+            break
+          }
+          focused = Some((key,item.row))
+          if !collapsed { break }
+          found = true
         }
       }
       let shown = if collapsed { GroupBucket::{items:[],breaks:[]} } else { bucket }

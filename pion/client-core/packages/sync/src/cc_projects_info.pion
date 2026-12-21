@@ -475,18 +475,11 @@ fn ClientCore::projects_store_pair(self : ClientCore, ws : String, by : String, 
   }
   if writes.length() == 0 { return Ok(false) }
   if defer_commit {
-    let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-      for i in writes {
-        match store::put_workspace_pref_in_burst(b, ws, keys[i], next[i]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-      }
-      sql::SqlResult::Ok(writes.contains(1))
-    })
-    return match saved {
+    let pairs : Array[(String, String)] = []
+    for i in writes { pairs.push((keys[i], next[i])) }
+    return match self.put_workspace_prefs_soon_staged(ws, pairs) {
       sql::SqlResult::Err(e) => Err(failed(e.to_string()))
-      sql::SqlResult::Ok(changed) => Ok(changed)
+      sql::SqlResult::Ok(_) => Ok(writes.contains(1))
     }
   }
   let txn = sql::Burst::new(self.db)
