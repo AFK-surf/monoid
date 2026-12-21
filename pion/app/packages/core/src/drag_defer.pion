@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "signals"
 
 // What the core says of a topic already shown while a finger drags waits, unread, and is taken whole once the drag
@@ -422,23 +423,44 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
   }
   let nested = drag_flushing.v
   drag_flushing.v = true
-  if !nested { signals::start_batch() }
+  let replay_began = if nested {
+    -1.0
+  } else {
+    drag_flush_items.v = 0
+    drag_flush_cleared.v = false
+    signals::start_batch()
+    hostapi::work_began()
+  }
   for entry in all {
     let (id, items) = entry
     for k, item in items {
       if !client.drag_live(id) {
         // (what waited for one let go of meanwhile: never read, its frames let go of on the core's thread)
+        drag_flush_cleared.v = true
         later_items_clear(items, from=k)
         break
       }
       let t0 = if perf_counts() { ffi_now() } else { -1.0 }
+      drag_flush_items.v = drag_flush_items.v + 1
       match item {
         LaterItem::Raw(text) => receive_taken(text, Option::None, t0)
         LaterItem::Frame(frame) => receive_frame(frame, t0)
       }
     }
   }
-  if !nested { signals::end_batch() }
+  if !nested {
+    // Keep the decode or apply name for a single message. Nested calls share this batch.
+    if drag_flush_items.v > 1 || drag_flush_cleared.v {
+      let replay_ms = work_long(replay_began)
+      if replay_ms >= 0.0 { hostapi::work_took("core drag flush replay", replay_ms) }
+    }
+    let effects_began = hostapi::work_began()
+    signals::end_batch()
+    let effects_ms = work_long(effects_began)
+    if effects_ms >= 0.0 { hostapi::work_took("core drag flush effects", effects_ms) }
+    drag_flush_items.v = 0
+    drag_flush_cleared.v = false
+  }
   drag_flushing.v = nested
 }
 

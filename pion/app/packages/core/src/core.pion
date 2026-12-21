@@ -460,7 +460,7 @@ pub fn note_names_to(tell : Option[(Array[String]) -> Unit]) -> Unit {
 
 ///|
 /// The names said whatever came: each step's of a message with no id (`?`), of the core's failure, and the fallback of
-/// each kind (`note_kind`).
+/// each kind (`note_kind`), plus replay and effects when a drag ends.
 fn note_names_fixed() -> Array[String] {
   let out : Array[String] = []
   for step in ["decode", "apply"] {
@@ -468,6 +468,8 @@ fn note_names_fixed() -> Array[String] {
       out.push("core \{step} \{what}")
     }
   }
+  out.push("core drag flush replay")
+  out.push("core drag flush effects")
   out
 }
 
