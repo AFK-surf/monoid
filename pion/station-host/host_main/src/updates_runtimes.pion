@@ -153,15 +153,15 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   // (fx updates itself the way its installer put it)
   if kind == "fx" { return how(found.on_path, ["upgrade"]) }
   if kind == "vibe" {
-    return match find_command(path, "uv") {
+    return match find_command_for_os(path, "uv", os) {
       Some(uv) => how(uv.on_path, ["tool", "upgrade", "mistral-vibe"])
       None => Plan::Unable("station.updates.vibeNoUv", [])
     }
   }
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
-  if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
   match win_shim_update(path, local_app_data, found, kind_package(kind), name, os, data=data) { Some(p) => return p; None => () }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
@@ -211,15 +211,15 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
   if kind == "kiro" { return Plan::Unable("station.updates.uninstallKiro", [("path", real)]) }
   if kind == "fx" { return Plan::Unable("station.updates.uninstallFx", [("path", real)]) }
   if kind == "vibe" {
-    return match find_command(path, "uv") {
+    return match find_command_for_os(path, "uv", os) {
       Some(uv) => how(uv.on_path, ["tool", "uninstall", "mistral-vibe"])
       None => Plan::Unable("station.updates.uninstallVibe", [("path", real)])
     }
   }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { how(found.on_path, ["uninstall", "--force"]) } else { elsewhere } }
-  if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   let pkg = kind_package(kind)
   match win_shim_uninstall(path, local_app_data, found, pkg, name, os) { Some(p) => return p; None => () }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["uninstall", "-g", pkg]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
