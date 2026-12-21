@@ -40,7 +40,7 @@ fn route_current(s : State) -> Unit {
   route(1, if a.admin > 0 { a.admin } else { 0 })
 }
 
-// Windows has neither a managed Unix front nor a launcher-side installer.
+// Windows handles regular installs in the station and has no Unix front.
 fn install(_w : World, _c : Config, _v : json::JsonValue) -> Unit { () }
 fn heartbeat_notice(_w : World, _s : State, _t : Int64) -> Unit { () }
 fn restart_front(_w : World, _s : State) -> Unit { () }
@@ -242,4 +242,36 @@ fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Boo
 }
 
 let updater_file : String = "stillfail-updater.exe"
-fn install_self_heal(_w : World, _s : State, _script : String, _envs : Array[String], _installed : String) -> Bool { false }
+let installer_ext : String = ".ps1"
+
+fn install_self_heal(w : World, s : State, script : String, envs : Array[String], installed : String) -> Bool {
+  let dir = s.c.run
+  let run_dir = win_native_path(dir)
+  let app_hidden = win_native_path(s.c.app + "/mesh/target/release/stillfail-station-w.exe")
+  if stamp(app_hidden) == "" { return false }
+  let text = read(w, script)
+  if text == "" { return false }
+  let (task, admin) = win_self_heal_task_spec(s.c.data, parse(read(w, s.c.data + "/windows.json")))
+  let run_hidden = win_native_path(dir + "stillfail-run-w.exe")
+  let update_ps1 = win_native_path(dir + "update.ps1")
+  let reg_ps1 = win_native_path(dir + "update.register.ps1")
+  if !put(dir + "install.ps1", text) || !put(update_ps1, win_self_heal_update_ps1(run_dir, envs, task)) { return false }
+  if !put(reg_ps1, win_self_heal_register_ps1(app_hidden, run_hidden, update_ps1, run_dir, task, admin)) {
+    forget(reg_ps1)
+    return false
+  }
+  forget(dir + "update.exit")
+  forget(dir + "update.step")
+  forget(dir + "update.err")
+  if !put(dir + "update.started", "{\"at\":" + clock_now_ms(w).to_string() + ",\"from\":" + quote(installed) + "}\n") {
+    forget(reg_ps1)
+    return false
+  }
+  let (rc, _) = probe(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", reg_ps1], 30000, false)
+  forget(reg_ps1)
+  if rc < 0 {
+    forget(dir + "update.started")
+    return false
+  }
+  true
+}

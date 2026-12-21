@@ -259,8 +259,7 @@ fn run_heal_plan(w : World, s : State, t : Int64) -> Unit {
   let config = parse(read(w, config_file(w, c)))
   let channel = heal_channel(config, read(w, c.app + "/CHANNEL"))
   let lang = heal_lang(config)
-  let local = c.app + "/bin/install." + lang + ".sh"
-  let script = if stamp(local) != "" { local } else { c.app + "/bin/install.en.sh" }
+  let script = self_heal_script_path(c.app, lang, installer_ext, fn(p : String) -> Bool { stamp(p) != "" })
   let updater = env(w, "UPDATER_BIN", c.app + "/station/" + updater_file)
   if stamp(script) == "" || stamp(updater) == "" {
     heal_failed(w, s, "cannot self-heal: missing installer or updater")
@@ -276,4 +275,85 @@ fn run_heal_plan(w : World, s : State, t : Int64) -> Unit {
   }
   let (_, text) = probe(args, s.times.heal_timeout.to_int(), false)
   apply_plan(w, s, parse(text), script, "0.1." + build)
+}
+
+fn self_heal_script_path(app : String, lang : String, ext : String, exists : (String) -> Bool) -> String {
+  let local = app + "/bin/install." + lang + ext
+  if exists(local) { local } else { app + "/bin/install.en" + ext }
+}
+
+// Keep these scripts in sync with station-host/host_upkeep's Windows installer.
+fn ps_quote(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+fn ps_bom() -> String {
+  let b = Bytes::new(3)
+  b[0] = (0xEF).to_byte()
+  b[1] = (0xBB).to_byte()
+  b[2] = (0xBF).to_byte()
+  b.to_string()
+}
+
+fn win_trim_trailing_seps(path : String) -> String {
+  let mut end = path.length()
+  let keep = if end >= 3 && path.code_unit_at(1) == 58 { 3 } else { 1 }
+  while end > keep && (path.code_unit_at(end - 1) == 47 || path.code_unit_at(end - 1) == 92) { end -= 1 }
+  path.slice(0, end)
+}
+
+fn win_native_path(path : String) -> String { win_trim_trailing_seps(path).replace("/", "\\") }
+
+fn win_self_heal_env_key_ok(k : String) -> Bool {
+  if !k.starts_with("STILLFAIL_") { return false }
+  for i in 10..<k.length() {
+    let c = k.code_unit_at(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95) { return false }
+  }
+  true
+}
+
+fn win_self_heal_task_spec(data : String, windows_json : json::JsonValue) -> (String, Bool) {
+  let custom = str(windows_json, "task")
+  let base = if custom != "" { custom } else if ascii_lower(leaf(win_trim_trailing_seps(data))) == ".monoid" { "Monoid station" } else { "still.fail station" }
+  (base + " update", yes(windows_json, "admin"))
+}
+
+fn win_self_heal_update_ps1(run_dir : String, envs : Array[String], task : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(ps_bom())
+  for entry in envs {
+    let mut i = 0
+    while i < entry.length() && entry.code_unit_at(i) != 61 { i += 1 }
+    let key = entry.slice(0, i)
+    if i < entry.length() && win_self_heal_env_key_ok(key) {
+      sb.write_string("$env:" + key + " = " + ps_quote(entry.slice(i + 1, entry.length())) + "\r\n")
+    }
+  }
+  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("$run = " + ps_quote(run_dir) + "\r\n")
+  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  sb.write_string("$err = Join-Path $run 'update.err'\r\n")
+  sb.write_string("$code = 1\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
+  sb.write_string("  $null = $p.Handle\r\n")
+  sb.write_string("  $p.WaitForExit()\r\n")
+  sb.write_string("  $code = $p.ExitCode\r\n")
+  sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
+  sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
+  sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
+  sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
+  sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_quote(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
+  sb.to_string()
+}
+
+fn win_self_heal_register_ps1(app_hidden_exe : String, run_hidden_exe : String, update_ps1 : String, run_dir : String, task : String, admin : Bool) -> String {
+  let level = if admin { "Highest" } else { "Limited" }
+  ps_bom() + "$ErrorActionPreference = 'Stop'\r\n" +
+  "Copy-Item -LiteralPath " + ps_quote(app_hidden_exe) + " -Destination " + ps_quote(run_hidden_exe) + " -Force\r\n" +
+  "$ps = (Get-Process -Id $PID).Path\r\n" +
+  "$action = New-ScheduledTaskAction -Execute " + ps_quote(run_hidden_exe) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(update_ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew\r\n" +
+  "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
+  "Register-ScheduledTask -TaskName " + ps_quote(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
+  "Start-ScheduledTask -TaskName " + ps_quote(task)
 }

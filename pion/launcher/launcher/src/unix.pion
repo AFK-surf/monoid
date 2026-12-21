@@ -387,6 +387,7 @@ fn passthrough(list : Ptr) -> Int {
 }
 
 let updater_file : String = "stillfail-updater"
+let installer_ext : String = ".sh"
 extern "C" fn installer_env(path : Ptr, dir : Ptr, environment : Ptr) -> Int = "sf_install_env"
 
 fn install_self_heal(w : World, s : State, script : String, envs : Array[String], installed : String) -> Bool {
