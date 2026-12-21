@@ -296,6 +296,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pion/rules/protocol/
       # Compare the PR merge with its base, or the push with the previous tip.
       # Run the proofs on dispatch and whenever the base is outside this checkout.
       - id: changes
