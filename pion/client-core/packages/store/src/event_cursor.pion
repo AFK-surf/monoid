@@ -467,6 +467,44 @@ pub fn pref_pending_get(db : sql::Sql, workspace : String, key : String) -> Opti
   None
 }
 
+// A list only needs to materialize a batch whose keys it can return.
+fn pending_has_workspace(db : sql::Sql, cache_key : String, workspace : String) -> Bool {
+  if let Some(map) = pending_map(db, cache_key) {
+    let prefix = heard_pending_key(workspace, "")
+    for k in map.keys() { if k.starts_with(prefix) { return true } }
+  }
+  false
+}
+
+fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, prefix : String, end_exclusive : String) -> Bool {
+  if let Some(map) = pending_map(db, cache_key) {
+    for k in map.keys() {
+      let cut = k.index_of("\u{0}")
+      if cut < 0 { continue }
+      if k.slice(0, cut) != workspace { continue }
+      let key = k.slice(cut + 1, k.length())
+      if key >= prefix && key < end_exclusive { return true }
+    }
+  }
+  false
+}
+
+fn heard_pending_has_workspace(db : sql::Sql, workspace : String) -> Bool {
+  pending_has_workspace(db, HEARD_PENDING, workspace)
+}
+
+fn heard_pending_has_in_range(db : sql::Sql, workspace : String, prefix : String, end_exclusive : String) -> Bool {
+  pending_has_in_range(db, HEARD_PENDING, workspace, prefix, end_exclusive)
+}
+
+fn pref_pending_has_workspace(db : sql::Sql, workspace : String) -> Bool {
+  pending_has_workspace(db, PREF_PENDING, workspace)
+}
+
+fn pref_pending_has_in_range(db : sql::Sql, workspace : String, prefix : String, end_exclusive : String) -> Bool {
+  pending_has_in_range(db, PREF_PENDING, workspace, prefix, end_exclusive)
+}
+
 pub fn pref_pending_has(db : sql::Sql, workspace : String, key : String) -> Bool {
   pref_pending_get(db, workspace, key).is_some()
 }

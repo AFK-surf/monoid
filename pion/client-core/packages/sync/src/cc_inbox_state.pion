@@ -1258,6 +1258,7 @@ fn ClientCore::inbox_keep_entry(
   remove : Bool,
   at~ : Option[Int64] = None,
   defer_marks_push : Bool = false,
+  staged : Bool = false,
 ) -> Result[Unit, String] {
   let prev = self.inbox_record(ws, sub)?
   let cur = inbox_state_copy(prev.state)
@@ -1278,7 +1279,7 @@ fn ClientCore::inbox_keep_entry(
     }
     cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }]))
   }
-  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push)
+  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push, staged=staged)
 }
 
 /// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or

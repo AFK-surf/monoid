@@ -103,7 +103,7 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
     None => return INBOX_NO_ITEMS
   }
   let wp_gen = db.table_generation("workspace_pref")
-  let keep = !db.is_read_only()
+  let keep = !db.is_read_only() && !store::pref_pending_has(db, ws, INBOX_HANDLED_PREF)
   if keep {
     match self.inbox_memo.handled.get(ws) {
       Some(h) if h.db_id == db.id && h.sub == sub && h.wp_gen == wp_gen => return h.entries
@@ -439,7 +439,7 @@ fn ClientCore::inbox_handled_flush(self : ClientCore) -> Unit {
         next.push(e)
       }
       next
-    })
+    }, staged=true)
     match done {
       Ok(_) => {
         // (what was held since this write began stays held)
@@ -455,7 +455,7 @@ fn ClientCore::inbox_handled_flush(self : ClientCore) -> Unit {
 
 /// The handled system items of `ws` written as `f` makes them of what is kept (read again first), the latest
 /// `INBOX_HANDLED_MOST`: nothing written where nothing moved or the record cannot be read; `workspaceMarks` told.
-fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[base_codec::Json]) -> Array[base_codec::Json], defer_marks_push : Bool = false) -> Result[Unit, String] {
+fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[base_codec::Json]) -> Array[base_codec::Json], defer_marks_push : Bool = false, staged : Bool = false) -> Result[Unit, String] {
   if self.db.is_read_only() || self.db.is_closed() {
     return Ok(())
   }
@@ -478,7 +478,8 @@ fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[b
     return Ok(())
   }
   let rec = base_codec::json_obj([("sub", base_codec::json_str(sub)), ("items", base_codec::json_arr(next))])
-  match self.put_workspace_pref_soon(ws, INBOX_HANDLED_PREF, base_codec::json_stringify(rec)) {
+  let raw = base_codec::json_stringify(rec)
+  match if staged { self.put_workspace_pref_soon_staged(ws, INBOX_HANDLED_PREF, raw) } else { self.put_workspace_pref_soon(ws, INBOX_HANDLED_PREF, raw) } {
     sql::SqlResult::Ok(_) => {
       self.inbox_memo.handled.remove(ws)
       self.device_touch("workspaceMarks")
