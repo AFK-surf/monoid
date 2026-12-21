@@ -87,20 +87,36 @@ struct Station {
 
 impl Station {
     fn new(name: &str) -> Station {
+        let station = Self::new_no_node(name);
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/main.js"), station.app.join("station/main.js")).unwrap();
+        station
+    }
+
+    fn new_no_node(name: &str) -> Station {
         let dir = std::env::temp_dir().join(format!("launcher-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (data, app) = (dir.join("data"), dir.join("app"));
         std::fs::create_dir_all(app.join("station")).unwrap();
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/main.js"), app.join("station/main.js")).unwrap();
         std::fs::write(data.join("config.json"), r#"{"http":{"port":0}}"#).unwrap();
+        assert!(!app.join("node").exists() && !app.join("station/main.js").exists());
         Station { dir, data, app, port: 0, launcher: None }
     }
 
     fn command(&self, times: &str) -> Command {
+        let mut command = self.command_no_node(times);
+        command.env("STILLFAIL_NODE", node());
+        command
+    }
+
+    fn start_no_node(&mut self, times: &str) {
+        self.launcher = Some(spawn(self.command_no_node(times).args(self.run_args())));
+    }
+
+    fn command_no_node(&self, times: &str) -> Command {
         let mut command = Command::new(launcher());
         command
-            .env("STILLFAIL_NODE", node())
+            .env_remove("STILLFAIL_NODE")
             .env("STILLFAIL_LAUNCHER_TIMES", times)
             .env_remove("STILLFAIL_DATA")
             .env_remove("STILLFAIL_PION_READER")
@@ -375,6 +391,177 @@ fn release_launcher(station: &Station, script: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stillfail-station");
     write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{}'\n{script}", renew_launcher().replace('\'', "'\\''")));
+}
+
+// Use the launcher's inherited sockets without a Node runtime or a station build.
+const PION_STAND_IN: &str = r##"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::os::fd::FromRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+
+fn arg(flag: &str) -> String {
+    env::args().skip_while(|a| a != flag).nth(1).unwrap()
+}
+
+fn main() -> io::Result<()> {
+    let build = fs::read_to_string(env::current_exe()?.parent().unwrap().parent().unwrap().join("BUILD"))?;
+    let build = build.trim();
+    if env::args().any(|a| a == "--version") {
+        println!("stillfail-station-pion 0.1.{build} roles:whole commands:status");
+        return Ok(());
+    }
+    let data = PathBuf::from(arg("--data"));
+    let append = |name: &str| OpenOptions::new().create(true).append(true).open(data.join(name));
+    let [mcp, admin, control_fd]: [i32; 3] = arg("--launcher-fds").split(',')
+        .map(|fd| fd.parse().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    // SAFETY: the launcher passed ownership of these three distinct sockets.
+    let mcp_listener = unsafe { TcpListener::from_raw_fd(mcp) };
+    let admin_listener = unsafe { TcpListener::from_raw_fd(admin) };
+    let mut control = unsafe { UnixStream::from_raw_fd(control_fd) };
+    mcp_listener.set_nonblocking(false)?;
+    admin_listener.set_nonblocking(false)?;
+    control.set_nonblocking(false)?;
+    let mcp_port = mcp_listener.local_addr()?.port();
+    let admin_port = admin_listener.local_addr()?.port();
+    let pid = std::process::id();
+    let front = env::var("STILLFAIL_MESH_FRONT").unwrap_or_else(|_| "none".into());
+    for (listener, name) in [(mcp_listener, "mcp"), (admin_listener, "admin")] {
+        let reply = format!("{pid} {build} {name}\n");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+    }
+    writeln!(append("pion-starts")?, "{pid} {build} {mcp_port} {admin_port} {front}")?;
+    writeln!(control, r#"{{"ready":true,"version":"0.1.{build}"}}"#)?;
+    writeln!(control, r#"{{"serving":"admin","port":{admin_port}}}"#)?;
+    writeln!(control, r#"{{"serving":"mcp","port":{mcp_port}}}"#)?;
+    control.flush()?;
+
+    let mut reader = BufReader::new(control);
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 {
+        if line.contains(r#""carried""#) {
+            write!(append("pion-carried")?, "{pid} {build} {line}")?;
+        } else if line.contains(r#""handover""#) {
+            if env::args().any(|a| a == "--launcher-carries") {
+                writeln!(reader.get_mut(), r#"{{"carry":{{"from":{pid},"build":"{build}"}}}}"#)?;
+                reader.get_mut().flush()?;
+            }
+            break;
+        } else if line.contains(r#""stop""#) {
+            break;
+        } else if line.contains(r#""drain""#) {
+            writeln!(reader.get_mut(), r#"{{"drained":"idle"}}"#)?;
+            reader.get_mut().flush()?;
+        }
+        line.clear();
+    }
+    Ok(())
+}
+"##;
+
+fn install_no_node_pion_release(station: &Station, build: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    static BIN: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = BIN.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("pion-stand-in-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("station.rs");
+        let bin = dir.join("station");
+        std::fs::write(&src, PION_STAND_IN).unwrap();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let result = output(Command::new(rustc).arg("--edition=2021").arg(src).arg("-o").arg(&bin));
+        let bytes = std::fs::read(bin);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        bytes.unwrap()
+    });
+
+    let app = &station.app;
+    let tmp = app.join("BUILD.new");
+    std::fs::write(&tmp, build).unwrap();
+    std::fs::rename(tmp, app.join("BUILD")).unwrap();
+    // The previous station can still be running from the old inode.
+    let tmp = app.join("station/stillfail-station-pion.new");
+    std::fs::write(&tmp, bytes).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(tmp, app.join("station/stillfail-station-pion")).unwrap();
+    assert!(!app.join("node").exists() && !app.join("station/main.js").exists());
+}
+
+fn pion_start(station: &Station, build: &str) -> (i32, u16, u16, String) {
+    let starts = std::fs::read_to_string(station.data.join("pion-starts")).unwrap();
+    for line in starts.lines() {
+        let [pid, version, mcp, admin, front]: [&str; 5] = line.splitn(5, ' ').collect::<Vec<_>>().try_into().unwrap();
+        if version == build {
+            return (pid.parse().unwrap(), mcp.parse().unwrap(), admin.parse().unwrap(), front.to_owned());
+        }
+    }
+    panic!("missing build {build} in {starts}");
+}
+
+#[test]
+fn a_handover_first_renews_pion_with_ports_front_and_carry_without_node() {
+    let mut station = Station::new_no_node("pion-renew-nonode");
+    install_no_node_pion_release(&station, "16817");
+    install_pion_front(&station, "stillfail-pion 0.1.0 modes:footprint,mesh", false);
+    station.start_no_node("");
+    let first_json = station.up();
+    assert_eq!(first_json["version"], "0.1.16817");
+    let pid = station.pid();
+    assert_eq!(first_json["pid"], pid);
+    let (mut old_pid, mcp, admin, front_env) = pion_start(&station, "16817");
+    assert_ne!(front_env, "none");
+    let fronts = front_engine_log(&station);
+    assert_eq!(fronts.len(), 1);
+    assert_eq!(fronts[0].0, "pion");
+    assert!(alive(fronts[0].1));
+    assert_eq!(ask(mcp).unwrap(), format!("{old_pid} 16817 mcp"));
+    assert_eq!(ask(admin).unwrap(), format!("{old_pid} 16817 admin"));
+
+    // Only the first update changes the launcher. Both must pass on the previous station's state.
+    let renewed = station.dir.join("renewed");
+    release_launcher(&station, &format!("[ \"$1\" = run ] && echo $$ >> '{}'\nexec \"$BUILT\" \"$@\"\n", renewed.display()));
+    for (previous, build) in [("16817", "16818"), ("16818", "16819")] {
+        install_no_node_pion_release(&station, build);
+        station.signal(libc::SIGUSR2);
+        let version = format!("0.1.{build}");
+        until(&format!("station.json {version}"), || station.station_json().filter(|s| s["version"] == version && s["pid"] == pid));
+        // Both processes can accept connections until the old one exits.
+        until("previous Pion exited", || (!alive(old_pid)).then_some(()));
+        assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
+        assert!(station.file("handoff-failed").is_none());
+        let (new_pid, next_mcp, next_admin, next_front) = pion_start(&station, build);
+        assert_ne!(new_pid, old_pid);
+        assert_eq!((next_mcp, next_admin), (mcp, admin));
+        assert_eq!(next_front, front_env);
+        assert_eq!(front_engine_log(&station), fronts);
+        assert!(alive(fronts[0].1));
+        assert_eq!(ask(mcp).unwrap(), format!("{new_pid} {build} mcp"));
+        assert_eq!(ask(admin).unwrap(), format!("{new_pid} {build} admin"));
+
+        let prefix = format!("{new_pid} {build} ");
+        until("Pion received the previous station's state", || {
+            let log = std::fs::read_to_string(station.data.join("pion-carried")).ok()?;
+            let line = log.lines().find_map(|line| line.strip_prefix(&prefix))?;
+            let msg: Value = serde_json::from_str(line).ok()?;
+            (msg["op"] == "carried" && msg["carried"]["from"] == old_pid && msg["carried"]["build"] == previous).then_some(())
+        });
+        old_pid = new_pid;
+    }
+
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+    until("front exited", || (!alive(fronts[0].1)).then_some(()));
+    until("last Pion exited", || (!alive(old_pid)).then_some(()));
+    let log = station.launcher_log();
+    assert!(!log.contains("Node ") && !log.contains("ENOENT"), "{log}");
 }
 
 #[test]
