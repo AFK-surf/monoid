@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "signals"
 
 // White-box tests of drag_defer.pion: a shown topic's messages wait unread while a finger drags and are taken whole as
@@ -801,4 +802,69 @@ test "drag defer: skip discarded ids and detach both sides of a dependency cycle
   dd_run(timers)
   if gone.version != 1 || a.version != 2 || b.version != 2 || drag_flushing.v || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("cycle replayed or lost an update") }
   dd_teardown()
+}
+
+///|
+/// Each clock read costs one ms so even a discarded batch exceeds the reporting threshold.
+fn dd_flush_notes(clock : signals::Ref[Double]) -> Array[(String, Double)] {
+  let notes : Array[(String, Double)] = []
+  hostapi::work_noted_by(Some((fn() {
+    clock.v = clock.v + 1.0
+    clock.v
+  }, fn(name, ms) { notes.push((name, ms)) })))
+  notes
+}
+
+///|
+test "drag defer: one message keeps its own steps and reports slow effects" {
+  let (now, timers) = dd_setup()
+  let s = dd_sub("chats")
+  let stop = signals::effect(fn() {
+    if s.changes.get() == 2 { now.v = now.v + 66.0 }
+  }, loc="src/core/drag_defer_wbtest_test.pion:effects@stillfail")
+  set_wire_moving()
+  dd_deliver(dd_whole(s.id)) |> ignore
+  clear_wire_moving()
+  let notes = dd_flush_notes(now)
+  dd_run(timers)
+  hostapi::work_noted_by(Option::None)
+  stop()
+  dd_teardown()
+  if !notes.contains(("core drag flush effects", 67.0)) { panic("missing slow effects") }
+  for n in notes {
+    if n.0 == "core drag flush replay" { panic("replay hides the single message") }
+  }
+}
+
+///|
+test "drag defer: the cap drains two subscriptions in one replay and one batch of effects" {
+  let (now, timers) = dd_setup()
+  let (subs, watches) = dd_backlog(now, 2, 0.0)
+  now.v = 1000.0 + drag_defer_cap_ms
+  let notes = dd_flush_notes(now)
+  dd_run(timers)
+  hostapi::work_noted_by(Option::None)
+  for w in watches { w.stop() }
+  let done = subs[0].version == 2 && subs[1].version == 2
+  dd_teardown()
+  let names = collections::arr_map(notes, fn(n) { n.0 })
+  if !done || collections::arr_filter(names, fn(n) { n == "core drag flush replay" }).length() != 1 ||
+  collections::arr_filter(names, fn(n) { n == "core drag flush effects" }).length() != 1 {
+    panic("expected one drain: \{names.join(", ")}")
+  }
+}
+
+///|
+test "drag defer: replay includes clearing a subscription released after the queue was taken" {
+  let (now, _) = dd_setup()
+  let s = dd_sub("chats")
+  set_wire_moving()
+  dd_deliver(dd_whole(s.id)) |> ignore
+  let all = client.take_all_drag_deferred()
+  unsubscribe(s)
+  let notes = dd_flush_notes(now)
+  drag_take(all)
+  hostapi::work_noted_by(Option::None)
+  dd_teardown()
+  if !notes.contains(("core drag flush replay", 1.0)) { panic("missing cleanup time") }
 }
