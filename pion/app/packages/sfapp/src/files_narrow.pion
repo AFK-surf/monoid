@@ -66,7 +66,7 @@ fn files_narrow_body(v : view::View, src : sfbase::Source, ws : String, place : 
 fn drive_back_label(src : sfbase::Source, w : sfbase::Workspace, under : sfbase::Page) -> String {
   match under {
     .Drive(d) => {
-      let st = collections::arr_iter(sfbase::dv_stations(src, w.id).0.unwrap_or([])).find_first(fn(s) { s.station == d.station })
+      let st = collections::arr_iter(sfbase::dv_stations(src, sfbase::account_scope(w.id, d.station)).0.unwrap_or([])).find_first(fn(s) { s.station == d.station })
       match (st, d.root) {
         (Some(s), Some(_)) => sfpages::folder_name(s, d)
         (Some(s), None) => s.name

@@ -1352,6 +1352,43 @@ pub fn fixture_topic(f : Fixture, name : String, params : collections::OrderedMa
 // moved to 00_init_order.pion: fixture_answers
 
 ///|
+fn fixture_triage_mode(mode : String) -> Bool {
+  mode == "triage-home" || mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "triage-review"
+}
+
+///|
+fn fixture_triage_ws2_stations() -> codec::Json {
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let str = fn(s : String) { codec::Json::String(s) }
+  let num = fn(n : Double) { codec::Json::Number(n, Option::None) }
+  let meter = fn(short : String, left : Int, level : String, remaining : String, big : String, unit : String, title : String, total : String, title_short : String, total_short : String) {
+    obj([("titleShort", str(title_short)), ("totalShort", str(total_short)), ("label", str(short)), ("short", str(short)), ("percent", num((100 - left).to_double())), ("left", num(left.to_double())), ("level", str(level)), ("value", str("")), ("remaining", str(remaining)), ("big", str(big)), ("unit", str(unit)), ("title", str(title)), ("total", str(total))])
+  }
+  codec::Json::Array([obj([
+    ("station", str("ws2/st9")),
+    ("id", str("st9")),
+    ("name", str("Oak")),
+    ("icon", str("glyph:mini:green")),
+    ("summary", str("Apple M4 · 空闲")),
+    ("face", str("idle")),
+    ("online", codec::Json::True),
+    ("stateText", str("空闲")),
+    ("link", obj([("state", str("online"))])),
+    ("problems", codec::Json::Array([])),
+    ("host", obj([
+      ("identity", str("Apple M4 · 24 GB · macOS 26")),
+      ("meters", codec::Json::Array([
+        meter("CPU", 82, "ok", "空闲 82%", "82", "%", "CPU 空闲率", "负载 0.5", "CPU 空闲", "负载 0.5"),
+        meter("内存", 64, "ok", "剩 15 G", "15", "GB", "可用内存", "总内存 24 GB", "可用内存", "总 24 GB"),
+        meter("磁盘", 70, "ok", "剩 700 G", "700", "GB", "可用磁盘", "总磁盘 1 TB", "可用磁盘", "总 1 TB"),
+      ])),
+    ])),
+    ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("8 ms")), ("level", str("ok"))]))])),
+    ("overview", obj([("counts", obj([("running", num(0.0))]))])),
+  ])])
+}
+
+///|
 /// Topic `name` asked with `params`, worked out of the made-up core as it is (`version`).
 fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[String, codec::Json], version : Int) -> sfbase::Topic {
   let value = fixture_topic_inner(f, name, params)
@@ -1359,6 +1396,18 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
   // `stationNet` view of its own (the made-up stations say both as `net`)
   // (the stations whole, as the made-up cores describe them, of which each of their topics is answered as the core
   // answers it: the settings' fixture_stations.mbt)
+  let asked_ws = {
+    let p = Some(codec::Json::Object(params))
+    let sc = settings::text(p, "scope")
+    if sc != "" {
+      sc
+    } else if name == "station" || name == "stationPart" || name == "profileModels" {
+      let addr = settings::text(p, "station")
+      if addr.contains("/") { settings::workspace_of(addr) } else { "" }
+    } else {
+      ""
+    }
+  }
   let wholes = fn() {
     match name {
       // (files-reading: the stations not read yet, the files' sidebar waiting on them)
@@ -1366,7 +1415,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       _ if f.mode == "files-reading" => Option::None
       "stations" => fixture_stations_behind(f, fixture_stations_way(value))
       _ =>
-      fixture_stations_behind(f, fixture_stations_way(fixture_topic_inner(f, "stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) }))))
+      fixture_stations_behind(f, fixture_stations_way(fixture_topic_inner(f, "stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(asked_ws))]; collections::ordered_map_from_array(pairs) }))))
     }
   }
   let value = match name {
@@ -2026,6 +2075,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "doing" if f.mode == "newchat-noneup-serverless-waking" || f.mode == "newchat-noneup-serverless-wakefailed" =>
     Some(newchat_wake_doing(f.mode == "newchat-noneup-serverless-wakefailed"))
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
+    "stations" if fixture_triage_mode(f.mode) && settings::text(Some(codec::Json::Object(params)), "scope") == "ws2" =>
+    Some(fixture_triage_ws2_stations())
     _ =>
     match decide_fixture_topic(f, name, params) {
       Some(v) => v
