@@ -683,6 +683,11 @@ export class Hub {
     this.hostIsolatedReader = reader;
   }
 
+  /// Whether `key` is a host-isolated CMFT `mcp_only` session (has no `chat_post` tool).
+  isHostIsolated(key: string): boolean {
+    return this.hostIsolatedReader?.(key) ?? false;
+  }
+
   /// Installs the lookup of which sessions' processes are not to serve their next turn after a handover (a CMFT server
   /// listed to it with no tools, `comma/cmft.ts` `handoverReopen`): said `stale` and `restart` in their snapshots.
   setHandoverReopen(reader: ((key: string) => boolean) | null): void {

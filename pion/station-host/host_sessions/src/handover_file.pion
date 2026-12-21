@@ -1060,8 +1060,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       }
       // Apply committed off-actor state writes before `hand_over()` snapshots `MID_TURN_WAITS`
       // so an acknowledged mid-turn `waiting` timer is captured in `handover.json`.
-      Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+      Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)) => {
         apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+        if posted { note_turn_posted(owner, key, turn_id) }
         match done_opt {
           Some((done, rep)) => { let _ = done.send(rep) }
           None => ()

@@ -114,7 +114,8 @@ pub enum Request {
   CascadeCommitShared(CascadeSharedCommit)
   CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
-  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
+  // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
   PublishOverview

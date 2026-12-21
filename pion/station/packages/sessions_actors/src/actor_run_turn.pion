@@ -691,12 +691,17 @@ pub fn ActorsGen::asked_now_k(
 // ── Silent-wait progress reminders & pure-value timers (`actor_run.mbt:3518-3786`) ──
 
 pub fn ActorsGen::note_posted(self : ActorsGen, a : Actor) -> Unit {
+  let had_unposted = !a.posted && a.last_said != ""
   a.posted = true
+  a.last_said = ""
   a.last_post_at = self.gen.counters.now
   a.progress_reminded_at = 0.0
   a.active_progress_checked_at = 0.0
   if is_some(a.silent_waiting_since) {
     a.silent_waiting_since = Some(self.gen.counters.now)
+  }
+  if had_unposted {
+    self.mirror(a)
   }
 }
 
@@ -5476,45 +5481,63 @@ fn ActorsGen::on_turn_ended_body_k(
             }
             after_status_infer(None)
           }
-          if !is_some(t.declared) && a.posted {
-            self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
-              match ex_lt {
+          let after_unposted_check = fn() -> Unit {
+            if !is_some(t.declared) && a.posted {
+              self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
+                match ex_lt {
+                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                  effect::Exit::Succeeded(last) => {
+                    let started = sessions_core::field_of(last, "startedAt")
+                    self.deps_k(a, "maxNudges", [], fn(ex_mn : effect::Exit[base_codec::Json]) -> Unit {
+                      match ex_mn {
+                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                        effect::Exit::Succeeded(mv) => {
+                          let most = num_or(sessions_core::num_of(Some(mv)), 0.0).to_int()
+                          self.rpc_k(a.key, "node.cardAsks", [sessions_core::jstr(t.id), started], fn(
+                            ex_ca : effect::Exit[base_codec::Json],
+                          ) -> Unit {
+                            match ex_ca {
+                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                              effect::Exit::Succeeded(cv) => {
+                                if sessions_core::truthy(cv) {
+                                  t.declared = Some(base_codec::json_obj([("kind", sessions_core::jstr("need_help"))]))
+                                  self.log(a, "info", "the turn ended with no state on a card it posted, still waiting: it ends needing a person")
+                                } else if a.nudges >= (if most < 1 { most } else { 1 }) {
+                                  t.declared = Some(base_codec::json_obj([("kind", sessions_core::jstr("all_done"))]))
+                                  self.log(a, "info", "the turn posted and said no state, asked again: it ends done")
+                                }
+                                check_keep_ask()
+                              }
+                            }
+                          })
+                        }
+                      }
+                    })
+                  }
+                }
+              })
+            } else {
+              check_keep_ask()
+            }
+          }
+          // Safety net when `chat_state(all_done)` arrived before streamed ordinary text:
+          // clear the premature declaration so the undeclared-turn nudge path delivers a visible reply.
+          if opt_str_is(kind_of(t.declared), "all_done") && !a.posted && a.last_said != "" &&
+          self.unposted_all_done_turn(a.key, t.id) {
+            self.log(a, "info", "turn declared all_done with unposted ordinary output; nudging")
+            t.declared = None
+            self.declare_turn_k(a, t.id, None, fn(ex_ud : effect::Exit[Unit]) -> Unit {
+              match ex_ud {
                 effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(last) => {
-                  let started = sessions_core::field_of(last, "startedAt")
-                  self.deps_k(a, "maxNudges", [], fn(ex_mn : effect::Exit[base_codec::Json]) -> Unit {
-                    match ex_mn {
-                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                      effect::Exit::Succeeded(mv) => {
-                        let most = num_or(sessions_core::num_of(Some(mv)), 0.0).to_int()
-                        self.rpc_k(a.key, "node.cardAsks", [sessions_core::jstr(t.id), started], fn(
-                          ex_ca : effect::Exit[base_codec::Json],
-                        ) -> Unit {
-                          match ex_ca {
-                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                            effect::Exit::Succeeded(cv) => {
-                              if sessions_core::truthy(cv) {
-                                t.declared = Some(base_codec::json_obj([("kind", sessions_core::jstr("need_help"))]))
-                                self.log(a, "info", "the turn ended with no state on a card it posted, still waiting: it ends needing a person")
-                              } else if a.nudges >= (if most < 1 { most } else { 1 }) {
-                                t.declared = Some(base_codec::json_obj([("kind", sessions_core::jstr("all_done"))]))
-                                self.log(a, "info", "the turn posted and said no state, asked again: it ends done")
-                              }
-                              check_keep_ask()
-                            }
-                          }
-                        })
-                      }
-                    }
-                  })
-                }
+                effect::Exit::Succeeded(_) => after_unposted_check()
               }
             })
           } else {
-            check_keep_ask()
+            after_unposted_check()
           }
           return
         }

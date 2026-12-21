@@ -123,7 +123,7 @@ test "sse omissions: a post to a connect's thread hands its thread and session t
     _ => panic("expected the thread handed to the actor")
   }
   match owner.box.try_recv() {
-    Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _))) => ()
+    Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _))) => ()
     _ => panic("then the state written")
   }
   db.close()

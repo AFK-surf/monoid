@@ -56,11 +56,30 @@ fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
 fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, allocate~ : (World) -> String = new_id) -> Bool {
   let id = base_codec::json_str(run.turn)
   let k = base_codec::json_str(key)
-  let row = match db.first("SELECT kind,declared,started_at,thread FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
+  let row = match db.first("SELECT id,kind,declared,started_at,thread,person,about_ts FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
     Ok(Some(r)) => r
-    _ => { let _ = owner.nudging.remove(key); return false }
+    _ => { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   }
-  if !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); return false }
+  let mut unposted_all_done = false
+  let mut unposted_said = ""
+  if text_column(row,"declared") == "all_done" && text_column(row,"about_ts") == "" && !run.progress_post && !cmft_host_isolated(db, key) {
+    let said = unposted_said_text(owner, key, run.turn)
+    if said != "" {
+      match is_unreplied_person_turn_in_tx(db, key, row) {
+        Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
+          Ok(changed) if changed > 0 => {
+            row.set("declared", base_codec::json_null())
+            unposted_all_done = true
+            unposted_said = said
+          }
+          Ok(_) => ()
+          Err(err) => io_eprintln(w, "nudge: clear unposted all_done failed: " + err.message)
+        }
+        _ => ()
+      }
+    }
+  }
+  if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   // A turn that ended with no state on a card it posted (since started_at), still waiting:
   // end it need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289).
   if text_column(row,"declared") == "" {
@@ -78,6 +97,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Some(n) => n
     None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false}; owner.nudging.set(key,fresh); fresh }
   }
+  if unposted_all_done && n.answer == "" { n.answer = unposted_said }
   if matches_null(n.since) { n.since = sql_db::row_val(row,"started_at") }
   let session = if (n.lost || n.count < max_nudges(w,owner.data)) && !owner.rooms.held(key) {
     match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
@@ -93,6 +113,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         match fallback_reply(db,key,run.turn,n.answer,n.since,clock_now_ms(w)) { Err(err) => io_eprintln(w,err.message); _ => () }
       }
       let _ = owner.nudging.remove(key)
+      clear_said_turn(owner, key)
       return false
     }
   }
