@@ -257,15 +257,19 @@ fn connect_self(bots : Map[String, (String, String)], connect : String, surface 
 // What a person is called where `connect` carries them (`ChatSurface.userName`), None where it is not known here: in
 // the station's own chats what the page calls them (their email; `local`, the station's admin: `InternalChat.names`),
 // elsewhere what the connect told this station of them.
-fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames], telegram~ : Bool = false) -> Option[String] {
+fn person_name_in(connect : String, author : String, data : String, people : Option[host_connects::PeopleNames], telegram~ : Bool = false, surface~ : String = "") -> Option[String] {
   // (hub.ts `chatOf`: the station's own chats, a CMFT chat's home thread among them)
   if connect == "chat" || connect == "channel" {
     if author == "" || author == "UEMBER" { None } else if author == "local" { Some(failover_words_for(None, data).tr("station.author.admin", [])) } else { Some(author) }
   } else {
     match people { Some(p) => match p.known(connect, author) { Some(n) => return Some(n); None => () }; None => () }
-    // (a Telegram person as the names book keeps them, `userName`'s other source: read for a Telegram connect alone)
-    if telegram && data != "" {
-      match host_connects::telegram_known_person(data, connect, author) { Some(n) if n != "" => return Some(n); _ => () }
+    // (a person kept in the disk names book after restart: strictly scoped to exact platform & place, no cross-team/cross-platform guessing)
+    if data != "" {
+      if telegram || surface.starts_with("telegram:") {
+        match host_connects::telegram_known_person(data, connect, author) { Some(n) if n != "" => return Some(n); _ => () }
+      } else if surface != "" && !remote_meta_is_known_route(data, connect) {
+        match host_connects::namebook_lookup_person_for_surface(data, surface, connect, author) { Some(n) if n != "" => return Some(n); _ => () }
+      }
     }
     match remote_meta_cache_get_user_name(connect, author) { Some(n) if n != "" => Some(n); _ => None }
   }
@@ -362,7 +366,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     } else { "" }
     if title != "" { title } else { agent_prompt_name(db, mark.thread, author, bots) }
   } else if person {
-    match person_name_in(connect, author, data, people, telegram=surface.starts_with("telegram:")) {
+    match person_name_in(connect, author, data, people, telegram=surface.starts_with("telegram:"), surface=surface) {
       // (`formatInbound`: a Telegram person's `@username` where they have one, else their id)
       Some(name) => {
         let handle = if surface.starts_with("telegram:") { host_connects::telegram_handle_of(connect, author) } else { None }

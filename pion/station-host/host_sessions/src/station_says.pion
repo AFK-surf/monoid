@@ -16,12 +16,245 @@ import "station_store"
 // held in memory by sql_db on that connection until commit. Rolling back a transaction or savepoint discards its notes; the
 // actor takes the notes once its request is handled (`take_station_said`, nothing read while none was noted) and
 // hands each still in the store to `connect_pool`. A write on another connection (a pool's) tells the actor after it
-// commits (`Request::StationSaid`). The entry keeps the station's own `ts`: the platform's is not put back, as a
-// station's own bot's message coming back is told apart by its sender on both engines, never by its `ts`. A post that
-// fails is logged and not tried again (Node does not either); one under way as the station stops or hands over is
-// let go, never said twice.
+// commits (`Request::StationSaid`). When `post_to_connect_thread` succeeds with a non-empty platform `ts`, the worker
+// delivers `Request::StationSaidTs` back to the sessions actor (or stashes it in the actor's own
+// `PendingStationSaidTs` queue if the mailbox is full, drained on the actor loop) so `entries.ts` records the
+// platform receipt. Transient DB write failures retain the receipt for retry without re-sending the platform message;
+// a post that fails is logged and not tried again (Node does not either); one under way as the station stops or hands
+// over is let go, never said twice.
 
 let STATION_NOTICE_MARK : String = "\u{2063}"
+let PENDING_STATION_SAID_TS_MAX : Int = 256
+let PENDING_SAID_TS_MAX_PER_DRAIN : Int = 16
+let PENDING_SAID_TS_BUSY_MIN_MS : Int64 = 100L
+let PENDING_SAID_TS_BUSY_MAX_MS : Int64 = 5000L
+let PENDING_SAID_TS_STORAGE_MIN_MS : Int64 = 5000L
+let PENDING_SAID_TS_STORAGE_MAX_MS : Int64 = 60000L
+let PENDING_SAID_TS_LOG_INTERVAL_MS : Int64 = 30000L
+
+struct PendingSaidTsItem {
+  thread : Int64
+  n : Int64
+  ts : String
+  expected_ts : Option[String]
+}
+
+struct PendingSaidTsState {
+  mut items : Array[PendingSaidTsItem]
+  mut next_retry_mono : Int64
+  mut backoff_ms : Int64
+  mut last_err_log_mono : Int64
+}
+
+// Per-actor bounded queue of platform `ts` receipts deferred when the actor mailbox is full or a DB write hits a
+// busy/storage error. Never shared across actors/databases; overflows increment `dropped` and log.
+pub struct PendingStationSaidTs {
+  state : Mutex[PendingSaidTsState]
+  dropped : AtomicInt
+}
+
+fn PendingStationSaidTs::new() -> PendingStationSaidTs {
+  PendingStationSaidTs::{
+    state: Mutex::new(PendingSaidTsState::{ items: [], next_retry_mono: 0L, backoff_ms: 0L, last_err_log_mono: 0L }),
+    dropped: AtomicInt::new(0),
+  }
+}
+
+fn PendingStationSaidTs::dropped_count(self : PendingStationSaidTs) -> Int {
+  self.dropped.load()
+}
+
+fn PendingStationSaidTs::len(self : PendingStationSaidTs) -> Int {
+  self.state.with_lock(fn(st) { st.items.length() })
+}
+
+fn PendingStationSaidTs::is_backed_off(self : PendingStationSaidTs, now_mono : Int64) -> Bool {
+  if now_mono <= 0L { return false }
+  self.state.with_lock(fn(st) { st.next_retry_mono > 0L && now_mono < st.next_retry_mono })
+}
+
+fn PendingStationSaidTs::next_delay_ms(self : PendingStationSaidTs, now_mono : Int64) -> Int64 {
+  self.state.with_lock(fn(st) {
+    if st.items.length() == 0 { return -1L }
+    if st.next_retry_mono > 0L && now_mono > 0L {
+      let left = st.next_retry_mono - now_mono
+      if left > 0L { left } else { 0L }
+    } else {
+      0L
+    }
+  })
+}
+
+fn PendingStationSaidTs::reset_backoff(self : PendingStationSaidTs) -> Unit {
+  self.state.with_lock(fn(st) {
+    st.backoff_ms = 0L
+    st.next_retry_mono = 0L
+  })
+}
+
+fn PendingStationSaidTs::record_backoff(
+  self : PendingStationSaidTs,
+  w : World,
+  status : StationSaidTsStatus,
+  now_mono : Int64,
+  thread : Int64,
+  n : Int64,
+  err_msg~ : String = "",
+) -> Unit {
+  let (should_log, next_ms, kind) = self.state.with_lock(fn(st) {
+    let (next, label) = match status {
+      BusyErr => {
+        let b = if st.backoff_ms <= 0L {
+          PENDING_SAID_TS_BUSY_MIN_MS
+        } else {
+          let doubled = st.backoff_ms * 2L
+          if doubled > PENDING_SAID_TS_BUSY_MAX_MS { PENDING_SAID_TS_BUSY_MAX_MS } else { doubled }
+        }
+        (b, "busy")
+      }
+      StorageErr => {
+        let b = if st.backoff_ms < PENDING_SAID_TS_STORAGE_MIN_MS {
+          PENDING_SAID_TS_STORAGE_MIN_MS
+        } else {
+          let doubled = st.backoff_ms * 2L
+          if doubled > PENDING_SAID_TS_STORAGE_MAX_MS { PENDING_SAID_TS_STORAGE_MAX_MS } else { doubled }
+        }
+        (b, "storage")
+      }
+      _ => return (false, 0L, "")
+    }
+    st.backoff_ms = next
+    st.next_retry_mono = if now_mono > 0L { now_mono + next } else { 0L }
+    let log_now = if now_mono > 0L {
+      if st.last_err_log_mono <= 0L || now_mono - st.last_err_log_mono >= PENDING_SAID_TS_LOG_INTERVAL_MS {
+        st.last_err_log_mono = now_mono
+        true
+      } else {
+        false
+      }
+    } else {
+      true
+    }
+    (log_now, next, label)
+  })
+  if should_log {
+    let suffix = if err_msg != "" { ": " + err_msg } else { "" }
+    io_eprintln(
+      w,
+      "station notice ts deferred (" + kind + ", backoff=" + next_ms.to_string() + "ms) for thread " +
+      thread.to_string() + " #" + n.to_string() + suffix,
+    )
+  }
+}
+
+fn PendingStationSaidTs::push(
+  self : PendingStationSaidTs,
+  w : Option[World],
+  thread : Int64,
+  n : Int64,
+  ts : String,
+  expected_ts~ : Option[String] = None,
+) -> Unit {
+  let overflowed = self.state.with_lock(fn(st) {
+    let mut ov = false
+    if st.items.length() >= PENDING_STATION_SAID_TS_MAX {
+      let _ = st.items.remove(0)
+      ov = true
+    }
+    st.items.push(PendingSaidTsItem::{ thread, n, ts, expected_ts })
+    ov
+  })
+  if overflowed {
+    let total = self.dropped.fetch_add(1) + 1
+    match w {
+      Some(world) => io_eprintln(world, "station notice ts queue overflow (dropped=" + total.to_string() + ", max=" + PENDING_STATION_SAID_TS_MAX.to_string() + ")")
+      None => ()
+    }
+  }
+}
+
+fn PendingStationSaidTs::drain_said_ts(
+  self : PendingStationSaidTs,
+  w : World,
+  db : sql_db::Db,
+  now_mono~ : Int64 = 0L,
+  clock~ : Option[() -> Int64] = None,
+) -> Int {
+  let start_mono = match clock {
+    Some(f) => f()
+    None => now_mono
+  }
+  let batch : ImmArray[PendingSaidTsItem] = self.state.with_lock(fn(st) {
+    if start_mono > 0L && st.next_retry_mono > 0L && start_mono < st.next_retry_mono {
+      return [].to_imm()
+    }
+    let total = st.items.length()
+    if total == 0 { return [].to_imm() }
+    let take = if total > PENDING_SAID_TS_MAX_PER_DRAIN { PENDING_SAID_TS_MAX_PER_DRAIN } else { total }
+    let out : Array[PendingSaidTsItem] = []
+    for i in 0..<take {
+      out.push(st.items[i])
+    }
+    if take == total {
+      st.items.clear()
+    } else {
+      let rest : Array[PendingSaidTsItem] = []
+      for i in take..<total {
+        rest.push(st.items[i])
+      }
+      st.items = rest
+    }
+    out.to_imm()
+  })
+  if batch.length() == 0 { return 0 }
+  let mut applied = 0
+  let mut failed_at = -1
+  let mut i = 0
+  while i < batch.length() {
+    let item = batch[i]
+    let (status, err_msg) = record_station_said_ts_detail(w, db, item.thread, item.n, item.ts, expected_ts=item.expected_ts, log_err=false)
+    match status {
+      Saved => {
+        applied += 1
+        self.reset_backoff()
+      }
+      NotFound | PermanentErr | Conflict => ()
+      BusyErr | StorageErr => {
+        let fail_mono = match clock {
+          Some(f) => f()
+          None => now_mono
+        }
+        self.record_backoff(w, status, fail_mono, item.thread, item.n, err_msg=err_msg)
+        failed_at = i
+        break
+      }
+    }
+    i += 1
+  }
+  if failed_at >= 0 {
+    let dropped_now = self.state.with_lock(fn(st) {
+      let mut j = batch.length() - 1
+      while j >= failed_at {
+        st.items.insert(0, batch[j])
+        j -= 1
+      }
+      let mut d = 0
+      while st.items.length() > PENDING_STATION_SAID_TS_MAX {
+        let _ = st.items.remove(0)
+        d += 1
+      }
+      d
+    })
+    if dropped_now > 0 {
+      let total = self.dropped.fetch_add(dropped_now) + dropped_now
+      io_eprintln(w, "station notice ts retry queue overflow (dropped=" + total.to_string() + ", max=" + PENDING_STATION_SAID_TS_MAX.to_string() + ")")
+    }
+  } else {
+    let more = self.state.with_lock(fn(st) { st.items.length() > 0 })
+    if more { wake() }
+  }
+  applied
+}
 
 fn mark_station_notice(text : String) -> String {
   if text.ends_with(STATION_NOTICE_MARK) { text } else { text + STATION_NOTICE_MARK }
@@ -85,11 +318,13 @@ struct StationSayer {
   pool : Option[WaitPool]
   plane : Option[host_mesh::PlaneInbox]
   stands : Option[Mutex[Map[String, String]]]
+  pending_said_ts : PendingStationSaidTs
 }
 
-// The post saying entry `(thread, n)` in its platform thread, as `chat_post` would post it there; None where it stays
+// The post saying entry `(thread, n)` in its platform thread, as `chat_post` would post it there, together with
+// its original `entries.ts` (used to guard against stale/out-of-order receipt overwrites); None where it stays
 // in the store: gone (a write rolled back), not the station's, or in a still.fail chat.
-fn station_said_post(
+fn station_said_post_entry(
   db : sql_db::Db,
   owner : ConnectPoster,
   sayer : StationSayer,
@@ -99,13 +334,15 @@ fn station_said_post(
   session : String,
   words~ : Option[host_upkeep::Words] = None,
   now_ms~ : Int64 = 0L,
-) -> Option[ConnectPostJob] {
-  let entry = match db.first("SELECT text, notice FROM entries WHERE thread=?1 AND n=?2 AND author_kind='station'", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
+) -> Option[(ConnectPostJob, Option[String])] {
+  let entry = match db.first("SELECT text, notice, ts FROM entries WHERE thread=?1 AND n=?2 AND author_kind='station'", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
     Ok(Some(r)) => r
     _ => return None
   }
   let mut text = text_column(entry, "text")
   if text.trim() == "" { return None }
+  let orig_ts = text_column(entry, "ts")
+  let expected_ts : Option[String] = if orig_ts != "" { Some(orig_ts) } else { None }
   let notice_key : Option[String] = match base_codec::json_parse(text_column(entry, "notice")) {
     Ok(j) => station_ops::notice_key(j)
     _ => None
@@ -150,14 +387,31 @@ fn station_said_post(
         ])))
       }
       match station_post_job(owner, sayer, home_ws, p.surface, p.connect_id, p.channel, p.thread_ts, p.workspace, p.session, thread, text) {
-        Some(job) => Some(ConnectPostJob::{
+        Some(job) => Some((ConnectPostJob::{
           ..job,
           card_raw: cap_card_raw,
           slack_card_raw: if is_slack { cap_card_raw } else { None },
-        })
+        }, expected_ts))
         None => None
       }
     }
+    None => None
+  }
+}
+
+fn station_said_post(
+  db : sql_db::Db,
+  owner : ConnectPoster,
+  sayer : StationSayer,
+  home_ws : String,
+  thread : Int64,
+  n : Int64,
+  session : String,
+  words~ : Option[host_upkeep::Words] = None,
+  now_ms~ : Int64 = 0L,
+) -> Option[ConnectPostJob] {
+  match station_said_post_entry(db, owner, sayer, home_ws, thread, n, session, words~, now_ms~) {
+    Some((job, _)) => Some(job)
     None => None
   }
 }
@@ -207,10 +461,16 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
 }
 
 // The pool takes a post of the station's words; one it cannot take is let go, said in the log.
-fn submit_station_post(w : World, sayer : StationSayer, job : ConnectPostJob) -> Unit {
+fn submit_station_post(
+  w : World,
+  sayer : StationSayer,
+  job : ConnectPostJob,
+  notice_n~ : Int64 = 0L,
+  expected_ts~ : Option[String] = None,
+) -> Unit {
   let taken = match sayer.pool {
-    Some(pool) => pool.submit(Job::StationSaysOut(job))
-    None => { run_station_says_out(w, job); true }
+    Some(pool) => pool.submit(Job::StationSaysOut(job, notice_n, sayer.pending_said_ts, expected_ts))
+    None => { run_station_says_out(w, job, notice_n, sayer.pending_said_ts, expected_ts=expected_ts); true }
   }
   if !taken { io_eprintln(w, "station notice not said in its thread: the connect pool is full") }
 }
@@ -237,19 +497,255 @@ fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : Stati
   let now_ms = clock_now_ms(w)
   for item in said {
     let (thread, n, session) = item
-    match station_said_post(db, owner, sayer, home_ws, thread, n, session, words~, now_ms~) {
-      Some(job) => submit_station_post(w, sayer, job)
+    match station_said_post_entry(db, owner, sayer, home_ws, thread, n, session, words~, now_ms~) {
+      Some((job, expected_ts)) => submit_station_post(w, sayer, job, notice_n=n, expected_ts=expected_ts)
       None => ()
     }
   }
 }
 
-// On the pool: the notice said in its platform thread, or why not in the log.
-fn run_station_says_out(w : World, job : ConnectPostJob) -> Unit {
+enum StationSaidTsStatus {
+  Saved
+  NotFound
+  Conflict
+  PermanentErr
+  BusyErr
+  StorageErr
+}
+
+fn is_constraint_sql_err(e : sql_db::SqlError) -> Bool {
+  if e.code != 0 {
+    (e.code & 0xFF) == 19
+  } else {
+    e.message.contains("UNIQUE") || e.message.contains("CONSTRAINT") || e.message.contains("constraint")
+  }
+}
+
+fn is_busy_or_locked_sql_err(e : sql_db::SqlError) -> Bool {
+  if e.code != 0 {
+    let base = e.code & 0xFF
+    base == 5 || base == 6
+  } else {
+    e.message.contains("database is locked") ||
+    e.message.contains("database table is locked") ||
+    e.message.contains("SQLITE_BUSY") ||
+    e.message.contains("SQLITE_LOCKED")
+  }
+}
+
+// On the pool: the notice said in its platform thread, or why not in the log; delivers the platform `ts` back to the
+// actor (falling back to the actor-owned `pending` queue if the mailbox is full so receipts are never dropped or mixed
+// across actors).
+fn run_station_says_out(
+  w : World,
+  job : ConnectPostJob,
+  notice_n : Int64,
+  pending : PendingStationSaidTs,
+  expected_ts~ : Option[String] = None,
+) -> Unit {
   if host_runtime::cancelled(job.stop) { return }
   match post_to_connect_thread(w, job, []).res {
-    Ok(_) => ()
+    Ok(platform_ts) => {
+      let ts = platform_ts.trim()
+      if job.existing_tid > 0L && notice_n > 0L && ts != "" {
+        if job.box.try_send(Request::StationSaidTs(job.existing_tid, notice_n, ts, expected_ts)) {
+          wake()
+        } else {
+          pending.push(Some(w), job.existing_tid, notice_n, ts, expected_ts=expected_ts)
+          wake()
+        }
+      }
+    }
     Err(e) => io_eprintln(w, "station notice not said in " + job.to + " (" + job.connect_id + "): " + e)
+  }
+}
+
+// On the sessions actor: stores the platform `ts` returned by `post_to_connect_thread` for a station notice entry.
+// Updating `entries.ts` fires `said_state_before_update` and `sidebar_said_update`, so snapshot and restore
+// `thread_state.said_other_known` (plus `said_other_n` if present), `said_state_guard`, and `sidebar_said` atomically
+// inside a transaction or savepoint without weakening those triggers. Rejects stale/out-of-order receipts (`Conflict`)
+// when `entries.ts` already holds a different non-empty platform `ts`, and distinguishes constraint errors
+// (`PermanentErr`), lock contention (`BusyErr`), and other SQL errors (`StorageErr`).
+fn record_station_said_ts_detail(
+  w : World,
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  platform_ts : String,
+  expected_ts~ : Option[String] = None,
+  log_err~ : Bool = true,
+) -> (StationSaidTsStatus, String) {
+  let ts = platform_ts.trim()
+  if thread <= 0L || n <= 0L || ts == "" { return (NotFound, "") }
+  let tid_json = sql_db::int64_to_json(thread)
+  let n_json = sql_db::int64_to_json(n)
+  let body = fn(t : sql_db::Db) -> Result[StationSaidTsStatus, sql_db::SqlError] {
+    let existing = match t.first(
+      "SELECT ts, at FROM entries WHERE thread = ?1 AND n = ?2 AND author_kind = 'station'",
+      [tid_json, n_json],
+    )? {
+      Some(r) => r
+      None => return Ok(NotFound)
+    }
+    let cur_ts = text_column(existing, "ts")
+    if cur_ts == ts { return Ok(Saved) }
+    let entry_at = match sql_db::row_val(existing, "at") {
+      Num(d, _) => d.to_int64()
+      _ => 0L
+    }
+    let expected = match expected_ts {
+      Some(exp) if exp != "" => exp
+      _ => station_store::format_message_ts(entry_at, n)
+    }
+    if cur_ts != "" && cur_ts != expected {
+      return Ok(Conflict)
+    }
+    let tables = t.has_schemas([("table", "said_state_guard"), ("table", "sidebar_said")])?
+    let has_guard = tables[0]
+    let has_sidebar = tables[1]
+    let ts_cols = t.has_columns([("thread_state", "said_other_known"), ("thread_state", "said_other_n")])?
+    let has_ts_known = ts_cols[0]
+    let has_ts_other_n = ts_cols[1]
+    let state_snap : Option[(base_codec::Json, Option[base_codec::Json])] = if has_ts_known {
+      if has_ts_other_n {
+        match t.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = ?1", [tid_json])? {
+          Some(r) => Some((sql_db::row_val(r, "said_other_known"), Some(sql_db::row_val(r, "said_other_n"))))
+          None => None
+        }
+      } else {
+        match t.first("SELECT said_other_known FROM thread_state WHERE thread = ?1", [tid_json])? {
+          Some(r) => Some((sql_db::row_val(r, "said_other_known"), None))
+          None => None
+        }
+      }
+    } else {
+      None
+    }
+    let guard_snap : Option[(base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json)] = if has_guard {
+      match t.first("SELECT thread, token, author, other_n, ready FROM said_state_guard WHERE thread = ?1", [tid_json])? {
+        Some(r) => Some((
+          sql_db::row_val(r, "thread"),
+          sql_db::row_val(r, "token"),
+          sql_db::row_val(r, "author"),
+          sql_db::row_val(r, "other_n"),
+          sql_db::row_val(r, "ready"),
+        ))
+        None => None
+      }
+    } else {
+      None
+    }
+    let sidebar_snap : Option[(base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json)] = if has_sidebar {
+      match t.first("SELECT thread, head_n, n, other_n, token FROM sidebar_said WHERE thread = ?1", [tid_json])? {
+        Some(r) => Some((
+          sql_db::row_val(r, "thread"),
+          sql_db::row_val(r, "head_n"),
+          sql_db::row_val(r, "n"),
+          sql_db::row_val(r, "other_n"),
+          sql_db::row_val(r, "token"),
+        ))
+        None => None
+      }
+    } else {
+      None
+    }
+    let changed = t.run(
+      "UPDATE entries SET ts = ?1 WHERE thread = ?2 AND n = ?3 AND author_kind = 'station'",
+      [base_codec::json_str(ts), tid_json, n_json],
+    )?
+    if changed <= 0 { return Ok(NotFound) }
+    match state_snap {
+      Some((known, Some(other_n))) => {
+        let _ = t.run(
+          "UPDATE thread_state SET said_other_known = ?2, said_other_n = ?3 WHERE thread = ?1",
+          [tid_json, known, other_n],
+        )?
+      }
+      Some((known, None)) => {
+        let _ = t.run(
+          "UPDATE thread_state SET said_other_known = ?2 WHERE thread = ?1",
+          [tid_json, known],
+        )?
+      }
+      None => ()
+    }
+    match guard_snap {
+      Some((g_thread, g_token, g_author, g_other_n, g_ready)) => {
+        let _ = t.run(
+          "INSERT OR REPLACE INTO said_state_guard(thread, token, author, other_n, ready) VALUES (?1, ?2, ?3, ?4, ?5)",
+          [g_thread, g_token, g_author, g_other_n, g_ready],
+        )?
+      }
+      None => ()
+    }
+    match sidebar_snap {
+      Some((s_thread, s_head_n, s_n, s_other_n, s_token)) => {
+        let _ = t.run(
+          "INSERT OR REPLACE INTO sidebar_said(thread, head_n, n, other_n, token) VALUES (?1, ?2, ?3, ?4, ?5)",
+          [s_thread, s_head_n, s_n, s_other_n, s_token],
+        )?
+      }
+      None => ()
+    }
+    Ok(Saved)
+  }
+  let res = if db.autocommit() {
+    db.tx_err(body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  } else {
+    db.savepoint_err("record_station_said_ts", body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  }
+  match res {
+    Ok(Saved) => (Saved, "")
+    Ok(NotFound) => {
+      io_eprintln(w, "station notice ts matched 0 rows for thread " + thread.to_string() + " #" + n.to_string())
+      (NotFound, "")
+    }
+    Ok(Conflict) => {
+      io_eprintln(w, "station notice ts conflict for thread " + thread.to_string() + " #" + n.to_string() + ": keeping existing platform ts")
+      (Conflict, "")
+    }
+    Ok(status) => (status, "")
+    Err(e) => {
+      if is_constraint_sql_err(e) {
+        io_eprintln(w, "station notice ts rejected by constraint for thread " + thread.to_string() + " #" + n.to_string() + ": " + e.message)
+        (PermanentErr, e.message)
+      } else if is_busy_or_locked_sql_err(e) {
+        if log_err {
+          io_eprintln(w, "station notice ts busy for thread " + thread.to_string() + " #" + n.to_string() + ": " + e.message)
+        }
+        (BusyErr, e.message)
+      } else {
+        if log_err {
+          io_eprintln(w, "station notice ts not saved for thread " + thread.to_string() + " #" + n.to_string() + ": " + e.message)
+        }
+        (StorageErr, e.message)
+      }
+    }
+  }
+}
+
+fn record_station_said_ts_status(
+  w : World,
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  platform_ts : String,
+  expected_ts~ : Option[String] = None,
+) -> StationSaidTsStatus {
+  record_station_said_ts_detail(w, db, thread, n, platform_ts, expected_ts=expected_ts).0
+}
+
+fn record_station_said_ts(
+  w : World,
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  platform_ts : String,
+  expected_ts~ : Option[String] = None,
+) -> Bool {
+  match record_station_said_ts_status(w, db, thread, n, platform_ts, expected_ts=expected_ts) {
+    Saved => true
+    NotFound | Conflict | PermanentErr | BusyErr | StorageErr => false
   }
 }
 

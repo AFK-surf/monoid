@@ -288,7 +288,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.handoff_plugins = plugins
     owner.failover.handoff_here = field(remoting.cloud_state(), "station")
     owner.cmft.pool = Some(connect_pool); owner.cmft.mcp_pool = Some(cmft_mcp_pool); owner.cmft.mcp_call_pool = Some(cmft_mcp_call_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
-    let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands) }
+    let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands), pending_said_ts: PendingStationSaidTs::new() }
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
@@ -736,9 +736,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_CARDS_SHOWN)
         // Check Slack and Telegram cards against the same clock and database version.
+        let _ = sayer.pending_said_ts.drain_said_ts(w, db, clock=Some(fn() -> Int64 { owner.mono_ms() }))
         let card_now = owner.mono_ms()
         let card_seq = remoting.transport_changes_seq.load().to_int64()
-        look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now)
+        look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now, plane=plane, stop=Some(stop))
         watch.at_sub(SUB_PROFILES)
         let (now_tick, now_mono) = (owner.wall_ms(w), owner.mono_ms())
         // timer: backoff retry for pending cross-station handoff recovery
@@ -937,6 +938,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let batch_wait = if batch_left > 0L { batch_left } else { 0L }
           if wait_ms < 0L || batch_wait < wait_ms { wait_ms = batch_wait }
         }
+        let said_ts_wait = sayer.pending_said_ts.next_delay_ms(owner.mono_ms())
+        if said_ts_wait >= 0L && (wait_ms < 0L || said_ts_wait < wait_ms) { wait_ms = said_ts_wait }
         if owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
           wait_ms = 0L
         }
@@ -1792,6 +1795,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
               Some(StationSaid(thread, n, said_by)) => say_station_said(w, db, owner, sayer, [(thread, n, said_by)])
+              Some(StationSaidTs(thread, n, platform_ts, expected_ts)) => {
+                let now_mono = owner.mono_ms()
+                if sayer.pending_said_ts.is_backed_off(now_mono) {
+                  sayer.pending_said_ts.push(Some(w), thread, n, platform_ts, expected_ts=expected_ts)
+                } else {
+                  let (status, err_msg) = record_station_said_ts_detail(w, db, thread, n, platform_ts, expected_ts=expected_ts, log_err=false)
+                  match status {
+                    Saved => sayer.pending_said_ts.reset_backoff()
+                    BusyErr | StorageErr => {
+                      let fail_mono = owner.mono_ms()
+                      sayer.pending_said_ts.push(Some(w), thread, n, platform_ts, expected_ts=expected_ts)
+                      sayer.pending_said_ts.record_backoff(w, status, fail_mono, thread, n, err_msg=err_msg)
+                    }
+                    NotFound | Conflict | PermanentErr => ()
+                  }
+                }
+              }
               Some(StationSaysOnly(said)) => say_station_only(w, owner, sayer, said)
               Some(FeishuQuotedDone(ikey, ev, parent_id, q_text, q_files)) => {
                 let mut woke = finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, q_text, q_files)
