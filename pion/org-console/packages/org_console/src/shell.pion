@@ -279,18 +279,23 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
         }
       } else {
         // (under the brand, each line in the middle as the brand is)
-        text(p,tr(a,a.page),c.text_secondary,centered=true)
         if a.page=="none" {
+          let member = a.member_orgs.length() > 0
+          text(p, tr(a, if member { "noOrgRoleTitle" } else { "noOrgTitle" }), c.text_primary, weight=500, centered=true)
           let email = str(a.me, "email")
-          if email != "" { text(p, tr(a, "noOrgSignedAs").replace("{email}", email), c.text_secondary, centered=true) }
-          if a.member_orgs.length() > 0 {
-            text(p, tr(a, "noOrgMemberOf").replace("{orgs}", membership_names(a)), c.text_secondary, centered=true)
-            text(p, tr(a, "noOrgRoleHint"), c.text_tertiary, centered=true)
-          } else { text(p, tr(a, "noOrgNotMember"), c.text_tertiary, centered=true) }
-          // (an organization given since: read again by hand too, as its event would)
-          command(p,a,tr(a,"reload"),fn(){ if !a.busy && !a.writing {enter_first_org(a)} },primary=true)
-          command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)
-        }
+          if email != "" { text(p, email, c.text_secondary, centered=true) }
+          let hint = if member { tr(a, "noOrgRoleHint").replace("{orgs}", membership_names(a)) } else { tr(a, "noOrgNotMember") }
+          text(p, hint, c.text_tertiary, centered=true)
+          let reload = fn() { if !a.busy && !a.writing { enter_first_org(a) } }
+          let change = fn() { logout(a) }
+          if member {
+            command(p, a, tr(a, "reload"), reload, primary=true)
+            command(p, a, tr(a, "switchAccount"), change, always=true)
+          } else {
+            command(p, a, tr(a, "switchAccount"), change, primary=true, always=true)
+            command(p, a, tr(a, "reload"), reload)
+          }
+        } else { text(p,tr(a,a.page),c.text_secondary,centered=true) }
       }
       if a.error!="" {caution(p,a.error); if a.page=="loading" {command(p,a,tr(a,"retry"),fn(){start(a)})}}
     })
@@ -555,7 +560,7 @@ fn support_banner(n : view::View, a : App) -> Unit {
         words.fill().min_width(0.0).gap(2.0).pad_xy(0.0, 6.0)
         if !a.tight && !a.narrow { words.row(true).gap(20.0) }
         text(words, tr(a, "supportBanner"), c.text_primary, weight=500)
-        text(words, access_deadline(a, a.support_expires), c.text_secondary)
+        text(words, access_deadline(a, a.support_expires, key="supportSessionUntil"), c.text_secondary)
         text(words, tr(a, "supportAudit"), c.text_secondary)
       })
       command(row, a, tr(a, "supportExit"), fn() { logout(a) }, always=true)

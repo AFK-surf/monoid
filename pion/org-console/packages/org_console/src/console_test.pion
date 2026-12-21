@@ -3176,7 +3176,7 @@ test "the landing's words stand in the middle under the brand, the brand's two s
     if (product[0].base - title[0].base).abs() > 0.5 { panic(page + ": the brand's baselines " + product[0].base.to_string() + " " + title[0].base.to_string()) }
     let brand_mid = (product[0].x0 + title[title.length() - 1].x1) / 2.0
     let mut said = 0
-    for key in [page, "noOrgNotMember"] {
+    for key in [if page == "none" { "noOrgTitle" } else { page }, "noOrgNotMember"] {
       if key == "noOrgNotMember" && page != "none" { continue }
       for r in runs_of(t, tr(a, key)) {
         said += 1
@@ -3565,7 +3565,8 @@ test "adoption shows the preview name and up to five guest identities at large t
 
 test "adoption previews unmanaged stations and only claims them by request" {
   let words = page_words("adopt_preview")
-  if !says(words, word("zh", "unclaimedCount").replace("{n}", "2")) || !says(words, "studio-mac") || !says(words, "design-lab") { panic(words.join("|")) }
+  let summary = word("zh", "unclaimedInline").replace("{n}", "2").replace("{names}", ["studio-mac", "design-lab"].join(word("zh", "addDone.sep")))
+  if !words.join("").contains(summary) { panic(words.join("|")) }
   for change in [false, true] {
     let sent : Array[String] = []
     let a = owner_app(sent)
@@ -3635,6 +3636,7 @@ test "an import with no unmanaged stations omits the count and claim option" {
   open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("unclaimed_stations", "[]")])))
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
   t.frame(ms=250.0)
+  if t.find(tr(a, "adoptGuests").replace("{n}", "0")).is_some() || t.find(tr(a, "adoptGuestsOptional")).is_some() { panic("empty guest section") }
   if !t.find(tr(a, "preserveUi")).is_some() || t.find(tr(a, "unclaimedCount").replace("{n}", "0")).is_some() || t.find(tr(a, "claimOnAdopt")).is_some() || t.find(tr(a, "claimHint")).is_some() { panic("empty import preview") }
   t.dispose()
 }
@@ -3901,6 +3903,7 @@ test "support settings use one key action and restrict changes to settings edito
         }
       }
       if page == "settingsSupport" {
+        if t.find(tr(a, "ownerOnly")).is_some() || !t.find(access_deadline(a, a.support_expires, key="supportSessionUntil")).is_some() { panic("support session context") }
         for scroll in [false, true] {
           if scroll { t.wheel(width / 2.0, 500.0, 720.0); t.frame(ms=250.0) }
           for label in ["supportBanner", "supportAudit", "supportExit"] {
@@ -4098,6 +4101,7 @@ test "guest import uses the checked addresses and previews the same choices agai
     ok(a, obj([("workspace", q("ws_studio")), ("guests", "[]")]))
     t.frame(ms=600.0)
     if a.dialog != "adoptConfirm" || a.selected.length() != 0 || a.checked || a.adopt_note != added_summary(a, json(result)) { panic("receipt state: " + a.dialog + "|" + a.selected.join(",") + "|" + a.adopt_note + "|" + added_summary(a, json(result))) }
+    if t.find(tr(a, "adoptGuests").replace("{n}", "0")).is_some() { panic("zero guests after import") }
     if !t.find(a.adopt_note).is_some() { panic("missing receipt: " + a.adopt_note) }
     t.dispose()
     close(a)
@@ -4154,6 +4158,17 @@ test "unmanaged stations hint follows the claim option" {
   t.dispose()
 }
 
+fn check_landing_actions(t : ui::Tester, a : App, primary : String) -> Unit {
+  for key in ["reload", "switchAccount"] {
+    let (x, y) = centre(t.get(view::Role::Button, label=tr(a, key)).rect)
+    let mut ink = false
+    for d in t.drawn() {
+      if d.x <= x && x <= d.x + d.w && d.y <= y && y <= d.y + d.h && (d.ground == ink_of(a.dark, false) || d.ground == ink_of(a.dark, true)) { ink = true }
+    }
+    if ink != (key == primary) { panic("wrong button hierarchy: " + key) }
+  }
+}
+
 test "a member sees organization names without ids and a reload can show no memberships" {
   let a = app(fn(_) { () })
   signed(a)
@@ -4165,11 +4180,16 @@ test "a member sees organization names without ids and a reload can show no memb
   let runs : Array[String] = []
   for r in t.text_runs() { runs.push(r.text) }
   let words = runs.join("")
-  if !words.contains("lin@example.com") || !words.contains("Acme Robotics") || words.contains("org_") || !t.find(tr(a, "noOrgRoleHint")).is_some() { panic(words) }
-  enter_first_org(a)
+  let hint = tr(a, "noOrgRoleHint").replace("{orgs}", membership_names(a))
+  if !words.contains("lin@example.com") || !words.contains("Acme Robotics") || words.contains("org_") || !t.find(hint).is_some() || !t.find(tr(a, "noOrgRoleTitle")).is_some() { panic(words) }
+  check_landing_actions(t, a, "reload")
+  t.click(view::Role::Button, label=tr(a, "reload"))
   ok(a, "{\"orgs\":[]}")
   t.frame(ms=500.0)
-  if a.member_orgs.length() != 0 || !t.find(tr(a, "noOrgNotMember")).is_some() || t.find(tr(a, "noOrgRoleHint")).is_some() { panic("stale memberships") }
+  if a.member_orgs.length() != 0 || !t.find(tr(a, "noOrgNotMember")).is_some() || t.find(hint).is_some() || !t.find(tr(a, "noOrgTitle")).is_some() { panic("stale memberships") }
+  check_landing_actions(t, a, "switchAccount")
+  t.click(view::Role::Button, label=tr(a, "switchAccount"))
+  if a.page != "login" { panic("switch account did not return to sign in") }
   t.dispose()
 }
 
@@ -4189,4 +4209,23 @@ test "only blocked guests need administrator help when the preview cannot import
       t.dispose()
     }
   }
+}
+
+test "a successful guest import keeps its receipt when the next preview fails" {
+  let sent : Array[String] = []
+  let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
+  a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"deny\"}")
+  stage(a, "adopt_import")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "adoptGuestsBlocked")).is_some() || t.find(tr(a, "adoptGuestsOptional")).is_some() { panic("wrong guest warning") }
+  import_adopt_guests(a)
+  let result = obj([("joined", list_of([q("maya@example.com")]))])
+  ok(a, result)
+  let note = added_summary(a, json(result))
+  if a.adopt_note != note || str(get(last(sent), "body"), "dry_run") != "true" { panic("missing receipt before preview") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
+  t.frame(ms=500.0)
+  if a.dialog != "adoptConfirm" || a.adopt_note != note || !t.find(note).is_some() || a.error != tr(a, "err.org_byod_required") || !t.find(a.error).is_some() { panic("missing receipt or preview refusal") }
+  t.dispose()
 }

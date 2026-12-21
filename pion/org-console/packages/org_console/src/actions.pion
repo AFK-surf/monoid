@@ -458,6 +458,8 @@ fn import_adopt_guests(a : App) -> Unit {
   if body.to_bytes().length() > body_most { a.error = tr(a, "inviteTooLarge"); draw(a); return }
   ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/members")), ("body", body)], fn(data) {
     let note = added_summary(a, data)
+    a.adopt_note = note
+    draw(a)
     preview_adoption(a, str(a.item, "workspace"), note=note)
   })
 }

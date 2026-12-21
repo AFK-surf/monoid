@@ -270,12 +270,20 @@ fn preview_again(n : view::View, a : App) -> Unit {
 
 // Returns whether the preview offers an import action.
 fn adoption_guests(n : view::View, a : App, guests : Array[codec::Json]) -> Bool {
-  if guests.length() == 0 { return false }
   let c = page_colors()
-  if !can_adopt_import(a) {
+  let mut offers_import = false
+  if can_adopt_import(a) {
+    for guest in guests {
+      if str(guest, "email").trim() != "" { offers_import = true; break }
+    }
+  }
+  if guests_blocked(a) {
+    caution(n, tr(a, if offers_import { "adoptGuestsBlocked" } else { "err.workspace_has_external_members" }))
+  } else { text(n, tr(a, "adoptGuestsOptional"), c.text_secondary) }
+  if !offers_import {
     let who : Array[String] = []
     for guest in guests {
-      let email = str(guest, "email")
+      let email = str(guest, "email").trim()
       let label = if email == "" { str(guest, "sub") } else { email }
       if label == "" { continue }
       if who.length() == 5 { who.push("…"); break }
@@ -298,16 +306,11 @@ fn adoption_guests(n : view::View, a : App, guests : Array[codec::Json]) -> Bool
     let hint = match role { "owner" | "admin" | "member" => tr(a, "ws." + role), _ => "" }
     option_row(n, a, email, fn() { has(a.selected, email) }, fn() { a.selected = toggle(a.selected, email); draw(a) }, hint=hint)
   }
-  if seen.length() == 0 {
-    if guests_blocked(a) { text(n, tr(a, "adoptImportAdmin"), c.text_secondary) }
-    return false
-  }
   adoption_button(n, a, fn() { let _ = a.form_tick.get(); tr(a, "importSelected").replace("{n}", a.selected.length().to_string()) }, fn() { import_adopt_guests(a) }, primary=guests_blocked(a), needs_selection=true)
   true
 }
 
 fn adoption_guards(n : view::View, a : App, offers_import : Bool) -> Unit {
-  if guests_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
   let shared = shared_stations(a.item)
   if shared.length() > 0 {
     let names : Array[String] = []
@@ -487,15 +490,14 @@ fn form(n : view::View, a : App) -> Unit {
   let it = a.item
   match key {
     "enablePlatformAccess" => {
-      text(n, tr(a, "platformScope"), c.text_secondary)
+      text(n, tr(a, "platformEnableHint"), c.text_secondary)
       dialog_segments(n, a, "lasts", platform_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
     }
     "revokePlatformAccess" => {
       text(n, tr(a, "platformEndHint"), c.text_secondary)
       let count = operator_key_count(a)
       if count > 0 {
-        option_row(n, a, tr(a, "platformCheck").replace("{n}", count.to_string()), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
-        text(n, tr(a, "platformRisk"), c.text_tertiary, role=small_type)
+        option_row(n, a, tr(a, "platformCheck").replace("{n}", count.to_string()), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }, hint=tr(a, "platformRisk"))
       }
     }
     "revokeOperatorKeys" => {
@@ -534,26 +536,31 @@ fn form(n : view::View, a : App) -> Unit {
       text(n, tr(a, "managed"), c.text_secondary)
       subject(n, a, adopt_workspace_name(a, it), str(it, "workspace"))
       let guest_rows = rows(it, "guests")
-      text(n, tr(a, "adoptGuests").replace("{n}", guest_rows.length().to_string()), c.text_primary)
-      if a.adopt_note != "" { text(n, a.adopt_note, c.text_secondary) }
-      let offers_import = adoption_guests(n, a, guest_rows)
+      let offers_import = if guest_rows.length() > 0 {
+        text(n, tr(a, "adoptGuests").replace("{n}", guest_rows.length().to_string()), c.text_primary, weight=500)
+        adoption_guests(n, a, guest_rows)
+      } else { false }
+      // A member write can succeed even if the next preview fails and this form stays mounted.
+      n.show(fn() { let _ = a.form_tick.get(); a.adopt_note != "" }, fn(box) {
+        box.pick(fn() { let _ = a.form_tick.get(); a.adopt_note }, fn(slot, note) { text(slot, note, c.text_secondary) })
+      })
       adoption_guards(n, a, offers_import)
+      option_row(n, a, tr(a, "preserveUi"), fn() { a.preserve_ui_config }, fn() { a.preserve_ui_config = !a.preserve_ui_config; draw(a) }, hint=preserve_hint(a))
       let pending = rows(it, "unclaimed_stations")
       if pending.length() > 0 {
-        let names : Array[String] = []
-        for s in pending {
-          if names.length() == 3 { names.push("…"); break }
-          names.push(preview_station_name(s))
-        }
-        text(n, tr(a, "unclaimedCount").replace("{n}", pending.length().to_string()), c.text_primary)
-        text(n, names.join(tr(a, "addDone.sep")), c.text_secondary)
-        if str(a.info, "allow_byod_station") != "true" {
-          n.show(fn() { let _ = a.form_tick.get(); !a.claim_stations }, fn(box) { text(box, tr(a, "claimByodHint"), c.text_secondary) })
-        }
-      }
-      option_row(n, a, tr(a, "preserveUi"), fn() { a.preserve_ui_config }, fn() { a.preserve_ui_config = !a.preserve_ui_config; draw(a) }, hint=preserve_hint(a))
-      if pending.length() > 0 {
-        option_row(n, a, tr(a, "claimOnAdopt"), fn() { a.claim_stations }, fn() { a.claim_stations = !a.claim_stations; draw(a) }, hint=tr(a, "claimHint"))
+        n.box(fn(group) {
+          group.rigid()
+          option_row(group, a, tr(a, "claimOnAdopt"), fn() { a.claim_stations }, fn() { a.claim_stations = !a.claim_stations; draw(a) }, hint=tr(a, "claimHint"))
+          let names : Array[String] = []
+          for s in pending {
+            if names.length() == 3 { names.push("…"); break }
+            names.push(preview_station_name(s))
+          }
+          text(group, tr(a, "unclaimedInline").replace("{n}", pending.length().to_string()).replace("{names}", names.join(tr(a, "addDone.sep"))), c.text_secondary, role=small_type)
+          if str(a.info, "allow_byod_station") != "true" {
+            group.show(fn() { let _ = a.form_tick.get(); !a.claim_stations }, fn(box) { box.padding((0.0, comma_tokens::space_xs, 0.0, 0.0)); text(box, tr(a, "claimByodHint"), c.text_secondary, role=small_type) })
+          }
+        })
       }
       if !adopt_blocked(a) { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
     }
