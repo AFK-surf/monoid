@@ -1,5 +1,6 @@
 """Check the extraction inventory and Lean's report for each rule theorem."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ def extract(module, out, source):
     cmd = [os.environ["PIONC"], "extract-lean", "--json", "--out", out]
     cmd += ["--pkg", "views"] if module == "Views" else []
     result = subprocess.run([*cmd, source], text=True, stdout=subprocess.PIPE)
-    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        print(result.stdout, end="", file=sys.stderr)
     result.check_returncode()
     report = json.loads(result.stdout)
     pkg, = report["packages"]
@@ -24,6 +26,12 @@ def extract(module, out, source):
             or pkg["externals"] != [] or pkg["funs"] < 1 or set(pkg["files"]) != files
             or not all((out / path).stat().st_size for path in files)):
         sys.exit(f"Invalid extraction for {module}")
+    return result.stdout
+
+
+def extract_current(module):
+    source = ROOT / "client-core" if module == "Views" else ROOT / "rules/packages" / module.lower()
+    return extract(module, Path.cwd(), source)
 
 
 def audit():
@@ -49,9 +57,9 @@ def audit():
 
 if __name__ == "__main__":
     if sys.argv[1] == "extract":
-        for module in MODULES:
-            source = ROOT / "client-core" if module == "Views" else ROOT / "rules/packages" / module.lower()
-            extract(module, Path.cwd(), source)
+        with ThreadPoolExecutor(max_workers=min(4, len(MODULES))) as pool:
+            for report in pool.map(extract_current, MODULES):
+                print(report, end="", flush=True)
         for path in Path(".").glob("**/*.lean"):
             if re.search(r"\b(sorry|admit|bv_decide|native_decide|axiom)\b", path.read_text().replace("views.admit.", "")):
                 sys.exit(f"Forbidden tactic or axiom in {path}")
