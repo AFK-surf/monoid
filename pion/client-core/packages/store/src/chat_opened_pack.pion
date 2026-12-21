@@ -61,10 +61,10 @@ pub fn opened_pack_at(db : sql::Sql, key : Array[base_codec::Json]) -> Int64 {
 // Order writes with a database-local clock, even if several lists are flushed together. `edges` names every edge of the
 // list (`full_edges`), or only those that moved of a list already kept whose edges are all written (none goes, none is
 // let go of: its row stands).
-pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : String, full_edges : Bool = true) -> sql::SqlResult[Int] {
+pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : String, full_edges : Bool = true, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> sql::SqlResult[Int] {
   let key = [fields[0], fields[1]]
   let stale = "SELECT parent_station, parent_id FROM chat_opened_pack ORDER BY updated_at DESC LIMIT -1 OFFSET " + OPENED_PACK_MAX.to_string()
-  return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let put = "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES (?1, ?2, ?3, ?4, " + PACK_VERSION_SQL + ", ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(updated_at), 0)+1 FROM chat_opened_pack)) ON CONFLICT(parent_station, parent_id) DO UPDATE SET lang=excluded.lang, brand=excluded.brand, moved_ver=excluded.moved_ver, ws_sig=excluded.ws_sig, raw_prefix_json=excluded.raw_prefix_json, asked_json=excluded.asked_json, targets_json=excluded.targets_json, items_json=excluded.items_json, ranks_json=excluded.ranks_json, updated_at=excluded.updated_at WHERE chat_opened_pack.lang IS NOT excluded.lang OR chat_opened_pack.brand IS NOT excluded.brand OR chat_opened_pack.moved_ver IS NOT excluded.moved_ver OR chat_opened_pack.ws_sig IS NOT excluded.ws_sig OR chat_opened_pack.raw_prefix_json IS NOT excluded.raw_prefix_json OR chat_opened_pack.asked_json IS NOT excluded.asked_json OR chat_opened_pack.targets_json IS NOT excluded.targets_json OR chat_opened_pack.items_json IS NOT excluded.items_json OR chat_opened_pack.ranks_json IS NOT excluded.ranks_json"
     // Edges no longer named go, found as a difference (`IN (… EXCEPT …)`) over the covering parent index and deleted by
     // full primary key so 0 deletions do 0 main-table lookups. When the parent already has edges (`had`), `add` filters
@@ -92,6 +92,14 @@ pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : 
         _ => ()
       }
     }
-    sql::SqlResult::Ok(1)
-  })
+    sql::SqlResult::Ok(())
+  }
+  let result = match in_soon {
+    Some(defer_write) => defer_write(write)
+    None => sql::Burst::new(db).in_tx(write)
+  }
+  match result {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }

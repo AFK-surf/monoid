@@ -382,12 +382,12 @@ pub let OPENED_META_FLUSH_BATCH : Int = 64
 
 /// As `flush`, the first `limit` of those that stand alone, the rest held (and carried over writes of `chat`) for the
 /// next turn: whether any are still held.
-pub fn OpenedMetaPending::flush_turn(self : OpenedMetaPending, db : sql::Sql, limit : Int = OPENED_META_FLUSH_BATCH) -> Bool {
-  let _ = self.flush_limit(db, limit)
+pub fn OpenedMetaPending::flush_turn(self : OpenedMetaPending, db : sql::Sql, limit : Int = OPENED_META_FLUSH_BATCH, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> Bool {
+  let _ = self.flush_limit(db, limit, in_soon~)
   self.fills.length() > 0
 }
 
-fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit : Int) -> sql::SqlResult[Int] {
+fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit : Int, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
   if self.fills.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
@@ -429,7 +429,7 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   let stood = self.cache_stands(db)
   let losses = db.soon_rollback_count()
   let stmts_ran = (if found.length() > 0 { 1 } else { 0 }) + (if none.length() > 0 { 1 } else { 0 })
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
     for put in [(sql_chat_opened_named_put(), found), (sql_chat_opened_named_put_none(), none)] {
       if put.1.length() == 0 { continue }
@@ -439,7 +439,11 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
       }
     }
     sql::SqlResult::Ok(n)
-  })
+  }
+  let res = match in_soon {
+    Some(defer_write) => defer_write(write)
+    _ => sql::Burst::new(db).in_tx(write)
+  }
   match res {
     sql::SqlResult::Ok(n) => {
       self.written += n

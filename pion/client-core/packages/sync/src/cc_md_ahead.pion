@@ -141,23 +141,36 @@ pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = t
   self.md_stores.flush_all(allow_evict=allow_evict)
 }
 
+pub fn ClientCore::flush_listed_rows_soon(self : ClientCore) -> Unit {
+  self.rows_memo.flush_listed(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
+pub fn ClientCore::flush_router_md_stores_soon(self : ClientCore) -> Unit {
+  self.router.md_stores.flush_all(allow_evict=false, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
+pub fn ClientCore::flush_md_store_soon(self : ClientCore, ms : store::MdStore) -> Unit {
+  if !physical_equal(ms.db, self.db) { let _ = ms.flush_turn(); return }
+  let _ = ms.flush_turn(in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
+}
+
 /// As `flush_all_md_stores`, a turn's share: a batch of the opened lists' targets alone, else one opened list (after the
 /// targets, whose triggers mark its edges), else the rest, giving way after the list as `yield_now` says. Whether
 /// another turn is wanted.
 pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = true, yield_now : () -> Bool = fn() -> Bool { false }) -> Bool {
   // (the marks' counts first: each write of `chat` before them may let them go)
   if self.workspace_marks.has_pending_marks_rows() {
-    let _ = self.workspace_marks.flush_marks_rows(self.db)
+    let _ = self.workspace_marks.flush_marks_rows(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
     if yield_now() { return true }
   }
   if self.opened_meta.held() > 0 {
-    let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH)
+    let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
     return true
   }
-  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) })) || yield_now()) {
+  if self.opened_pack.pending.length() > 0 && (self.opened_pack.flush_one(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }), in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) || yield_now()) {
     return true
   }
-  self.md_stores.flush_all(allow_evict=allow_evict)
+  self.md_stores.flush_all(allow_evict=allow_evict, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
   false
 }
 
@@ -532,7 +545,7 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
   }
   let st_keys = touched_stations.keys()
   if st_keys.length() > 0 {
-    match self.md_stores.flush_stations(st_keys, allow_evict=allow_evict) {
+    match self.md_stores.flush_stations(st_keys, allow_evict=allow_evict, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) {
       sql::SqlResult::Err(_) => self.md_ahead.upgrade = None
       _ => ()
     }

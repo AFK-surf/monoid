@@ -18,6 +18,8 @@ let PROJECTS_LEGACY : String = "__legacy__"
 
 /// One workspace's info as read (`WorkspaceInfoState`).
 struct ProjectsInfoWs {
+  mut soon_losses : Int64
+  mut soon_commits : Int64
   /// Moved on by every write of the person's: a read begun before it is dropped.
   mut gen : Int
   loaded : Map[String, Bool]
@@ -246,10 +248,30 @@ fn ClientCore::projects_pref(self : ClientCore, ws : String, name : String) -> O
   }
 }
 
+fn ClientCore::projects_info_lost(self : ClientCore, ws : String) -> Unit {
+  self.projects_info.remove(ws)
+  self.project_reads_lost(ws)
+  self.project_refresh(ws)
+}
+
+// A released savepoint can still lose its outer commit. Fence stale replies as well as reconnects.
+fn ClientCore::projects_info_cached(self : ClientCore, ws : String) -> Option[ProjectsInfoWs] {
+  guard self.projects_info.get(ws) is Some(st) else { return None }
+  if st.soon_commits >= 0L {
+    // An unrelated batch may have committed after this one rolled back.
+    if self.db.soon_rollback_count() != st.soon_losses {
+      self.projects_info_lost(ws)
+      return None
+    }
+    if self.db.soon_commit_count() > st.soon_commits { st.soon_commits = -1L }
+  }
+  Some(st)
+}
+
 /// `infoStateOf`: the workspace's state, its stations' info read back from what is kept (else what was kept before
 /// it was kept by station, as one).
 fn ClientCore::projects_info_of(self : ClientCore, ws : String) -> ProjectsInfoWs {
-  match self.projects_info.get(ws) {
+  match self.projects_info_cached(ws) {
     Some(st) => return st
     None => ()
   }
@@ -268,7 +290,7 @@ fn ClientCore::projects_info_of(self : ClientCore, ws : String) -> ProjectsInfoW
       by_station.set(PROJECTS_LEGACY, legacy)
     }
   }
-  let st = ProjectsInfoWs::{ gen: 0, loaded: Map::new(), req_seq: Map::new(), before: Map::new(), by_station }
+  let st = ProjectsInfoWs::{ soon_losses: -1L, soon_commits: -1L, gen: 0, loaded: Map::new(), req_seq: Map::new(), before: Map::new(), by_station }
   self.projects_info.set(ws, st)
   st
 }
@@ -374,7 +396,7 @@ fn ClientCore::project_pages_current(self : ClientCore, ws : String, merged : St
 
 /// `persistWorkspaceInfo`: stations no longer listed let go of, what was kept before kept by station let go of once every
 /// station listed was read (or is from before, or offers no projects); each kept where it changed; the pages told.
-fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : ProjectsInfoWs, redraw : Bool = false, answer : Bool = false, advanced : Bool = false) -> Option[protocol::CoreError] {
+fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : ProjectsInfoWs, redraw : Bool = false, answer : Bool = false, advanced : Bool = false, defer_commit : Bool = false) -> Option[protocol::CoreError] {
   let active = self.projects_roster(ws)
   if active is Some(roster) && roster.length() > 0 {
     for key in st.by_station.keys() {
@@ -408,16 +430,18 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
   }
   let merged = base_codec::json_obj(merged_out)
   let merged_text = base_codec::json_stringify(projects_info_sorted(merged))
-  let saved = self.projects_store_pair(ws, by_station, merged_text)
+  let saved = self.projects_store_pair(ws, by_station, merged_text, defer_commit~)
   match saved {
     Err(e) => {
       // This object holds the attempted update. Discard it and fence every read of it.
-      self.projects_info.remove(ws)
-      self.project_reads_lost(ws)
-      self.project_refresh(ws)
+      self.projects_info_lost(ws)
       Some(e)
     }
     Ok(changed) => {
+      if defer_commit && self.db.has_soon_open() {
+        st.soon_losses = self.db.soon_rollback_count()
+        st.soon_commits = self.db.soon_commit_count()
+      }
       if answer || changed || redraw || (advanced && !self.project_pages_current(ws, merged_text)) { self.project_refresh(ws) }
       // (a list grouped by project shows each folder, an empty one too, and which have a prompt: views.ts `foldersOf`)
       if changed {
@@ -429,7 +453,7 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
 }
 
 /// Keep the two preferences under one commit. On an unreadable row leave both intact.
-fn ClientCore::projects_store_pair(self : ClientCore, ws : String, by : String, merged : String) -> Result[Bool, protocol::CoreError] {
+fn ClientCore::projects_store_pair(self : ClientCore, ws : String, by : String, merged : String, defer_commit : Bool = false) -> Result[Bool, protocol::CoreError] {
   let failed = fn(message : String) -> protocol::CoreError { protocol::CoreError::{ code: "storage_error", message } }
   if self.db.is_read_only() { return Err(self.gate_err()) }
   let keys = ["choice:projectsInfoByStation", "choice:projectsInfo"]
@@ -450,6 +474,21 @@ fn ClientCore::projects_store_pair(self : ClientCore, ws : String, by : String, 
     if previous != next[i] { writes.push(i) }
   }
   if writes.length() == 0 { return Ok(false) }
+  if defer_commit {
+    let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+      for i in writes {
+        match store::put_workspace_pref_in_burst(b, ws, keys[i], next[i]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Ok(writes.contains(1))
+    })
+    return match saved {
+      sql::SqlResult::Err(e) => Err(failed(e.to_string()))
+      sql::SqlResult::Ok(changed) => Ok(changed)
+    }
+  }
   let txn = sql::Burst::new(self.db)
   if writes.length() > 1 {
     match txn.begin() { sql::SqlResult::Err(e) => return Err(failed(e.to_string())); _ => () }
@@ -487,7 +526,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
   }
   if enabled == Some(false) {
     if info.by_station.contains(PROJECTS_LEGACY) {
-      let _ = self.projects_info_persist(ws, info)
+      let _ = self.projects_info_persist(ws, info, defer_commit=true)
     }
     self.project_read_failed(ws, st)
     return
@@ -499,7 +538,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
   let epoch = self.account_epoch
   let current = fn() -> Bool {
     self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == auth &&
-    info.req_seq.get(st) == Some(seq) && match self.projects_info.get(ws) { Some(now) => physical_equal(now, info); None => false }
+    info.req_seq.get(st) == Some(seq) && match self.projects_info_cached(ws) { Some(now) => physical_equal(now, info); None => false }
   }
   let dropped = fn() -> Unit { if current() { self.project_read_failed(ws, st) } }
   let requested = self.station_get_k(st, "/projects/info", "projects-info", fn(got : StationGot) -> Unit {
@@ -520,7 +559,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
           info.loaded.set(st, true)
           info.by_station.set(st, projects_info_normalize(base_codec::json_get(said, "projects")))
           let (advanced, redraw) = self.project_read_back(ws, st, snapshot=true)
-          let _ = self.projects_info_persist(ws, info, redraw~, advanced~)
+          let _ = self.projects_info_persist(ws, info, redraw~, advanced~, defer_commit=true)
           if self.folder_lanes.contains(st) { self.folders_carry(st) }
           self.project_drain_reads(ws)
         } else {
@@ -528,7 +567,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
           if !projects_before_route(status, said) { return }
           info.before.set(st, true)
           if info.by_station.contains(PROJECTS_LEGACY) {
-            let _ = self.projects_info_persist(ws, info)
+            let _ = self.projects_info_persist(ws, info, defer_commit=true)
           }
         }
       }

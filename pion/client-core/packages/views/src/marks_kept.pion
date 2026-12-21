@@ -859,14 +859,18 @@ let MARKS_KEPT_PUT : String = "INSERT INTO chat_row(station, id, key, state, who
 "ON CONFLICT(station, id) DO UPDATE SET state = excluded.state, key = CASE WHEN chat_row.whole = '' THEN excluded.key ELSE chat_row.key END " +
 "WHERE chat_row.state IS NOT excluded.state OR (chat_row.whole = '' AND chat_row.key IS NOT excluded.key)"
 
-fn MarksKeptPending::flush(self : MarksKeptPending, db : sql::Sql) -> sql::SqlResult[Int] {
+fn MarksKeptPending::flush(self : MarksKeptPending, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
   if self.rows.length() == 0 { return sql::SqlResult::Ok(0) }
   let arg = base_codec::json_stringify(base_codec::json_arr(self.rows))
   let same = self.db_id == db.id
   self.rows.clear()
   self.seen.clear()
   if !same || db.is_closed() || db.is_read_only() || !db.verified_tables.contains("chat_row") { return sql::SqlResult::Ok(0) }
-  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run_typed(MARKS_KEPT_PUT, [sql::SqlParam::Text(arg)]) })
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run_typed(MARKS_KEPT_PUT, [sql::SqlParam::Text(arg)]) }
+  match in_soon {
+    Some(defer_write) => defer_write(write)
+    None => sql::Burst::new(db).in_tx(write)
+  }
 }
 
 fn MarksKeptPending::has_pending(self : MarksKeptPending) -> Bool {

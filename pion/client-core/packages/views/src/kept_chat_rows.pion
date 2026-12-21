@@ -234,7 +234,7 @@ fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : Stri
   ]))
 }
 
-pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
+pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Unit {
   if self.pending_listed.length() == 0 { return }
   let batch : Array[base_codec::Json] = []
   for key in self.pending_listed.keys() {
@@ -242,9 +242,20 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
   }
   self.pending_listed.clear()
   // (a chat kept read's state beside it (`marks_kept.pion`) stays: made of the same record)
-  let _ = db.run("INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
-    "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent",
-    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
+  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
+  "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent"
+  let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]
+  match in_soon {
+    None => { let _ = db.run(stmt, params~) }
+    Some(defer_write) => {
+      let _ = defer_write(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match b.run(stmt, params~) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+        }
+      })
+    }
+  }
 }
 
 let KEPT_CHAT_STATE_PUT : String = store::sql_guarded_upsert("chat_row", ["station", "id"], ["key", "state", "whole", "sent"])
