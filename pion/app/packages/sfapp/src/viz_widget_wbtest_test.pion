@@ -462,7 +462,8 @@ test "viz_widget generative UI primitives, expressions, charts, structured svg, 
   // Expressions evaluated: 10 * 2 = 20, progress 2 * 25 = 50 / 100
   if !(t.find("20") is Some(_)) { panic("stat expression 10 * 2 = 20 missing") }
   if !(t.find("50 / 100") is Some(_)) { panic("progress expression 50 / 100 missing") }
-  if !(t.find("↑ 12%") is Some(_)) { panic("stat object delta pill missing") }
+  // (its way drawn as an arrow before its words: its words the value alone)
+  if !(t.find("12%") is Some(_)) { panic("stat object delta pill missing") }
   if !(t.find("Official Docs") is Some(_)) { panic("https link missing") }
   if !(t.find("Unsafe Link") is Some(_)) { panic("degraded link text missing") }
   if !(t.find("Native Label 2") is Some(_)) { panic("structured svg native text overlay missing") }

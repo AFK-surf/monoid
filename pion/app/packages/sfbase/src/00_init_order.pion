@@ -35397,7 +35397,7 @@ let pull_ground_rate : Double = 2.5
 let pull_ground_most : Double = 0.9
 
 // origin: viz_chart_node.mbt:57:1:37:37
-let viz_legend_dot_side : ui::Len = viz_fixed_len(8.0)
+let viz_legend_dot_side : ui::Len = viz_fixed_len(6.0)
 
 // origin: viz_chart_node.mbt:77:1:30:30
 fn viz_col_s2() -> ui::Style {
@@ -35501,27 +35501,27 @@ let viz_dot_len : ui::Len = viz_fixed_len(8.0)
 
 // origin: viz_widget_node.mbt:199:1:32:32
 fn viz_root_col() -> ui::Style {
-  css_kept("w=Full gap=S2_5")
+  css_kept("w=Full gap=S3")
 }
 
 // origin: viz_widget_node.mbt:203:1:32:32
 fn viz_card_box() -> ui::Style {
-  style_kept("viz_card_box", fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::look_radius(sf::row_radius), bg=.Card) })
+  viz_surface()
 }
 
 // origin: viz_widget_node.mbt:207:1:38:38
 fn viz_inner_card_box() -> ui::Style {
-  style_kept("viz_inner_card_box", fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  viz_section()
 }
 
 // origin: viz_widget_node.mbt:211:1:32:32
 fn viz_stat_box() -> ui::Style {
-  style_kept("viz_stat_box", fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
+  style_kept("viz_stat_box", fn() { ui::style(w=.Full, p=.S4_5, gap=.S1, radius=sf::look_radius(sf::row_radius), bg=.Card) })
 }
 
 // origin: viz_widget_node.mbt:215:1:38:38
 fn viz_inner_stat_box() -> ui::Style {
-  style_kept("viz_inner_stat_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  css_kept("w=Full gap=S1")
 }
 
 // origin: viz_widget_node.mbt:219:1:37:37
@@ -35531,7 +35531,7 @@ fn viz_flow_node_box() -> ui::Style {
 
 // origin: viz_widget_node.mbt:223:1:43:43
 fn viz_inner_flow_node_box() -> ui::Style {
-  style_kept("viz_inner_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  style_kept("viz_inner_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=viz_faint_ground) })
 }
 
 // origin: viz_widget_node.mbt:227:1:32:32
@@ -35541,12 +35541,12 @@ fn viz_code_box() -> ui::Style {
 
 // origin: viz_widget_node.mbt:231:1:38:38
 fn viz_inner_code_box() -> ui::Style {
-  style_kept("viz_inner_code_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
+  viz_faint_box()
 }
 
 // origin: viz_widget_node.mbt:235:1:33:33
 fn viz_table_box() -> ui::Style {
-  css_kept("w=Full py=S1 gap=S1_5")
+  css_kept("w=Full")
 }
 
 // origin: viz_widget_node.mbt:239:1:36:36
@@ -35599,14 +35599,14 @@ fn viz_w_full() -> ui::Style {
 
 // origin: viz_widget_node.mbt:289:1:34:34
 fn viz_row_end_s1() -> ui::Style {
-  css_kept("row gap=S1 align=AEnd")
+  css_kept("row gap=S1 align=ABaseline")
 }
 
 // origin: viz_widget_node.mbt:298:1:36:36
-let viz_stat_val : ui::TextStyle = sf::title.then(ui::text_style(wrap=false))
+let viz_stat_val : ui::TextStyle = ui::text_style(size=.Display, weight=.Semibold, color=.Fg, tabular=true, wrap=false)
 
 // origin: viz_widget_node.mbt:302:1:37:37
-let viz_stat_unit : ui::TextStyle = sf::caption.then(ui::text_style(wrap=false))
+let viz_stat_unit : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
 
 // origin: viz_widget_node.mbt:2416:1:32:32
 fn viz_col_s2_5() -> ui::Style {

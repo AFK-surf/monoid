@@ -93,7 +93,7 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
 - `column` / `widget`: vertical stack (`gap` in px, default 10; `children` / `body`).
 - `row` / `controls`: horizontal row (`gap` in px, default 8; `wrap`: `true` by default; `align`: `"center"` or `"top"`; `children`).
 - `grid`: responsive multi-column grid (`cols`: 1–4, default 2; stacks automatically on narrow screens < 460 px; `gap`; `children`).
-- `card`: surface container (`title`, `subtitle`, `badge`, `tone`, optional `source`, `observedAt`/`observed_at`, `children`). Use for stats, bounded controls or grouped fields; never wrap a chart or table in a card. Top-level `.mbui` also accepts `source` and `observedAt`/`observed_at` (ISO-8601 formatted in viewer local timezone).
+- `card`: surface container (`title`, `subtitle`, `badge`, `tone`, optional `source`, `observedAt`/`observed_at`, `children`). A top-level card is the widget's one surface: its stats, controls, key-values, tables and charts stand flat on it. Never put a card in a card (an inner one draws as a flat section). Top-level `.mbui` also accepts `source` and `observedAt`/`observed_at` (ISO-8601 formatted in viewer local timezone).
 - `divider` / `sep`: thin horizontal rule.
 
 #### Text, status & badges
@@ -175,7 +175,7 @@ conversions and bulk memory, each module validated before it runs):
 
 - Choose the smallest composition that answers: one dominant visual, controls only when useful, no filler panels.
 - Grey by default. Use `tone` (`green`, `red`, `yellow`, `blue`, `purple`, `orange`) only for status, deltas, anomalies or series distinction.
-- Never place a `chart` or `table` inside a `card`.
+- Never nest a `card` inside a `card`; group related stats, controls and charts in one top-level `card`.
 
 ## Legacy HTML fallback (`.html`)
 

@@ -121,20 +121,22 @@ pub let fixture_viz_showcase_c : String =
 #|      {
 #|        "type": "diff",
 #|        "when": "lang == zh",
-#|        "before": "我们非常激动地宣布新版本将会在下周一正式上线，请大家尽快阅读下面的全部内容。",
-#|        "after": "新版本下周一上线，有两处改动与你相关，见下文。"
+#|        "segments": [
+#|          { "kind": "del", "text": "我们非常激动地宣布，" },
+#|          { "kind": "same", "text": "新版本" },
+#|          { "kind": "del", "text": "将会在" },
+#|          { "kind": "same", "text": "下周一" },
+#|          { "kind": "del", "text": "正式" },
+#|          { "kind": "same", "text": "上线。" },
+#|          { "kind": "del", "text": "请大家尽快阅读下面的全部内容。" },
+#|          { "kind": "add", "text": "有两处改动与你相关，见下文。" }
+#|        ]
 #|      },
 #|      {
 #|        "type": "diff",
 #|        "when": "lang == en",
-#|        "segments": [
-#|          { "kind": "same", "text": "Hi team, " },
-#|          { "kind": "del", "text": "we are super excited to finally announce that we will be launching" },
-#|          { "kind": "add", "text": "we launch" },
-#|          { "kind": "same", "text": " the new release on Monday. " },
-#|          { "kind": "del", "text": "Please read everything below as soon as possible." },
-#|          { "kind": "add", "text": "Two changes affect you; both are below." }
-#|        ]
+#|        "before": "Hi team, we are super excited to finally announce that we will be launching the new release on Monday. Please read everything below as soon as possible.",
+#|        "after": "Hi team, we launch the new release on Monday. Two changes affect you; both are below."
 #|      },
 #|      {
 #|        "type": "range_bar",
