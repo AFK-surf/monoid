@@ -624,6 +624,8 @@ $runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
 $station = $null
 $said = $null
 try { $said = Get-Content (Join-Path $run 'station.json') -Raw | ConvertFrom-Json } catch {}
+# Positive startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
+function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }
 if ($said -and $said.pid) {
   $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$said.pid) -ErrorAction SilentlyContinue
   if ($p -and $p.Name -like 'stillfail-station*') { $station = $p }
@@ -721,7 +723,7 @@ $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContin
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $Token -and $station -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $Token -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
@@ -804,11 +806,12 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
   Swap
   if (Ask 'handover') {
     # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
-    $deadline = (Get-Date).AddSeconds(180)
+    $handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }
+    $deadline = (Get-Date).AddSeconds($handoffWaitSec)
     while ((Get-Date) -lt $deadline) {
       Start-Sleep 1
       $now = Said
-      if ($now -and $now.startedAt -ne $started) {
+      if ((StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
         # The same launcher, or the release's that took its place (renewedFrom: station/native/launcher/src/run_windows.rs):
         # handed over. Another: it went down mid-way and its task started the new release.
         $handed = if ($now.pid -eq $said.pid -or $now.renewedFrom -eq $said.pid) { 'yes' } else { 'restarted' }
@@ -1106,7 +1109,7 @@ if (-not $handed) {
     $healthy = $false
     while ((Get-Date) -lt $deadline) {
       $now = Said
-      if ($now -and $now.startedAt -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
+      if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
         $healthy = $true
         break
       }
