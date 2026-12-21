@@ -6114,6 +6114,12 @@ let new_column_in : Double = 32.0
 // origin: new_chat.mbt:347:1:28:28
 let new_scene_w : Double = 320.0
 
+// new_chat_node.pion new_blocked_node: its column's width at most (sf::first_one_node's 480 was the one it was cut to)
+let new_blocked_w : Double = 480.0
+
+// new_chat_node.pion new_blocked_node: what the logins are under, one size under the page's words
+let new_offers_head : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, w=ui::Len::Full)
+
 // origin: new_chat.mbt:350:1:35:35
 let new_scene_narrow_w : Double = 230.0
 

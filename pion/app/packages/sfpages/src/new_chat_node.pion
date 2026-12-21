@@ -1346,30 +1346,40 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
   }
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   v.box(fn(o) {
-    o.width(.By(fn() { Some(sf::dmin(new_column_w, (frame.width)() - 2.0 * new_column_in)) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-    sf::first_one_node(o, fn() {
-      match blocked() {
-        "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.title")
-        "profile" => sf::t("web-main.newChat.addProfileFor", args=[("name", name())])
-        "disabled" => sf::t("web-main.newChat.profilesDisabled")
-        "shared" => sf::t("web-main.newChat.notShared", args=[("name", name())])
-        _ => sf::t("web-main.newChat.pickModels")
+    // (as wide as what it holds at most: a wider box puts it at its left edge, its own width being cut after it is placed)
+    o.width(.By(fn() { Some(sf::dmin(new_blocked_w, (frame.width)() - 2.0 * new_column_in)) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+    // (the page's middle is the middle of what it is for, the logins and how to add one: the station's art and words stand
+    // in the room above them, as far as there is room, and are no part of what is put in the middle)
+    o.box(fn(top) {
+      top.grow(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S6))), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      let head_title = fn() {
+        match blocked() {
+          "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.title")
+          "profile" => sf::t("web-main.newChat.addProfileFor", args=[("name", name())])
+          "disabled" => sf::t("web-main.newChat.profilesDisabled")
+          "shared" => sf::t("web-main.newChat.notShared", args=[("name", name())])
+          _ => sf::t("web-main.newChat.pickModels")
+        }
       }
-    }, lead=fn() {
-      match blocked() {
-        "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.note")
-        "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
-        sf::t("web-main.newChat.machineLead", args=[("name", name())])
-        "profile" =>
-        sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
-        "shared" | "disabled" => settings::text(view(), "problem")
-        _ => sf::t("web-main.newChat.noModelsLead", args=[("name", name())])
+      let head_lead = fn() {
+        match blocked() {
+          "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.note")
+          "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
+          sf::t("web-main.newChat.machineLead", args=[("name", name())])
+          "profile" =>
+          sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
+          "shared" | "disabled" => settings::text(view(), "problem")
+          _ => sf::t("web-main.newChat.noModelsLead", args=[("name", name())])
+        }
       }
-    }, art=fn(a) {
-      a.pick(fn() { sf::theme().dark }, fn(x, dark) {
-        sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, new_scene_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      sf::words_node(top, head_title, fn() { new_alone_title }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      top.show(fn() { head_lead() != "" }, fn(l) {
+        sf::words_node(l, head_lead, fn() { new_sub }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S1_5), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-    }, fn(acts) {
+    }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    |> ignore
+    o.box(fn(acts) {
+      sf::style_node(acts, fn() { new_over() }, loc="src/sfpages/new_chat_node.pion@stillfail")
       let station_control = fn(s : view::View) {
         let on : NewOn = NewOn::{
           page: v,
@@ -1407,7 +1417,11 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
             machine_offers_list_node(c, frame.core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { () }, fn(_) {
               settings::profile_back_to_new_chat(at)
               sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
-            }, Some(tips))
+            }, Some(tips), frame=fn(x, heading, body) {
+              sf::style_node(x, fn() { pl_offers() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+              sf::words_node(x, heading, fn() { new_offers_head }, loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((ui::Space::px(.S3), 0.0, 0.0, ui::Space::px(.S2))), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+              body(x)
+            })
             c.show(fn() { new_machine_offered(logins()) }, fn(n) {
               sf::words_node(n, fn() { sf::t("web-pages.profiles.machineShareNote", args=[("name", name())]) }, fn() { sf::list_note }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1442,6 +1456,11 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
       // (another station picked, among several: beside 添加 Profile where nothing runs for want of one)
       acts.show(fn() { settings::items(view(), "stations").length() > 1 && blocked() != "profile" }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    |> ignore
+    o.box(fn(under) {
+      under.grow(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    |> ignore
     o.show(fn() { settings::field(view(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
       b.width_share(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S3), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       safe_mode_inline_hint_node(b, src, address, fn() { settings::text(station(), "name") }, fn() { settings::field(view(), "safeModeBlock") }, fn(route) { sfbase::open_page(.Setting(route)) })
