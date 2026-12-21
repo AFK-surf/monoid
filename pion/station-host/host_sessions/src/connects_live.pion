@@ -163,7 +163,7 @@ fn find_workspace_thread_in_tx(
     let kind_scoped = if use_kind { kind + "@" + ws_scope } else { scoped_surf }
     let kind_legacy = if use_kind && target_ws_str != "" { kind + "@" + target_ws_str } else { legacy_surf }
     let letter_owned = t.first(
-      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND t.surface IN (?3, ?4, ?8, ?11, ?12, ?13) AND NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) AND EXISTS (SELECT 1 FROM letters l JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND ((?5<>'' AND (COALESCE(NULLIF(s.ws,''),?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM letters l JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND (?5<>'' AND COALESCE(NULLIF(s.ws,''),?6)<>?5 AND COALESCE(s.ws,'')<>?9 AND COALESCE(s.ws,'')<>?10)) ORDER BY t.id DESC LIMIT 1",
+      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND t.surface IN (?3, ?4, ?8, ?11, ?12, ?13) AND NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) AND EXISTS (SELECT 1 FROM letters l JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND ((?5<>'' AND (COALESCE(NULLIF(s.ws,''),?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM letters l LEFT JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND (?5<>'' AND (s.key IS NULL OR (COALESCE(NULLIF(s.ws,''),?6)<>?5 AND COALESCE(s.ws,'')<>?9 AND COALESCE(s.ws,'')<>?10)))) ORDER BY t.id DESC LIMIT 1",
       [
         base_codec::json_str(channel),
         base_codec::json_str(thread_ts),

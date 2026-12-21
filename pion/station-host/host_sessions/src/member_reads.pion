@@ -604,7 +604,11 @@ fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String)
   let n = match sql_db::parse_int64_strict(digits) { Some(n) if n > 0L => n; _ => return false }
   let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => return false }
   if members.length() == 0 {
-    let letter_authors = match db.all(SEEN_THREAD_LETTERS_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+    let letter_authors = match db.all(SEEN_THREAD_LETTERS_SQL, [sql_db::int64_to_json(n)]) {
+      Ok(rs) => rs
+      Err(e) if e.message.contains("no such table: letters") || e.message.contains("no such table: main.letters") => []
+      Err(_) => return false
+    }
     if letter_authors.length() > 0 {
       for a in letter_authors { if session_seen(db, viewer, text_column(a, "author"), here=true) { return true } }
       return false
