@@ -2525,10 +2525,10 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${MERGE_GROUP_BASE_SHA:-}"
-            if [ -n "$base" ] && printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$' && git fetch --no-tags --depth=1 origin "$base" >/dev/null 2>&1; then
-              :
-            elif bash scripts/git-history.sh main >/dev/null 2>&1; then
-              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{tree}" 2>/dev/null ||
+                git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
             else
               base=""
             fi
@@ -2557,7 +2557,7 @@ jobs:
             exit 0
           fi
           base=""
-          if bash scripts/git-history.sh main >/dev/null 2>&1; then
+          if bash scripts/git-history.sh --bounded main; then
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
           if [ -z "$base" ]; then
@@ -3092,11 +3092,13 @@ jobs:
                   && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
                   base="$before"
                 fi
-              elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [ -n "${MERGE_GROUP_BASE_SHA:-}" ] \
-                && printf '%s' "$MERGE_GROUP_BASE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
-                && git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE_SHA" >/dev/null 2>&1; then
-                base="$MERGE_GROUP_BASE_SHA"
-              elif bash scripts/git-history.sh main >/dev/null 2>&1; then
+              elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+                if [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+                  base="$MERGE_GROUP_BASE_SHA"
+                  git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null ||
+                    PLAN_RANGE="$base..HEAD" bash scripts/git-history.sh --bounded main || base=""
+                fi
+              elif bash scripts/git-history.sh --bounded main; then
                 base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
               if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null)"; then

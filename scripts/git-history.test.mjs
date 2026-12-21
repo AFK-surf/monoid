@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("./git-history.sh", import.meta.url));
 
@@ -97,4 +97,96 @@ exit 42`, { shallow: false });
   assert.equal(r.status, 42);
   assert.equal(readLines(f.log).length, 3);
   assert.match(r.stderr, /git-history\.sh: git fetch failed \(exit 42\) after 3 attempts/);
+});
+
+// A real shallow clone: the server must know the checked-out commit even when main does not.
+function history(t) {
+  const dir = mkdtempSync(join(tmpdir(), "history-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, "origin");
+  const cwd = join(dir, "checkout");
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "file", GIT_HISTORY_RETRY_DELAYS: "0 0" };
+  delete env.PLAN_RANGE;
+  const git = (where, ...args) => {
+    const r = spawnSync("git", ["-c", "user.name=Lin", "-c", "user.email=lin@example.com", ...args],
+      { cwd: where, env, encoding: "utf8", input: "" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(dir, "init", "-q", "-b", "main", repo);
+  git(repo, "config", "uploadpack.allowFilter", "true");
+  const tree = git(repo, "mktree");
+  let n = 0;
+  const commit = (...parents) => git(repo, "commit-tree", tree, "-m", String(++n), ...parents.flatMap(p => ["-p", p]));
+  const root = commit();
+  let main = root;
+  for (let i = 0; i < 66; i++) main = commit(main);
+  git(repo, "update-ref", "refs/heads/main", main);
+  const clone = (head, shallow = true) => {
+    git(repo, "update-ref", "refs/heads/topic", head);
+    git(dir, "clone", "-q", "--no-tags", ...(shallow ? ["--depth=1"] : []), "-b", "topic", pathToFileURL(repo).href, cwd);
+  };
+  const local = (...args) => git(cwd, ...args);
+  const fetch = (extra = {}) => spawnSync("bash", [script, "--bounded", "main"],
+    { cwd, encoding: "utf8", env: { ...env, ...extra } });
+  return { clone, commit, local, fetch, root, main, repo, git };
+}
+
+test("a recent branch fetches the checked-out SHA and main, and keeps the shallow boundary", t => {
+  const h = history(t);
+  h.clone(h.commit(h.main));
+  const r = h.fetch({ PLAN_RANGE: "HEAD^1..HEAD" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /depth 64/);
+  assert.equal(h.local("rev-parse", "--is-shallow-repository"), "true");
+  assert.equal(h.local("rev-list", "--count", "origin/main"), "64");
+  assert.equal(h.local("rev-list", "--count", "HEAD"), "65");
+  assert.equal(h.local("merge-base", "HEAD", "origin/main"), h.main);
+});
+
+test("a branch older than the window needs full history", t => {
+  const h = history(t);
+  h.clone(h.commit(h.root));
+  const r = h.fetch();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false");
+  assert.equal(h.local("merge-base", "HEAD", "origin/main"), h.root);
+});
+
+test("a visible common ancestor cannot hide a better one behind a shallow second parent", t => {
+  const h = history(t);
+  let side = h.main;
+  for (let i = 0; i < 66; i++) side = h.commit(side);
+  const visible = h.git(h.repo, "rev-parse", "main^");
+  const head = h.commit(visible, side);
+  h.clone(head);
+  h.local("fetch", "-q", "--depth=64", "--filter=blob:none", "--no-tags", "origin", head, "+refs/heads/main:refs/remotes/origin/main");
+  assert.equal(h.local("merge-base", "HEAD", "origin/main"), visible);
+  const r = h.fetch();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /fetching full history/);
+  assert.equal(h.local("merge-base", "HEAD", "origin/main"), h.main);
+});
+
+test("fetch the exact queue base outside main and reject an unavailable base", t => {
+  const h = history(t);
+  const base = h.commit(h.root);
+  h.git(h.repo, "update-ref", "refs/heads/queue", base);
+  h.clone(h.commit(h.main));
+  const r = h.fetch({ PLAN_RANGE: base + "..HEAD" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(h.local("rev-parse", "--verify", base + "^{tree}"), h.local("rev-parse", "HEAD^{tree}"));
+  assert.notEqual(h.fetch({ PLAN_RANGE: "a".repeat(40) + "..HEAD" }).status, 0);
+});
+
+test("a complete checkout stays complete and a network failure exhausts retries", t => {
+  const h = history(t);
+  h.clone(h.commit(h.main), false);
+  const r = h.fetch();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false");
+  h.local("remote", "set-url", "origin", join(h.repo, "missing"));
+  const failed = h.fetch();
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /after 3 attempts/);
 });
