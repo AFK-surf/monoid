@@ -264,6 +264,11 @@ fn has_word_ident(lower : String, w : String) -> Bool {
   jscase::has_word_by(lower, w, fn(c : Int) -> Bool { c == 0x5F || jscase::is_word_point(c) })
 }
 
+/// Whether identifier-bounded word `w` (lowercase) occurs in `text` (matching `failure_of`'s word check).
+pub fn has_failure_word(text : String, w : String) -> Bool {
+  has_word_ident(jscase::lower(text), w)
+}
+
 fn any_word_ident(lower : String, words : Array[String]) -> Bool {
   for i in 0..<words.length() {
     if has_word_ident(lower, words[i]) {

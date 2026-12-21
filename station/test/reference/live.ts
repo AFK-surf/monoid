@@ -609,9 +609,16 @@ export type Said = { events: Json[]; node: boolean };
 
 const live = (event: LiveEvent): Json => ({ type: "live", event });
 
+// dsh maps every HTTP 401 and 403 to code "AUTH"; when the error text carries 403, drop the coarse "auth" code so
+// `failureOf` classifies the 403 from its body (auth vs refused vs blocked vs denied).
+const dshAuthCodes = (text: string): string[] =>
+  text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).includes("403")
+    ? ["missing_credential", "invalid_credential"]
+    : ["auth", "missing_credential", "invalid_credential"];
+
 /// dsh.ts `classifyFailure`, `outcomeOf`.
 export const dshClassify = (code: string, text: string): FailureReason =>
-  failureOf(`${code} ${text}`, { authCodes: ["auth", "missing_credential", "invalid_credential"], limit: ["insufficient balance"] });
+  failureOf(`${code} ${text}`, { authCodes: dshAuthCodes(text), limit: ["insufficient balance"] });
 export function dshOutcome(reason: Json): TurnOutcome {
   const kind = reason?.kind;
   if (kind === "aborted") return { kind: "aborted" };
