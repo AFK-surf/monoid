@@ -22,22 +22,16 @@ fn accepts_others(data : String) -> Bool {
 }
 
 // Whether this station's disk is low now (copies.ts `#diskLowPaused`, disk.ts `nextDiskLowPaused`): paused under the low
-// mark, going on only over the soft one, as it was between them; one that cannot be looked at changes nothing. A change
+// mark, going on only at the resume mark, as it was between them; one that cannot be looked at changes nothing. A change
 // is said to the other stations (`replica.hello`).
-fn disk_low_now_with(data : String, h : CopiesHandle, tier : Option[station_ops::DiskTier]) -> Bool {
+fn disk_low_now_with(data : String, h : CopiesHandle, tier : Option[station_ops::DiskSpace]) -> Bool {
   let prev_mem = h.disk_low.load() != 0
   let was = prev_mem || read_disk_low_paused(data)
   let now = match tier {
     Some(t) => station_ops::next_disk_low_paused(was, t)
     None => was
   }
-  if now {
-    if tier.is_some() {
-      let _ = write_disk_low_paused(data, true)
-    }
-  } else if tier is Some(station_ops::DiskTier::Ok) {
-    let _ = write_disk_low_paused(data, false)
-  }
+  if tier.is_some() { let _ = write_disk_low_paused(data, now) }
   if now != prev_mem {
     h.disk_low.store(if now { 1 } else { 0 })
     h.heard("", "", !now)
@@ -47,7 +41,7 @@ fn disk_low_now_with(data : String, h : CopiesHandle, tier : Option[station_ops:
 
 fn disk_low_now(data : String, h : CopiesHandle) -> Bool {
   let tier = match disk_space(data) {
-    Some((free, total)) => Some(station_ops::disk_tier(free, total))
+    Some((free, total)) => Some(station_ops::DiskSpace::{ free, total })
     None => None
   }
   disk_low_now_with(data, h, tier)

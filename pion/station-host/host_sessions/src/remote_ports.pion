@@ -215,7 +215,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.ask(ws,station,base_codec::json_obj(fields),None,answered(reply),no_bytes=on_no_bytes)
     },
     tree_bytes:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      self.remote_tree("treeBytes", path, reply)
+      self.remote_tree("treeBytes", path, false, reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let pool = self.trees.pool
@@ -312,7 +312,10 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       self.note_upkeep_progress()
       reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
     }
-    "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => self.remote_tree(op, arg_str(args,0), reply)
+    "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => {
+      let upkeep = arg(args, 1) is base_codec::Json::Bool(true)
+      self.remote_tree(op, arg_str(args, 0), upkeep, reply)
+    }
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {
       let p = arg_str(args,0)

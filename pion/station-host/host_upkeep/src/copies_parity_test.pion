@@ -36,15 +36,15 @@ fn cp_head_json(to : Int64, batches : Array[String], files : Map[String, Int64])
   station_replica::head_to_bytes(h)
 }
 
-test "replica-low-disk parity: next_disk_low_paused hysteresis pauses on Low, holds on Soft, clears only on Ok" {
+test "replica-low-disk parity: next_disk_low_paused holds between the low and resume marks" {
   // Starting unpaused: Low pauses, Soft and Ok stay unpaused.
-  debug_assert(station_ops::next_disk_low_paused(false, station_ops::DiskTier::Low), "Low pauses from false")
-  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskTier::Soft), "Soft stays false when not paused")
-  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskTier::Ok), "Ok stays false")
-  // While paused: Low and Soft stay paused (hysteresis), only Ok clears pause.
-  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskTier::Low), "Low stays paused")
-  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskTier::Soft), "Soft holds pause (hysteresis)")
-  debug_assert(!station_ops::next_disk_low_paused(true, station_ops::DiskTier::Ok), "Ok clears pause")
+  debug_assert(station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 1L * 1073741824L, total: 100L * 1073741824L }), "Low pauses from false")
+  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L }), "Soft stays false when not paused")
+  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L }), "Ok stays false")
+  // While paused, resume only when the margin is free.
+  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 1L * 1073741824L, total: 100L * 1073741824L }), "Low stays paused")
+  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L }), "Soft holds pause (hysteresis)")
+  debug_assert(!station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L }), "Ok clears pause")
   debug_assert(DISK_LOW_REFUSAL == "disk is low; not accepting copies", "DISK_LOW_REFUSAL message matches Node")
 
   // Disk-low keeper failover: when top-ranked keeper declines (acceptCopies=false), stand-in is selected;

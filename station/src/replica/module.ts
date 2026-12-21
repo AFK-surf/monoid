@@ -6,7 +6,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { routes } from "../api/routes/copies.ts";
-import { diskTier } from "../ops/disk.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { restarter } from "../ops/restart.ts";
@@ -73,7 +72,7 @@ export const CopiesLive = Layer.effectDiscard(
       taking: () => retire.takingNow(),
       backup: () => readBackupConfig(agents.config.raw()),
       traces: () => meshSide.traces ?? null,
-      diskTier: () => diskOf(data).then((d) => diskTier(d.free, d.total), () => "ok" as const),
+      diskSpace: () => diskOf(data),
       retireOldGensNeeded: (ws, targetId) => store.retireOldGensNeeded(ws, targetId),
       clearRetireOldGens: (ws, targetId, retiredAt) => {
         store.clearRetireOldGens(ws, targetId, retiredAt);
@@ -276,7 +275,7 @@ export const CopiesLive = Layer.effectDiscard(
       if (c.type === "sessionRemoved") deletes.kick();
       copies.told(c);
     })), (off) => Effect.sync(off));
-    yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskTier((tier) => copies.setDiskTier(tier))), (off) => Effect.sync(off));
+    yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskSpace((tier) => copies.setDiskSpace(tier))), (off) => Effect.sync(off));
     // (the workspaces, or their stations, changed: what this station keeps and whom it tells, worked out again)
     let roster = "";
     const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)]]));

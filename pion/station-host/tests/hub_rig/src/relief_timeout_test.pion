@@ -1,0 +1,18 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_sys"
+
+test "remote relief timeout still runs local relief on a fresh low sample" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let rig = pt_rig("timeout", now)
+  let p = host_upkeep::Patrol::{ ..rig.patrol(), remote: fn(_task : host_upkeep::RemoteMaintenance) { () } }
+  rig.disk[0] = (5L * PT_GIB, 1000L * PT_GIB)
+  let delay = host_upkeep::relieve_if_low(w, host_runtime::CancelToken::new(), rig.store.db, rig.data, p, rig.lock, rig.world(), relief_wait_ms=0)
+  debug_assert(rig.errors.contains("upkeep: remote relief: upkeep timed out"), "remote timeout logged")
+  debug_assert(rig.field("lastFullRelieveAt") == Some(now), "local relief ran")
+  debug_assert(delay == 30000L, "pressure sampling continues")
+  rig.store.db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(rig.data)
+}

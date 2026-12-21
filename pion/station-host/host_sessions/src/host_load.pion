@@ -166,11 +166,11 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     next = next_idx
     let can_flush = match serving { Some(flag) => flag.load() != 0; None => true }
     match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu, allow_flush=can_flush) }; None => () }
-    let disk_tier = match (sample.disk.free_bytes, sample.disk.total_bytes) {
-      (Some(free), Some(total)) => Some(station_ops::disk_tier(free, total))
+    let disk_sample = match (sample.disk.free_bytes, sample.disk.total_bytes) {
+      (Some(free), Some(total)) => Some(station_ops::DiskSpace::{ free, total })
       _ => None
     }
-    let disk_low = disk_state.step(disk_tier)
+    let disk_low = disk_state.step(disk_sample)
     let read_at = plane.scheduling_read_at()
     let cfg_stamp = match host_native::config_snapshot(data) {
       Ok(s) => s.stamp
