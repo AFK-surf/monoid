@@ -645,7 +645,10 @@ pub fn local_only() -> Unit {
     assert.ok(why.includes("handoff-error") && why.includes("UTF8"), "HandoffWhy must read handoff-error as UTF-8");
     assert.ok(fail.includes("[Console]::Error.WriteLine") && fail.includes("exit 1"), "Fail must write to stderr and exit 1");
 
-    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    const updates = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
+    assert.ok(updates.includes("host_upkeep::start_windows_installer("));
+    assert.ok(updates.includes("host_upkeep::windows_update_script("));
+    const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_upkeep/src/windows_installer.pion"), "utf8");
     assert.ok(pionSrc.includes("[Console]::OutputEncoding = [Text.Encoding]::UTF8"));
     assert.ok(pionSrc.includes("-RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru"));
     assert.ok(pionSrc.includes("Get-Content -LiteralPath $err -Raw -Encoding UTF8"));

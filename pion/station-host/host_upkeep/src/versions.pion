@@ -30,7 +30,7 @@ fn station_version(w : World,data : String,app : String,source : ReleaseSource,i
   let failed = match fs_read(w,dir + "/update.exit") { Ok(raw) => raw.trim() != "0"; Err(_) => false }
   let newer = build.is_some() && latest.build > build.unwrap_or(0L)
   let down = source.channel == "stable" && installed_channel == "beta" && latest.build < build.unwrap_or(0L)
-  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,app + "/bin/install.en.sh"),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
+  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,bundled_installer_path(app, "en", source.platform)),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
 }
 
 fn read_config(w : World, data : String) -> base_codec::Json {
