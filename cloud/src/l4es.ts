@@ -409,18 +409,22 @@ async function removeAtL4es(l4es: L4esAccess, id: string, waitMs: number): Promi
   try {
     for (const path of [`${at}/sandboxes/${name}?force=1`, `${at}/volumes/${name}`]) {
       const waits = path.includes("/volumes/") ? volumeWaits(waitMs) : [];
-      let { status } = await l4esCall(l4es, "DELETE", path);
+      let { status, data } = await l4esCall(l4es, "DELETE", path);
       for (const wait of waits) {
         if (status !== 409) break;
         await new Promise((r) => setTimeout(r, wait)); // timer: retry after a failure (an outside system that tells nothing)
-        ({ status } = await l4esCall(l4es, "DELETE", path));
+        ({ status, data } = await l4esCall(l4es, "DELETE", path));
       }
       if (status === 401 || status === 403) return unreachable();
       if (status === 404) {
         if ((await l4esCall(l4es, "GET", `${at}/volumes`)).status !== 200) return unreachable();
         continue;
       }
-      if (status === 409 && waits.length) return unavailable();
+      if (status === 409 && waits.length) {
+        // (L4ES names the active sandbox still on the volume: the one being deleted, or another started on it since)
+        console.warn(`serverless station volume still busy at L4ES: ${String(data.error ?? "").slice(0, 200)}`);
+        return unavailable();
+      }
       if (status < 200 || status > 299) return reply({ error: "l4es_refused" }, 502);
     }
   } catch {
