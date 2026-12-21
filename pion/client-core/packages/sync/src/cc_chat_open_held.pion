@@ -147,3 +147,12 @@ fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int
   let all_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
   if all_nums.length() > 0 { all_nums[0] } else { 1 }
 }
+
+fn ClientCore::preload_chat_open_head(self : ClientCore, held : Option[ChatOpenHeld], st : String, th : Int) -> Unit {
+  guard held is Some(h) && h.thread.is_empty() && h.entry_max.is_empty() && h.active.is_empty() else { return }
+  let ws = self.chat_place_workspace(st)
+  if store::read_chat_open_head(self.db, st, th, h.active, place_ws=ws, place_key=chat_place_pref_key(st, th)) is Some((tr, n, gen)) {
+    h.thread.push(tr)
+    h.entry_max.push((st, th, gen, n))
+  }
+}

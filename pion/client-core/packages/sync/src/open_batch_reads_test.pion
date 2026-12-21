@@ -178,6 +178,6 @@ test "open batch: marks use the same listed chat as the projection" {
   core.db.invalidate_caches()
   let at = s.ran.length()
   let _ = co_chat(core, 7)
-  ts_must(co_ran(s, at, store::sql_chat_by_thread()) == 1 && co_ran(s, at, store::sql_chat_id_by_thread()) == 0, "single read")
+  ts_must(co_ran(s, at, store::SQL_CHAT_OPEN_HEAD_3) + co_ran(s, at, store::SQL_CHAT_OPEN_HEAD_4) == 1 && co_ran(s, at, store::sql_chat_by_thread()) == 0, "single read")
   s.dispose()
 }
