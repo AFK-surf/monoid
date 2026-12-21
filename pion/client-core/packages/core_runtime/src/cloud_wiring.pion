@@ -153,6 +153,11 @@ fn wire_live_cloud_sync(
       sess.core.limited_later("workspace/" + ws)
       true
     }),
+    on_workspace_read=Some(fn(ws : String, seq : Int64) -> (() -> Unit) {
+      let gen = sess.session_gen
+      workspace_view_read_began(sess, ws, seq)
+      fn() -> Unit { workspace_view_read_ended(sess, gen, ws, seq) }
+    }),
     on_workspace_answered=Some(fn(ws : String, status : Int, retry_after_ms : Option[Int]) -> Unit {
       if sess.stopped {
         return
@@ -261,8 +266,8 @@ fn wire_live_cloud_sync(
         done(sync::MeRefreshResult::TransientFailed("missing account"))
       }
     }),
-    on_workspace_failed=Some(fn(wid : String, req_seq : Int64) -> Unit {
-      workspace_view_read_lost(sess, sess.session_gen, wid, req_seq)
+    on_workspace_failed=Some(fn(wid : String, req_seq : Int64, transient : Bool) -> Unit {
+      workspace_view_read_lost(sess, sess.session_gen, wid, req_seq, transient_event=transient)
     }),
     on_workspace_unauthorized=Some(fn(wid : String, b_id : Int64, b_gen : Int64, r_seq : Int64, _herr : sync::CloudHttpError) -> Unit {
       handle_workspace_confirm_401(sess, wid, b_id, b_gen, sess.session_gen, r_seq)

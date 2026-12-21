@@ -453,6 +453,28 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
   }
 }
 
+/// Use the committed summary. A concurrent workspace write can supersede part of the incoming list.
+fn listed_station_counts(sess : RuntimeSession) -> Map[String, Int] {
+  let counts : Map[String, Int] = Map::new()
+  guard slot_effective_me_doc(sess) is Some(me) else { return counts }
+  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return counts }
+  for item in items {
+    match (opt_str_param(item, "id"), base_codec::json_get(item, "stations")) {
+      (Some(id), Some(base_codec::Json::Num(n, _))) if n >= 0.0 => counts.set(id, n.to_int())
+      _ => ()
+    }
+  }
+  counts
+}
+
+/// A summary holds a number. Only a workspace view holds the station IDs.
+fn cached_station_count(sess : RuntimeSession, ws : String) -> Option[Int] {
+  guard store::get_workspace(sess.db, ws) is sql::SqlResult::Ok(Some(row)) else { return None }
+  guard base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(view) else { return None }
+  guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(stations)) else { return None }
+  Some(stations.length())
+}
+
 /// Read each linked workspace's view after a `/v1/me` (`sync/cloud.ts` `refreshAccount`): one read a
 /// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`). A workspace read already
 /// for another reason is not read again beside it (`sync/cloud.ts` reads each once a refresh): `skip`, the one the
@@ -464,6 +486,7 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
   if sess.stopped || sess.cloud.is_none() {
     return
   }
+  let counts = if missing_only { listed_station_counts(sess) } else { Map::new() }
   let ids = sess.core.linked_workspaces()
   for i in 0..<ids.length() {
     let ws = ids[i]
@@ -478,14 +501,9 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
       }
       continue
     }
-    if missing_only {
-      match store::get_workspace(sess.db, ws) {
-        sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-          base_codec::JsonParseResult::Ok(view) => if base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(_)) { continue }
-          _ => ()
-        }
-        _ => ()
-      }
+    // A smaller summary means the cached list still contains a removed station.
+    if missing_only && cached_station_count(sess, ws) is Some(n) && n <= counts.get(ws).unwrap_or(n) {
+      continue
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
@@ -594,16 +612,23 @@ fn workspace_watched_by_sub(sess : RuntimeSession, ws : String) -> Bool {
   dev.core.db.id != sess.core.db.id && check(dev)
 }
 
-/// A read of `ws`'s view asked as `seq` ended without its view taken (turned away, or not answered): read again where
-/// a `/v1/me` committed while it was out (the view that `/v1/me` asked for is still owed), unless a view asked after
-/// that `/v1/me` was taken already or a read it does not turn away is out; never for a read nothing newer asked for (a
-/// 503 alone waits for the next `/v1/me`).
-fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64) -> Unit {
-  if sess.stopped || sess.session_gen != gen || seq >= sess.core.membership.cloud_commit_seq() {
+/// A newer account read can displace a detail read. A pushed list entry can also prove the roster
+/// stale without advancing the account sequence. Only an event read can request that extra recovery,
+/// so a failure of the recovery read cannot start a retry loop.
+fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64, transient_event : Bool = false) -> Unit {
+  if sess.stopped || sess.session_gen != gen || !sess.core.can_read_workspace(ws) {
     return
   }
-  if sess.core.membership.ws_commit_seq_of(ws) <= sess.core.membership.cloud_commit_seq()
-  && (sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws)) {
+  let latest = sess.core.membership.cloud_commit_seq()
+  if seq >= latest {
+    if !transient_event || !sess.core.membership.can_commit_workspace(ws, seq) { return }
+    guard listed_station_counts(sess).get(ws) is Some(expected) else { return }
+    guard cached_station_count(sess, ws) is Some(n) else { return }
+    if n <= expected { return }
+  } else if sess.core.membership.ws_commit_seq_of(ws) > latest {
+    return
+  }
+  if sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws) {
     read_workspace_view(sess, ws)
   }
 }

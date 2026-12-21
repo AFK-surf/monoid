@@ -23,7 +23,7 @@ pub fn cloud_me_retry_backoff_ms(attempt : Int) -> Int {
   if ms > ME_RETRY_MAX_MS { ME_RETRY_MAX_MS } else { ms }
 }
 
-fn is_transient_me_http_status(status : Int) -> Bool {
+fn is_transient_cloud_http_status(status : Int) -> Bool {
   status == 0 || status == 408 || status >= 500
 }
 
@@ -771,7 +771,7 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                   self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
                 }
                 notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
-              } else if is_transient_me_http_status(herr.status) {
+              } else if is_transient_cloud_http_status(herr.status) {
                 fail_batch_keep_dirty_retry("cloud_error", herr.message)
               } else {
                 // Unexpected non-terminal HTTP error (e.g., transient 4xx):

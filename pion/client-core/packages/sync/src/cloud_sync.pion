@@ -175,6 +175,7 @@ pub struct CloudSync {
   // and what the cloud answered it, its status and `Retry-After`: `cc_account_limited.pion`, as `sync/cloud.ts`
   // `#workspace` reads)
   mut on_workspace_gate : Option[(String) -> Bool]
+  mut on_workspace_read : Option[(String, Int64) -> (() -> Unit)]
   mut on_workspace_answered : Option[(String, Int, Option[Int]) -> Unit]
   mut on_me_fetched : Option[(CloudMe, Int64) -> Unit]
   mut on_me_listed : Option[(CloudMe, Int64) -> Unit]
@@ -185,7 +186,7 @@ pub struct CloudSync {
   memberships_hints : Map[String, Bool]
   mut on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit]
   mut on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit]
-  mut on_workspace_failed : Option[(String, Int64) -> Unit]
+  mut on_workspace_failed : Option[(String, Int64, Bool) -> Unit]
   mut on_unauthorized_err : Option[(CloudHttpError) -> Unit]
   mut on_me_unauthorized : Option[((Bool) -> Unit) -> Unit]
   mut on_me_unauthorized_res : Option[((MeRefreshResult) -> Unit) -> Unit]
@@ -238,6 +239,7 @@ pub fn CloudSync::new(
     on_me_answered_ok: None,
     on_me_failed: None,
     on_workspace_gate: None,
+    on_workspace_read: None,
     on_workspace_answered: None,
     on_workspace_fetched: None,
     on_workspace_fetched_with_epoch: None,
@@ -504,7 +506,7 @@ pub fn CloudSync::set_commit_hooks(
   on_unauthorized_err : Option[(CloudHttpError) -> Unit] = None,
   on_me_unauthorized : Option[((Bool) -> Unit) -> Unit] = None,
   on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit] = None,
-  on_workspace_failed : Option[(String, Int64) -> Unit] = None,
+  on_workspace_failed : Option[(String, Int64, Bool) -> Unit] = None,
   on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
   on_me_listed : Option[(CloudMe, Int64) -> Unit] = None,
   apply_event_patch : Option[(CloudEvent) -> Bool] = None,
@@ -512,6 +514,7 @@ pub fn CloudSync::set_commit_hooks(
   on_me_gate : Option[() -> Bool] = None,
   on_me_answered_ok : Option[() -> Unit] = None,
   on_workspace_gate : Option[(String) -> Bool] = None,
+  on_workspace_read : Option[(String, Int64) -> (() -> Unit)] = None,
   on_workspace_answered : Option[(String, Int, Option[Int]) -> Unit] = None,
   on_me_fetched_res : Option[(CloudMe, Int64) -> Result[Bool, String]] = None,
   on_me_listed_res : Option[(CloudMe, Int64) -> Result[Bool, String]] = None,
@@ -527,6 +530,7 @@ pub fn CloudSync::set_commit_hooks(
   self.on_me_answered_ok = on_me_answered_ok
   self.on_me_failed = on_me_failed
   self.on_workspace_gate = on_workspace_gate
+  self.on_workspace_read = on_workspace_read
   self.on_workspace_answered = on_workspace_answered
   self.on_me_listed = on_me_listed
   self.on_me_listed_res = on_me_listed_res
@@ -693,12 +697,18 @@ fn CloudSync::fork_event_workspace_refresh(
       }
       let cur_origin = self.origin
       let captured_bearer_gen = self.current_bearer_gen()
+      // Share this read with concurrent account refreshes. Release it even if the session changes.
+      let end_read = match self.on_workspace_read {
+        Some(begin) => begin(wid, req_seq)
+        None => fn() -> Unit { () }
+      }
       fetch_workspace_structured_k(
         self.sh,
         cur_origin,
         cur_token,
         wid,
         fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+          end_read()
           if !self.context_matches(orig_sub, orig_session, orig_gen) {
             fk(effect::Exit::Succeeded(()))
             return
@@ -730,13 +740,13 @@ fn CloudSync::fork_event_workspace_refresh(
                 }
               } else if herr.status != 429 {
                 match self.on_workspace_failed {
-                  Some(cb) => cb(wid, req_seq)
+                  Some(cb) => cb(wid, req_seq, is_transient_cloud_http_status(herr.status))
                   None => ()
                 }
               }
             }
             effect::Exit::Failed(_) => match self.on_workspace_failed {
-              Some(cb) => cb(wid, req_seq)
+              Some(cb) => cb(wid, req_seq, true)
               None => ()
             }
             _ => ()
