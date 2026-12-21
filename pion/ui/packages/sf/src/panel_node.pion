@@ -314,6 +314,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
             // (its foot nodes, its words as far in as its look says)
             Some(f) =>
             host.box(fn(fv) {
+              x.bind_foot(fv)
               style_node(fv, fn() { panel_part_in(0.0, panel_pad) }, loc="src/controls/panel_node.pion@ui")
               fv.margin(.Is((-panel_pad, 0.0, -panel_pad, -panel_pad)), loc="src/controls/panel_node.pion@ui") |> ignore
               if own_alpha {
@@ -427,6 +428,7 @@ pub fn floating_sheet_nodes(body : (view::View, () -> Unit, () -> Bool) -> Unit,
     dock_first: false,
     focus: true,
     ruled: false,
+    foot_visible: None,
     even_foot: false,
     fade_out_together: false,
     form: false,

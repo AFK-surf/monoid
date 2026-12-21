@@ -40,6 +40,7 @@ struct ChooseState {
   lent_keys : Array[String]
   adding : Map[String, base_codec::Json]
   saving : Map[String, Int]
+  saved_next : Map[String, base_codec::Json]
   drop_after_save : Map[String, Bool]
   /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
   /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
@@ -152,6 +153,7 @@ fn ChooseState::new() -> ChooseState {
     lent_keys: [],
     adding: Map::new(),
     saving: Map::new(),
+    saved_next: Map::new(),
     drop_after_save: Map::new(),
     hub_rev: Map::new(),
     hub_sent: Map::new(),
@@ -206,6 +208,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.lent_keys.clear()
   self.adding.clear()
   self.saving.clear()
+  self.saved_next.clear()
   self.drop_after_save.clear()
   self.next.clear()
   self.auto_recent.clear()
@@ -258,6 +261,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.other_stations, pick_of), fn(k : String) -> Unit { self.other_stations.remove(k) })
   maps_drop(choose_keys_where(self.show_unrunnable, pick_of), fn(k : String) -> Unit { self.show_unrunnable.remove(k) })
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
   maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
   maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
   maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })

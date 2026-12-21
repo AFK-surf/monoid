@@ -410,6 +410,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       match n.foot {
         Some(f) =>
         d.box(fn(fv) {
+          x.bind_foot(fv)
           style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.pion@ui")
           fv.margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
           fv.box(fn(row) {

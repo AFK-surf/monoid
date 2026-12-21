@@ -40,6 +40,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let is_preset = match o { present::ChooseOf::ConnectNew(f) => f == "preset"; _ => false }
   let can_context = is_new || is_board || is_session || is_preset
   let key = choose_pick_key(station, of_name)
+  // A later external change must compare against the station again once
+  // its snapshot has caught up to our last write.
+  if self.choose.saved_next.get(key) is Some(sent) {
+    if self.choose.saving.get(key).is_none() && choose_same_fields(sent, value) {
+      self.choose.saved_next.remove(key)
+    }
+  }
   let other_stations = self.choose.other_stations.get(key).is_some()
   // (a model borrowed from it on its way here: picked in it still, `#lent`)
   let lent = match self.choose_lent_for(station, of_name) {

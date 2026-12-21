@@ -2,7 +2,7 @@
 export type Role = "owner" | "admin" | "member";
 
 /** Known classic mode switch ids (matching `pion/client-core/packages/store/src/classic.pion`). */
-export const CLASSIC_SWITCH_IDS = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"] as const;
+export const CLASSIC_SWITCH_IDS = ["autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"] as const;
 export type ClassicSwitchId = (typeof CLASSIC_SWITCH_IDS)[number];
 export type ClassicPrefs = Partial<Record<ClassicSwitchId, true>>;
 export interface ClassicState { classic: ClassicPrefs; rev: number }

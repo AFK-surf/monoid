@@ -67,7 +67,7 @@ test "prefs.set: classic validates ids and bools, merges true, drops false/null,
 
 test "classic_sync: patch validation, overlay, JSON and SQLite round-trip" {
   match validate_classic_patch(cl_parse("null")) {
-    Ok(xs) => cl_must(xs.length() == 6 && xs[0] == ("autoScroll", false) && xs[5] == ("workingStop", false), "null clears all 6")
+    Ok(xs) => cl_must(xs.length() == 7 && xs[0] == ("autoScroll", false) && xs[4] == ("modelInstant", false) && xs[6] == ("workingStop", false), "null clears all 7")
     Err(e) => panic("null failed: " + e)
   }
   match validate_classic_patch(cl_parse("{\"stopOnEmpty\":true,\"escStop\":null,\"workingStop\":false}")) {

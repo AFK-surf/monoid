@@ -619,6 +619,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
   match nodes.foot {
     Some(f) =>
     page.box(made_for=loc, fn(fv) {
+      px.bind_foot(fv)
       style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
       fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
       fv.box(fn(row) {
