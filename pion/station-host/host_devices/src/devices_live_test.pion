@@ -1,0 +1,23 @@
+import "host_runtime"
+
+test "devices live: report each container once and take all six counts back" {
+  let kinds = [
+    host_runtime::Live::DevicesPhones, host_runtime::Live::DevicesRetiredPhones,
+    host_runtime::Live::DevicesDoors, host_runtime::Live::DevicesSends,
+    host_runtime::Live::DevicesRigTunnels, host_runtime::Live::DevicesEventSubs,
+  ]
+  let baseline : Array[Int] = []
+  for k in kinds { baseline.push(host_runtime::live_count(k)) }
+  let live = DevicesLive::new()
+  live.tell(9, 9, 9, 9, 9, 9)
+  live.tell(1, 2, 3, 4, 5, 6)
+  for i in 0..<kinds.length() {
+    let k = kinds[i]
+    debug_assert(host_runtime::live_count(k) == baseline[i] + i + 1, host_runtime::live_name(k))
+  }
+  live.forget()
+  for i in 0..<kinds.length() {
+    let k = kinds[i]
+    debug_assert(host_runtime::live_count(k) == baseline[i], "taken back: " + host_runtime::live_name(k))
+  }
+}
