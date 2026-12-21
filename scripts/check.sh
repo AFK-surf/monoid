@@ -1126,6 +1126,16 @@ if part ts; then
   if touches '^(pion/client-core/packages/store/src/(schema|schema_open|chat_tag|slack_said)\.pion|pion/client-core/scripts/open-o1-guard\.mjs)$'; then step "CHAT_COLUMNS append-only and ensure* O(1) guard" node pion/client-core/scripts/open-o1-guard.mjs --self-test --check; fi
 
 fi
+
+# Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
+if { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches '^pion/station-host/|^scripts/station-shared-table-guard\.ts$|^test/station-shared-table-guard\.test\.ts$'; then
+  step "station: shared table writes go through host_sessions" node scripts/station-shared-table-guard.ts
+  if [ $tests_ran = 0 ]; then
+    step "station shared table guard test" node --test test/station-shared-table-guard.test.ts
+  fi
+fi
+
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
 # check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
 # alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven
