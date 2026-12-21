@@ -110,9 +110,10 @@ fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
 }
 
 /// The rows after an unpinned prefix, read on from its tail's time off the covering index as `visible_prefix` reads
-/// its head: one statement of at most `need * 3` and some index rows (160), whatever the stations or the prefix's depth.
-/// `None` where what was read cannot prove the window (the caller merges instead, and a list told `density` merges its
-/// next pages at once). The prefix holds every row before its tail; the read takes every row of the tail's time again,
+/// its head. One statement walks at most 160 index entries for ordinary growth, 256 for small holes or
+/// 512 with exclusions. The outer limit stops the walk as soon as enough matching rows arrive.
+/// Return None if the read cannot prove the window. Only ordinary growth teaches the list to merge
+/// later pages. The prefix holds every row before its tail; the read takes every row of the tail's time again,
 /// so what it keeps is what comes after the tail in the list's own order (`window_before`). It proves the window when
 /// it holds all the selection's rows (`total`, exact counts), or when it reached past the tail's time and holds `need`
 /// rows newer than the oldest time it read: nothing of an older time can come before them.
@@ -129,9 +130,19 @@ fn visible_after_prefix(
     ties += 1
     i -= 1
   }
-  let hard = if need * 3 + ties + 16 < 160 { need * 3 + ties + 16 } else { 160 }
+  if ties > 32 { return sql::SqlResult::Ok(None) }
   let enough = need + ties + 8
-  if ties > need || enough > hard { return sql::SqlResult::Ok(None) }
+  let hard = if apart {
+    let b = need * 3 + ties + 160
+    if b < 256 { 256 } else if b > 512 { 512 } else { b }
+  } else if need < 8 {
+    let b = need * 3 + ties + 128
+    if b > 256 { 256 } else { b }
+  } else {
+    let b = need * 3 + ties + 16
+    if b > 160 { 160 } else { b }
+  }
+  if enough > hard { return sql::SqlResult::Ok(None) }
   let at = if apart { "?5" } else { "?3" }
   // (the inner LIMIT bounds the index walk; the outer one stops it once enough of these stations' rows came)
   let stmt = "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
@@ -165,7 +176,7 @@ fn visible_after_prefix(
   }
   if !(total >= 0 && prefix.length() + after.length() == total) && !(oldest < tail.last_active && after.length() - oldest_ties >= need) {
     // (sparse where the index walk ended before enough rows came; a time tied past them is only merged this once)
-    if got.length() < enough { mark_sparse(density) }
+    if !apart && need >= 8 && got.length() < enough { mark_sparse(density) }
     return sql::SqlResult::Ok(None)
   }
   window_heap_sort(place, after)
