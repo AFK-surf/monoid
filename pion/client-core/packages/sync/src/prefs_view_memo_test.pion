@@ -40,6 +40,8 @@ fn pvs_whole(core : ClientCore) -> String {
     own_built_at=core.own_built_at,
     traced=core.client_reports.enabled,
     stored_override=core.prefs_override,
+    classic_override=core.classic_sync.override_doc,
+    classic_by_account=core.classic_by_account_json(),
   ) {
     sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
     sql::SqlResult::Err(e) => panic("prefs_view_memo_test: whole: " + e.to_string())

@@ -32,7 +32,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic" ||
   f == "reports"
 }
 
@@ -56,7 +56,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
+  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -557,6 +557,10 @@ pub fn apply_prefs_patch(
     }
     None => ()
   }
+  match classic_of(prefs.get("classic")) {
+    Some(c) => prefs.set("classic", c)
+    None => prefs.remove("classic")
+  }
   prefs.remove("onlyDecisions")
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
@@ -715,6 +719,11 @@ pub fn apply_prefs_patch(
             map_m.remove(sk)
             continue
           }
+        }
+        if field == "classic" {
+          let on = match entry { base_codec::Json::Bool(b) => b; _ => return Err("invalid:classic." + sk) }
+          if !is_classic_key(sk) { return Err("invalid:classic." + sk) }
+          if !on { map_m.remove(sk); continue }
         }
         if field == "jobsSeen" {
           match entry {
@@ -882,8 +891,8 @@ pub fn apply_prefs_patch(
         }
         map_m.set(sk, entry)
       }
-      if field == "experimental" && map_m.length() == 0 {
-        prefs.remove("experimental")
+      if (field == "experimental" || field == "classic") && map_m.length() == 0 {
+        prefs.remove(field)
       } else {
         prefs.set(field, map_to_sorted_obj(map_m))
       }

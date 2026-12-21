@@ -634,3 +634,36 @@ fn ClientCore::pair_hand_over(self : ClientCore, s : PairServe, other : ClientCo
   s.handed = Some(PairHanded::{ core: other, serve: there })
   other.pair_served_hello(there, Some(hello))
 }
+
+// ── per-account classic mode switches ──
+
+/// Per-account effective classic mode switches keyed by signed-in account `sub` (`prefs.classicByAccount`).
+/// Returns `None` when no signed-in account is active.
+fn ClientCore::classic_by_account_json(self : ClientCore) -> Option[base_codec::Json] {
+  let cores = match self.slot_peers {
+    Some(p) if (p.answers_all)() => {
+      let cs = (p.cores)()
+      if cs.length() > 0 { cs } else { [self] }
+    }
+    _ => [self]
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let pairs : Array[(String, base_codec::Json)] = []
+  for c in cores {
+    let sub = c.membership.effective_sub()
+    if sub.length() == 0 || seen.contains(sub) {
+      continue
+    }
+    seen.set(sub, true)
+    let eff = match store::classic_sync_effective(c.load_classic_sync_doc()) {
+      Some(j) => j
+      None => base_codec::json_obj([])
+    }
+    pairs.push((sub, eff))
+  }
+  if pairs.length() == 0 {
+    None
+  } else {
+    Some(base_codec::json_obj(pairs))
+  }
+}

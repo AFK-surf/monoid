@@ -41,6 +41,7 @@ pub struct Fixture {
   pub web_partitions : collections::OrderedMap[String, codec::Json]
   pub test_channel : Bool
   pub experimental : collections::OrderedMap[String, Bool]
+  pub classic : collections::OrderedMap[String, Bool]
   pub archived : collections::OrderedMap[String, Bool]
   pub hidden : collections::OrderedMap[String, Bool]
   pub muted : collections::OrderedMap[String, Bool]
@@ -1785,6 +1786,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       board_prefs_into(o)
       // voice input's (speech_fixture.pion)
       fix_speech_prefs_into(o)
+      if fixture_classic_json(f.classic) is Some(cj) {
+        o.set("classic", cj)
+      }
       for key in fixture_comma_keys {
         if f.comma_prefs.get(key) is Some(value) { o.set(key, value) }
       }
@@ -2536,6 +2540,36 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
 }
 
 ///|
+fn fixture_classic_json(on : collections::OrderedMap[String, Bool]) -> Option[codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for id in fixture_classic_ids {
+    if on.get(id) == Some(true) {
+      out.set(id, codec::Json::True)
+    }
+  }
+  if out.length() == 0 { Option::None } else { Some(codec::Json::Object(out)) }
+}
+
+///|
+fn fixture_classic() -> collections::OrderedMap[String, Bool] {
+  let on : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let env = ui::env("STILLFAIL_CLASSIC")
+  if env == "all" {
+    for id in fixture_classic_ids {
+      on.set(id, true)
+    }
+  } else if env != "" {
+    for part in env.split(",") {
+      let id = part.trim().to_string()
+      if fixture_classic_ids.contains(id) {
+        on.set(id, true)
+      }
+    }
+  }
+  on
+}
+
+///|
 fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
@@ -2727,6 +2761,7 @@ fn made_fixture(mode : String) -> Fixture {
     web_partitions: collections::ordered_map_new(),
     test_channel: !fixture_stable_mode(mode),
     experimental: fixture_experimental(mode),
+    classic: fixture_classic(),
     archived: collections::ordered_map_new(),
     hidden: collections::ordered_map_new(),
     muted: collections::ordered_map_new(),
@@ -3481,6 +3516,16 @@ pub fn fixture(mode : String) -> sfbase::Source {
               match v {
                 codec::Json::True => f.experimental.set(k, true)
                 _ => f.experimental.remove(k)
+              }
+            }, None => break } } } }
+            _ => ()
+          }
+          match settings::field(Some(params), "classic") {
+            Some(codec::Json::Object(m)) =>
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
+              match v {
+                codec::Json::True => if fixture_classic_ids.contains(k) { f.classic.set(k, true) }
+                _ => f.classic.remove(k)
               }
             }, None => break } } } }
             _ => ()

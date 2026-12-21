@@ -231,6 +231,8 @@ fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) ->
 /// `prefs.set`.
 fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let mut fill_flag = false
+  let mut classic_raw : Option[base_codec::Json] = None
+  let mut account_raw : Option[base_codec::Json] = None
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
     base_codec::Json::Obj(pairs) => {
@@ -241,6 +243,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
             base_codec::Json::Bool(b) => { fill_flag = b }
             _ => ()
           }
+        } else if k == "classic" {
+          classic_raw = Some(v)
+        } else if k == "account" {
+          account_raw = Some(v)
         } else {
           patch_pairs.push((k, v))
         }
@@ -248,10 +254,47 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     _ => ()
   }
+  match account_raw {
+    Some(base_codec::Json::Str(a)) =>
+    if a.length() > 0 {
+      if patch_pairs.length() > 0 || classic_raw.is_none() {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+      }
+      if self.membership.effective_sub() != a {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unauthenticated", message: "account_not_signed_in" }))
+      }
+    }
+    Some(_) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
+    None => ()
+  }
+  let mut classic_patch : Option[Array[(String, Bool)]] = None
+  let mut classic_clear = false
+  match classic_raw {
+    Some(raw) =>
+    match store::validate_classic_patch(raw) {
+      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: msg }))
+      Ok(entries) => {
+        classic_patch = Some(entries)
+        classic_clear = match raw { base_codec::Json::Null => true; _ => false }
+      }
+    }
+    None => ()
+  }
   let read = self.prefs_read_now()
   let cur_prefs = match read {
     sql::SqlResult::Ok((j, _)) => j
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+  }
+  if patch_pairs.length() == 0 && classic_patch.is_some() {
+    match classic_patch {
+      Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
+      None => ()
+    }
+    self.device_touch("prefs")
+    if !defer_prefs_push {
+      self.push_topic_changes("prefs")
+    }
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
   match store::apply_prefs_patch(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
     Err(msg) => {
@@ -262,6 +305,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
         Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         Ok(doc) => doc
+      }
+      match classic_patch {
+        Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
+        None => ()
       }
       if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
         self.stop_client_reporting()

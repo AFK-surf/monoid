@@ -90,6 +90,168 @@ pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(fals
 pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// One account's classic mode bitmask inside `ClassicSnapshot`.
+#derive(Eq)
+pub struct ClassicAccountMask {
+  pub sub : String
+  pub mask : Int
+}
+
+///|
+/// Per-account 经典模式 snapshot from raw `prefs.classic` and `prefs.classicByAccount` (no optimistic overlay).
+#derive(Eq)
+pub struct ClassicSnapshot {
+  pub has_accounts : Bool
+  pub fallback : Int
+  pub by_account : Array[ClassicAccountMask]
+}
+
+///|
+pub fn classic_snapshot_empty() -> ClassicSnapshot {
+  ClassicSnapshot::{ has_accounts: false, fallback: 0, by_account: [] }
+}
+
+///|
+fn classic_bit(id : String) -> Int {
+  match id {
+    "stopOnEmpty" => 1
+    "escStop" => 2
+    "composerOpen" => 4
+    "autoScroll" => 8
+    "workingStop" => 16
+    "instantReply" => 32
+    _ => 0
+  }
+}
+
+///|
+fn classic_mask_has(mask : Int, id : String) -> Bool {
+  let bit = classic_bit(id)
+  bit != 0 && ((mask / bit) % 2) == 1
+}
+
+///|
+fn classic_mask_of_json(raw : Option[codec::Json]) -> Int {
+  let mut mask = 0
+  for id in settings::classic_ids_all() {
+    if settings::field(raw, id) is Some(codec::Json::True) {
+      mask += classic_bit(id)
+    }
+  }
+  mask
+}
+
+///|
+fn classic_mask_for_sub(entries : Array[ClassicAccountMask], sub : String) -> Int {
+  for e in entries {
+    if e.sub == sub {
+      return e.mask
+    }
+  }
+  0
+}
+
+///|
+fn classic_snapshot_same(a : ClassicSnapshot, b : ClassicSnapshot) -> Bool {
+  if a.has_accounts != b.has_accounts || a.fallback != b.fallback || a.by_account.length() != b.by_account.length() {
+    return false
+  }
+  for i in 0..<a.by_account.length() {
+    if a.by_account[i].sub != b.by_account[i].sub || a.by_account[i].mask != b.by_account[i].mask {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Deterministic string key for `ClassicSnapshot` (used in `host_reacts` dependency tuples).
+pub fn classic_snapshot_key(snap : ClassicSnapshot) -> String {
+  let mut out = if snap.has_accounts { "1|" } else { "0|" }
+  out = out + snap.fallback.to_string()
+  for e in snap.by_account {
+    out = out + "|" + e.sub + "=" + e.mask.to_string()
+  }
+  out
+}
+
+///|
+/// Build raw per-account classic mode snapshot from `prefs` (reads raw JSON, not `classic_chosen`).
+pub fn classic_snapshot_of(prefs : Option[codec::Json]) -> ClassicSnapshot {
+  let fallback = classic_mask_of_json(settings::field(prefs, "classic"))
+  match settings::field(prefs, "classicByAccount") {
+    Some(codec::Json::Object(m)) => {
+      let entries : Array[ClassicAccountMask] = []
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((sub, v)) => entries.push(ClassicAccountMask::{ sub: sub, mask: classic_mask_of_json(Some(v)) })
+          Option::None => break
+        }
+      }
+      // Simple insertion sort by `sub` for deterministic equality and key.
+      for i in 1..<entries.length() {
+        let cur = entries[i]
+        let mut j = i
+        while j > 0 && entries[j - 1].sub > cur.sub {
+          entries[j] = entries[j - 1]
+          j = j - 1
+        }
+        entries[j] = cur
+      }
+      ClassicSnapshot::{ has_accounts: true, fallback: fallback, by_account: entries }
+    }
+    _ => ClassicSnapshot::{ has_accounts: false, fallback: fallback, by_account: [] }
+  }
+}
+
+///|
+/// 经典模式 switches (`prefs.classicByAccount` + `prefs.classic`), updated by `features_from_prefs`. Followed.
+// monoid-process-global: per-account classic mode preference snapshot, shared across windows like prefs
+pub let classic_snapshot : signals::Signal[ClassicSnapshot] = signals::signal(classic_snapshot_empty(), same=classic_snapshot_same)
+
+///|
+/// Whether classic mode switch `id` is on for account `sub`, combining `classic_snapshot` with optimistic choices.
+pub fn classic_on_account(sub : String, id : String) -> Bool {
+  if sub.starts_with("\u{3}") {
+    return false
+  }
+  match settings::classic_chosen_opt(sub, id) {
+    Some(v) => v
+    Option::None => {
+      let snap = classic_snapshot.get()
+      let mask = if sub != "" && snap.has_accounts {
+        classic_mask_for_sub(snap.by_account, sub)
+      } else {
+        snap.fallback
+      }
+      classic_mask_has(mask, id)
+    }
+  }
+}
+
+///|
+/// Whether classic mode switch `id` is on for the account owning `station`'s workspace (reactive).
+pub fn classic_on_station(station : String, id : String) -> Bool {
+  workspace_owners_version.get() |> ignore
+  let principal = account_principal_sig.get()
+  let ws = settings::workspace_of(station)
+  let sub = if ws != "" {
+    let owner = workspace_owner_of(ws)
+    if owner == "" { principal } else { owner }
+  } else {
+    principal
+  }
+  classic_on_account(sub, id)
+}
+
+///|
+/// Untracked point-in-time read of `classic_on_station`.
+pub fn classic_on_station_now(station : String, id : String) -> Bool {
+  signals::untracked(fn() { classic_on_station(station, id) })
+}
+
+///|
 // monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
 pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
@@ -119,6 +281,8 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   }
   agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
   christmas_recap_feature.set(settings::feature_from(prefs, "christmasRecap"))
+  classic_snapshot.set(classic_snapshot_of(prefs))
+  settings::classic_settle(prefs)
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq

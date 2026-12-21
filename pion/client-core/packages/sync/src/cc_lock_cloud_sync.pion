@@ -20,6 +20,7 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
       }
       self.personal_lock_notified(sub, head)
     }
+    CloudEvent::Other("classic", j) => self.absorb_cloud_classic(sub, j)
     // (the team's replies on a workspace's bug reports changed: `sync/cloud.ts` `feedbackChanged`)
     CloudEvent::Feedback(j) => if sub == self.membership.effective_sub() {
       match base_codec::json_get(j, "workspace") {

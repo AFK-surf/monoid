@@ -97,3 +97,16 @@ Post-release Cloud Trace queries:
 - Cloud fanout latency & failure breakdown: filter `span.name = "cloud.push.notify"`, chart p50/p95 of `stillfail.push.station_lag_ms`, `stillfail.push.presence_ms`, `stillfail.push.deliver_ms`, and sum `stillfail.push.apns_failed` / `stillfail.push.fcm_failed` / `stillfail.push.presence_timed_out`.
 - End-to-end OS push delivery latency & suppression mix: filter `span.name = "push.received"`, group by `stillfail.push.provider` and `stillfail.push.reason`, chart p50/p95 of `stillfail.push.delivery_ms` and `stillfail.push.core_acquire_ms`.
 - Background prefetch reliability: filter `span.name = "push.bring"`, group by `stillfail.push.provider` and `stillfail.push.outcome`, track timeout/cancel rates and p50/p95 of `stillfail.push.bring_ms`.
+
+## Classic mode adoption telemetry
+
+Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not forwarding), `stillfail-cloud`'s `reportClassicAdoption` scheduled task aggregates Classic mode enablement across `Directory` `users` and emits non-PII counts only (no account IDs, emails, or chat content; nothing exposed in the Admin Console):
+
+- Cloud Logging (`service.name = "stillfail-cloud"`, `log.target = "classic"`, body `"classic adoption"`, severity `INFO`):
+  - `log.origin` (`PUBLIC_ORIGIN` host, separating `app.still.fail` and `app.monoid.build`)
+  - `log.users_total`, `log.users_enabled`, `log.users_active_7d`, `log.users_enabled_active_7d`
+  - `log.switch_autoScroll`, `log.switch_composerOpen`, `log.switch_escStop`, `log.switch_instantReply`, `log.switch_stopOnEmpty`, `log.switch_workingStop`
+- Cloud Trace root span (`root:cloud.classic.adoption`):
+  - `stillfail.origin`
+  - `stillfail.classic.users_total`, `stillfail.classic.users_enabled`, `stillfail.classic.users_active_7d`, `stillfail.classic.users_enabled_active_7d`
+  - `stillfail.classic.switch.{autoScroll,composerOpen,escStop,instantReply,stopOnEmpty,workingStop}`

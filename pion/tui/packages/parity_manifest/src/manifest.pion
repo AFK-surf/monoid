@@ -101,6 +101,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "VaultGrants", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Progress", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "BarSettings", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "Classic", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "KeptFiles", Coverage::Native, Some(Prototype::Drive), Status::Implemented),
     entry(Surface::Route, "KeptChat", Coverage::Native, Some(Prototype::Doc), Status::Implemented),
     entry(Surface::Route, "Changelog", Coverage::Native, Some(Prototype::Doc), Status::Implemented),
@@ -183,6 +184,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "VaultGrants") => "tui.ui.route.vaultGrants"
     (Surface::Route, "Progress") => "tui.ui.route.progress"
     (Surface::Route, "BarSettings") => "tui.ui.route.barSettings"
+    (Surface::Route, "Classic") => "tui.ui.route.classic"
     (Surface::Route, "KeptFiles") => "tui.ui.route.keptFiles"
     (Surface::Route, "KeptChat") => "tui.ui.route.keptChat"
     (Surface::Route, "Changelog") => "tui.ui.route.changelog"

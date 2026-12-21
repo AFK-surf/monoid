@@ -653,6 +653,7 @@ fn slots_shape_said(sess : RuntimeSession) -> Unit {
   }
   dev.slots.multi_said = multi
   emit_topic_refresh(dev, "workspaces")
+  emit_topic_refresh(dev, "prefs")
   for name in AGGREGATE_TOPICS {
     emit_topic_refresh(dev, name)
   }
@@ -674,6 +675,9 @@ fn slot_opened(dev : RuntimeSession, sub : String, opened : Option[RuntimeSessio
   dev.slots.opening_waiters.remove(sub)
   slots_changed(dev)
   sync_shadow_subs(dev)
+  if opened.is_some() {
+    emit_topic_refresh(dev, "prefs")
+  }
   for w in waiting {
     w(opened)
   }
@@ -1134,6 +1138,7 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
       }
       // (this phone's adb of every account's, without its grants and lendings: `adb_value`)
       emit_topic_refresh(n, "adbShare")
+      emit_topic_refresh(n, "prefs")
       true
     }
   }
@@ -1195,7 +1200,7 @@ fn merge_secondary_prefs_into_device(
       }
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
-        if k == "workspace" {
+        if k == "workspace" || k == "classic" {
           continue
         }
         let prev_v_opt = base_codec::json_get(prev_prefs, k)

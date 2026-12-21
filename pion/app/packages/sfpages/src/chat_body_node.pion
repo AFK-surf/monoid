@@ -1417,15 +1417,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             let follows = can_stage &&
             (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
             !ui::reduced_motion()
+            let instant = sfbase::classic_on_station_now(here.station, "instantReply")
             let starts_barrier_until = match entry {
               // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
               // in before it lands (an answer, an agent's line) must not move it on its way)
-              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && sfbase::sent_from_waits(k) =>
+              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && !instant && sfbase::sent_from_waits(k) =>
               Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
               _ => Option::None
             }
             let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
-              sfbase::Entry::Said(m) if follows && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
+              sfbase::Entry::Said(m) if follows && !instant && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
                 let face = if m.author_kind == "agent" {
                   collections::ordered_map_get_mapkey(keeps.faces, signals::untracked(fn() { message_agent_of(here, m.by.agent) }))
                 } else {
@@ -2089,14 +2090,24 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         return false
       }
       // (or let in after it was held, as it comes out: its way, as one that comes)
+      let row_opt = (list.row)(k)
       let comes = collections::ordered_map_contains_mapkey(out_plans, k) ||
-      (match (list.row)(k) {
+      (match row_opt {
         Some(r) => chat_body_comes(r.entry)
+        Option::None => false
+      })
+      let instant_msg = sfbase::classic_on_station_now(here.station, "instantReply") &&
+      (match row_opt {
+        Some(r) =>
+        match r.entry {
+          sfbase::Entry::Said(_) | sfbase::Entry::Out(_) => true
+          _ => false
+        }
         Option::None => false
       })
       // (the moment it came by data, as its cause is taken: an agent's line's first words come in glyph by glyph from
       // then (working_said_node's `came`); none where it is simply there, or came by an answer at once)
-      if comes && !view::answering_now() {
+      if comes && !instant_msg && !view::answering_now() {
         came_at.set(k, sf::dmax(v.cause_at(), stage.shows_at(k)))
       } else {
         came_at.remove(k)
@@ -2110,14 +2121,14 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         // on the list's one way, never the line left folded and empty under it till the turn is said over (old view's
         // chat_tick: `answered`); one held goes as it is let in)
         if comes && !view::answering_now() {
-          match collections::opt_map((list.row)(k), fn(r) { r.entry }) {
+          match collections::opt_map(row_opt, fn(r) { r.entry }) {
             Some(.Said(m)) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" =>
             chat_turn_out(v, here, turns, m)
             _ => ()
           }
         }
       }
-      comes
+      if instant_msg { false } else { comes }
     }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, ask_older), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
     // scrolling through a chat's history comes to, nothing made or let go for it (chat_body_shape); what moves as it
     // comes (what came by data, what was sent from here) only once its coming is over (chat_body_settled); what has
@@ -2285,10 +2296,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           c
         }
       }
-      match collections::opt_map((list.row)(k), fn(r) { chat_entry_policy(r.entry).follow_role }) {
-        Some(Ignore) | Option::None => ()
-        Some(ToFoot) => return Some((k, true, came))
-        Some(CapAtTop) => return Some((k, false, came))
+      match collections::opt_map((list.row)(k), fn(r) { (r.entry, chat_entry_policy(r.entry).follow_role) }) {
+        Some((_, Ignore)) | Option::None => ()
+        Some((_, ToFoot)) => return Some((k, true, came))
+        Some((sfbase::Entry::Said(_), CapAtTop)) | Some((sfbase::Entry::NoticeGroup(_), CapAtTop)) => return Some((k, sfbase::classic_on_station(here.station, "autoScroll"), came))
+        Some((_, CapAtTop)) => return Some((k, false, came))
       }
       i = i - 1
     }

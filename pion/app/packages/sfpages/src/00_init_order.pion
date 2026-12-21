@@ -9927,6 +9927,9 @@ let settings_words_bars : String = "底栏 底部栏 导航栏 标签栏 bottom 
 // origin: settings_list.mbt:863:1:41:41
 let settings_words_shortcuts : String = "热键 按键 键盘 绑定 发送 回车 keymap hotkey keyboard shortcut keybinding"
 
+// non-ui: settings search keywords
+let settings_words_classic : String = "经典模式 传统 harness 交互 停止 Esc 发送按钮 输入框 自动滚动 动效 classic mode traditional stop composer scroll motion"
+
 // origin: settings_list.mbt:866:1:37:37
 let settings_words_local : String = "本地 本机 服务 开机自启 守护进程 安装 卸载 local station daemon service install"
 
@@ -19630,3 +19633,30 @@ let folder_order_grip : ui::Style = ui::css("w=S11 h=S12 align=ACenter justify=J
 
 ///|
 let ws_pill_desktop_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+///|
+let classic_count_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.AccentText, wrap=false, tabular=true)
+
+///|
+let classic_stage_caption : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false, tabular=true)
+
+///|
+let classic_stage_meta : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+///|
+let classic_stage_meta_subtle : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
+
+///|
+let classic_stage_meta_on : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
+
+///|
+let classic_key_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
+
+///|
+let classic_stage_name : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.AccentText, wrap=false)
+
+///|
+let classic_stage_pill_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Fg, wrap=false)
+
+///|
+let classic_stage_bubble_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, wrap=false, w=.Cut)

@@ -1947,13 +1947,19 @@ function inflightOf(expr) {
   return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
 }
 
-/// Rule 18: whether call `c` (of `code`) shows its write on its way: `busy=` (one that is not always false), a ring, a
+/// Rule 18: whether call `c` (of `code`) shows its write on its way: `busy=` (one that is not always false),
+/// `send_button_node`'s 4th positional `starting` argument (one that is not always false, turning its ring), a ring, a
 /// doing mark or a bar in it, or on the three lines before it under a condition naming a write on its way
 /// (`a.show(busy, fn(s) { sf::spinner_node(…) })`), or its words while one of `names` says it is
 /// (`if saving() { sf::t(… }`).
 function r18Shows(c, code, names) {
   const busy = c.args.find((a) => a.name === "busy");
   if (busy && !/^busy\s*=\s*fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(busy.code)) return true;
+  if (c.control === "send_button_node") {
+    const placed = c.args.filter((a) => a.name === null);
+    const starting = placed[3];
+    if (starting && !/^fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(starting.code.trim())) return true;
+  }
   if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
   const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
   for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
@@ -3467,6 +3473,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(r18(go + 'disabled=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 2).length === 1, "rule 18: R18_ELSEWHERE_MOST above its entries fails");
     assert(r18(go + 'disabled=pending)').length === 1, "rule 18: a write pending swallowed into disabled= fails");
     assert(r18(go + 'busy=fn() { false }, disabled=busy)').length === 1, "rule 18: a busy= that is always false fails");
+    assert(r18('sf::send_button_node(v, fn() { sf::t("a.go") }, ready, fn() { false }, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: send_button_node with starting always false fails");
+    assert(r18('sf::send_button_node(v, fn() { sf::t("a.go") }, ready, btn_starting, fn() { act(core, "w", "x.remove", obj) })').length === 0, "rule 18: send_button_node with starting passes");
     assert(r18('sf::button_node(v, fn() { sf::t("a.go") }, fn() {\n  // (not "x.remove": this asks nothing)\n  go()\n})').length === 0, "rule 18: a write named in a comment alone passes");
     assert(r18('a.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: the same container showing another write fails");
     assert(r18('other.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: a different container showing another write fails");

@@ -267,7 +267,7 @@ fn setting_sections() -> Array[Route] {
     Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Tags, Route::Presets, Route::Memories, Route::McpServers,
     Route::Plugins, Route::Archive, Route::Archiving, Route::Backup,
     Route::Network, Route::LocalStation, Route::Appearance, Route::Shortcuts, Route::Notifications,
-    Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Permissions, Route::General,
+    Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Classic, Route::Permissions, Route::General,
     Route::AdbShare(""), Route::Changelog, Route::About,
   ]
 }
@@ -572,7 +572,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Me | Route::Appearance | Route::Experimental | Route::Fonts | Route::Workspace |
     Route::SecurityOpen | Route::MemoryDoc(_, _, _) | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::NewProfile(_) | Route::Progress |
-    Route::BarSettings | Route::KeptChat(_, _) | Route::Changelog |
+    Route::BarSettings | Route::Classic | Route::KeptChat(_, _) | Route::Changelog |
     Route::About | Route::Shortcuts | Route::Notifications | Route::Permissions | Route::General | Route::StationArchiving(_) |
     Route::StationBackup(_) | Route::StationMove(_) | Route::VaultGrants => ()
   }

@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "sfnoel"
 import "signals"
 import "ui"
 import "view"
@@ -144,7 +145,9 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   }
   // Esc: what the frame opened first, then in the open chat (chat_layers.mbt), or the chat beside the board (board.mbt)
   act("frame.escape", fn(_) {
-    frame_escape(blur) || (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w())))
+    frame_escape(blur) ||
+    (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w()))) ||
+    (!framed() && sfbase::app.nav.top() is .Chat(r) && sfpages::find_chat() == "" && sfbase::pk.ts == "" && sfpages::chat_esc_stop(src, r))
   })
   // The Mac's ⌘W is offered here before the system closes the window. Only a visible side panel takes it.
   act("window.close_panel", fn(w) {
@@ -191,6 +194,26 @@ fn frame_escape(blur : () -> Unit) -> Bool {
     return false
   }
   true
+}
+
+///|
+/// Whether a frame, modal, search bar, or selection overlay currently owns Escape above a side chat.
+fn side_escape_blocked() -> Bool {
+  let wid = ui::current_window_id()
+  let same_shell = wid == sfbase::window_shell_of(wid)
+  signals::untracked(fn() {
+    window_keys_covered() ||
+    (same_shell && (wide.editing.get() || sfpages::renaming())) ||
+    sfbase::tab_full.get() is Some(_) ||
+    sfpages::find_chat() != "" ||
+    sf::menu_open_key() != "" ||
+    sfbase::preview_open() ||
+    sfpages::publish_open() ||
+    sfbase::viz_full_open() ||
+    sfnoel::noel_open() ||
+    sfnoel::recap_open() ||
+    ui::picked_now() is Some(_)
+  })
 }
 
 ///|

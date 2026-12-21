@@ -123,6 +123,10 @@ let fx_devices : DevicesFixture = DevicesFixture::{
 // origin: features.mbt:9:1:55:55
 let experimental_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
+let classic_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+
+let classic_ids : Array[String] = ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply"]
+
 // origin: fixture.mbt:558:1:30:30
 let fx_drive_kept : Double = 40370176.0
 
@@ -2532,6 +2536,23 @@ let words_keys : String =
 "web-pages.archiving.title\u{1e}" +
 "web-pages.archiving.upgrade\u{1e}" +
 "web-pages.chat.screenAgent\u{1e}" +
+"web-pages.classic.all.description\u{1e}" +
+"web-pages.classic.all.title\u{1e}" +
+"web-pages.classic.autoScroll.description\u{1e}" +
+"web-pages.classic.autoScroll.title\u{1e}" +
+"web-pages.classic.composerOpen.description\u{1e}" +
+"web-pages.classic.composerOpen.title\u{1e}" +
+"web-pages.classic.enabledCount\u{1e}" +
+"web-pages.classic.escStop.description\u{1e}" +
+"web-pages.classic.escStop.title\u{1e}" +
+"web-pages.classic.instantReply.description\u{1e}" +
+"web-pages.classic.instantReply.title\u{1e}" +
+"web-pages.classic.lead\u{1e}" +
+"web-pages.classic.stopOnEmpty.description\u{1e}" +
+"web-pages.classic.stopOnEmpty.title\u{1e}" +
+"web-pages.classic.title\u{1e}" +
+"web-pages.classic.workingStop.description\u{1e}" +
+"web-pages.classic.workingStop.title\u{1e}" +
 "web-pages.connect.effects.mentionOnly.feishu\u{1e}" +
 "web-pages.connect.effects.noMention.feishu\u{1e}" +
 "web-pages.connect.effects.threadsRestart.feishu\u{1e}" +
@@ -4587,6 +4608,23 @@ let en_packed : String =
 "Archive\u{1e}" +
 "Update this station to set automatic archiving\u{1e}" +
 "An agent is using it\u{1e}" +
+"Turn all classic mode switches below on or off at once\u{1e}" +
+"Enable all\u{1e}" +
+"When already at the bottom of a chat, follow new long replies all the way down; readers scrolled up stay where they are\u{1e}" +
+"Auto-scroll to bottom on new replies\u{1e}" +
+"Keep the composer as a multi-line box even when empty and unfocused instead of collapsing into a single-line pill\u{1e}" +
+"Keep composer expanded\u{1e}" +
+"{n} on\u{1e}" +
+"When no search bar, selection, recall, or IME composition is active, Esc stops running or queued agents in the chat (idle watches are left alone)\u{1e}" +
+"Press Esc to stop current task\u{1e}" +
+"Place sent messages and agent replies straight into the list without flight or avatar-emerge animations\u{1e}" +
+"Skip message flight & pop animations\u{1e}" +
+"Turn on interaction habits closer to traditional AI CLI and chat tools. All switches start off and sync across devices with your account.\u{1e}" +
+"While an agent is running, queued, or watching and the composer has no text, attachments, or quotes, the send button becomes Stop. Pressing Enter never stops\u{1e}" +
+"Turn Send into Stop when empty\u{1e}" +
+"Classic mode\u{1e}" +
+"Show the stop button without hovering on both single-agent and multi-agent working status rows\u{1e}" +
+"Always show Stop on working rows\u{1e}" +
 "From now on only groups where it is mentioned go to the session; messages in groups already in it still arrive.\u{1e}" +
 "No @ needed: every message in every group and chat it is in goes to the agent, which uses noticeably more.\u{1e}" +
 "To go on in a group, mention it again: that starts a new session without the earlier context.\u{1e}" +
@@ -6630,6 +6668,23 @@ let ja_packed : String =
 "アーカイブ\u{1e}" +
 "この station をアップデートすると自動アーカイブを設定できます\u{1e}" +
 "agent が操作中\u{1e}" +
+"以下のクラシックモード設定を一括でオン／オフします\u{1e}" +
+"すべてオン\u{1e}" +
+"チャット最下部にいるときは長い返信でも最後まで追従します。履歴を上へスクロール中は位置を保ちます\u{1e}" +
+"新着返信で自動的に最下部へスクロール\u{1e}" +
+"未フォーカスかつ空の状態でも、1行のカプセルに折りたたまず複数行の入力欄のまま表示します\u{1e}" +
+"入力欄を常に展開\u{1e}" +
+"{n} 件有効\u{1e}" +
+"検索バー・選択・履歴呼び出し・IME 変換中でないときに、Esc で実行中または待機中のエージェントを停止します（監視のみのタスクは対象外）\u{1e}" +
+"Esc で現在のタスクを停止\u{1e}" +
+"送信メッセージやエージェントの返信を、飛行やアバターからの出現アニメーションなしで一覧に表示します\u{1e}" +
+"メッセージの飛行・出現アニメーションを無効化\u{1e}" +
+"従来の AI CLI やチャットツールに近い操作感に切り替えられるスイッチです。初期状態はすべてオフで、アカウントに紐づいて各端末間で同期されます。\u{1e}" +
+"エージェントの実行・待機・監視中に入力欄が空で添付や引用もない場合、送信ボタンを停止ボタンに切り替えます（Enter キーでは停止しません）\u{1e}" +
+"空入力時は送信ボタンを停止にする\u{1e}" +
+"クラシックモード\u{1e}" +
+"ホバーしなくても、単一・複数エージェントどちらの実行状態行にも停止ボタンを表示します\u{1e}" +
+"実行状態行に停止ボタンを常時表示\u{1e}" +
 "今後は @メンションされたグループのみセッションに入ります。すでにセッションに入っているグループのメッセージは引き続き届きます。\u{1e}" +
 "@メンション不要：参加しているすべてのグループと個別チャットのメッセージが agent に送られるため、利用量が大幅に増加します。\u{1e}" +
 "グループで会話を続けるには再度 @メンションが必要です。以前のコンテキストを含まない新しいセッションが開始されます。\u{1e}" +
@@ -8673,6 +8728,23 @@ let ko_packed : String =
 "보관\u{1e}" +
 "자동 보관을 설정하려면 이 station을 업데이트하세요\u{1e}" +
 "agent가 조작 중\u{1e}" +
+"아래의 모든 클래식 모드 스위치를 한 번에 켜거나 끕니다\u{1e}" +
+"모두 켜기\u{1e}" +
+"대화 맨 아래에 있을 때 긴 답장이 오면 끝까지 따라갑니다. 이전 기록을 보고 있을 때는 위치를 유지합니다\u{1e}" +
+"새 답장 시 맨 아래로 자동 스크롤\u{1e}" +
+"포커스가 없고 비어 있어도 한 줄 알약 형태로 접지 않고 여러 줄 입력창을 유지합니다\u{1e}" +
+"입력창 항상 펼치기\u{1e}" +
+"{n}개 켜짐\u{1e}" +
+"검색창, 선택 영역, 기록 불러오기, IME 조합 중이 아닐 때 Esc로 실행 중이거나 대기 중인 에이전트를 중지합니다(감시 전용 작업 제외)\u{1e}" +
+"Esc로 현재 작업 중지\u{1e}" +
+"보낸 메시지와 에이전트 답장을 비행 및 아바타 등장 애니메이션 없이 목록에 바로 표시합니다\u{1e}" +
+"메시지 이동 및 등장 애니메이션 끄기\u{1e}" +
+"기존 AI CLI나 채팅 도구에 가까운 조작 방식을 켜는 스위치입니다. 기본값은 모두 꺼짐이며 계정에 따라 기기 간 동기화됩니다.\u{1e}" +
+"에이전트가 실행·대기·감시 중이고 입력창에 텍스트, 첨부 파일, 인용이 없을 때 전송 버튼을 중지 버튼으로 바꿉니다(Enter 키는 중지하지 않음)\u{1e}" +
+"입력창이 비면 전송 버튼을 중지로 전환\u{1e}" +
+"클래식 모드\u{1e}" +
+"마우스를 올리지 않아도 단일·다중 에이전트 실행 상태 줄에 항상 중지 버튼을 표시합니다\u{1e}" +
+"실행 상태 줄에 중지 버튼 항상 표시\u{1e}" +
 "앞으로 @멘션된 그룹만 세션으로 전달되며, 이미 세션에 포함된 그룹의 메시지는 계속 전달됩니다.\u{1e}" +
 "@멘션 불필요: 참여 중인 모든 그룹과 1:1 채팅의 모든 메시지가 agent에게 전달되어 사용량이 크게 늘어납니다.\u{1e}" +
 "그룹에서 대화를 이어가려면 다시 @멘션해야 하며, 이전 맥락 없이 새 세션이 시작됩니다.\u{1e}" +
@@ -10716,6 +10788,23 @@ let zh_packed : String =
 "归档\u{1e}" +
 "更新这台 station 后可以设置自动归档\u{1e}" +
 "agent 正在操作\u{1e}" +
+"一键开启或关闭下方所有经典模式开关\u{1e}" +
+"全部开启\u{1e}" +
+"停留在对话底部时，收到长回复自动跟随到最新位置；向上翻阅历史时不会被强行拉回\u{1e}" +
+"新回复自动滚到底部\u{1e}" +
+"输入框为空且失焦时，仍保持多行展开\u{1e}" +
+"输入框保持展开\u{1e}" +
+"已开 {n} 项\u{1e}" +
+"在没有搜索框、选区或输入法组词时，按 Esc 直接停止当前对话中正在运行或排队的 Agent（不影响仅监控中的任务）\u{1e}" +
+"按 Esc 停止当前任务\u{1e}" +
+"发送消息与 Agent 回复直接出现在列表中，跳过飞行与头像吐出动画\u{1e}" +
+"关闭消息飞行与吐出动效\u{1e}" +
+"按需开启传统 AI 命令行或聊天工具的交互习惯；默认全部关闭，随账号跨设备同步。\u{1e}" +
+"有 Agent 运行、排队或监控时，输入框为空且无附件或引用，发送键变为停止键；按 Enter 不触发停止\u{1e}" +
+"空输入时发送键变为停止\u{1e}" +
+"经典模式\u{1e}" +
+"无需悬停，在单 Agent 或多 Agent 的运行状态行始终显示停止按钮\u{1e}" +
+"运行状态行常显停止按钮\u{1e}" +
 "此后仅被 @ 的群会进入会话；已进入会话的群中的消息仍会送达。\u{1e}" +
 "无需 @：它所在的所有群和私聊中的每条消息都会发送给 agent，用量会明显增加。\u{1e}" +
 "如需在群里继续，须重新 @，这将开启一个新会话，不含之前的上下文。\u{1e}" +
@@ -12759,6 +12848,23 @@ let zh_tw_packed : String =
 "封存\u{1e}" +
 "更新這台 station 後可以設定自動封存\u{1e}" +
 "agent 正在操作\u{1e}" +
+"一鍵開啟或關閉下方所有經典模式開關\u{1e}" +
+"全部開啟\u{1e}" +
+"停留在對話底部時，收到長回覆自動跟隨到最新位置；向上翻閱歷史時不會被強行拉回\u{1e}" +
+"新回覆自動捲動到底部\u{1e}" +
+"輸入框為空且失焦時，仍保持多行展開\u{1e}" +
+"輸入框保持展開\u{1e}" +
+"已開 {n} 項\u{1e}" +
+"在沒有搜尋列、選取範圍或輸入法組字時，按 Esc 直接停止目前對話中正在執行或排隊的 Agent（不影響僅監控中的任務）\u{1e}" +
+"按 Esc 停止目前任務\u{1e}" +
+"傳送訊息與 Agent 回覆直接出現在列表中，跳過飛行與頭像吐出動畫\u{1e}" +
+"關閉訊息飛行與吐出動效\u{1e}" +
+"依需求開啟傳統 AI 命令列或聊天工具的互動習慣；預設全部關閉，隨帳號跨裝置同步。\u{1e}" +
+"有 Agent 執行、排隊或監控時，輸入框為空且無附件或引用，傳送鍵變為停止鍵；按 Enter 不觸發停止\u{1e}" +
+"空輸入時傳送鍵變為停止\u{1e}" +
+"經典模式\u{1e}" +
+"無需懸停，在單 Agent 或多 Agent 的執行狀態列始終顯示停止按鈕\u{1e}" +
+"執行狀態列常顯停止按鈕\u{1e}" +
 "此後僅被 @ 的群組會進入會話；已進入會話的群組中的訊息仍會送達。\u{1e}" +
 "無需 @：它所在的所有群組與私訊中的每則訊息都會傳送給 agent，用量會明顯增加。\u{1e}" +
 "如需在群組裡繼續，須重新 @，這將開啟一個新會話，不含先前的上下文。\u{1e}" +

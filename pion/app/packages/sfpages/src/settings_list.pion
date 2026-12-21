@@ -248,6 +248,12 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   if platform == 0 || platform == 3 || platform == 5 || sf::keys_at_hand() {
     device.push(settings_row(.Shortcuts, "shortcuts", "keyboard", sf::t("web-pages.settings.nav.shortcuts"), words=settings_words_shortcuts))
   }
+  let classic_on = settings::classic_count_from(prefs, sub=classic_account_sub(here))
+  device.push(settings_row(.Classic, "classic", "terminal", sf::t("web-pages.classic.title"), value=if classic_on > 0 {
+    sf::t("web-pages.classic.enabledCount", args=[("n", classic_on.to_string())])
+  } else {
+    ""
+  }, words=settings_words_classic))
   if settings::local_station_managed() {
     device.push(settings_row(.LocalStation, "local-station", "monitor", sf::t("web-pages.localStation.title"), words=settings_words_local))
   }
@@ -674,6 +680,21 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       a.push(("agyFileInput", sf::t("web-pages.agyFileInput.title"), settings::Route::Experimental, sf::t("web-pages.agyFileInput.description") + " agyFileInput Antigravity agy 文件传参"))
       a
     }
+    "classic" =>
+    [
+      // non-ui: settings search keywords
+      ("stopOnEmpty", sf::t("web-pages.classic.stopOnEmpty.title"), settings::Route::Classic, sf::t("web-pages.classic.stopOnEmpty.description") + " stopOnEmpty 发送 停止 空输入"),
+      // non-ui: settings search keywords
+      ("escStop", sf::t("web-pages.classic.escStop.title"), settings::Route::Classic, sf::t("web-pages.classic.escStop.description") + " escStop Esc Escape 停止 中断"),
+      // non-ui: settings search keywords
+      ("composerOpen", sf::t("web-pages.classic.composerOpen.title"), settings::Route::Classic, sf::t("web-pages.classic.composerOpen.description") + " composerOpen 输入框 展开 常驻"),
+      // non-ui: settings search keywords
+      ("autoScroll", sf::t("web-pages.classic.autoScroll.title"), settings::Route::Classic, sf::t("web-pages.classic.autoScroll.description") + " autoScroll 自动滚动 底部"),
+      // non-ui: settings search keywords
+      ("workingStop", sf::t("web-pages.classic.workingStop.title"), settings::Route::Classic, sf::t("web-pages.classic.workingStop.description") + " workingStop 运行 停止 常显"),
+      // non-ui: settings search keywords
+      ("instantReply", sf::t("web-pages.classic.instantReply.title"), settings::Route::Classic, sf::t("web-pages.classic.instantReply.description") + " instantReply 动效 关闭 飞行"),
+    ]
     "notifications" => {
       let a : Array[(String, String, settings::Route, String)] = [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content"), ("permissions", sf::t("web-pages.settings.nav.permissions"), .Permissions, "系统权限 通知权限 授权 允许 permission system")]
       if sfbase::notice_windows_here() {

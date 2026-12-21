@@ -45,6 +45,7 @@ pub enum Route {
   VaultGrants
   Progress
   BarSettings
+  Classic
   KeptFiles
   KeptChat(String, Int)
   Changelog
@@ -105,6 +106,7 @@ pub fn Route::name(self : Route) -> String {
     Route::VaultGrants => "VaultGrants"
     Route::Progress => "Progress"
     Route::BarSettings => "BarSettings"
+    Route::Classic => "Classic"
     Route::KeptFiles => "KeptFiles"
     Route::KeptChat(_, _) => "KeptChat"
     Route::Changelog => "Changelog"
@@ -149,7 +151,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => SettingsPrototype::Doc
     Route::Home | Route::Tags | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -277,7 +279,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => []
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => []
   }
 }
 
@@ -675,6 +677,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "VaultItem" => Some(Route::VaultItem(field(params, "vault"), field(params, "item")))
     "Progress" => Some(Route::Progress)
     "BarSettings" => Some(Route::BarSettings)
+    "Classic" => Some(Route::Classic)
     "KeptFiles" => Some(Route::KeptFiles)
     "KeptChat" => Some(Route::KeptChat(station, integer(get(params, "thread"), 0)))
     "Changelog" => Some(Route::Changelog)

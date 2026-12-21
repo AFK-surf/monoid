@@ -287,6 +287,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_root = None
   self.lock_kept_entries = []
   self.adb_account_cleared()
+  self.classic_sync.reset()
   self.lock_kept_aside = []
   self.person_lock_entries = []
   self.person_lock_aside = []
