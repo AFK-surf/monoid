@@ -22,7 +22,7 @@ pub fn preview_files() -> Array[(sfbase::Attachment, () -> Bytes)] {
   let at = fn(name : String, size : Double, w : Double, h : Double) -> sfbase::Attachment {
     sfbase::Attachment::{ name: name, path: "uploads/fx/" + name, size: size, width: w, height: h, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false }
   }
-  [(at("界面草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("首页改版第三轮评审定稿前的对照截图（含深色与浅色两套）.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("第二版.png", 21000.0, 400.0, 560.0), fn() { fixture_png(400, 560) }), // 界面草图.png mirrored, before it (fixture_image_near): one stepped from as big as the one stepped to, another
+  let all : Array[(sfbase::Attachment, () -> Bytes)] = [(at("界面草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("首页改版第三轮评审定稿前的对照截图（含深色与浅色两套）.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("第二版.png", 21000.0, 400.0, 560.0), fn() { fixture_png(400, 560) }), // 界面草图.png mirrored, before it (fixture_image_near): one stepped from as big as the one stepped to, another
     // picture
     (at("对照草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400, mirrored=true) }), // the chat's own picture (chat_fixture.mbt rich_chat), opened from its thumbnail there: the same picture
     (at("compare.png", 402000.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") }), (at("设计说明.pdf", 2400.0, 0.0, 0.0), fn() { fixture_pdf() }), // what its message says of it, as the station read it from its header: 12.5 s, 375 frames
@@ -30,6 +30,12 @@ pub fn preview_files() -> Array[(sfbase::Attachment, () -> Bytes)] {
     (at("release.html", 1200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_html) }), (at("release.mbui", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_widget) }), (at("memory-schemes.mbui", 2400.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_memory_widget) }), (at("list.ts", 600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_code) }), (at("说明.md", 500.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md) }), (at("长说明.md", 4200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_long) }), (at("宽表格说明.md", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_wide) }), (at("数据.csv", 200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_csv) }), (at("备份.bin", 4096.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 7).to_byte() }) }), (at("测试版.apk", 8192.0, 0.0, 0.0), fn() { collections::bytes_makei(8192, fn(i) { (i % 5).to_byte() }) }), // the build its agent sent (STILLFAIL_FIXTURE=chat-download, downloads_fixture.mbt): 50 MB as its message says
     (at("发布包.zip", 52428800.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 3).to_byte() }) }), // a picture past big_file (STILLFAIL_FIXTURE=chat-preview-big): its station's preview shown, 查看原图 on it
     (at(preview_big, sfbase::big_file * 3.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") })]
+  // (STILLFAIL_FIXTURE=chat-viz-showcase's widgets: viz_showcase_fixture.pion)
+  for f in viz_showcase_files() {
+    let words = f.1
+    all.push((at(f.0, 2000.0, 0.0, 0.0), fn() { utf16::encode_utf8(words) }))
+  }
+  all
 }
 
 ///|
