@@ -3070,6 +3070,8 @@ fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String],
   let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
   let gaps : collections::OrderedMap[String, signals::Computed[Bool]] = collections::ordered_map_new()
   let prune = fn() {
+    // A probe connects its reads only at commit. Until then watched() can miss a live reader.
+    guard signals::probe_depth() == 0 else { return }
     let drop : Array[String] = []
     for i in 0..<gaps.slot_len() {
       if gaps.slot_live(i) && !gaps.slot_val(i).watched() {
@@ -3096,7 +3098,7 @@ fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String],
   let sweep_at = signals::ref_new(64)
   let after_mine = fn(k : String) {
     if collections::ordered_map_get_mapkey(gaps, k) is Some(c) { return c.get() }
-    if gaps.length() >= sweep_at.v {
+    if gaps.length() >= sweep_at.v && signals::probe_depth() == 0 {
       prune()
       sweep_at.v = gaps.length() + 64
     }
@@ -3147,11 +3149,13 @@ fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String],
     index: list_keys_index,
     present,
     rest: fn() {
-      prune()
-      sweep_at.v = gaps.length() + 64
-      if !keys.watched() { keys.dispose() }
-      if !has_held_c.watched() { has_held_c.dispose() }
-      if !stage_run.watched() { stage_run.dispose() }
+      if signals::probe_depth() == 0 {
+        prune()
+        sweep_at.v = gaps.length() + 64
+        if !keys.watched() { keys.dispose() }
+        if !has_held_c.watched() { has_held_c.dispose() }
+        if !stage_run.watched() { stage_run.dispose() }
+      }
       clear_list_keys_index()
     },
   }
