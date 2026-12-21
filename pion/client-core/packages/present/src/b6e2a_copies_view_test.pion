@@ -177,6 +177,10 @@ test "B6e-2a copies: retirement and intake show each step and permissions" {
 test "B6e-2a copies: tier and route describe only current replicas and old stations omit content settings" {
   let peers = "\"keepers\":[{\"station\":\"d\",\"path\":\"direct\",\"tier\":\"chat\",\"at\":540000,\"to\":7},{\"station\":\"r\",\"path\":\"relay\",\"tier\":\"chat\",\"at\":540000,\"to\":7}]"
   let light = b6e2a_copies("{\"to\":7," + peers + ",\"backup\":{\"includeAttachments\":false,\"includeTranscripts\":true,\"s3\":[{\"id\":\"r2\",\"includeAttachments\":false,\"includeTranscripts\":false}]}}")
+  if !cj_true(light, "lightOnly") { panic("missing light-only flag") }
+  for extra in [",\"stopped\":{}", ",\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"at\":540000,\"to\":7}]}"] {
+    if cj_true(b6e2a_copies("{\"to\":7," + peers + extra + "}"), "lightOnly") { panic("unexpected light-only warning") }
+  }
   let rows = cj_arr(light, "keepers")
   b6e2a_copies_field(rows[0], "path", "direct")
   b6e2a_copies_field(rows[1], "tier", "chat")
@@ -188,6 +192,11 @@ test "B6e-2a copies: tier and route describe only current replicas and old stati
   if !cj_false(backup, "includeAttachments") || !cj_true(backup, "includeTranscripts") || !cj_false(target, "includeAttachments") || !cj_false(target, "includeTranscripts") { panic("backup content") }
   let full = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"path\":\"lan\",\"tier\":\"full\",\"at\":540000,\"to\":7}]}")
   b6e2a_copies_field(cj_arr(full, "keepers")[0], "line", "局域网完整备份，1 分钟前已备份到最新")
+  if cj_true(full, "lightOnly") { panic("LAN backup") }
+  for choice in [("true", "true", "局域网完整备份"), ("true", "false", "局域网备份（含原图，不含执行历史）"), ("false", "true", "局域网备份（含执行历史，不含原图）"), ("false", "false", "局域网轻量聊天备份")] {
+    let lan = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"path\":\"lan\",\"tier\":\"full\",\"at\":540000,\"to\":7}],\"backup\":{\"includeAttachments\":" + choice.0 + ",\"includeTranscripts\":" + choice.1 + "}}")
+    b6e2a_copies_field(cj_arr(lan, "keepers")[0], "line", choice.2 + "，1 分钟前已备份到最新")
+  }
   b6e2a_copies_field(full, "line", "已备份到 a · 1 分钟前")
   let old = b6e2a_copies("{\"to\":7," + peers + ",\"backup\":{\"s3\":[{\"id\":\"s\",\"to\":7,\"at\":540000}]}}")
   let b = cj_at(old, "backup")

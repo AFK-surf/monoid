@@ -713,7 +713,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 Some((a, _, _, _)) => a
                 Option::None => ""
               }
-              copies_s3_form_dialog(core, test_addr, Option::None, Option::None, on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, None, "", "", shut) }))
+              copies_s3_form_dialog(core, test_addr, Option::None, Option::None, show_attachments=collections::arr_iter(snap_targets).any(fn(t) { copies_tiered(t.3) }), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, None, "", "", shut) }))
             }, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, fn(sec) {
@@ -732,7 +732,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                       let cur = signals::untracked(fn() { x.get() })
                       let snap_targets = signals::untracked(online_targets)
-                      copies_s3_form_dialog(core, cur.2, Option::None, Some(cur.0), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, Some(cur.0), item_key, settings::text(Some(cur.0), "name"), shut) }))
+                      copies_s3_form_dialog(core, cur.2, Option::None, Some(cur.0), show_attachments=collections::arr_iter(snap_targets).any(fn(t) { copies_tiered(t.3) }), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, Some(cur.0), item_key, settings::text(Some(cur.0), "name"), shut) }))
                     }, tone=.Ghost, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
                     |> ignore
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Delete") }, fn() {
@@ -1052,6 +1052,9 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
     }
     out
   }
+  let add_storage = fn() {
+    copies_s3_form_dialog(core, station, signals::untracked(backup), Option::None, on_saved=Some(load_history))
+  }
   sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, blocks, fn(b, key) {
     match key {
       "status" =>
@@ -1079,6 +1082,17 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
             row.pick(fn() { settings::text(kv(), "level") != "ok" }, fn(r, behind) {
               sf::row_box_node(r, fn() { copies_keeper_name(kv()) }, fn(s) {
                 s.note(fn() { settings::text(kv(), "line") }, tone=if behind { .NoteWarn } else { .NoteMuted })
+              }, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          g.show(fn() { settings::items(copies(), "offers").is_empty() && settings::flag(copies(), "lightOnly") }, fn(warn) {
+            if sf::look_node(g) is .Narrow { sf::card_rule_node(warn, loc="src/sfpages/station_copies_node.pion@stillfail") }
+            warn.pick(can_edit, fn(r, editable) {
+              sf::row_box_node(r, fn() { sf::t("web-pages.backup.localOnly") }, fn(s) {
+                s.note(fn() { sf::t("web-pages.backup.localOnlyNote") }, tone=.NoteWarn)
+                if editable {
+                  copies_row_action(s, fn() { sf::t("web-pages.backup.addStorage") }, add_storage, fn() { false }, saving)
+                }
               }, loc="src/sfpages/station_copies_node.pion@stillfail")
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1265,28 +1279,12 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               failed=fn() { compacting.set(false) },
             )
           }
-          if s.narrow {
-            s.below(fn(c) {
-              let button = sf::button_node(c, label, press, busy=compact_busy, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
-              button.margin(.Is(sf::row_below_inset(c)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
-              sf::concentric_radius_node(button, fn() { sf::small_corner }, extra_inset=fn() { sf::corner_inset }, loc="src/sfpages/station_copies_node.pion@stillfail")
-            })
-          } else {
-            s.tail(fn(c) {
-              let button = sf::button_node(c, label, press, busy=compact_busy, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
-              // Reach the card's corner step and keep the button's full height in the line.
-              let lift = ui::Space::S2_5.px() - sf::corner_inset
-              button.margin(.Is((0.0, -lift, sf::corner_inset - sf::text_in, lift)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
-              sf::concentric_radius_node(button, fn() { sf::small_corner }, extra_inset=fn() { sf::corner_inset }, loc="src/sfpages/station_copies_node.pion@stillfail")
-            })
-          }
+          copies_row_action(s, label, press, compact_busy, saving)
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }, loc="src/sfpages/station_copies_node.pion@stillfail")
       _ =>
       st_section_node(b, fn() { sf::t("web-pages.stations.copies.s3Heading") }, ends=(can_edit, fn(e) {
-        sf::action_node(e, fn() { sf::t("web-pages.stations.copies.s3Add") }, fn() {
-          copies_s3_form_dialog(core, station, signals::untracked(backup), Option::None, on_saved=Some(load_history))
-        }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+        sf::action_node(e, fn() { sf::t("web-pages.stations.copies.s3Add") }, add_storage, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
       }), fn(s3_sec) {
         sf::group_node(s3_sec, fn(g) {
           g.show(fn() { s3_items().length() == 0 }, fn(r) {
@@ -1385,13 +1383,14 @@ fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
 /// Dialog/sheet to add or edit an R2/S3 backup target, with connection test and one-time generated key display.
 /// When `on_save` is provided (workspace-wide draft mode), saving passes the built target entry to `on_save`
 /// instead of immediately calling `copies.setSettings` on a single station.
-pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : Option[codec::Json], editing : Option[codec::Json], station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
+pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : Option[codec::Json], editing : Option[codec::Json], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
   let on_save = match on_save { Some(x) => x, None => Option::None }
   let on_saved = match on_saved { Some(x) => x, None => Option::None }
 
   let is_edit = editing is Some(codec::Json::Object(_))
   let edit_id = settings::text(editing, "id")
   let force_path_style = copies_s3_option(editing, "forcePathStyle")
+  let show_attachments = show_attachments.unwrap_or(copies_tiered(backup))
   let include_attachments = signals::signal(copies_s3_option(editing, "includeAttachments") is codec::Json::True)
   let include_transcripts = signals::signal(copies_s3_option(editing, "includeTranscripts") is codec::Json::True)
   let f_name = ui::Field::new(text=if is_edit { settings::text(editing, "name") } else { "" })
@@ -1464,11 +1463,13 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
     |> ignore
     sf::group_node(v, fn(g) {
       let locked = fn() { testing.get() || saving() }
-      sf::switch_row_node(g, fn() { sf::t("web-pages.backup.originals") }, fn() { include_attachments.get() }, fn(x) { include_attachments.set(x); test_res.set(None) }, disabled=locked, loc="src/sfpages/station_copies_node.pion@stillfail")
-      if sf::look_node(g) is .Narrow { sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail") }
+      if show_attachments {
+        sf::switch_row_node(g, fn() { sf::t("web-pages.backup.originals") }, fn() { include_attachments.get() }, fn(x) { include_attachments.set(x); test_res.set(None) }, disabled=locked, loc="src/sfpages/station_copies_node.pion@stillfail")
+        if sf::look_node(g) is .Narrow { sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail") }
+      }
       sf::switch_row_node(g, fn() { sf::t("web-pages.backup.history") }, fn() { include_transcripts.get() }, fn(x) { include_transcripts.set(x); test_res.set(None) }, disabled=locked, loc="src/sfpages/station_copies_node.pion@stillfail")
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
-    v.show(fn() { !include_attachments.get() || !include_transcripts.get() }, fn(note) {
+    v.show(fn() { (show_attachments && !include_attachments.get()) || !include_transcripts.get() }, fn(note) {
       sf::panel_note_node(note, fn() { sf::t("web-pages.backup.archivePaused") }, loc="src/sfpages/station_copies_node.pion@stillfail")
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
     sf::field_node(v, fn() { sf::t("web-pages.stations.copies.s3FieldAccessKey") }, hint=fn() { if is_edit { sf::t("web-pages.stations.copies.s3FieldSecretKeep") } else { "" } }, fn(f) {
@@ -1855,4 +1856,23 @@ fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Cor
     }
     backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, idx + 1, target_name, original)
   })
+}
+
+///|
+fn copies_row_action(s : sf::RowScope, label : () -> String, press : () -> Unit, busy : () -> Bool, saving : () -> Bool) -> Unit {
+  if s.narrow {
+    s.below(fn(c) {
+      let button = sf::button_node(c, label, press, busy=busy, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+      button.margin(.Is(sf::row_below_inset(c)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+      sf::concentric_radius_node(button, fn() { sf::small_corner }, extra_inset=fn() { sf::corner_inset }, loc="src/sfpages/station_copies_node.pion@stillfail")
+    })
+  } else {
+    s.tail(fn(c) {
+      let button = sf::button_node(c, label, press, busy=busy, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+      // Reach the card's corner step and keep the button's full height in the line.
+      let lift = ui::Space::S2_5.px() - sf::corner_inset
+      button.margin(.Is((0.0, -lift, sf::corner_inset - sf::text_in, lift)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+      sf::concentric_radius_node(button, fn() { sf::small_corner }, extra_inset=fn() { sf::corner_inset }, loc="src/sfpages/station_copies_node.pion@stillfail")
+    })
+  }
 }

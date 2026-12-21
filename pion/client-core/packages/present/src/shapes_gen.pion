@@ -527,7 +527,7 @@ let SH_TABLE : ImmArray[String] = [
   "StationCheck S0 0:1 2:?%@Ago", "state", "time",
   "StationConnect S0 0:1 0:1 2:?1 0:@Presence 0:1 0:1 2:?1", "id", "name", "team", "presence", "statusText", "runText", "modelName",
   "StationContext S0 0:2 2:?3 2:?2 2:?7", "afreshWhenCold", "afreshAbove", "agyColdAfterHour", "afreshAfterCompactions",
-  "StationCopies S0 0:1 0:@Level 1:*@CopyKeeper 0:*@CopyOffer 0:2 0:*1 1:2 2:?@CopyRetire 1:*@CopyTaking 2:?@CopyBackup", "line", "level", "keepers", "offers", "canRestore", "formerly", "canRetire", "retire", "taking", "backup",
+  "StationCopies S0 2:?2 0:1 0:@Level 1:*@CopyKeeper 0:*@CopyOffer 0:2 0:*1 1:2 2:?@CopyRetire 1:*@CopyTaking 2:?@CopyBackup", "lightOnly", "line", "level", "keepers", "offers", "canRestore", "formerly", "canRetire", "retire", "taking", "backup",
   "StationDiag S0 0:1 0:1 2:?1 2:?1 0:1 2:?1 2:?1 1:*1 2:?1 2:?1 1:*@DiagHop 2:?1 1:*@DiagWay 0:1", "cause", "summary", "detail", "lastOnlineText", "cloudStatus", "retryText", "lastNetText", "addresses", "relayNodeText", "hopsSummary", "hops", "waysKind", "ways", "copyText",
   "StationDiagnostics S0 0:2", "logs",
   "StationElevation S0 0:2 0:2 0:1 2:?1 0:2", "on", "busy", "line", "failed", "canChange",

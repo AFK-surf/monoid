@@ -1275,6 +1275,14 @@ pub fn fixture_page(mode : String) -> String {
         fixture_open.desk = "copies-s3-form"
       }
     }
+    "settings-backup-station-light" => {
+      let copies = fixture_copies_maple()
+      let elm = obj([("station", str("st5")), ("name", str("Elm")), ("online", codec::Json::True), ("acceptOthers", codec::Json::True)])
+      let backup = set_field(field(Some(copies), "backup").unwrap_or(obj([])), "peers", codec::Json::Array([elm]))
+      let keeper = obj([("station", str("st5")), ("name", str("Elm")), ("path", str("relay")), ("tier", str("chat")), ("level", str("ok")), ("line", str("中继保底轻量聊天备份，5 分钟前已备份到最新"))])
+      let light = set_field(set_field(copies, "line", str("聊天已轻量备份到 Elm（5 分钟前）")), "lightOnly", codec::Json::True)
+      fx.copies = Some(set_field(set_field(light, "keepers", codec::Json::Array([keeper])), "backup", backup))
+    }
     "settings-backup-compact" => {
       let copies = fixture_copies_config()
       let backup = field(Some(copies), "backup").unwrap_or(obj([]))
@@ -1916,7 +1924,7 @@ pub fn fixture_page(mode : String) -> String {
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
@@ -4676,7 +4684,13 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     Option::None => ()
   }
   if name == "copies.history" {
-    return Some(Ok(fixture_copies_history()))
+    let history = fixture_copies_history()
+    if flag(fx.copies, "lightOnly") {
+      let record = items(Some(history), "records")[0]
+      let elm = set_field(set_field(record, "target", str("st5")), "targetName", str("Elm"))
+      return Some(Ok(obj([("records", codec::Json::Array([elm]))])))
+    }
+    return Some(Ok(history))
   }
   if name == "copies.compact" && flag(field(fx.copies, "backup"), "canCompact") && text(p, "station") == "ws1/st1" {
     return Some(Ok(obj([("accepted", codec::Json::True)])))
@@ -6223,7 +6237,7 @@ fn fixture_copies_row(alone~ : Bool) -> codec::Json {
 /// plus a configured Cloudflare R2 target.
 fn fixture_copies_config() -> codec::Json {
   obj([("line", str("已备份到 Cedar、Elm 和 Cloudflare R2（1 分钟前）")), ("level", str("ok")), // (Cedar on LAN, Elm over relay)
-    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网完整备份，2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar、Elm 和 Cloudflare R2，接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
+    ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
 }
 
 ///|

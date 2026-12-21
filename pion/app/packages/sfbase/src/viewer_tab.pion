@@ -1578,6 +1578,7 @@ pub fn Viewer::window_offered(self : Viewer) -> Bool {
 fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.bytes.set(self.bytes.untracked())
   to.sniffed.set(self.sniffed.untracked())
+  to.thumb_mime = self.thumb_mime
   to.thumb_only.set(self.thumb_only.untracked())
   to.previewed.set(self.previewed.untracked())
   to.whole_wanted.set(self.whole_wanted.untracked())

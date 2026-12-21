@@ -98,6 +98,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["modelName", opt("String"), { said: true, doc: "Its bound model as people call it (Opus 5.5)." }],
   ], { doc: "A connect as a station's page lists it and a profile's page names those that use it: its name, its team, how it\nruns, its dot, its model. The rest of a Connect (its tokens, its binding, how its ways are said) is its own page's\n(`connect`)." }),
   StationCopies: struct([
+    ["lightOnly", opt("bool")],
     ["line", "String", { doc: "Its 备份 row: the stations up to date with it and since when, one not reached or behind said briefly; that it is the only station; that backups stopped and why; or, just after a restore, what came of it." }],
     ["level", "Level", { doc: "ok: up to date somewhere; amber: a station not reached or behind, or none to back up to; red: backups stopped." }],
     ["keepers", vec("CopyKeeper"), { default: true, doc: "The stations that keep its backups, a row each on its 备份 page: how far what each holds goes." }],

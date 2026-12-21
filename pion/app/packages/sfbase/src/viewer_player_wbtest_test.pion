@@ -55,8 +55,26 @@ test "a missing 280 KiB original falls back once and the thumbnail stays usable 
       if !viewer.thumb_only.get() || viewer.whole_offered() || viewer.whole_due() || viewer.whole_here() is None { panic("thumbnail actions") }
       viewer.hand_to(tab)
       if !tab.thumb_only.get() || tab.whole_here() is None { panic("lost thumbnail in tab") }
+      if tab.export_file() != ("shot-thumb.jpg", "image/jpeg") { panic("fallback JPEG export") }
       tab.let_go()
     }
+    viewer.let_go()
+  }
+}
+
+test "thumbnail export keeps the returned MIME across tab handoff" {
+  bounds_run()
+  for pair in [("image/webp", "shot.v2-thumb.webp"), ("image/png", "shot.v2-thumb.png"), ("image/jpeg", "shot.v2-thumb.jpg")] {
+    let a = bounds_attachment("shot.v2.png")
+    let viewer = new_viewer("st", "k", a, None, .NoSteps)
+    let tab = new_viewer("st", "k", a, None, .NoSteps)
+    let src = Source::{ ..made_source(), read_going: fn(_, _, _, finish) {
+      finish(Ok((codec::Json::Object(collections::ordered_map_from_array([("thumbOnly", codec::Json::True), ("type", codec::Json::String(pair.0))])), bounds_bytes(20))))
+    } }
+    viewer.read_whole(src, fn(_) { })
+    viewer.hand_to(tab)
+    if tab.export_file() != (pair.1, pair.0) { panic("thumbnail name or MIME") }
+    tab.let_go()
     viewer.let_go()
   }
 }

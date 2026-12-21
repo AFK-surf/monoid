@@ -236,7 +236,7 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
 }
 
 /// `keeperOf`: a station that keeps this one's backups, how far what it holds goes, in words.
-fn pcp_keeper(k : base_codec::Json, name : String, to : Double, c : PresentClock) -> base_codec::Json {
+fn pcp_keeper(k : base_codec::Json, backup : Option[base_codec::Json], name : String, to : Double, c : PresentClock) -> base_codec::Json {
   let lang = c.lang
   let at = match cj_num(k, "at") {
     Some(n) => if n - n == 0.0 { Some(n) } else { None }
@@ -266,7 +266,16 @@ fn pcp_keeper(k : base_codec::Json, name : String, to : Double, c : PresentClock
       _ => i18n::tr(lang, "core-views.copies.light")
     }
   } else if tier == "full" || path == "lan" {
-    if cj_true(k, "partial") { i18n::tr(lang, "core-views.copies.lan") } else { i18n::tr(lang, "core-views.copies.full") }
+    if cj_true(k, "partial") {
+      i18n::tr(lang, "core-views.copies.lan")
+    } else if backup is Some(b) && cj_get(b, "includeAttachments").is_some() {
+      match (!cj_false(b, "includeAttachments"), cj_true(b, "includeTranscripts")) {
+        (true, true) => i18n::tr(lang, "core-views.copies.full")
+        (true, false) => i18n::tr(lang, "core-views.copies.lanOriginals")
+        (false, true) => i18n::tr(lang, "core-views.copies.lanHistory")
+        (false, false) => i18n::tr(lang, "core-views.copies.lanLight")
+      }
+    } else { i18n::tr(lang, "core-views.copies.full") }
   } else { "" }
   let line = if label == "" { line } else {
     i18n::tr(lang, "core-views.copies.tierStatus", args=[("tier", label), ("status", line)])
@@ -629,7 +638,7 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
   let keepers : Array[base_codec::Json] = []
   for i in 0..<keepers_in.length() {
     let k = keepers_in[i]
-    keepers.push(pcp_keeper(k, pcp_or(pcp_str(k, "name"), pcp_short(pcp_str(k, "station"))), to, c))
+    keepers.push(pcp_keeper(k, backup, pcp_or(pcp_str(k, "name"), pcp_short(pcp_str(k, "station"))), to, c))
   }
   let formerly : Array[base_codec::Json] = []
   let fs = cj_arr(v, "formerly")
@@ -655,6 +664,9 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     ("retire", match retire { Some(x) => x; None => base_codec::Json::Null }),
     ("taking", base_codec::json_arr(taking)),
   ]
+  if !stopped && current_names.length() > 0 && light_only {
+    out.push(("lightOnly", base_codec::json_bool(true)))
+  }
   match backup {
     Some(b) => out.push(("backup", b))
     None => ()
