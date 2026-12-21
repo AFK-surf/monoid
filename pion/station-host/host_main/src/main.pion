@@ -482,6 +482,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let station_id = key.id
   let session_stop = host_runtime::CancelToken::new()
   let shutdown_started = host_runtime::CancelToken::new()
+  let shutdown_began_us : Mutex[Int64] = Mutex::new(0L)
   // (when the stop began, and when its last step on this thread ended: host_upkeep stop_step.pion)
   let stop_at : Array[Int64] = [0L, 0L]
   let session_ready : Channel[Bool] = Channel::new(1)
@@ -684,7 +685,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
       tracker.enter("sessions")
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began_us=Some(shutdown_began_us)) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -880,7 +881,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           serving.store(1)
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor)) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began_us=Some(shutdown_began_us)) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }
@@ -900,7 +901,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           }
           let drained = host_upkeep::stop_step(w, "agents", served_until)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
-          plane.stop(3000L)
+          plane.stop(plane_stop_budget_ms(stop_at[0], drained))
           stop_at[1] = host_upkeep::stop_step(w, "plane", drained)
           duplex_queue.close()
         } else { host_runtime::cancel(agents_token); duplex_queue.close(); failed.store(1) }
@@ -963,6 +964,18 @@ fn agents_drain_budget_ms(elapsed_ms : Int64) -> Int64 {
   let e = if elapsed_ms > 0L { elapsed_ms } else { 0L }
   let avail = AGENTS_DRAIN_STOP_MOST_MS - e - AGENTS_DRAIN_RESERVED_MS
   if avail <= 0L { 0L } else if avail > AGENTS_DRAIN_MAX_MS { AGENTS_DRAIN_MAX_MS } else { avail }
+}
+
+// Leave 10 s for sessions and 2 s for the final flush and worker joins.
+let PLANE_STOP_RESERVED_MS : Int64 = 12000L
+let PLANE_STOP_MAX_MS : Int64 = 3000L
+let PLANE_STOP_MIN_MS : Int64 = 250L
+
+fn plane_stop_budget_ms(stop_at0 : Int64, now_us : Int64) -> Int64 {
+  if stop_at0 <= 0L { return PLANE_STOP_MAX_MS }
+  let elapsed_ms = if now_us > stop_at0 { (now_us - stop_at0) / 1000L } else { 0L }
+  let avail = AGENTS_DRAIN_STOP_MOST_MS - elapsed_ms - PLANE_STOP_RESERVED_MS
+  if avail < PLANE_STOP_MIN_MS { PLANE_STOP_MIN_MS } else if avail > PLANE_STOP_MAX_MS { PLANE_STOP_MAX_MS } else { avail }
 }
 
 /// Shared absolute monotonic `(grace_deadline_us, hard_deadline_us)` for draining all AgentsDoor instances
