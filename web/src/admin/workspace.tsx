@@ -44,8 +44,9 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
       <span className={css.grow}>{m.name}</span>
       {m.managed === "org" && <Pill tone="green">{t("web-pages.admin.ws.stationManaged")}</Pill>}
       <span className={css.lineAside}>
-        {owner && <>{owner} · </>}
-        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span> · {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
+        {owner && <span>{owner}</span>}
+        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span>
+        {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
       </span>
     </div>
   );
@@ -73,7 +74,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
       <span className={css.detailTitle}><b>{w.title}</b><span className={shellCss.mono}>{w.id}</span></span>
     </>}>
       <dl className={css.kv}>
-        <dt>{t("web-pages.chat.info.created")}</dt><dd>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")} · <Time stamp={stamp(w, "created_at")} /></dd>
+        <dt>{t("web-pages.chat.info.created")}</dt><dd className={css.metadata}>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")}<Time stamp={stamp(w, "created_at")} /></dd>
         {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd><Link className={css.link} to={PATH.orgs}>{w.org.name || w.org.id}</Link></dd></>}
         {w.plan && <><dt>{t("web-pages.admin.ws.plan")}</dt><dd>{w.plan}</dd></>}
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
@@ -99,7 +100,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         <Link key={m.id} className={css.line} to={`${PATH.users}/${encodeURIComponent(m.id)}`}>
           <Avatar account={m.person} size={20} />
           <span className={css.grow}>{m.title}</span>
-          <span className={css.lineAside}>{m.role}{stamp(m, "last_seen") && <> · <Time stamp={stamp(m, "last_seen")} fixed /></>}</span>
+          <span className={css.lineAside}><span>{m.role}</span>{stamp(m, "last_seen") && <Time stamp={stamp(m, "last_seen")} fixed />}</span>
           <ChevronRight {...ICON} />
         </Link>
       ))}
@@ -125,7 +126,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.invitations.map((i) => (
           <div key={i.id} className={css.line}>
             <span className={css.grow}>{i.email}</span>
-            <span className={css.lineAside}>{i.line} · {t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span>
+            <span className={css.lineAside}><span>{i.line}</span><span>{t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span></span>
           </div>
         ))}
       </>}

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { Minus, Plus } from "@stillfail/ui/icons.tsx";
 import { t } from "../i18n.ts";
-import { Button, Dialog, Field, ICON, MobileBack, Segmented, SwitchRow, TextInput, Waiting } from "../ui.tsx";
+import { Button, Dialog, Field, ICON, Menu, MobileBack, Segmented, SwitchRow, TextInput, Waiting } from "../ui.tsx";
 import * as pages from "../styles/pages.css.ts";
 import { useAction } from "./action.ts";
 import { admin } from "./api.ts";
@@ -10,7 +10,7 @@ import type { Account } from "./auth.ts";
 import * as css from "./console.css.ts";
 import { AdoptWorkspaceDialog, DialogFooter, ImportMembersDialog, usePlatformAccess, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
 import { POLICY_MODES, guardrailsOf, type OrgPolicyMode, DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, openSupportSession, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
-import { stamp } from "./time.ts";
+import { fullDateTime } from "./time.ts";
 import { Failed, useKept } from "./shared.tsx";
 
 type Org = AdminOrgSummary & { used: Pool; max: Pool };
@@ -26,7 +26,7 @@ function SupportButton({ account, org, disabled }: { account: Account; org: Org;
     () => admin.startOrgSupportSession(account.sub, org.id),
     () => new Error(t("web-pages.admin.orgs.popupBlocked")),
   ));
-  return <Button disabled={disabled} busy={start.busy} onClick={() => start.run()}>{t("web-pages.admin.orgs.enter")}</Button>;
+  return <Button variant={disabled ? "secondary" : "primary"} disabled={disabled} busy={start.busy} onClick={() => start.run()}>{t("web-pages.admin.orgs.enter")}</Button>;
 }
 
 export function OrgsPage({ account }: { account: Account }) {
@@ -63,23 +63,23 @@ export function OrgsPage({ account }: { account: Account }) {
                 <span className={css.hint}>{org.id}</span>
               </div>
               <div className={css.dialogFootRow}>
-                {org.status === "active" && <>
-                  <SupportButton account={account} org={org} disabled={!canAssist} />
-                  <Button disabled={!canAssist} onClick={() => setMigration({ kind: "import", id: org.id })}>{t("web-pages.admin.orgs.import")}</Button>
-                  <Button disabled={!canAssist} onClick={() => setMigration({ kind: "adopt", id: org.id })}>{t("web-pages.admin.orgs.adopt")}</Button>
-                </>}
+                {org.status === "active" && <SupportButton account={account} org={org} disabled={!canAssist} />}
                 <Button onClick={() => setEditing(org)}>{t("web-pages.admin.orgs.edit")}</Button>
+                {org.status === "active" && <Menu items={[
+                  { label: t("web-pages.admin.orgs.import"), disabled: !canAssist, onSelect: () => setMigration({ kind: "import", id: org.id }) },
+                  { label: t("web-pages.admin.orgs.adopt"), disabled: !canAssist, onSelect: () => setMigration({ kind: "adopt", id: org.id }) },
+                ]} />}
               </div>
             </div>
-            <dl className={css.probeItems}>
+            <dl className={css.orgStats}>
               {quotas.map((key) => <div key={key}><dt>{words[key]}</dt><dd>{`${org.used[key]} / ${org.max[key]}`}</dd></div>)}
             </dl>
-            <dl className={css.probeItems}>
+            <dl className={css.orgStats}>
               <div><dt>{t("web-pages.admin.orgs.byod")}</dt><dd>{policyLabel(org.allow_byod_station ? "allow" : "deny")}</dd></div>
               <div><dt>{t("web-pages.admin.orgs.guests")}</dt><dd>{policyLabel(org.guests_policy ?? "deny")}</dd></div>
               <div><dt>{t("web-pages.admin.orgs.share")}</dt><dd>{policyLabel(org.xshare_policy ?? "deny")}</dd></div>
               <div><dt>{t("web-pages.admin.orgs.platformAccess")}</dt><dd>{canAssist
-                ? t("web-pages.admin.orgs.platformAccessUntil", { time: stamp(org, "platform_access_until")?.full ?? "" })
+                ? t("web-pages.admin.orgs.platformAccessUntil", { time: fullDateTime(org.platform_access_until!) })
                 : t("web-pages.admin.orgs.platformAccessOff")}</dd></div>
             </dl>
             {org.status === "active" && !canAssist && <span className={css.hint}>{t("web-pages.admin.orgs.platformAccessHint")}</span>}
@@ -107,7 +107,7 @@ function OrgDialog({ account, org, close }: { account: Account; org: Org | null;
   const input = saveInput(org, { name, owner, active, values, guardrails, platformAccessDays: days === "7" ? 7 : days === "30" ? 30 : 0 });
   const save = useAction(() => admin.saveOrg(account.sub, org?.id, input ?? {}), close);
   const submit = () => { if (input && !save.busy) save.run(); };
-  const preset = presetOf(values);
+  const [preset, setPreset] = useState(() => presetOf(values));
   const set = (key: Quota, text: string) => setValues((v) => ({ ...v, [key]: text }));
   const step = (key: Quota, up: boolean) => setValues((v) => ({ ...v, [key]: String(stepped(key, v[key], up)) }));
   return (
@@ -127,60 +127,67 @@ function OrgDialog({ account, org, close }: { account: Account; org: Org | null;
           <TextInput id="org-owner" className={css.orgInput} type="email" inputMode="email" autoComplete="off" value={owner}
             placeholder={t("web-pages.admin.orgs.ownerPlaceholder")} onChange={(e) => setOwner(e.currentTarget.value)} />
         </Field>}
-        {!org && <Field label={t("web-pages.admin.orgs.platformAccess")} hint={t("web-pages.admin.orgs.platformAccessCreateHint")}>
-          <Segmented<"0" | "7" | "30"> className={css.policy} label={t("web-pages.admin.orgs.platformAccess")} value={days} onChange={setDays}
-            options={[
-              { value: "0", label: t("web-pages.admin.orgs.platformAccessNone") },
-              { value: "7", label: t("web-pages.admin.orgs.platformAccessDays", { n: 7 }) },
-              { value: "30", label: t("web-pages.admin.orgs.platformAccessDays", { n: 30 }) },
-            ]} />
-        </Field>}
-        <div className={css.orgSize}>
-          <span className={css.orgSizeLabel}>{t("web-pages.admin.orgs.size")}</span>
-          <Segmented<Preset | "custom"> label={t("web-pages.admin.orgs.size")} value={preset}
-            onChange={(next) => { if (next !== "custom") setValues(written(PRESETS[next])); }}
-            options={[
-              ...PRESET_NAMES.map((p) => ({ value: p, label: t(`web-pages.admin.orgs.size.${p}`) })),
-              { value: "custom" as const, label: t("web-pages.admin.orgs.size.custom"), disabled: preset !== "custom" },
-            ]} />
+        <div className={css.orgSection}>
+          <div className={css.orgSize}>
+            <span className={css.orgSizeLabel}>{t("web-pages.admin.orgs.size")}</span>
+            <Segmented<Preset | "custom"> label={t("web-pages.admin.orgs.size")} value={preset}
+              onChange={(next) => { setPreset(next); if (next !== "custom") setValues(written(PRESETS[next])); }}
+              options={[
+                ...PRESET_NAMES.map((p) => ({ value: p, label: t(`web-pages.admin.orgs.size.${p}`) })),
+                { value: "custom" as const, label: t("web-pages.admin.orgs.size.custom") },
+              ]} />
+          </div>
+          {preset !== "custom" ? <div className={css.quotaSummary}>
+            {quotas.map((key) => <span key={key}>{words[key]} {values[key]}</span>)}
+            <Button variant="ghost" onClick={() => setPreset("custom")}>{t("web-pages.admin.orgs.customize")}</Button>
+          </div> : <div className={css.quotaGrid}>
+            {quotas.map((key) => {
+              const wrong = valid(key, values[key]) === null;
+              const id = `org-${key}`;
+              return (
+                <div key={key} className={css.quota} data-invalid={wrong || undefined}>
+                  <div className={css.quotaTop}>
+                    <label htmlFor={id}>{words[key]}</label>
+                    <span>{org ? t("web-pages.admin.orgs.used", { n: org.used[key].toLocaleString() }) : t("web-pages.admin.orgs.most", { max: QUOTA_MAX[key].toLocaleString() })}</span>
+                  </div>
+                  <div className={css.stepper}>
+                    <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.less", { name: words[key] })}
+                      disabled={valid(key, values[key]) === 1} onClick={() => step(key, false)}><Minus {...ICON} /></button>
+                    <input id={id} inputMode="numeric" autoComplete="off" value={values[key]} aria-invalid={wrong || undefined}
+                      onChange={(e) => set(key, e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(key, e.key === "ArrowUp"); }
+                      }} />
+                    <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.more", { name: words[key] })}
+                      disabled={valid(key, values[key]) === QUOTA_MAX[key]} onClick={() => step(key, true)}><Plus {...ICON} /></button>
+                  </div>
+                  {wrong && <div className={css.quotaError} role="alert">{t("web-pages.admin.orgs.invalid", { max: QUOTA_MAX[key].toLocaleString() })}</div>}
+                </div>
+              );
+            })}
+          </div>}
         </div>
-        <div className={css.quotaGrid}>
-          {quotas.map((key) => {
-            const wrong = valid(key, values[key]) === null;
-            const id = `org-${key}`;
-            return (
-              <div key={key} className={css.quota} data-invalid={wrong || undefined}>
-                <div className={css.quotaTop}>
-                  <label htmlFor={id}>{words[key]}</label>
-                  <span>{org ? t("web-pages.admin.orgs.used", { n: org.used[key].toLocaleString() }) : t("web-pages.admin.orgs.most", { max: QUOTA_MAX[key].toLocaleString() })}</span>
-                </div>
-                <div className={css.stepper}>
-                  <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.less", { name: words[key] })}
-                    disabled={valid(key, values[key]) === 1} onClick={() => step(key, false)}><Minus {...ICON} /></button>
-                  <input id={id} inputMode="numeric" autoComplete="off" value={values[key]} aria-invalid={wrong || undefined}
-                    onChange={(e) => set(key, e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(key, e.key === "ArrowUp"); }
-                    }} />
-                  <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.more", { name: words[key] })}
-                    disabled={valid(key, values[key]) === QUOTA_MAX[key]} onClick={() => step(key, true)}><Plus {...ICON} /></button>
-                </div>
-                {wrong && <div className={css.quotaError} role="alert">{t("web-pages.admin.orgs.invalid", { max: QUOTA_MAX[key].toLocaleString() })}</div>}
-              </div>
-            );
+        <div className={css.orgSection}>
+          {!org && <Field label={t("web-pages.admin.orgs.platformAccess")} hint={t("web-pages.admin.orgs.platformAccessCreateHint")}>
+            <Segmented<"0" | "7" | "30"> className={css.policy} label={t("web-pages.admin.orgs.platformAccess")} value={days} onChange={setDays}
+              options={[
+                { value: "0", label: t("web-pages.admin.orgs.platformAccessNone") },
+                { value: "7", label: t("web-pages.admin.orgs.platformAccessDays", { n: 7 }) },
+                { value: "30", label: t("web-pages.admin.orgs.platformAccessDays", { n: 30 }) },
+              ]} />
+          </Field>}
+          <SwitchRow title={t("web-pages.admin.orgs.allowByod")} checked={guardrails.allow_byod_station}
+            onChange={(allow_byod_station) => setGuardrails({ ...guardrails, allow_byod_station })} />
+          {(["guests_policy", "xshare_policy"] as const).map((key) => {
+            const label = key === "guests_policy" ? t("web-pages.admin.orgs.guestPolicy") : t("web-pages.admin.orgs.sharePolicy");
+            return <Field key={key} label={label} hint={key === "guests_policy" && tighter && <span className={css.warning}>{t("web-pages.admin.orgs.tighter")}</span>}>
+              <Segmented<OrgPolicyMode> className={css.policy} label={label} value={guardrails[key]}
+                options={POLICY_MODES.map((value) => ({ value, label: policyLabel(value) }))}
+                onChange={(mode) => setGuardrails({ ...guardrails, [key]: mode })} />
+            </Field>;
           })}
+          {org && <SwitchRow title={t("web-pages.admin.orgs.active")} description={t("web-pages.admin.orgs.statusHint")} checked={active} onChange={setActive} />}
         </div>
-        <SwitchRow title={t("web-pages.admin.orgs.allowByod")} checked={guardrails.allow_byod_station}
-          onChange={(allow_byod_station) => setGuardrails({ ...guardrails, allow_byod_station })} />
-        {(["guests_policy", "xshare_policy"] as const).map((key) => {
-          const label = key === "guests_policy" ? t("web-pages.admin.orgs.guestPolicy") : t("web-pages.admin.orgs.sharePolicy");
-          return <Field key={key} label={label} hint={key === "guests_policy" && tighter && <span className={css.warning}>{t("web-pages.admin.orgs.tighter")}</span>}>
-            <Segmented<OrgPolicyMode> className={css.policy} label={label} value={guardrails[key]}
-              options={POLICY_MODES.map((value) => ({ value, label: policyLabel(value) }))}
-              onChange={(mode) => setGuardrails({ ...guardrails, [key]: mode })} />
-          </Field>;
-        })}
-        {org && <SwitchRow title={t("web-pages.admin.orgs.active")} description={t("web-pages.admin.orgs.statusHint")} checked={active} onChange={setActive} />}
       </form>
     </Dialog>
   );
