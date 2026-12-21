@@ -67,7 +67,7 @@ test "FB-220: inbound feishu:<tenant_key> and outbound chat_post land on the sam
   }
   debug_assert(existing.is_some(), "existing feishu thread found")
   let reply_args = base_codec::json_obj([("reply_to", base_codec::json_str("om_user_1"))])
-  match validate_feishu_reply_to(db, existing, reply_args, want_ws="ws1") {
+  match validate_feishu_reply_to(db, existing, reply_args) {
     Ok(Some("om_user_1")) => ()
     Ok(other) => panic("unexpected reply_to result: " + other.unwrap_or("None"))
     Err(e) => panic("validate_feishu_reply_to failed: " + e)
@@ -135,7 +135,7 @@ test "FB-220: split DB (feishu:<connect> + feishu:<tenant_key> and bare feishu +
     Ok(r) => r
     Err(e) => panic(e.message)
   }
-  match validate_feishu_reply_to(db, row1, base_codec::json_obj([("reply_to", base_codec::json_str("om_user_2"))]), want_ws="ws1") {
+  match validate_feishu_reply_to(db, row1, base_codec::json_obj([("reply_to", base_codec::json_str("om_user_2"))])) {
     Ok(Some("om_user_2")) => ()
     Ok(_) => panic("expected Some(om_user_2)")
     Err(e) => panic("reply_to on merged split 1 failed: " + e)

@@ -455,7 +455,7 @@ fn peer_configure_at(
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
     let parsed_change = parse_peer_change(change)?
     match parsed_change {
-      Some(c) => apply_session_change(db,key,c,now,picker)?
+      Some(c) => apply_session_change(db,key,c,now,picker,cfg~)?
       None => ()
     }
     let mode = field(lead,"mode")
