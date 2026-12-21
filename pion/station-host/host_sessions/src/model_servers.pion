@@ -113,7 +113,7 @@ fn program_in_dirs(name : String, dirs : Array[String], exists : (String) -> Boo
 }
 
 fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> ModelServerProbe {
-  let path_env = env_get(w, "PATH").unwrap_or("")
+  let path_env = session_env_get(w, "PATH").unwrap_or("")
   let home = station_sys::env_homedir()
   ModelServerProbe::{
     probe: fn(url : String, timeout_ms : Int) -> Option[(Int, String)] {
@@ -137,7 +137,7 @@ fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> Mo
     arch: station_sys::arch_name(),
     ollama_base: "http://127.0.0.1:11434",
     lmstudio_host: "http://127.0.0.1",
-    splash_data_dir: env_get(w, "SPLASH_DATA_DIR"),
+    splash_data_dir: session_env_get(w, "SPLASH_DATA_DIR"),
   }
 }
 

@@ -1,0 +1,17 @@
+test "MAR probe preserves Windows profile and command paths only on Windows" {
+  let home = "C:\\Users\\小明"
+  let get = fn(key : String) -> Option[String] { Some(home + "\\" + key) }
+  let base = ["STILLFAIL_MAR_BIN", "STILLFAIL_AGENT_RUNTIME_BIN", "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+  let extra = ["USERPROFILE", "TEMP", "TMP", "PATHEXT", "APPDATA", "LOCALAPPDATA", "COMSPEC"]
+  let posix = mar_probe_env_for("linux", get)
+  let win = mar_probe_env_for("win32", get)
+  debug_assert(posix.length() == base.length(), "POSIX keys")
+  debug_assert(win.length() == base.length() + extra.length(), "Windows keys")
+  for i in 0..<base.length() {
+    debug_assert(posix[i] == (base[i], home + "\\" + base[i]) && win[i] == posix[i], base[i])
+  }
+  for i in 0..<extra.length() {
+    debug_assert(win[base.length() + i] == (extra[i], home + "\\" + extra[i]), extra[i])
+  }
+  debug_assert(mar_probe_env_for("win32", fn(_ : String) -> Option[String] { None }).length() == 0, "omit unset variables")
+}
