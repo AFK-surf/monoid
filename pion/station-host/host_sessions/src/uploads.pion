@@ -712,8 +712,8 @@ fn publish_into(from : String, name : String, dest : String, as_name : String) -
   let result = if from == dest {
     station_sys::publish_noreplace_under_nofollow(from, name, as_name)
   } else if from.starts_with(prefix) && dest.starts_with(prefix) {
-    let src = from.slice(prefix.length(), from.length()) + "/" + name
-    let dst = dest.slice(prefix.length(), dest.length()) + "/" + as_name
+    let src = from.slice(prefix.length(), from.length()) + "/" + name // cap: strip only the matched source root
+    let dst = dest.slice(prefix.length(), dest.length()) + "/" + as_name // cap: strip only the matched destination root
     station_sys::publish_noreplace_under_nofollow(root, src, dst)
   } else {
     Err(-8)
