@@ -7,9 +7,9 @@ Security and correctness invariants:
     is strictly equivalent with zero staleness risk.
   - `fetch` accepts artifacts only from same-repo runs with `event == "merge_group"`,
     `status == "completed"`, and `conclusion == "success"` from the authoritative
-    producer workflow (`pion-station-main.yml` for Linux, `pipeline.yml` for macOS).
+    producer workflow (`pion-station-main.yml` for Linux, `pipeline.yml` for macOS and Windows).
   - Both `pack` and `fetch` validate binary header magic and CPU architecture
-    (ELF64 LE x86_64/aarch64 or Mach-O 64-bit LE arm64) and per-file SHA-256 digests
+    (ELF64 LE x86_64/aarch64, Mach-O 64-bit LE arm64 or PE32+ x64/ARM64) and per-file SHA-256 digests
     with zero unexpected files, symlinks, or path traversal.
   - `fetch` writes a `scripts/native.ts` `unpack()`-compatible `.tar.gz` into
     `--inbox-dir` atomically so `STILLFAIL_NATIVE_INBOX` consumers can publish directly.
@@ -56,7 +56,19 @@ TARGET_SPEC: dict[str, dict[str, str]] = {
         "workflow_file": "pipeline.yml",
         "workflow_path": ".github/workflows/pipeline.yml",
     },
+    "win32-x64": {
+        "workflow_file": "pipeline.yml",
+        "workflow_path": ".github/workflows/pipeline.yml",
+    },
+    "win32-arm64": {
+        "workflow_file": "pipeline.yml",
+        "workflow_path": ".github/workflows/pipeline.yml",
+    },
 }
+
+
+def bin_name_for(target: str) -> str:
+    return BIN_NAME + ".exe" if target.startswith("win32-") else BIN_NAME
 
 
 def validate_part_target_key(part: str, target: str, native_key: str) -> None:
@@ -87,7 +99,27 @@ def verify_binary_magic(path: Path, target: str) -> None:
     if size <= 0:
         raise ValueError(f"binary is empty: {path}")
     with path.open("rb") as f:
-        header = f.read(32)
+        header = f.read(64)
+        if target.startswith("win32-"):
+            if len(header) < 64 or header[:2] != b"MZ":
+                raise ValueError("missing or truncated DOS header")
+            offset = struct.unpack_from("<I", header, 0x3C)[0]
+            # Signature, 20-byte COFF header, then the optional header's magic.
+            if offset < 64 or offset + 26 > size:
+                raise ValueError("invalid PE header offset")
+            f.seek(offset)
+            pe = f.read(26)
+            if pe[:4] != b"PE\0\0":
+                raise ValueError("missing PE signature")
+            machine = struct.unpack_from("<H", pe, 4)[0]
+            if machine != (0x8664 if target == "win32-x64" else 0xAA64):
+                raise ValueError(f"PE machine mismatch for {target}: 0x{machine:04x}")
+            optional_size = struct.unpack_from("<H", pe, 20)[0]
+            if optional_size < 2 or offset + 24 + optional_size > size:
+                raise ValueError("missing or truncated PE optional header")
+            if struct.unpack_from("<H", pe, 24)[0] != 0x020B:
+                raise ValueError("expected PE32+")
+            return
     if target in ("linux-x64", "linux-arm64"):
         if len(header) < 20:
             raise ValueError(f"binary too small for ELF64 header ({len(header)} B)")
@@ -143,9 +175,11 @@ def pack_native_artifact(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    dst_bin = out_dir / BIN_NAME
+    bin_name = bin_name_for(target)
+    dst_bin = out_dir / bin_name
     shutil.copy2(bin_path, dst_bin)
-    os.chmod(dst_bin, 0o755)
+    if not target.startswith("win32-"):
+        os.chmod(dst_bin, 0o755)
 
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -154,7 +188,7 @@ def pack_native_artifact(
         "native_key": native_key,
         "asset_name": asset_name_for(part, target, native_key),
         "files": {
-            BIN_NAME: sha256_file(dst_bin),
+            bin_name: sha256_file(dst_bin),
         },
     }
     (out_dir / "manifest.json").write_text(
@@ -191,9 +225,10 @@ def verify_extracted_dir(
     if manifest.get("asset_name") != expected_asset:
         raise ValueError(f"asset_name mismatch: {manifest.get('asset_name')!r} != {expected_asset!r}")
 
+    bin_name = bin_name_for(expected_target)
     files = manifest.get("files")
-    if not isinstance(files, dict) or set(files.keys()) != {BIN_NAME}:
-        raise ValueError(f"manifest.json files must contain exactly {BIN_NAME!r}")
+    if not isinstance(files, dict) or set(files.keys()) != {bin_name}:
+        raise ValueError(f"manifest.json files must contain exactly {bin_name!r}")
 
     actual_files: set[str] = set()
     for root, dirs, filenames in os.walk(extracted_dir, followlinks=False):
@@ -209,20 +244,20 @@ def verify_extracted_dir(
             if rel != "manifest.json":
                 actual_files.add(rel)
 
-    expected_digest = files[BIN_NAME]
+    expected_digest = files[bin_name]
     if not isinstance(expected_digest, str) or not SHA256_RE.match(expected_digest):
-        raise ValueError(f"invalid sha256 digest for {BIN_NAME}")
+        raise ValueError(f"invalid sha256 digest for {bin_name}")
 
-    extra = sorted(actual_files - {BIN_NAME})
+    extra = sorted(actual_files - {bin_name})
     if extra:
         raise ValueError(f"unexpected unmanifested files: {', '.join(extra[:5])}")
 
-    bin_path = extracted_dir / BIN_NAME
+    bin_path = extracted_dir / bin_name
     if not bin_path.is_file() or bin_path.is_symlink():
-        raise ValueError(f"listed file missing: {BIN_NAME}")
+        raise ValueError(f"listed file missing: {bin_name}")
     actual_digest = sha256_file(bin_path)
     if actual_digest != expected_digest:
-        raise ValueError(f"sha256 mismatch for {BIN_NAME}: {actual_digest} != {expected_digest}")
+        raise ValueError(f"sha256 mismatch for {bin_name}: {actual_digest} != {expected_digest}")
 
     verify_binary_magic(bin_path, expected_target)
     return manifest
@@ -258,8 +293,8 @@ def write_native_inbox_tarball(
     tmp_path = Path(tmp_name)
     try:
         with tarfile.open(tmp_path, "w:gz") as tf:
-            bin_info = tf.gettarinfo(str(bin_path), arcname=BIN_NAME)
-            bin_info.mode = 0o755
+            bin_info = tf.gettarinfo(str(bin_path), arcname=bin_name_for(target))
+            bin_info.mode = 0o644 if target.startswith("win32-") else 0o755
             bin_info.uid = 0
             bin_info.gid = 0
             bin_info.uname = ""
@@ -496,7 +531,7 @@ def fetch_native_artifact(
             safe_extract_zip(zip_path, extract_dir)
             verify_extracted_dir(extract_dir, part, target, native_key)
             tar_path = write_native_inbox_tarball(
-                extract_dir / BIN_NAME,
+                extract_dir / bin_name_for(target),
                 part=part,
                 target=target,
                 native_key=native_key,

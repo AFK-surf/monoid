@@ -711,7 +711,18 @@ jobs:
         if: (matrix.parts == format('station-pion:{0}', matrix.target) || matrix.parts == format('pion-reader:{0} station-pion:{0}', matrix.target)) && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+      - name: Try the merge_group station archive
+        id: mq-station-pion
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && contains(matrix.parts, format('station-pion:{0}', matrix.target))
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          key="$(node scripts/native.ts key station-pion "$TARGET")"
+          python3 scripts/ci_mq_native_artifact.py fetch --part station-pion --target "$TARGET" \
+            --native-key "$key" --inbox-dir "$RUNNER_TEMP/mq-native-inbox" --timeout 15 --github-output "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-native-linux
+        if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target))
         with: { parts: "${{ matrix.parts }}" }
       - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
@@ -795,7 +806,7 @@ jobs:
       # CRT + C/C++ stubs), removing 12 duplicate mesh/rescue/default/other copies (~266 MB on main). Executable- and
       # dylib-linking slots (`default`, `other`, `mesh`, `rescue`) restore `reader` first because `shell` staticlib
       # builds do not populate target link CRT/compiler_rt/libunwind stubs.
-      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name != 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
@@ -803,7 +814,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name == 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -811,7 +822,7 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
@@ -821,7 +832,7 @@ jobs:
             native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -831,7 +842,7 @@ jobs:
             native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -884,32 +895,22 @@ jobs:
           if [ -n "$MESH_HIT" ]; then parts+=("mesh-$TARGET"); fi
           if [ -n "$RESCUE_HIT" ]; then parts+=("rescue-$TARGET"); fi
           python3 .github/cargo_mtime.py restore "${parts[@]}"
-      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
+      - if: (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target)) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
-      - name: Try the merge_group station archive
-        id: mq-station-pion
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64') && contains(matrix.parts, format('station-pion:{0}', matrix.target))
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          key="$(node scripts/native.ts key station-pion "$TARGET")"
-          python3 scripts/ci_mq_native_artifact.py fetch --part station-pion --target "$TARGET" \
-            --native-key "$key" --inbox-dir "$RUNNER_TEMP/mq-native-inbox" --timeout 15 --github-output "$GITHUB_OUTPUT"
       # (pionc's compiled packages and pion.lock's checkouts, so the Pion reader and station compile only what changed:
       # .github/actions/pion-cas)
       - id: pion-cas
-        if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')) && !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target))
+        if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')) && (steps.mq-station-pion.outputs.hit != 'true' || matrix.parts != format('station-pion:{0}', matrix.target))
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ matrix.target }}" }
       - id: build
@@ -941,6 +942,28 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v7
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - name: Pack the Windows station for main
+        id: mq-pack
+        if: github.event_name == 'merge_group' && (matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && contains(matrix.parts, format('station-pion:{0}', matrix.target))
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if (( JOB_END - $(date +%s) < 20 )); then exit 0; fi
+          key="$(node scripts/native.ts key station-pion "$TARGET")"
+          bin="$(node scripts/native.ts file station-pion "$TARGET")"
+          python3 scripts/ci_mq_native_artifact.py pack --part station-pion --target "$TARGET" \
+            --native-key "$key" --bin "$bin" --out-dir "$RUNNER_TEMP/mq-station-pion-pack" --github-output "$GITHUB_OUTPUT"
+          if (( JOB_END - $(date +%s) >= 20 )); then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Upload the Windows station for main
+        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.mq-pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-station-pion-pack
+          retention-days: 1
+          compression-level: 1
       - if: always() && !cancelled() && steps.pion-cas.outcome == 'success'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

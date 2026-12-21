@@ -1590,44 +1590,91 @@ const docs: Record<string, { env?: Record<string, string | number>; jobs?: Recor
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
   ].join("\n")], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 8 << 20 }));
 
-test("only main Linux station builds reuse queue archives, and mixed builds keep the reader cache", () => {
+test("main reuses queue stations before setup and keeps build tools for mixed jobs", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  for (const [job, target] of [["natives-build-linux", "linux-x64"], ["natives-build", "linux-arm64"]] as const) {
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    const job = target === "linux-x64" ? "natives-build-linux" : "natives-build";
     assert.match(jobBlock(pipeline, job), /^      actions: read/m);
     const steps = jobs[job]!.steps!;
     const mq = steps.find(step => step.id === "mq-station-pion")!;
     const cas = steps.find(step => step.id === "pion-cas")!;
     const build = steps.find(step => step.id === "build")!;
     const save = steps.find(step => step.uses === "./.github/actions/pion-cas" && step.with?.mode === "save")!;
+    const setup = steps.find(step => step.uses === "./.github/actions/setup-native-linux")!;
+    const zig = steps.filter(step => step.with?.path === "~/.cache/zig");
+    const toolchain = steps.filter(step => step.with?.path === "~/.cache/pion-station-toolchain");
+    assert.equal(steps[steps.indexOf(mq) - 1]?.uses, "./.github/actions/node");
+    assert.ok(steps.indexOf(mq) < steps.indexOf(setup));
     assert.ok(steps.indexOf(mq) < steps.indexOf(cas) && steps.indexOf(cas) < steps.indexOf(build));
     assert.ok(mq["continue-on-error"]);
     assert.match(mq.run!, /ci_mq_native_artifact\.py fetch/);
     assert.match(build.run!, /native\.ts ensure --publish/);
     assert.match(build.run!, /file station-pion linux-arm64/);
     const values: Record<string, string> = {
-      "matrix.target": target, "matrix.parts": "station-pion:" + target,
+      "matrix.target": target, "matrix.parts": "station-pion:" + target, "matrix.slot": "default",
       "github.ref": "refs/heads/main", "github.event_name": "push", "runner.temp": "/tmp",
       "steps.mq-station-pion.outputs.hit": "true", "steps.pion-cas.outcome": "skipped",
     };
     const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+    function checkTools(expected: boolean) {
+      assert.equal(runs(setup.if, ctx), expected);
+      for (const caches of [zig, toolchain]) {
+        assert.equal(caches.filter(step => runs(step.if, ctx)).length, expected ? 1 : 0);
+      }
+    }
+    checkTools(false);
     const inbox = build.env!.STILLFAIL_NATIVE_INBOX!;
     assert.ok(runs(mq.if, ctx));
     assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox");
     assert.ok(!runs(cas.if, ctx) && !runs(save.if, ctx));
     for (const hit of ["false", ""]) {
       values["steps.mq-station-pion.outputs.hit"] = hit;
+      checkTools(true);
       assert.equal(evaluate(inbox, ctx).value, "");
       assert.ok(runs(cas.if, ctx));
     }
     values["steps.mq-station-pion.outputs.hit"] = "true";
     values["matrix.parts"] = "pion-reader:" + target + " station-pion:" + target;
     values["steps.pion-cas.outcome"] = "success";
+    checkTools(true);
     assert.ok(runs(mq.if, ctx) && runs(cas.if, ctx) && runs(save.if, ctx));
     for (const [key, value] of [["github.event_name", "merge_group"], ["github.ref", "refs/heads/topic"],
-      ["matrix.parts", "pion-reader:" + target], ["matrix.target", "win32-arm64"]] as const) {
+      ["matrix.parts", "pion-reader:" + target], ["matrix.target", "darwin-arm64"]] as const) {
       const other = { ...values, [key]: value };
       if (key === "matrix.target") other["matrix.parts"] = "station-pion:" + value;
       assert.ok(!runs(mq.if, { ...ctx, lookup: k => other[k] }), value);
+    }
+  }
+});
+
+test("only Windows queue builds offer a station archive and upload is optional", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["natives-build"]!.steps!;
+  const pack = steps.find(step => step.id === "mq-pack")!;
+  const upload = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.artifact_name }}")!;
+  assert.ok(steps.findIndex(step => step.id === "build") < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(upload));
+  assert.equal(pack["continue-on-error"], true);
+  assert.match(pack.run!, /JOB_END .*< 20/);
+  assert.match(pack.run!, /native\.ts file station-pion "\$TARGET"/);
+  assert.match(pack.run!, /ci_mq_native_artifact\.py pack/);
+  assert.match(pack.run!, /JOB_END .*>= 20 .*ready=true/);
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(upload["continue-on-error"], true);
+  assert.equal(upload.with?.["retention-days"], 1);
+  assert.equal(upload.with?.["compression-level"], 1);
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    for (const event of ["merge_group", "push", "pull_request"]) {
+      for (const parts of ["pion-reader", "station-pion", "pion-reader station-pion"]) {
+        const values: Record<string, string> = {
+          "github.event_name": event, "matrix.target": target,
+          "matrix.parts": parts.split(" ").map(part => part + ":" + target).join(" "),
+        };
+        const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+        const eligible = event === "merge_group" && target.startsWith("win32-") && parts.includes("station-pion");
+        assert.equal(runs(pack.if, ctx), eligible);
+        assert.ok(!runs(upload.if, ctx));
+        if (eligible) values["steps.mq-pack.outputs.ready"] = "true";
+        assert.equal(runs(upload.if, ctx), eligible);
+      }
     }
   }
 });
