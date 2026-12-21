@@ -107,9 +107,13 @@ fn quota_note(a : App,k : String) -> String {
     }
     "stations" => {
       let count=agents(a).length()
-      let pools=a.pools.length()
-      let key=if count==1 {if pools==1 {"stationNote.oneEach"} else {"stationNote.oneAgent"}} else if pools==1 {"stationNote.onePool"} else {"stationNote"}
-      tr(a,key).replace("{a}",count.to_string()).replace("{p}",pools.to_string())
+      let mut nodes=0
+      for station in a.stations {if str(station,"mode")=="compute" {nodes+=1}}
+      // Stations in adopted workspaces count against the quota even before the organization manages them.
+      let used=used_of(a,"stations").to_int()
+      let extra=used-(count+nodes)
+      let note=if extra>0 {tr(a,"stationNote.unmanaged").replace("{u}",extra.to_string())} else {tr(a,"stationNote")}
+      note.replace("{a}",count.to_string()).replace("{c}",nodes.to_string()).replace("{p}",a.pools.length().to_string())
     }
     _ => tr(a,"rigNote")
   }
@@ -117,7 +121,7 @@ fn quota_note(a : App,k : String) -> String {
 
 // The page a quota leads to.
 fn quota_page(k : String) -> String {
-  match k {"seats"=>"teams","workspaces"=>"workspaces","stations"=>"infra",_=>"policies"}
+  match k {"seats"=>"teams","workspaces"=>"workspaces","stations"=>"infra",_=>"security"}
 }
 
 fn quotas(n : view::View,a : App) -> Unit {
@@ -158,8 +162,9 @@ fn quotas(n : view::View,a : App) -> Unit {
                 })
               }
             })
-            let note=quota_note(a,k)
-            if note!="" && !a.narrow {text(cell,note,c.text_tertiary,role=small_type)}
+            if a.page=="overview" && (!a.narrow || k=="stations") {
+              text(cell,quota_note(a,k),c.text_tertiary,role=small_type)
+            }
           }
           let b=comma_ui::plain_button_node(strip,fn(){tr(a,"quota."+k)+" "+str(get(a.info,"used"),k)},fn(){go(a,quota_page(k))},body,disabled=fn(){a.writing},hover_ground=false)
           b.fill().min_width(0.0).ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {surface_hover_ground(a)} else {0L}})

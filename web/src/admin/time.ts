@@ -50,3 +50,10 @@ export function decorateTimes(value: unknown, now: number, offsetMin: number): u
 export function stamp(of: object, field: string): Stamp | undefined {
   return (of as { time?: Record<string, Stamp> }).time?.[field];
 }
+
+/** Show a grant's deadline in the viewer's local time, even across a year boundary. */
+export function fullDateTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}

@@ -166,18 +166,16 @@ fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
   best
 }
 
-// Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
-// rule asks before it goes (its people's credentials go with it). What it gives ends no later than the caller's own
-// hold on the workspace (one of the caller's departments among them, as any).
+// Only a department without access may join by checkbox. Inherited access is read-only.
 fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
   if a.busy || !writer(a) {return}
   let id=str(t,"id")
   match direct_rule(a,id) {
     Some(r) => open_dialog(a,"accessRemove",r)
     None => {
-      let role=if inherited_from(a,id) is Some(_) {"admin"} else {"member"}
+      if inherited_from(a,id) is Some(_) {return}
       let ends=binding_cap(a,"ws_member","workspace",ws)
-      write(a,"POST","/bindings",ws_binding("team",id,ws,role,expires=match ends {Some(cap) => cap.to_string(),None => "null"}))
+      write(a,"POST","/bindings",ws_binding("team",id,ws,"member",expires=match ends {Some(cap) => cap.to_string(),None => "null"}))
     }
   }
 }
@@ -287,8 +285,8 @@ fn tree_grant_row(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Jso
     r.rigid().row(true).lines_up(view::Along::Start).gap(10.0).min_height(44.0).padding((12.0+16.0*depth_of(t).to_double(),12.0,12.0,12.0))
     r.box(fn(k){
       k.rigid().margin((0.0,2.0,0.0,0.0))
-      comma_ui::check_node(k,fn(){rule is Some(_)},fn(_){ if can {tree_press(a,str(ws,"id"),t)} },fn(){str(t,"name")},
-        mixed=fn(){inherited is Some(_)},disabled=fn(){let _=a.redraw.get();a.busy || !can},
+      comma_ui::check_node(k,fn(){rule is Some(_)},fn(_){ if can && inherited is None {tree_press(a,str(ws,"id"),t)} },fn(){str(t,"name")},
+        mixed=fn(){inherited is Some(_)},disabled=fn(){let _=a.redraw.get();inherited is Some(_) || a.busy || !can},
         checked_ground=fn(){ink_of(a.dark,false)},checked_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
     })
     r.box(fn(l){
@@ -313,7 +311,10 @@ fn tree_grant_row(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Jso
     match rule {
       Some(x) => r.box(fn(k){k.rigid().margin((0.0,-6.0,0.0,-6.0));role_control(k,a,layer,str(ws,"id"),x,can)})
       None => match inherited {
-        Some((_,up)) => r.box(fn(k){k.rigid();comma_ui::badge_node(k,fn(){tr(a,"ws."+str(up,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+        Some((_,up)) => r.box(fn(k){
+          k.rigid().margin((0.0,-6.0,0.0,-6.0))
+          role_control(k,a,layer,str(ws,"id"),up,can && str(up,"role")=="member",inherited_team=id)
+        })
         None => ()
       }
     }
@@ -322,9 +323,9 @@ fn tree_grant_row(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Jso
 
 // A direct rule's role: a menu to switch it or take the rule away where the caller manages the workspace, its badge
 // alone where it reads.
-fn role_control(n : view::View,a : App,layer : comma_ui::Layer,ws : String,x : codec::Json,can : Bool) -> Unit {
+fn role_control(n : view::View,a : App,layer : comma_ui::Layer,ws : String,x : codec::Json,can : Bool,inherited_team~ : String = "") -> Unit {
   if !can {
-    n.box(fn(b){b.margin((0.0,6.0,0.0,6.0));comma_ui::badge_node(b,fn(){tr(a,"ws."+str(x,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+    n.box(fn(b){b.margin((0.0,6.0,0.0,6.0));text(b,tr(a,"ws."+str(x,"role")),page_colors().text_secondary,role=small_type)})
     return
   }
   let open=signals::signal(false)
@@ -332,6 +333,11 @@ fn role_control(n : view::View,a : App,layer : comma_ui::Layer,ws : String,x : c
     hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},disabled=fn(){let _=a.redraw.get();a.busy})
   b.pad_xy(8.0,0.0)
   comma_ui::menu_node(layer,b,open,fn(){
+    if inherited_team!="" {
+      return [comma_ui::menu_item(tr(a,"promoteMenu"),fn(){
+        open_dialog(a,"accessPromote",json(obj([("id",q(inherited_team)),("workspace",q(ws))])))
+      })]
+    }
     // (a rule lasting past the caller's own hold keeps its role: switching it would cut it short; still taken away here)
     let mine=str(x,"role")
     [comma_ui::menu_item(tr(a,"ws.member"),fn(){switch_role(a,ws,x,"member")},checked=mine=="member",disabled=mine!="member" && !can_switch_rule(a,ws,x,"member")),
@@ -379,6 +385,7 @@ fn members_in_space(n : view::View,a : App,ws : codec::Json) -> Unit {
             let named=str(m,"name")!=""
             single(t,if named {str(m,"name")} else {str(m,"email")},c.text_primary,strong=true)
             if named && str(m,"email")!="" {single(t,str(m,"email"),c.text_tertiary,small=true)}
+            if str(m,"expires_at")!="" {text(t,rule_expiry(a,m),c.text_secondary,role=small_type)}
             for s in rows(m,"sources") {
               t.box(fn(chain){
                 chain.row(true).lines_up(view::Along::Middle).gap(6.0).min_width(0.0)
@@ -391,13 +398,8 @@ fn members_in_space(n : view::View,a : App,ws : codec::Json) -> Unit {
         })
         compact(r,fn(tail){
           tail.gap(12.0).margin((0.0,-2.0,0.0,-2.0))
-          comma_ui::badge_node(tail,fn(){tr(a,"ws."+str(m,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
-          tail.box(fn(e){
-            e.row(true).lines_up(view::Along::Middle).gap(4.0)
-            if !a.narrow {e.width(148.0)}
-            if str(m,"expires_at")!="" {comma_ui::icon_node(e,comma_icons::outlined_clock,14.0,fn(){c.fg_warning_primary}) |> ignore}
-            single(e,rule_expiry(a,m),c.text_secondary,small=true)
-          })
+          text(tail,tr(a,"ws."+str(m,"role")),page_colors().text_secondary,role=small_type)
+          if str(m,"expires_at")=="" {text(tail,tr(a,"never"),c.text_tertiary,role=small_type)}
           // (a rule of their own is taken away here; what a department gives, the tree on the left takes)
           if can {
             match own_rule(a,m) {
@@ -418,7 +420,7 @@ fn members_in_space(n : view::View,a : App,ws : codec::Json) -> Unit {
           r.pad_xy(16.0,10.0).min_height(44.0).gap(8.0)
           comma_ui::avatar_node(r,fn(){let nm=str(g,"name");if nm=="" {str(g,"email")} else {nm}},size=comma_ui::AvatarSize::AvatarXs) |> ignore
           r.box(fn(l){l.fill().min_width(0.0);single(l,str(g,"email"),c.text_primary)})
-          comma_ui::badge_node(r,fn(){tr(a,"guest")},tone=comma_ui::Tone::Warning,kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+          text(r,tr(a,"guest"),page_colors().text_secondary,role=small_type)
         })
       }
     }
@@ -460,7 +462,7 @@ fn station_line(n : view::View,a : App,s : codec::Json,primary~ : Bool=false) ->
     t.fill().min_width(0.0).row(true).lines_up(view::Along::Middle).gap(8.0)
     dot(t,if online(s) {c.fg_success_primary} else {c.fg_quaternary})
     single(t,station_name(s),c.text_primary,strong=true)
-    if primary {comma_ui::badge_node(t,fn(){tr(a,"primaryAgent")},tone=comma_ui::Tone::Gray,kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore}
+    if primary {text(t,tr(a,"primaryAgent"),page_colors().text_secondary,role=small_type)}
     if !a.narrow {mono_cell(t,str(s,"version"))}
     if !a.narrow {single(t,timestamp(s,"last_seen"),c.text_tertiary,small=true)}
   })

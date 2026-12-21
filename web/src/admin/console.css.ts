@@ -5,6 +5,13 @@ import { vars } from "@stillfail/ui/styles/tokens.css.ts";
 
 const NARROW = "(max-width: 700px)";
 
+// Dialogs render in a portal beside the console.
+const checkedSwitch = 'body:has([data-admin]) [role="switch"][data-state="checked"]';
+globalStyle(checkedSwitch, { background: vars.primary });
+globalStyle(`${checkedSwitch} > span`, { background: vars.onPrimary });
+export const groupTitle = style({ fontWeight: "500" });
+export const metadata = style({ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 8px" });
+
 export const accountEmail = style({
   fontSize: vars.textMeta, color: vars.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
 });
@@ -141,7 +148,7 @@ export const switchLine = style({
 export const switchTitle = style({ lineHeight: "22px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 /** As tall as the title's line, so what it holds (a 32px button too) is centred on that line. */
 export const switchBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
-export const lineAside = style({ flex: "none", fontSize: vars.textMeta, color: vars.muted, whiteSpace: "nowrap" });
+export const lineAside = style([metadata, { minWidth: "0", justifyContent: "flex-end", fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" }]);
 globalStyle(`${lineAside} [data-off]`, { color: vars.amber });
 export const link = style({ color: vars.text, textDecoration: "underline", textDecorationColor: vars.lineStrong, textUnderlineOffset: "3px" });
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "20px" });
@@ -330,7 +337,20 @@ globalStyle(`${metricsTable} tbody tr:last-child > *`, { borderBottom: "0" });
 // ── an organization's dialog: compact boxes, its four quotas two by two, each stepped with − and + ──
 const BOX = "8px"; // own corner: the compact form's boxes, smaller than a page's --r-field pill
 const focusRing = { borderColor: vars.fieldFocus, boxShadow: `0 0 0 3px color-mix(in srgb, ${vars.fieldFocus} 22%, transparent)` };
-export const orgForm = style({ display: "grid", gap: "16px" });
+export const orgStats = style({
+  display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "12px", margin: "0",
+  fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere",
+  "@media": { [NARROW]: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } },
+});
+globalStyle(`${orgStats} dt`, { color: vars.muted, fontSize: vars.textMeta, lineHeight: "18px" });
+globalStyle(`${orgStats} dd`, { margin: "0", fontSize: vars.textUi, lineHeight: "22px", fontWeight: "500" });
+export const orgForm = style({ display: "grid", gap: "12px", gridTemplateColumns: "minmax(0, 1fr)" });
+export const orgSection = style([orgForm, { paddingTop: "12px", borderTop: `1px solid ${vars.line}` }]);
+export const quotaSummary = style({
+  display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px",
+  fontSize: vars.textMeta, color: vars.muted, fontVariantNumeric: "tabular-nums",
+});
+export const claimDetails = style({ display: "grid", gap: "4px", paddingInlineStart: "16px", borderInlineStart: `1px solid ${vars.line}` });
 export const orgInput = style({});
 globalStyle(`input${orgInput}${orgInput}`, {
   height: "36px", minHeight: "36px", padding: "0 10px", borderRadius: BOX, cornerShape: "round",

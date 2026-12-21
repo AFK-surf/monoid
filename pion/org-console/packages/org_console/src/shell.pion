@@ -1,4 +1,4 @@
-// The console's frame: the sidebar (organization switcher, the six pages in their groups, the settings and who is
+// The console's frame: the sidebar (organization switcher, the seven pages in their groups, the settings and who is
 // signed in at its foot), the page's top bar (its title or breadcrumb and its actions), the page beneath, and the
 // sign-in page.
 import "comma_tokens"
@@ -69,6 +69,7 @@ fn page_icon(key : String) -> comma_icons::Icon {
     "teams" => comma_icons::outlined_people_group_2
     "workspaces" => comma_icons::outlined_folder_1
     "infra" => comma_icons::outlined_3d_box_top
+    "security" => comma_icons::outlined_lock
     "policies" => comma_icons::outlined_shield_check
     "settings" => comma_icons::outlined_settings_gear_2
     _ => comma_icons::outlined_history
@@ -82,7 +83,7 @@ fn visible(a : App, key : String) -> Bool {
 }
 
 // The sidebar's groups (RFD v3.1 §6): each a heading and its pages, the settings apart at the foot.
-let nav_groups : Array[(String, Array[String])] = [("group.overview", ["overview"]), ("group.org", ["teams", "workspaces"]), ("group.infra", ["infra"]), ("group.governance", ["policies", "audit"])]
+let nav_groups : Array[(String, Array[String])] = [("group.overview", ["overview"]), ("group.org", ["teams", "workspaces", "infra"]), ("group.governance", ["policies", "security", "audit"])]
 
 let org_langs : Array[String]=["en","zh","zh-TW","ja","ko"]
 
@@ -383,13 +384,7 @@ pub fn mount(root : view::View, send : (String) -> Unit) -> Unit {
 let page_inset : Double = 28.0
 
 fn page_width(a : App) -> (Double, Double, Double) {
-  // (the side padding is the top bar's own 28pt, so the page's left edge is its title's)
-  // (a workspace's members and access as wide as the directory: the org tree beside who is let in)
-  // (1600pt: room for what a folded sidebar gives back on a wide window)
-  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1600.0, page_inset, 24.0) }
-  else if a.subview != "" || a.page == "overview" || a.page == "policies" { (1000.0, page_inset, 24.0) }
-  else if a.page == "settings" { (880.0, page_inset, 28.0) }
-  else { (1600.0, page_inset, 16.0) }
+  (1600.0, page_inset, if a.subview != "" || has(["overview","policies","security","settings"],a.page) {24.0} else {16.0})
 }
 
 // From a workspace's or station's page back to its list (the breadcrumb, Back and Escape alike).
@@ -416,7 +411,7 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let c = page_colors()
   // (across the whole surface from a fixed inset, so the title never moves between pages of other widths)
   n.box(fn(col){
-    col.rigid().pad_xy(if a.narrow {8.0} else {page_inset}, 0.0)
+    col.rigid().max_width(page_width(a).0).pad_xy(if a.narrow {8.0} else {page_inset}, 0.0)
     compact(col,fn(r){
       r.height(if a.narrow {56.0} else {52.0}).gap(8.0)
       if a.narrow {comma_ui::icon_button_node(r,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){let _=a.redraw.get();a.writing}) |> ignore}
@@ -429,7 +424,7 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       else if a.subview == "pool" { crumb(r,a,str(current_pool(a),"name")) }
       else {
         heading(r,tr(a,a.page))
-        let count = match a.page { "teams" => a.members.length(), "workspaces" => a.spaces.length(), _ => -1 }
+        let count = match a.page { "workspaces" => a.spaces.length(), _ => -1 }
         if count >= 0 && !a.narrow {
           r.box(fn(k){k.margin((0.0,2.0,0.0,0.0));text(k,count.to_string(),c.text_tertiary,role=small_type)})
         }
@@ -441,6 +436,8 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   comma_ui::divider_node(n)
 }
 
+fn overview_primary(a : App, preferred : Bool) -> Bool { preferred && !setup_open(a) }
+
 fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   // (each action offered to who holds its permission somewhere: the organization's, or a team's within it)
   // (a suspended organization offers no write: its pages read, its audit exported)
@@ -448,8 +445,8 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let spaces = w && can_any(a,"workspaces.manage")
   match (a.page, a.subview) {
     ("overview", _) => if !a.narrow {
-      if can_invite(a) { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=!spaces,leading?=if spaces {None} else {plus(a)}) }
-      if spaces { command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=true,leading=comma_icons::outlined_plus_small) }
+      if can_invite(a) { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=overview_primary(a,!spaces),leading?=if spaces {None} else {plus(a)}) }
+      if spaces { command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=overview_primary(a,true),leading=comma_icons::outlined_plus_small) }
     }
     ("teams", _) => {
       if !a.tight { search_box(r,a,layer) }
@@ -470,7 +467,11 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       command(r,a,tr(a,"enrollNode"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("compute")),("pool",q(str(p,"id")))]))) } },primary=true,leading?=plus(a))
     }
     ("infra", _) => {
-      if infra_tab(a) == "pools" {
+      if infra_tab(a) == "keys" {
+        if makes_keys(a) && !a.busy {
+          command(r,a,tr(a,"newKey"),fn(){open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))])))},primary=true,leading?=plus(a))
+        }
+      } else if infra_tab(a) == "pools" {
         if w && can_any(a,"infra.manage") { command(r,a,tr(a,"poolNew"),fn(){ if !a.busy { open_dialog(a,"poolNew",a.info) } },primary=true,leading?=plus(a)) }
       } else if enrolls_agents(a) {
         // (the agents' tab enrolls agent stations alone: no choice of mode)

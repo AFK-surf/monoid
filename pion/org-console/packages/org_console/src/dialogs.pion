@@ -472,6 +472,7 @@ fn consequence(key : String) -> String {
     "withdraw" => "withdrawNote"
     "teamDelete" => "teamDeleteNote"
     "teamLeave" => "teamLeaveNote"
+    "accessPromote" => "accessPromoteNote"
     "accessRemove" => "accessRemoveNote"
     "bindingRemove" => "bindingRemoveNote"
     "roleDelete" => "roleDeleteNote"
@@ -810,13 +811,14 @@ fn form(n : view::View, a : App) -> Unit {
     _ => {
       // A confirmation: what it is about, what follows, and the box that says it was read.
       let title = match key {
+        "accessPromote" => team_name(a,str(it,"id"))
         "accessRemove" | "bindingRemove" => principal_words(a, it)
         "roleDelete" => role_name(a, str(it, "id"))
         "suspend" | "restore" | "withdraw" => if str(it, "name") == "" { str(it, "email") } else { str(it, "name") }
         "teamLeave" => str(it, "name")
         _ => station_name(it)
       }
-      let sub = match key { "suspend" | "restore" | "withdraw" | "teamLeave" => str(it, "email"), "unbind" => space_name(a, str(it, "workspace")), "bindingRemove" => binding_where(a, it), _ => "" }
+      let sub = match key { "suspend" | "restore" | "withdraw" | "teamLeave" => str(it, "email"), "accessPromote" | "unbind" => space_name(a, str(it, "workspace")), "bindingRemove" => binding_where(a, it), _ => "" }
       subject(n, a, title, sub)
       let note = consequence(key)
       // (a role still held by someone is not deleted: the cloud's `role_in_use`, said before it is asked)
@@ -897,7 +899,7 @@ fn action_words(a : App, key : String, item : codec::Json, risky : Bool) -> Stri
     "clientReset" => "client.reset"
     "teamAddMembers" => "addMembers"
     "bind" => if str(item, "pool") != "" { "bindSpace" } else { "bindPool" }
-    "teamNew" | "poolNew" | "create" | "accessAdd" | "bindingAdd" | "intervene" | "teamJoin" | "adoptConfirm" | "restore" => key
+    "accessPromote" | "teamNew" | "poolNew" | "create" | "accessAdd" | "bindingAdd" | "intervene" | "teamJoin" | "adoptConfirm" | "restore" => key
     "roleNew" => "create.role"
     k => if risky { k } else { "save" }
   }

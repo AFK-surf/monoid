@@ -42,6 +42,10 @@ fn teams_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 
 // The roster: the members of the chosen team (and those under it), by state.
 fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  if !a.tight && !a.tree_collapsed {
+    let title=if a.team_filter=="" {tr(a,"allMembers")} else {team_name(a,a.team_filter)}
+    heading(col,title+"  "+status_count(a,"").to_string())
+  }
   let keys=["","active","pending","suspended"]
   let labels : Array[String]=[]
   for k in keys {labels.push(tr(a,if k=="" {"all"} else {k})+" "+status_count(a,k).to_string())}

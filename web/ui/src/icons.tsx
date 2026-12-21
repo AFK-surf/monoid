@@ -15,6 +15,10 @@ export function Svg({ size = 24, strokeWidth = 1.75, children, ...rest }: IconPr
   );
 }
 
+export function Building(props: IconProps) {
+  return <Svg {...props}><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M9 7h1m4 0h1m-6 4h1m4 0h1m-5 10v-5h4v5" /></Svg>;
+}
+
 export function Boxes(props: IconProps) {
   return <Svg {...props}><path d="M18 4H14V10H20V6C20 4.89543 19.1046 4 18 4Z" /><path d="M10 20V8H6C4.89543 8 4 8.89543 4 10V14M4 14H16V18C16 19.1046 15.1046 20 14 20H6C4.89543 20 4 19.1046 4 18V14Z" /></Svg>;
 }

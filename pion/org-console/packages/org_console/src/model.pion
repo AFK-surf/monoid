@@ -96,8 +96,8 @@ fn obj(pairs : Array[(String, String)]) -> String {
 
 fn list_of(items : Array[String]) -> String { "[" + items.join(",") + "]" }
 
-// The six pages of RFD v3.1 §6 and the settings at the sidebar's foot.
-let pages : Array[String] = ["overview", "teams", "workspaces", "infra", "policies", "audit", "settings"]
+// The seven pages of RFD v3.1 §6 and the settings at the sidebar's foot.
+let pages : Array[String] = ["overview", "teams", "workspaces", "infra", "policies", "security", "audit", "settings"]
 // The organization's four guardrails (orgs' typed columns): two switches and two three-way modes.
 let guardrails : Array[String] = ["allow_member_create_ws", "allow_byod_station", "guests_policy", "xshare_policy"]
 let policy_modes : Array[String] = ["deny", "by_workspace", "allow"]
@@ -1231,9 +1231,10 @@ fn page_lists(a : App) -> Array[String] {
     "overview" => ["overview", "teams", "members", "workspaces", "stations", "pools", "roles", "bindings"]
     "teams" => ["teams", "members", "workspaces", "pools", "access", "bindings", "roles"]
     "workspaces" => if a.subview == "ws" { ["workspaces", "access", "stations", "pools", "members", "teams"] } else { ["workspaces", "teams", "stations"] }
-    "infra" => ["pools", "stations", "workspaces", "teams"]
+    "infra" => ["pools", "stations", "workspaces", "teams", "keys"]
+    "security" => ["overview", "keys"]
     "policies" => ["roles", "bindings", "overview", "teams", "members"]
-    "settings" => ["overview", "stations", "pools", "workspaces", "teams"]
+    "settings" => ["overview"]
     p => [p]
   }
 }
@@ -1255,11 +1256,11 @@ fn ask(a : App, op : String, args : Array[(String, String)], done : (codec::Json
   draw(a)
 }
 
-// A page's inner tab where it is not the first one: the pools of the machines, the bindings or guardrails of the roles,
+// A page's inner tab where it is not the first one: pools or keys, role bindings,
 // a workspace's own page's other tabs.
 fn current_sub(a : App) -> String {
-  if a.page == "infra" && a.subview == "" && a.tab == "pools" { return "pools" }
-  if a.page == "policies" && (a.tab == "bindings" || a.tab == "guardrails") { return a.tab }
+  if a.page == "infra" && a.subview == "" && (a.tab == "pools" || a.tab == "keys") { return a.tab }
+  if a.page == "policies" && a.tab == "bindings" { return a.tab }
   if a.page == "workspaces" && a.subview == "ws" && (a.sub_tab == "infra" || a.sub_tab == "client" || a.sub_tab == "settings") { return a.sub_tab }
   ""
 }
@@ -1322,7 +1323,7 @@ fn place(a : App, ws : String, pl : String, sub : String) -> Unit {
       a.edit.set(str(space(a, ws), "name"))
     }
     "infra" => {
-      a.tab = if pl != "" || sub == "pools" { "pools" } else { "" }
+      a.tab = if pl != "" || sub == "pools" { "pools" } else if sub == "keys" { "keys" } else { "" }
       if pl != "" {
         a.subview = "pool"
         a.sub_id = pl
@@ -1330,7 +1331,7 @@ fn place(a : App, ws : String, pl : String, sub : String) -> Unit {
         a.edit.set(str(pool(a, pl), "name"))
       }
     }
-    "policies" => a.tab = if sub == "bindings" || sub == "guardrails" { sub } else { "" }
+    "policies" => { if sub == "guardrails" { a.page = "security" }; a.tab = if sub == "bindings" { sub } else { "" } }
     _ => ()
   }
 }
@@ -1347,6 +1348,7 @@ fn apply_popstate(a : App, data : codec::Json) -> Unit {
   let ws = str(data, "ws")
   let pl = str(data, "pool")
   let sub = str(data, "sub")
+  if page == "policies" && sub == "guardrails" { page = "security" }
   let detail = str(data, "detail")
   let item = str(data, "item")
   if target != a.org {
@@ -1375,14 +1377,14 @@ fn apply_popstate(a : App, data : codec::Json) -> Unit {
         a.sub_tab = if sub == "infra" || sub == "client" || sub == "settings" { sub } else { "access" }
       }
       "infra" => {
-        let tab = if pl != "" || sub == "pools" { "pools" } else { "" }
+        let tab = if pl != "" || sub == "pools" { "pools" } else if sub == "keys" { "keys" } else { "" }
         if pl == "" { if a.subview != "" { leave_detail(a) } }
         else if a.subview != "pool" || a.sub_id != pl {
           leave_detail(a)
           place(a, ws, pl, sub)
           if find(a.pools, "id", pl) is None { load = true }
         }
-        if (if a.tab == "pools" { "pools" } else { "" }) != tab && a.subview == "" { reset_view(a) }
+        if a.tab != tab && a.subview == "" { reset_view(a) }
         a.tab = tab
       }
       "policies" => place(a, ws, pl, sub)
@@ -1445,6 +1447,10 @@ fn read_pools(a : App) -> (String, (codec::Json) -> Unit) { ("/pools", fn(v) { a
 fn read_stations(a : App) -> (String, (codec::Json) -> Unit) { ("/stations", fn(v) { a.stations = rows(v, "stations"); refresh_record(a, "agents") }) }
 fn read_roles(a : App) -> (String, (codec::Json) -> Unit) { ("/roles", fn(v) { a.roles = rows(v, "roles"); refresh_record(a, "roles") }) }
 fn read_bindings(a : App) -> (String, (codec::Json) -> Unit) { ("/bindings", fn(v) { a.bindings = rows(v, "bindings"); refresh_record(a, "bindings") }) }
+fn read_keys(a : App) -> (String, (codec::Json) -> Unit) {
+  ("/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
+}
+
 fn read_info(a : App) -> (String, (codec::Json) -> Unit) {
   ("", fn(v) {
     a.info = v
@@ -1618,7 +1624,7 @@ fn load_page(a : App, push~ : Bool = false) -> Unit {
         })
       })
     }
-    "infra" => reads(a, [read_info(a), read_pools(a), read_stations(a), read_spaces(a), read_teams(a)], fn() {
+    "infra" => reads(a, [read_info(a), read_pools(a), read_stations(a), read_spaces(a), read_teams(a), read_keys(a)], fn() {
       if a.subview == "pool" && find(a.pools, "id", a.sub_id) is None { leave_detail(a); route(a) }
     })
     "policies" => reads(a, [read_info(a), read_roles(a), read_bindings(a), read_teams(a), read_members(a)], fn() { () })
@@ -1629,7 +1635,8 @@ fn load_page(a : App, push~ : Bool = false) -> Unit {
       // A direct link to the log has no role or department names from the overview.
       reads(a, [read_roles(a), read_teams(a)], fn() { if a.page == "audit" { audit(a, false, "") } else { load_page(a) } })
     })
-    "settings" => reads(a, [read_info(a), read_teams(a), read_spaces(a), read_pools(a), ("/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })], fn() { () })
+    "security" => reads(a, [read_info(a), read_keys(a)], fn() { () })
+    "settings" => reads(a, [read_info(a)], fn() { () })
     _ => ()
   }
 }

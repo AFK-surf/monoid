@@ -15,13 +15,14 @@ fn infra_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   frame(p,a,w,(px,py),fn(col){
     col.gap(12.0)
     // (each workspace's own station first: the one every workspace has; then the pools some share)
-    let keys=["agents","pools"]
-    let labels=[tr(a,"agents")+" "+agents(a).length().to_string(),tr(a,"pools")+" "+a.pools.length().to_string()]
+    let keys=["agents","pools","keys"]
+    let labels=[tr(a,"agents")+" "+agents(a).length().to_string(),tr(a,"pools")+" "+a.pools.length().to_string(),tr(a,"keys")]
     col.box(fn(t){t.rigid();segments(t,a,tr(a,"infra"),keys,labels,fn(){infra_tab(a)},fn(k){pick_infra_tab(a,k)},stretch=a.narrow)})
-    text(col,tr(a,if infra_tab(a)=="pools" {"poolsIntro"} else {"agentsIntro"}),c.text_tertiary,role=small_type)
+    text(col,tr(a,if infra_tab(a)=="keys" {"keysHint"} else if infra_tab(a)=="pools" {"poolsIntro"} else {"agentsIntro"}),c.text_tertiary,role=small_type)
     let data=shown(a)
     if data.length()==0 {
       if a.busy {loading_line(col,a)}
+      else if infra_tab(a)=="keys" {empty_state(col,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(_){()})}
       else if infra_tab(a)=="pools" {
         empty_state(col,a,comma_icons::outlined_3d_box_top,tr(a,"noPools"),tr(a,"noPoolsHint"),fn(r){
           if can_any(a,"infra.manage") {command(r,a,tr(a,"poolNew"),fn(){ if !a.busy {open_dialog(a,"poolNew",a.info)} },primary=true)}

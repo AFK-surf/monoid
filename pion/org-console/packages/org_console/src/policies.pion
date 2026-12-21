@@ -1,13 +1,11 @@
-// Roles and permissions (RFD v4.1 §1, §2): the roles there are (the built-in ones, the organization's own made of the
-// control plane's seven permissions), who holds which over the organization or a team's subtree, and the
-// organization's four guardrails. None of these roles lets anyone into a workspace: each workspace's own page does.
+// Organization roles and assignments. Workspace access is managed in each workspace.
 import "comma_tokens"
 import "comma_ui"
 import "comma_icons"
 import "codec"
 import "view"
 
-let policy_tabs : Array[String] = ["roles", "bindings", "guardrails"]
+let policy_tabs : Array[String] = ["roles", "bindings"]
 
 fn policies_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let (w,px,py)=page_width(a)
@@ -18,7 +16,6 @@ fn policies_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     col.box(fn(t){t.rigid();segments(t,a,tr(a,"policies"),policy_tabs,labels,fn(){policy_tab(a)},fn(k){pick_policy_tab(a,k)},stretch=a.narrow)})
     match policy_tab(a) {
       "bindings" => bindings_tab(col,a,layer)
-      "guardrails" => guardrails_tab(col,a)
       _ => roles_tab(col,a,layer)
     }
   })
@@ -33,9 +30,22 @@ fn pick_policy_tab(a : App,k : String) -> Unit {
   draw(a)
 }
 
-// The organization's own roles (a short line of what they are for while it has none), then the built-in ones.
+// Built-in roles first, followed by the organization's custom roles.
 fn roles_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   col.gap(32.0)
+  col.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"builtinRoles"),tr(a,"builtinRolesHint"),fn(_){()})
+    let list=builtin_list(a)
+    if list.length()==0 {loading_line(sec,a)} else {table(sec,a,layer,list)}
+    // (the workspace roles are given where people enter: each workspace's own tree)
+    sec.box(fn(r){
+      r.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).wrap_on(line_gap=4.0)
+      if !a.narrow {comma_ui::icon_node(r,comma_icons::outlined_folder_1,16.0,fn(){page_colors().text_tertiary}) |> ignore}
+      r.box(fn(t){t.shrink(1.0).min_width(0.0);text(t,tr(a,"wsRolesNote"),page_colors().text_tertiary,role=small_type)})
+      r.box(fn(k){k.margin((-8.0,0.0,0.0,0.0));command(k,a,tr(a,"toWorkspaces"),fn(){go(a,"workspaces")},quiet=true)})
+    })
+  })
   let own=custom_roles(a)
   col.box(fn(sec){
     sec.rigid().gap(12.0)
@@ -47,19 +57,6 @@ fn roles_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         if has_org_perm(a,"roles.manage") {command(r,a,tr(a,"roleNew"),fn(){ if !a.busy {open_dialog(a,"roleNew",json("{}"))} },leading=comma_icons::outlined_plus_small)}
       })
     }
-  })
-  col.box(fn(sec){
-    sec.rigid().gap(12.0)
-    section_head(sec,a,tr(a,"builtinRoles"),tr(a,"builtinRolesHint"),fn(_){()})
-    let list=builtin_list(a)
-    if list.length()==0 {loading_line(sec,a)} else {table(sec,a,layer,list)}
-    // (the workspace roles are given where people enter: each workspace's own tree)
-    sec.box(fn(r){
-      r.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).wrap_on(line_gap=4.0)
-      comma_ui::icon_node(r,comma_icons::outlined_folder_1,16.0,fn(){page_colors().text_tertiary}) |> ignore
-      r.box(fn(t){t.shrink(1.0).min_width(0.0);text(t,tr(a,"wsRolesNote"),page_colors().text_tertiary,role=small_type)})
-      r.box(fn(k){k.margin((-8.0,0.0,0.0,0.0));command(k,a,tr(a,"toWorkspaces"),fn(){go(a,"workspaces")},quiet=true)})
-    })
   })
 }
 
@@ -77,33 +74,6 @@ fn bindings_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   })
 }
 
-fn guardrails_tab(col : view::View,a : App) -> Unit {
-  let writes=can_edit_settings(a)
-  col.box(fn(sec){
-    sec.rigid().gap(12.0)
-    section_head(sec,a,tr(a,"guardrails"),tr(a,if writes {"guardrailsHint"} else {"readPolicy"}),fn(_){()})
-    panel(sec,a,fn(box){
-      for i in 0..<guardrails.length() {
-        let key=guardrails[i]
-        if i>0 {comma_ui::divider_node(box)}
-        setting_row(box,a,tr(a,"rail."+key),tr(a,"rail."+key+".hint"),fn(k){
-          if key=="guests_policy" || key=="xshare_policy" {
-            let labels : Array[String]=[]
-            for m in policy_modes {labels.push(tr(a,"policy."+m))}
-            k.box(fn(t){
-              t.rigid()
-              segments(t,a,tr(a,"rail."+key),policy_modes,labels,fn(){str(a.info,key)},fn(m){set_policy(a,key,m)},stretch=a.narrow,locked=!writes)
-            })
-          } else {
-            let on=str(a.info,key)=="true"
-            comma_ui::toggle_node(k,fn(){on},fn(v){set_policy(a,key,v.to_string())},fn(){tr(a,"rail."+key)},disabled=fn(){let _=a.redraw.get();!writes || a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
-          }
-        })
-      }
-    }) |> ignore
-  })
-}
-
 // A role's scopes in words: the organization, its teams, or one workspace.
 fn kinds_words(a : App,r : codec::Json) -> String {
   let kinds=words_of(r,"scope_kinds")
@@ -114,6 +84,7 @@ fn kinds_words(a : App,r : codec::Json) -> String {
 
 // (what a role may do, in a word or two: a workspace role lets people in, the rest name their permissions)
 fn perms_words(a : App,r : codec::Json) -> String {
+  if str(r,"id")=="org_admin" {return tr(a,"adminPerms")}
   let ps=words_of(r,"permissions")
   if str(r,"kind")=="workspace" {return tr(a,"dataPlane")}
   if ps.length()==org_perms.length() {return tr(a,"allPerms")}

@@ -257,7 +257,8 @@ fn mark(n : view::View, dark : Bool, size : Double) -> Unit {
 // (in the reader's own zone, as the audit's date filters read their dates: model.pion `local_day`)
 fn timestamp(v : codec::Json, key : String) -> String {
   match get(v, key) {
-    codec::Json::Number(x, _) => {
+    codec::Json::Number(raw, _) => {
+      let x=if raw>=100000000000.0 {raw/1000.0} else {raw}
       let off = ui::utc_offset_min(x * 1000.0).to_int64() * 60L
       match time::Timestamp::from_second(x.to_int64() + off) {
         Ok(t) => t.to_rfc3339().slice(0, 16).replace("T", " ")

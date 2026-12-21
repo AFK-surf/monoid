@@ -10,17 +10,16 @@ fn section(a : App) -> String {
   match a.page {
     "overview" | "audit" => "events"
     "teams" => "members"
-    "infra" => if infra_tab(a) == "pools" { "pools" } else { "agents" }
-    "settings" => "keys"
+    "infra" => infra_tab(a)
     "policies" => if policy_tab(a) == "bindings" { "bindings" } else { "roles" }
     p => p
   }
 }
 
-fn infra_tab(a : App) -> String { if a.tab == "pools" { "pools" } else { "agents" } }
+fn infra_tab(a : App) -> String { if a.tab == "pools" || a.tab == "keys" { a.tab } else { "agents" } }
 
-// The roles and permissions page's three tabs: the roles, who holds them, and the guardrails.
-fn policy_tab(a : App) -> String { if a.tab == "bindings" || a.tab == "guardrails" { a.tab } else { "roles" } }
+// The roles and permissions page's two tabs: roles and who holds them.
+fn policy_tab(a : App) -> String { if a.tab == "bindings" { a.tab } else { "roles" } }
 
 fn records(a : App) -> Array[codec::Json] {
   if a.page=="overview" {return a.recent}
@@ -32,6 +31,7 @@ fn records(a : App) -> Array[codec::Json] {
     "keys"=>a.keys
     "roles"=>a.roles
     "bindings"=>control_bindings(a)
+    "security" | "settings"=>[]
     _=>a.events
   }
 }
@@ -52,7 +52,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   if is_support(a) {support_banner(n,a)}
   n.pick(fn(){
     let _=a.redraw.get()
-    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length(),a.nav_collapsed),(perm_key(a),teams_sig(a),bindings_sig(a)))
+    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length(),a.nav_collapsed,a.page=="overview" && setup_open(a),a.page=="infra" && a.tab=="keys" && a.busy),(perm_key(a),teams_sig(a),bindings_sig(a)))
   },fn(top,_){top.rigid();topbar(top,a,layer)})
   n.pick(fn(){
     let _=a.redraw.get()
@@ -123,7 +123,8 @@ fn page_body(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     ("infra","pool") => pool_page(p,a,layer)
     ("infra",_) => infra_page(p,a,layer)
     ("policies",_) => policies_page(p,a,layer)
-    ("settings",_) => settings_page(p,a,layer)
+    ("security",_) => security_page(p,a)
+    ("settings",_) => settings_page(p,a)
     _ => audit_page(p,a,layer)
   }
 }
