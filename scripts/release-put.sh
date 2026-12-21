@@ -245,33 +245,36 @@ feed() { case $1 in station*.json | */latest.json | desktop/*.yml | modules/*.js
 pass_of() { case $1 in node/*) echo node ;; *) if feed "$1"; then echo feeds; else echo files; fi ;; esac; }
 
 passes="node files feeds"
+unstage() (
+  status=0; pids=""
+  for dir in "$@"; do
+    for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
+      file="$dir/${marker%.staged}"
+      [ -f "$file" ] && continue
+      case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
+      {
+        if get "$(cat "$dir/$marker")" "$file.part" && mv "$file.part" "$file"; then
+          if [ -z "$taken" ]; then echo "got ${marker%.staged} back"; fi
+        else
+          rm -f "$file.part"
+          echo "could not get ${marker%.staged} back" >&2
+          exit 1
+        fi
+      } &
+      pids="$pids $!"
+    done
+  done
+  for pid in $pids; do wait "$pid" || status=1; done
+  exit "$status"
+)
 taken=""
 case "${1:-}" in
   --files) passes="node files"; taken=yes; shift ;;
   --feeds) passes=feeds; shift ;;
   --unstage)
     shift
-    status=0
-    for dir in "$@"; do
-      pids=""
-      for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
-        file="$dir/${marker%.staged}"
-        [ -f "$file" ] && continue
-        case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
-        {
-          if get "$(cat "$dir/$marker")" "$file.part" && mv "$file.part" "$file"; then
-            echo "got ${marker%.staged} back"
-          else
-            rm -f "$file.part"
-            echo "could not get ${marker%.staged} back" >&2
-            exit 1
-          fi
-        } &
-        pids="$pids $!"
-      done
-      for pid in $pids; do wait "$pid" || status=1; done
-    done
-    exit "$status" ;;
+    unstage "$@"
+    exit 0 ;;
   --clean-uploaded)
     [ "$#" -eq 3 ] || { echo "usage: release-put.sh --clean-uploaded <name> <local copy>" >&2; exit 1; }
     clean_uploaded "$2" "$3"
@@ -333,13 +336,15 @@ case "${1:-}" in
 esac
 # The files staged before (--stage), taken back first (by a put of the files: --feeds leaves them).
 staged=""
+case $passes in *files*)
+  # Keep every marker until all directories are ready for the put.
+  STILLFAIL_UNSTAGE_MATCH="" taken=yes unstage "$@" || exit 1 ;;
+esac
 for dir in "$@"; do
   [ -d "$dir" ] || { echo "no releases in $dir" >&2; exit 1; }
   case $passes in *files*) ;; *) continue ;; esac
   for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
     key=$(cat "$dir/$marker")
-    # (taken back already by --unstage)
-    [ -f "$dir/${marker%.staged}" ] || get "$key" "$dir/${marker%.staged}" || { echo "could not get $key back" >&2; exit 1; }
     rm "$dir/$marker"; staged="$staged $key"
     echo "got ${marker%.staged} back from $key"
   done

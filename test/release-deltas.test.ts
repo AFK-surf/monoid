@@ -9,8 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { crc32, deflateRawSync, gunzipSync, zstdCompressSync } from "node:zlib";
-import { applyFile, ensureNativeDelta, storedZip, treeFiles } from "../scripts/delta.ts";
-import { compileDeltaJava, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
+import { applyFile, ensureNativeDelta, ensureNativeDeltaAsync, storedZip, treeFiles } from "../scripts/delta.ts";
+import { compileDeltaJava, mergeDeltas, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
 
 // scripts/release-deltas.ts on a release directory of every kind of feed, the releases "published" before it a
 // directory too (--releases): the deltas made, each giving the package's raw form from what an installed build has
@@ -863,4 +863,64 @@ fi`);
     checkInstallers();
     t.diagnostic(arch + " published verified installer without deltas (" + mode + "), no DELETE");
   }
+});
+
+test("the async compiler shares the native delta cache", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delta-async-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const given = process.env.STILLFAIL_DELTA_FAST_BIN;
+  delete process.env.STILLFAIL_DELTA_FAST_BIN;
+  t.after(() => { if (given !== undefined) process.env.STILLFAIL_DELTA_FAST_BIN = given; });
+  const bin = await ensureNativeDeltaAsync(dir);
+  assert.equal(bin, ensureNativeDelta(dir));
+  if (process.env.STILLFAIL_DELTA_JS !== "1" && spawnSync("cc", ["--version"]).status === 0) assert.ok(bin && dirname(bin) === dir && existsSync(bin));
+});
+
+test("station shards before signing produce the same archives, deltas, fragments and merged feed", (t) => {
+  const w = world(t);
+  const input = join(w.tmp, "unsigned"), expected = join(w.tmp, "signed"), actual = join(w.tmp, "early");
+  cpSync(join(w.rel, "beta"), join(input, "beta"), { recursive: true });
+  const args = ["--platform", "linux-x64,win32-x64"];
+  const hashes = Object.entries(w.stationWords.builds).flatMap(([p, b]) => ["--expect-sha256", `${p}=${b.sha256}`]);
+  cli(w.rel, w.pub, ...args, "--into", expected);
+  cli(input, w.pub, ...args, "--station-build", "101", "--channel", "beta", ...hashes, "--into", actual);
+  assert.deepEqual(snapshot(actual), snapshot(expected));
+  for (const dir of [expected, actual]) {
+    cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
+    assert.deepEqual(mergeDeltas(dir).warnings, []);
+  }
+  assert.deepEqual(snapshot(actual), snapshot(expected));
+});
+
+test("station shards reject missing, malformed and incorrect package hashes", (t) => {
+  const w = world(t);
+  const into = join(w.tmp, "bad");
+  const invoke = (...args: string[]) => spawnSync(process.execPath, [script, w.rel, "--into", into, "--releases", w.pub,
+    "--station-build", "101", "--channel", "beta", "--platform", "linux-x64", ...args], { encoding: "utf8" });
+  assert.equal(invoke().status, 2);
+  for (const value of ["linux-x64=abc", "linux-x64=" + "A".repeat(64), "unknown=" + "a".repeat(64)]) {
+    assert.equal(invoke("--expect-sha256", value).status, 2);
+  }
+  const r = invoke("--expect-sha256", "linux-x64=" + "0".repeat(64));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not the one its feed names/);
+  assert.deepEqual(snapshot(into), {});
+});
+
+test("merge drops a whole mismatched station fragment and filters future history", (t) => {
+  const w = world(t);
+  const feed = "station-beta.json", name = "station-beta.deltas.linux-x64.json";
+  const original = readFileSync(join(w.rel, feed));
+  cli(w.rel, w.pub, "--platform", "linux-x64");
+  const f = json(w.rel, name), d = f.deltas[0];
+  for (const bad of [{ ...d, file: d.file.replace("/101-", "/102-") },
+    { ...d, file: d.file.replace(w.stationWords.builds["linux-x64"].sha256, "0".repeat(64)) },
+    { ...d, from: 101 }]) {
+    put(w.rel, name, { ...f, deltas: [d, bad] });
+    assert.match(mergeDeltas(w.rel).warnings.join(" "), /signed station build/);
+    assert.deepEqual(readFileSync(join(w.rel, feed)), original);
+  }
+  put(w.rel, name, { ...f, earlier: [...f.earlier, json(w.rel, feed), {}] });
+  assert.match(mergeDeltas(w.rel).warnings.join(" "), /invalid earlier/);
+  assert.deepEqual(json(w.rel, feed).earlier, f.earlier);
 });
