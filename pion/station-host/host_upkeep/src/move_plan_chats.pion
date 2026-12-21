@@ -198,6 +198,7 @@ fn chat_external_cannot(
 fn chat_group_accounts(
   profiles : Array[base_codec::Json],
   known : Map[String, base_codec::Json],
+  known_updates : Map[String, base_codec::Json],
   here : String,
   members : Array[Map[String, base_codec::Json]],
 ) -> (Array[String], Array[String], Array[String]) {
@@ -223,7 +224,7 @@ fn chat_group_accounts(
   let needed : Array[String] = []
   let left : Array[String] = []
   for pid in all {
-    let is_unmovable = resolve_account_of(profiles, known, here, pid).is_none()
+    let is_unmovable = resolve_account_of_remember(profiles, known, known_updates, here, pid).is_none()
     if !now.contains(pid) && (is_unmovable || !listed.contains(pid)) {
       left.push(pid)
     } else {
@@ -261,6 +262,7 @@ fn chat_items(
   let seen : Map[String, Bool] = Map::new()
   let repo_ids_seen : Map[String, Bool] = Map::new()
   let known_accounts = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
   let non_routed_connects : Map[String, String] = Map::new()
   for c in connects {
     let cid = jstr(c, "id")
@@ -393,7 +395,7 @@ fn chat_items(
         }
       }
       // 1. Accounts across all group members (`accountsOf` + `pastLeft`, including handed chats for parity).
-      let (all_pids, needed_pids, left_pids) = chat_group_accounts(profiles, known_accounts, here, members)
+      let (all_pids, needed_pids, left_pids) = chat_group_accounts(profiles, known_accounts, known_updates, here, members)
       for pid in all_pids {
         if !used.contains(pid) { used.push(pid) }
       }
@@ -452,6 +454,7 @@ fn chat_items(
     }
     if rows.length() < PLAN_PAGE { break }
   }
+  persist_accounts_known(data, known_updates)
   Ok(out)
 }
 

@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "station_common"
 import "station_drivers"
+import "station_sys"
 
 // What a profile of config.json is known by across the workspace (move/station.ts `accountOf`, `accountHere`,
 // `machineHere`; accounts.ts `accountItemId`), one rule for the plan, the lending and the hand-over: the share it is or
@@ -111,23 +112,88 @@ pub fn account_item_of(p : base_codec::Json, pid : String, here : String) -> Str
 
 // Reads `move/accounts-known.json` (station.ts `#known`): map of profile id -> prior `AccountOf`.
 fn load_accounts_known(data : String) -> Map[String,base_codec::Json] {
+  read_accounts_known(data).unwrap_or(Map::new())
+}
+
+// A missing file starts empty. Do not replace a file we could not read.
+fn read_accounts_known(data : String) -> Option[Map[String,base_codec::Json]] {
   let out : Map[String,base_codec::Json] = Map::new()
-  if data == "" { return out }
-  match read_json_disk(data + "/move/accounts-known.json") {
-    Some(Obj(fs)) => { for kv in fs { let (k,v) = kv; if k != "" && v is Obj(_) { out.set(k,v) } } }
-    _ => ()
+  if data == "" { return Some(out) }
+  match station_sys::read_file_strict(data + "/move/accounts-known.json") {
+    Err(station_sys::StrictReadErr::NotFound) => Some(out)
+    Err(_) => None
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(Obj(fs)) => {
+        for kv in fs { let (k,v) = kv; if k != "" && v is Obj(_) { out.set(k,v) } }
+        Some(out)
+      }
+      _ => None
+    }
   }
-  out
+}
+
+let ACCOUNTS_KNOWN_LOCK : Mutex[Unit] = Mutex::new(())
+
+fn set_known_account(known : Map[String,base_codec::Json], pid : String, a : base_codec::Json) -> Bool {
+  match known.get(pid) {
+    Some(prev) if base_codec::json_stringify(prev) == base_codec::json_stringify(a) => false
+    _ => { known.set(pid,a); true }
+  }
+}
+
+// A stopped chat can be checked before the station knows its own id.
+fn remember_account(known : Map[String,base_codec::Json], updates : Map[String,base_codec::Json], here : String, pid : String, a : base_codec::Json) -> Unit {
+  if here == "" && jstr(a,"own") != "" { return }
+  if set_known_account(known,pid,a) { updates.set(pid,a) }
+}
+
+fn resolve_account_of_remember(profiles : Array[base_codec::Json], known : Map[String,base_codec::Json], updates : Map[String,base_codec::Json], here : String, pid : String) -> Option[base_codec::Json] {
+  match profile_in(profiles,pid) {
+    Some(p) => {
+      let account = account_of(p,here)
+      match account { Some(a) => remember_account(known,updates,here,pid,a); None => () }
+      account
+    }
+    None => prior_account(known,pid)
+  }
+}
+
+// Merge only this batch's changes. Another worker can have saved other profiles since our first read.
+fn persist_accounts_known(data : String, updates : Map[String,base_codec::Json]) -> Unit {
+  if data == "" || updates.length() == 0 { return }
+  let _ = ACCOUNTS_KNOWN_LOCK.lock()
+  match read_accounts_known(data) {
+    Some(known) => {
+      let mut changed = false
+      for pid in updates.keys() {
+        if set_known_account(known,pid,updates[pid]) { changed = true }
+      }
+      if changed {
+        let keys = known.keys()
+        keys.sort()
+        let fields : Array[(String,base_codec::Json)] = []
+        for pid in keys { fields.push((pid,known[pid])) }
+        let _ = station_sys::mkdir_p(data + "/move")
+        let _ = station_sys::write_file_atomic(data + "/move/accounts-known.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+      }
+    }
+    None => ()
+  }
+  ACCOUNTS_KNOWN_LOCK.unlock()
 }
 
 // Resolves `pid` to its `AccountOf` (station.ts `accounts.of`): config profile first, then `move/accounts-known.json`.
 fn resolve_account_of(profiles : Array[base_codec::Json], known : Map[String,base_codec::Json], here : String, pid : String) -> Option[base_codec::Json] {
   match profile_in(profiles,pid) {
     Some(p) => account_of(p,here)
-    None => match known.get(pid) {
-      Some(v) if jstr(v,"share") != "" || jstr(v,"key") != "" || jstr(v,"own") != "" => Some(v)
-      _ => None
-    }
+    None => prior_account(known,pid)
+  }
+}
+
+fn prior_account(known : Map[String,base_codec::Json], pid : String) -> Option[base_codec::Json] {
+  match known.get(pid) {
+    Some(v) if jstr(v,"share") != "" || jstr(v,"key") != "" || jstr(v,"own") != "" => Some(v)
+    _ => None
   }
 }
 
