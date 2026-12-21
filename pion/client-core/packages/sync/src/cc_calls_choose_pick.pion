@@ -70,11 +70,12 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   if runtime_only {
     let want = cj_string(params, "runtime")
-    match self.choose_now_of(station, o) {
+    let agg = match o { present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station); _ => None }
+    match self.choose_now_of(station, o, auto_options=agg, auto_checked=true) {
       Err(e) => return Err(e)
       Ok(None) => ()
       Ok(Some(now)) => {
-        let opts = self.choose_with_workspace(station, now.options, if now.fixed { cj_string(now.value, "runtime") } else { None })
+        let opts = self.choose_with_workspace(station, now.options, if now.fixed { cj_string(now.value, "runtime") } else { None }, agg=agg)
         let runs_here = fn(id : base_codec::Json) -> Bool {
           let raw = match present::cj_text_of(id) {
             Some(x) => x
@@ -338,7 +339,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       // Auto placement reads online stations twice. Share fit reads until the next write.
       match self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] {
         let keep_auto = match self.choose_online(scope_ws) {
-          Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
+          Ok((up, _)) => {
+            let pool = self.choose_auto_pool(up, choose_allowlisted(up))
+            self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws), pool=pool) && (pool.length() <= 1 || auto_pool_has(pool, station))
+          }
           Err(_) => false
         }
         let p : Array[(String, base_codec::Json)] = []
