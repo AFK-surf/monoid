@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminRouteScope } from "../src/admin.ts";
+import { adminRouteScope } from "../src/org-admin-routes.ts";
 import { orgActor } from "../src/directory/orgs.ts";
 import { preserveUiPolicyForOrg, resolveUiConfig, roleReader } from "../src/directory/types.ts";
 import { ORG_DEFAULT_OFF_FEATURES, type WorkspaceUiPolicy } from "../src/types.ts";

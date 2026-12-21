@@ -5,7 +5,7 @@ import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
 
 /** Sets up Durable Object SQLite tables and forward-only column migrations. */
-export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }): void {
+export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
   db.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -291,7 +291,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   `);
   emailLowers(db);
   workspaceLatestSeen(db);
-  migrateOrgs(db);
+  initEnterprise?.(db);
 }
 
 /**
