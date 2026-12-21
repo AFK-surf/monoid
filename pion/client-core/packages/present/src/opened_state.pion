@@ -1005,3 +1005,40 @@ pub fn opened_since(row : base_codec::Json) -> Option[Double] {
   }
   since
 }
+
+/// The tone of a listed child in its leader's opened summary, without shaping a display item.
+/// Keep this in sync with op_row_state_line, op_row_tone and opened_item_tone.
+pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
+  if !op_obj(row) { return Some("") }
+  let agents = hw_arr(row, "agents")
+  for a in agents {
+    match hw_str(a, "runtime") { Some(r) if op_runtime_kind(r) => (); _ => return None }
+  }
+  if base_codec::json_get(row, "last") is Some(last) && op_obj(last) &&
+  !sh_kind_fits(hw_at(last, "seq"), SH_KIND_I64) { return None }
+  if opened_since(row) is Some(t) && !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { return None }
+  let raw = session_state::raw_sessions(agents)
+  let stood = op_stood(raw)
+  let state = op_row_state(stood)
+  if state == Some("failed") { return Some("fail") }
+  if state == Some("block") || op_asks(row).0.is_some() { return Some("need") }
+  if state == Some("run") {
+    for s in stood { if op_at_work(s) { return Some("run") } }
+    for i in 0..<stood.length() {
+      let s = stood[i]
+      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
+        return Some(if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" })
+      }
+    }
+    for i in 0..<stood.length() {
+      if stood[i].waiting { return Some(if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" }) }
+    }
+    return Some("run")
+  }
+  for i in 0..<stood.length() {
+    if stood[i].status == "aborted" {
+      return Some(if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" })
+    }
+  }
+  Some("")
+}
