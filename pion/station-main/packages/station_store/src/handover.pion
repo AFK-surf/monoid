@@ -894,15 +894,26 @@ fn thread_has_other_ws(
   home_ws : String,
   target_ws : String,
 ) -> Result[Bool, sql_db::SqlError] {
+  let params = [
+    sql_db::int64_to_json(thread_id),
+    base_codec::json_str(home_ws),
+    base_codec::json_str(target_ws),
+    base_codec::json_str("handed:" + target_ws),
+    base_codec::json_str("coming:" + target_ws),
+  ]
   match db.first(
     "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
-    [
-      sql_db::int64_to_json(thread_id),
-      base_codec::json_str(home_ws),
-      base_codec::json_str(target_ws),
-      base_codec::json_str("handed:" + target_ws),
-      base_codec::json_str("coming:" + target_ws),
-    ],
+    params,
+  ) {
+    Ok(Some(_)) => return Ok(true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let has_letters = db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters' LIMIT 1", [])?.is_some()
+  if !has_letters { return Ok(false) }
+  match db.first(
+    "SELECT 1 FROM letters l JOIN sessions s ON s.key = l.author WHERE l.thread = ?1 AND COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
+    params,
   ) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
