@@ -2,6 +2,13 @@
 # Deepen a normal shallow checkout with commit and tree objects only. Its HEAD blobs are already local, so checkout
 # never has to fetch them through Git's unbounded promisor path. Pass --tags when tags (e.g. deployed/beta) are needed.
 set -euo pipefail
+# --bounded main is only for temporary checkouts that compare endpoints. Counts, path logs and history
+# scans need the default full history. PLAN_RANGE names the exact endpoints when a plan supplied them.
+bounded=false
+if [ "${1:-}" = --bounded ]; then
+  shift
+  if [ "$#" = 1 ] && [ "$1" = main ]; then bounded=true; fi
+fi
 tags=--no-tags
 refs=("HEAD")
 for r in "$@"; do
@@ -28,6 +35,47 @@ run_git() {
     "$git_bin" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 "$@"
   fi
 }
+# A hidden parent can change the merge base only if its shallow tip is reachable from either side
+# outside the base's own ancestry. Walk both sides, including second parents, before trusting the base.
+check_diff() {
+  "$git_bin" cat-file -e "$1^{commit}" && "$git_bin" cat-file -e "$1^{tree}" &&
+    "$git_bin" diff --no-renames --name-only "$1" "$head" > /dev/null
+}
+check_history() {
+  local base outside tip
+  "$git_bin" cat-file -e "$head^{tree}" || return 1
+  base=$("$git_bin" merge-base origin/main "$head") || return 1
+  if [ -s "$boundary" ]; then
+    outside=$("$git_bin" rev-list origin/main "$head" "^$base") || return 1
+    while read -r tip; do
+      case "$outside" in *"$tip"*) return 1 ;; esac
+    done < "$boundary"
+  fi
+  check_diff "$base" || return 1
+  if [ -n "$left" ]; then
+    [ "$("$git_bin" rev-parse --verify "$right^{commit}")" = "$head" ] && check_diff "$left"
+  fi
+}
+if "$bounded"; then
+  export GIT_NO_LAZY_FETCH=1
+  head=$("$git_bin" rev-parse --verify HEAD)
+  refs[0]=$head
+  boundary=$("$git_bin" rev-parse --git-path shallow)
+  left= right=
+  case "${PLAN_RANGE:-}" in
+    all|'') ;;
+    *..*) left=${PLAN_RANGE%%..*}; right=${PLAN_RANGE#*..}
+      [[ ( "$left" = HEAD^1 || "$left" =~ ^[0-9a-f]{40}$ ) && ( "$right" = HEAD || "$right" =~ ^[0-9a-f]{40}$ ) ]] || exit 1 ;;
+    *) exit 1 ;;
+  esac
+  if [ -s "$boundary" ]; then
+    if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" && check_history 2>/dev/null; then
+      echo "git-history.sh: verified endpoints at depth 64 (${SECONDS}s)"
+      exit 0
+    fi
+    echo "git-history.sh: depth 64 insufficient, fetching full history" >&2
+  fi
+fi
 # Seconds to wait before each retry (a test sets 0s); three attempts in all.
 delays_raw="${GIT_HISTORY_RETRY_DELAYS:-2 4}"
 delays=()
@@ -43,7 +91,15 @@ while :; do
   status=0
   # Bash 3.2 with nounset treats an empty array expansion as unbound.
   run_git fetch -q ${shallow[@]+"${shallow[@]}"} --filter=blob:none "$tags" origin "${refs[@]}" || status=$?
-  if [ "$status" -eq 0 ]; then
+  if [ "$status" -eq 0 ] && "$bounded"; then
+    if [ -n "$left" ] && [ "$left" != HEAD^1 ] && ! "$git_bin" cat-file -e "$left^{commit}" 2>/dev/null; then
+      run_git fetch -q --no-tags --filter=blob:none --depth=1 origin "$left" || status=$?
+    fi
+    if [ "$status" -eq 0 ]; then
+      check_history || exit 1
+      exit 0
+    fi
+  elif [ "$status" -eq 0 ]; then
     # A queue base can be outside the history of the current main ref.
     if [[ "${PLAN_RANGE:-}" != *..* ]] || "$git_bin" cat-file -e "${PLAN_RANGE%%..*}^{commit}" 2>/dev/null; then
       exit 0

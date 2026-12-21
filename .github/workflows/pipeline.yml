@@ -2661,7 +2661,7 @@ jobs:
           sparse-checkout: *pipeline-rust-check-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh main
+      - run: bash scripts/git-history.sh --bounded main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/node
@@ -2755,7 +2755,7 @@ jobs:
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment != 'self-hosted'
-        run: bash scripts/git-history.sh main
+        run: bash scripts/git-history.sh --bounded main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - if: runner.environment == 'self-hosted'
@@ -3017,7 +3017,7 @@ jobs:
         with: *check-station-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - run: bash scripts/git-history.sh main
+      - run: bash scripts/git-history.sh --bounded main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/setup

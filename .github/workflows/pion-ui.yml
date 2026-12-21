@@ -252,7 +252,7 @@ jobs:
             echo "Plan mode: main${shadow:+ (shadow)}: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
-          if ! bash scripts/git-history.sh main; then
+          if ! bash scripts/git-history.sh --bounded main; then
             echo "::warning::git-history.sh failed; failing open to full pion-ui run"
             emit_all | tee -a "$GITHUB_OUTPUT"
             exit 0
