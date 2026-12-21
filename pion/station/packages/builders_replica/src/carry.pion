@@ -591,7 +591,12 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
 fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryError] {
   let entries = match self.files.listing(dir) {
     Some(es) => es
-    None => []
+    None => {
+      if c_denied(dir, true) {
+        self.cannot_read(dir)
+      }
+      return Ok(())
+    }
   }
   let here = names_of(entries)
   for i in 0..<entries.length() {

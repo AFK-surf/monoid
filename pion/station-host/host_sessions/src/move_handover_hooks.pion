@@ -23,7 +23,6 @@ pub enum HoldOutcome {
   WaitTurn(String, Int64, Channel[Bool])
   WaitWrite(String, Int64, Channel[Bool])
   Busy(String)
-  Archived(String)
   Missing(String)
   Failed(String, String)
 }
@@ -60,11 +59,6 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
       MoveHoldResult::Busy => {
         for hk in held { owner.rooms.end(hk) }
         let _ = ch.send(HoldOutcome::Busy(key))
-        return
-      }
-      MoveHoldResult::Archived => {
-        for hk in held { owner.rooms.end(hk) }
-        let _ = ch.send(HoldOutcome::Archived(key))
         return
       }
       MoveHoldResult::Missing => {
@@ -277,10 +271,6 @@ fn MoveHandle::hold_all_for_move_with(
       Some(HoldOutcome::Busy(k)) => {
         self.set_moving_waits(None)
         return Err(host_upkeep::why_in(lang, "inTurn", [("chat", k)]))
-      }
-      Some(HoldOutcome::Archived(k)) => {
-        self.set_moving_waits(None)
-        return Err(host_upkeep::why_in(lang, "archived", [("chat", k)]))
       }
       Some(HoldOutcome::Missing(_)) => {
         self.set_moving_waits(None)

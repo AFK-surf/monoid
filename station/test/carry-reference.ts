@@ -377,7 +377,10 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
     let names: string[] = [];
     try {
       names = readdirSync(room);
-    } catch {}
+    } catch (e) {
+      if (denied(e)) cannotRead(room);
+      return;
+    }
     const here = new Set(names);
     for (const name of names.sort()) {
       // (its lock, and what is being written as it is looked at, stay)

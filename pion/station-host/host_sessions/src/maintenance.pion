@@ -545,13 +545,65 @@ fn RoomUses::writing(self : RoomUses, key : String) -> Bool {
 pub enum MoveHoldResult {
   Held
   Busy
-  Archived
   Missing
   Failed(String)
 }
 
+fn room_realpath_error(label : String, code : Int) -> String {
+  match code {
+    -3 => label + " not accessible (permission denied)"
+    -5 => label + " not accessible (symlink loop)"
+    _ => label + " not accessible (fs error " + code.to_string() + ")"
+  }
+}
+
+fn room_job_path_for_hold_with(workspace : String, archived : Bool, resolve : (String) -> Result[String, Int]) -> Result[Option[String], String] {
+  if workspace == "" {
+    return if archived { Ok(None) } else { Err("workspace missing") }
+  }
+  match resolve(workspace) {
+    Ok(r) => return Ok(Some(r))
+    Err(code) => {
+      if code != -2 {
+        return Err(room_realpath_error("workspace", code))
+      }
+    }
+  }
+  if !archived {
+    return Err("workspace missing")
+  }
+  let mut end = workspace.length()
+  while end > 1 && (workspace.code_unit_at(end - 1) == 47 || workspace.code_unit_at(end - 1) == 92) {
+    if end == 3 && workspace.code_unit_at(1) == 58 { break }
+    end = end - 1
+  }
+  let trimmed = if end == workspace.length() { workspace } else { workspace.slice(0, end) }
+  let mut idx = -1
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { idx = i }
+  }
+  let base = if idx < 0 { trimmed } else { trimmed.slice(idx + 1, trimmed.length()) }
+  if base == "workspace" && idx > 0 {
+    let parent = if idx == 2 && trimmed.code_unit_at(1) == 58 { trimmed.slice(0, 3) } else { trimmed.slice(0, idx) }
+    match resolve(parent) {
+      Ok(r) => return Ok(Some(r))
+      Err(code) => {
+        if code != -2 {
+          return Err(room_realpath_error("room", code))
+        }
+      }
+    }
+  }
+  Ok(None)
+}
+
+fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[String], String] {
+  room_job_path_for_hold_with(workspace, archived, station_sys::realpath_err)
+}
+
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
-// an idle room is, so no turn starts until it is let go.
+// an idle room is, so no turn starts until it is let go. Archived chats may be held for move too.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
@@ -561,18 +613,18 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
     Ok(None) => return MoveHoldResult::Missing
     Err(e) => return MoveHoldResult::Failed(e.message)
   }
-  if !sql_db::is_json_null(sql_db::row_val(row, "archived_at")) {
-    return MoveHoldResult::Archived
-  }
   let running = match sql_db::row_val(row, "running") { Num(d, _) => d.to_int64() != 0L; _ => false }
   if running {
     return MoveHoldResult::Busy
   }
-  let ws = match station_sys::realpath(text_column(row, "workspace")) {
-    Some(s) => s
-    None => return MoveHoldResult::Failed("workspace missing")
+  let archived = !sql_db::is_json_null(sql_db::row_val(row, "archived_at"))
+  let room_ws = match room_job_path_for_hold(text_column(row, "workspace"), archived) {
+    Ok(p) => p
+    Err(e) => return MoveHoldResult::Failed(e)
   }
-  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool { j.session == key || same_room(j.cwd, ws) }) {
+  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
+    j.session == key || match room_ws { Some(ws) => same_room(j.cwd, ws); None => false }
+  }) {
     return MoveHoldResult::Busy
   }
   if owner.rooms.start(key, true) { MoveHoldResult::Held } else { MoveHoldResult::Busy }
@@ -587,9 +639,15 @@ fn hold_for_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : Turn
   }
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
   detach_warm_for_retry(owner,key)
-  let row = match db.first("SELECT workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0 AND archived_at IS NULL",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
-  let ws = match station_sys::realpath(text_column(row,"workspace")) { Some(s) => s; None => return false }
-  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool { j.session == key || same_room(j.cwd, ws) }) { return false }
+  let row = match db.first("SELECT archived_at, workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
+  let archived = !sql_db::is_json_null(sql_db::row_val(row, "archived_at"))
+  let room_ws = match room_job_path_for_hold(text_column(row, "workspace"), archived) {
+    Ok(p) => p
+    Err(_) => return false
+  }
+  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
+    j.session == key || match room_ws { Some(ws) => same_room(j.cwd, ws); None => false }
+  }) { return false }
   owner.rooms.start_stopped(key)
 }
 
@@ -640,7 +698,7 @@ fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner :
     if hold_for_stopped(db,jobs,owner,key) {
       cancel_waiting(owner,key)
     } else {
-      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key)]) {
+      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key)]) {
         Ok(Some(_)) => {
           if owner.rooms.start_stopped(key) { cancel_waiting(owner,key) } else { warn("move: could not hold arrived-stopped chat " + key + " at startup") }
         }

@@ -541,6 +541,25 @@ test("a gathering called off is answered at once, its program ended; one called 
   assert.equal(programs(), 0, "the program that answered has ended as its answer is given");
 });
 
+test("an archived room that cannot be listed (mode 0111) is counted as unreadable by both the program and the worker thread", { skip }, async () => {
+  if (root || process.platform === "win32") return;
+  const { data, db, store } = station();
+  store.close();
+  const room = join(data, "sessions", "chat", "chat:b");
+  mkdirSync(room, { recursive: true });
+  writeFileSync(join(room, "workspace.tar.zst"), "packed");
+  chmodSync(room, 0o111);
+  try {
+    const { ref, mb } = await bothGather(data, db, HOME, true, null, ["chat:b"]);
+    assert.equal(ref.unreadableCount, 1, "worker thread counts unreadable room");
+    assert.equal(mb.unreadableCount, 1, "program counts unreadable room");
+    assert.deepEqual(ref.unreadable, [room], "worker thread lists unreadable room");
+    assert.deepEqual(mb.unreadable, [room], "program lists unreadable room");
+  } finally {
+    chmodSync(room, 0o700);
+  }
+});
+
 test("nothing this file made is left that its station could not remove: every directory open to its owner", () => {
   // (a directory its owner cannot write or search keeps what is in it: Linux's rm of the run's directory failed on
   // one, the fixture's `closed` left at 0 by a test; a room placed so could not be dropped or deleted either)
