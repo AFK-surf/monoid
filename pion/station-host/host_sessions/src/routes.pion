@@ -115,6 +115,7 @@ pub enum Request {
   CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
+  McpAsksWritten
   PublishOverview
   ProfilesConfigChanged
   CatalogRepriced(String)

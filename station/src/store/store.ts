@@ -6063,27 +6063,22 @@ export class Store {
     });
   }
 
-  /// Close this exact pending card for everyone. This writes no message or delivery: the agent stays asleep, and is
-  /// told the choice with what it is next handed (card_choices). A stale
-  /// click cannot close a newer question or overwrite a newer turn's state. Its agent may still be in the turn that
-  /// asked (it goes on after posting, or a notice woke it): the card closes all the same, the choice is kept on that
-  /// turn as its need, and the turn ends final when it ends (endTurn). `lang` is lang.rs `spoken()`: the request's.
-  /// `option` is the chosen option's label, `optionId` its id (card-choice.ts): the card's own label is what is kept.
-  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): boolean {
+  /// Close this exact pending card for everyone, distinguishing a new close (`"closed"`) from an idempotent repeat
+  /// (`"already"`) and a refused/stale/missing card (`"rejected"`).
+  closeCardWithResult(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): "closed" | "already" | "rejected" {
     return this.#with((changes) => {
-      // Told only when it got as far as closing it (one already closed says true and tells nothing, as the Rust).
       let closed: { agent: string; changed: boolean } | null = null;
-      const done = this.#tx(() => {
+      const done = this.#tx((): "closed" | "already" | "rejected" => {
         const offered = this.#one("SELECT author, ts, at, card, options FROM entries WHERE thread = ? AND n = ? AND kind = 'message'", thread, n);
-        if (offered === undefined) return false;
+        if (offered === undefined) return "rejected";
         const card = cardOf(offered.card, offered.options);
-        if (card === undefined) return false;
+        if (card === undefined) return "rejected";
         const matched = matchCloseCardOption(card, option, optionId);
-        if (matched === null) return false;
-        if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return true;
+        if (matched === null) return "rejected";
+        if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return "already";
         // The offered row exists and has a card. Only a later person, card or legacy options can end its wait;
         // reuse the same indexed checks as closedCard instead of walking the intervening ordinary messages.
-        if (this.#cardEndedAfter(thread, n)) return false;
+        if (this.#cardEndedAfter(thread, n)) return "rejected";
         this.#run("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, ?, ?)", thread, n, viewer, this.now());
         // Its agent hears nothing now: it is told the choice with what it is next handed (untoldCardChoices).
         this.#run("INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?, ?, ?, ?, ?, ?, ?)", thread, n, offered.author, offered.ts ?? null, viewer, matched.label, this.now());
@@ -6103,7 +6098,7 @@ export class Store {
           offered.author, thread, n, chosen,
         );
         closed = { agent: offered.author, changed: changed > 0 };
-        return true;
+        return "closed";
       });
       const told = closed as { agent: string; changed: boolean } | null;
       if (told !== null) {
@@ -6112,6 +6107,30 @@ export class Store {
       }
       return done;
     });
+  }
+
+  /// Close this exact pending card for everyone. This writes no message or delivery: the agent stays asleep, and is
+  /// told the choice with what it is next handed (card_choices). A stale
+  /// click cannot close a newer question or overwrite a newer turn's state. Its agent may still be in the turn that
+  /// asked (it goes on after posting, or a notice woke it): the card closes all the same, the choice is kept on that
+  /// turn as its need, and the turn ends final when it ends (endTurn). `lang` is lang.rs `spoken()`: the request's.
+  /// `option` is the chosen option's label, `optionId` its id (card-choice.ts): the card's own label is what is kept.
+  closeCard(viewer: string, thread: number, n: number, option: string, lang: Lang = stationLang(), optionId?: string): boolean {
+    return this.closeCardWithResult(viewer, thread, n, option, lang, optionId) !== "rejected";
+  }
+
+  /// Whether the managed MCP confirmation card at `(thread, ts)` with `askId` is still pending (neither closed,
+  /// withdrawn, answered by a person's message, nor superseded by a newer conversational card).
+  isPendingMcpCard(thread: number, ts: string, askId: string): boolean {
+    if (!Number.isInteger(thread) || thread <= 0 || ts === "" || askId === "") return false;
+    const row = this.#one(
+      "SELECT n, card, options FROM entries WHERE thread = ? AND ts = ? AND kind = 'message' AND author_kind = 'agent' LIMIT 1",
+      thread, ts,
+    );
+    if (row === undefined) return false;
+    const card = cardOf(row.card, row.options);
+    if (card?.mcpServer?.ask !== askId) return false;
+    return this.#cardWaits(thread, row.n) && !this.#cardEndedAfter(thread, row.n);
   }
 
   /// What people chose on the session's cards with an option that closes them, which it has not been told: the oldest
