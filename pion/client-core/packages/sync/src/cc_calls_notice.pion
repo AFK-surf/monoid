@@ -265,7 +265,7 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
     self.notice_bring_emit(run, "skipped")
     return done
   }
-  if !self.link_up(st) {
+  if !self.push_only && !self.link_up(st) {
     match self.station_events(st) {
       Some(events) if events.is_running() && !events.paused_for_admission => events.note_wake(self.rt, events.wake_gen(), false)
       _ => {

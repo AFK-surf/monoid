@@ -515,7 +515,7 @@ pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::Attend
   out
 }
 
-/// `attend.ts` `shownNow`: whether any page may be in view, for the mesh's idle read alone. False only once some window
+/// `attend.ts` `shownNow`: whether any page may be in view, for mesh activity and deferred dials. False only once some window
 /// said where it is and every window said outright it is hidden (`visible: false`, not merely out of focus); a window
 /// that never said whether it is in view counts as looking.
 pub fn ClientCore::attend_shown_now(self : ClientCore) -> Bool {

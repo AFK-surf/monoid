@@ -373,9 +373,20 @@ pub extern "C" fn pion_core_runtime_start(
   cloud_origin_len : Int64,
   beta : Int,
 ) -> Int {
+  pion_core_runtime_start_mode(data_dir, data_dir_len, cloud_origin, cloud_origin_len, beta, 0)
+}
+
+pub extern "C" fn pion_core_runtime_start_mode(
+  data_dir : Ptr,
+  data_dir_len : Int64,
+  cloud_origin : Ptr,
+  cloud_origin_len : Int64,
+  beta : Int,
+  push_only : Int,
+) -> Int {
   let dir = ptr_to_string(data_dir, data_dir_len)
   let origin = ptr_to_string(cloud_origin, cloud_origin_len)
-  start_runtime(dir, origin, beta=beta != 0)
+  start_runtime(dir, origin, beta=beta != 0, push_only=push_only != 0)
 }
 
 /// Dispatch one JSON + optional binary message from `mb_core_send` on the core thread: the

@@ -24,6 +24,8 @@ typedef void (*mb_core_message_fn)(const char *json, size_t len, const uint8_t *
 /// bundle (Android: its assets). Returns once the core's thread is up (the script still loading): mb_core_send can follow at once.
 /// A failure to start (no script, the files' directory) comes as {"fatal": ...}.
 void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+/// Start for a silent notification. The app takes over with client.syncAuth.
+void mb_core_start_push_only(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
 
 /// Something the UI says (`json`: UTF-8, `len` bytes; `bytes`/`blen` beside it, or NULL). Copied; any thread.
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);

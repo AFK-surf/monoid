@@ -741,12 +741,15 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
 extern void pion_sql_native_install(void);
 #endif
+extern int mb_core_started_for_push(void);
 extern int32_t pion_core_runtime_start(
+    const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta);
+extern int32_t pion_core_runtime_start_mode(
     const char *data_dir,
     int64_t data_dir_len,
     const char *cloud_origin,
     int64_t cloud_origin_len,
-    int32_t beta);
+    int32_t beta, int32_t push_only);
 extern void pion_core_runtime_send(
     const char *json,
     int64_t len,
@@ -877,7 +880,9 @@ static void bridge_on_start(const char *data_dir, const char *cloud_origin, int 
     atomic_store(&g_bridge_active, 1);
     int64_t dlen = data_dir != NULL ? (int64_t)strlen(data_dir) : 0;
     int64_t clen = cloud_origin != NULL ? (int64_t)strlen(cloud_origin) : 0;
-    int32_t ok = pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
+    int32_t ok = mb_core_started_for_push()
+        ? pion_core_runtime_start_mode(data_dir, dlen, cloud_origin, clen, (int32_t)beta, 1)
+        : pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
     if (ok != 0) {
         bsh_on_wake(bridge_on_shell_wake, NULL);
         bsh_on_say(bridge_on_shell_say, NULL);

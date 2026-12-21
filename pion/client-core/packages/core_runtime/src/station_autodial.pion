@@ -22,7 +22,7 @@ import "sync"
 import "views"
 
 fn autodial_enabled(sess : RuntimeSession) -> Bool {
-  !sess.stopped && (!is_loopback_http_url(sess.origin) || sess.core.station_mesh_ways().0.length() > 0)
+  !sess.stopped && !sess.core.push_only && (!is_loopback_http_url(sess.origin) || sess.core.station_mesh_ways().0.length() > 0)
 }
 
 /// What a station is dialled with: its endpoint id, the mesh's relays, the workspace's own relays and the
@@ -55,10 +55,31 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
   }
 }
 
+/// A notification carries an address, never a route or permission. Only
+/// install the cached target. Its first GET drives the transport without SSE.
+fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit {
+  let slash = address.index_of("/")
+  if slash <= 0 || !sess.core.push_only || sess.stopped || sess.mesh_transports.contains(address) { return }
+  let ws = address.slice(0, slash)
+  let dev = slot_dev(sess)
+  if dev.accounts.length() > 1 && slots_owner_of(dev, ws) != Some(slot_sub(sess)) { return }
+  for t in sess.core.autodial_targets(only_workspace=Some(ws)) {
+    if t.address != address { continue }
+    if sess.core.membership.bind_station_checked(ws, address) is Ok(canon) && canon == address {
+      retune_station_mesh(sess)
+      let (theirs, off) = workspace_ways(sess, ws)
+      runtime_attach_mesh_station(sess, ws, address, t.peer_id, t.relays)
+      sess.autodialed.set(address, autodial_sig(t.peer_id, t.relays, theirs, off))
+    }
+    return
+  }
+}
+
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
 /// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
 /// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
 fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
+  if sess.core.push_only { return 0 }
   sess.autodial_runs += 1
   if !autodial_enabled(sess) {
     reconcile_hub_routes(sess)
@@ -237,7 +258,7 @@ fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
 /// then, the session and the account it waited under stand, and the cloud still lists it: dialed as listed then
 /// (its endpoint and relays read again), never as it was when the wait began.
 fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
-  if sess.autodial_waiting.get(canon).is_some() {
+  if sess.core.push_only || !sess.core.attend_shown_now() || sess.autodial_waiting.get(canon).is_some() {
     return
   }
   sess.autodial_wait_turn += 1
@@ -250,6 +271,11 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
     effect::sleep_k(views::OTHER_WORKSPACE_DELAY_MS, fn(_ex : effect::Exit[Unit]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
+        return
+      }
+      if !sess.core.attend_shown_now() {
+        sess.autodial_waiting.remove(canon)
+        sess.core.dialed_changed()
         return
       }
       // (then, as long as the workspace in view is still having its first round, until it has had it: never past
@@ -274,7 +300,7 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
   }
   sess.autodial_waiting.remove(canon)
   // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
-  if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
+  if !sess.core.attend_shown_now() || !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
     sess.core.dialed_changed()
     return false
   }

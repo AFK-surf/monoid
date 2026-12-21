@@ -202,7 +202,7 @@ fn me_relays(me : base_codec::Json) -> Array[String] {
 /// The stations this core keeps a link to now: each station the cached view (`/v1/workspaces/<ws>`, whose
 /// `stations` lists them; `/v1/me` only counts them) of each `linked_workspaces` lists, in its order, whose
 /// id is an endpoint id.
-pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] {
+pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[String] = None) -> Array[AutodialTarget] {
   let out : Array[AutodialTarget] = []
   let ws_ids = self.linked_workspaces()
   if ws_ids.length() == 0 {
@@ -214,6 +214,7 @@ pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] 
   }
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
+    if only_workspace is Some(w) && w != ws { continue }
     // P1-4: EnterpriseHubOnly workspaces never auto-dial direct P2P links.
     if self.trust_mode_of(ws).hub_only() {
       continue

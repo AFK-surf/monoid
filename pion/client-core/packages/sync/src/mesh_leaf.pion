@@ -194,15 +194,26 @@ pub struct LeafLinks {
   /// The network generation: moved on by a wake that takes the connections for gone (another network, a retry, a long
   /// sleep). Links from before it may be half-open and silent, so they are suspected until they answer.
   mut net_gen : Int
+  mut wake_gen : Int
 }
 
 pub fn LeafLinks::new(sh : shell::Shell) -> LeafLinks {
-  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0, net_gen: 0, rtt_hint_ms: 0 }
+  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0, net_gen: 0, wake_gen: 0, rtt_hint_ms: 0 }
 }
 
 /// A wake that reconnects every relay (`noteNetworkChange`, `StationMesh::wake`): links from before it are suspected dead.
 pub fn LeafLinks::note_network_change(self : LeafLinks) -> Unit {
   self.net_gen += 1
+}
+
+/// An expired timer spanning a wake or serviced a whole attach budget late says
+/// nothing about the peer. The clock may advance before the host sends its wake.
+fn LeafLinks::stale_wait(self : LeafLinks, generation : Int, deadline : Int64) -> Bool {
+  self.wake_gen != generation || self.sh.rt.now() - deadline >= ATTACH_TIMEOUT_MS.to_int64()
+}
+
+fn leaf_wake_error() -> effect::EffectError {
+  leaf_error("leaf wait interrupted by wake", cause="leaf_wake")
 }
 
 /// The network generation (tests).
