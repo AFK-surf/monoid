@@ -17274,6 +17274,10 @@ let lg_count : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=fal
 // origin: station_cards.mbt:265:1:31:31
 let sw_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.Fg, wrap=false)
 
+let sw_name_uninstalled : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Normal, color=.Muted, wrap=false)
+
+let sw_uninstalled_mark_alpha : Double = 0.55
+
 // origin: station_copies_node.mbt:8:1:37:37
 fn copies_s3_actions() -> ui::Style {
   css_kept("row gap=S2 align=ACenter")

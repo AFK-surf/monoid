@@ -2259,16 +2259,21 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
 }
 
 ///|
-/// One piece of software (software_row's): its mark; its name and what is newer with updating it on its first line;
-/// its version (what more there is of it beside it, under the hand), what an update under way or done says, why it
-/// cannot be updated and the station's own
-/// switches (its channel, updating by itself, for its managers) under them, as wide as its words.
+/// One piece of software (software_row's): its mark; its name and version (hidden when not installed, dimmed in place)
+/// with an inline install action or a runtime's ⋯ at its first line's end; what is newer with updating it, what an
+/// update under way or done says, why it cannot be updated, and the station's own switches (its channel, updating by
+/// itself, for its managers) under them, as wide as its words.
 fn software_row_node(row : view::View, core : settings::Core, station : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, beta : () -> Bool, online : () -> Bool, tips : sf::TipLayer, supports_disable? : () -> Bool, disabled? : () -> Bool, active_token? : () -> Int) -> Unit {
   let supports_disable = match supports_disable { Some(x) => x, None => fn() { false } }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let own = id == "station"
+  let installed_c = signals::computed(fn(_) { settings::flag(v(), "installed") }, loc="src/sfpages/station_node.pion@stillfail")
+  let installed = fn() { installed_c.get() }
+  let inline_install = fn() {
+    !installed() && online() && manager && software_end(v()) == "install" && settings::flag(v(), "updatable")
+  }
   let switches = fn() {
     online() &&
     own &&
@@ -2276,10 +2281,10 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
     ((beta() && settings::has(v(), "channel")) || (settings::has(v(), "auto") && !settings::flag(v(), "overridden")) || software_earlier(v()).length() > 0)
   }
   // (not on a runtime not installed: nothing of it to offer, unless it was turned off before, so it can be turned back on)
-  let runtime_switch = fn() { online() && !own && manager && supports_disable() && (settings::flag(v(), "installed") || disabled()) }
+  let runtime_switch = fn() { online() && !own && manager && supports_disable() && (installed() || disabled()) }
   // (removing it from the machine: where it is installed and its station says it can be, as it was installed; a station
   // older than that says nothing of it and offers none)
-  let removable = fn() { online() && !own && manager && settings::flag(v(), "installed") && settings::flag(v(), "uninstallable") }
+  let removable = fn() { online() && !own && manager && installed() && settings::flag(v(), "uninstallable") }
   let switching = fn() {
     settings::is_doing(core, ["runtime.setEnabled"], [("station", station), ("runtime", id)]) ||
     settings::is_doing(core, ["software.uninstall"], [("station", station), ("id", id)])
@@ -2319,15 +2324,16 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
             sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, sw_glyph, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_node.pion@stillfail")
         } else {
-          sf::maker_mark_node(n, "", id, sw_glyph, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+          let mark = sf::maker_mark_node(n, "", id, sw_glyph, loc="src/sfpages/station_node.pion@stillfail")
+          mark.alpha(.By(fn() { if installed() { 1.0 } else { sw_uninstalled_mark_alpha } }), loc="src/sfpages/station_node.pion@stillfail") |> ignore
         }
-        // (its name and its version on one baseline, the version's words smaller)
+        // (its name and its version on one baseline, the version's words smaller; hidden and dimmed when not installed)
         n.box(fn(nv) {
           sf::style_node(nv, fn() { sw_name_version() }, loc="src/sfpages/station_node.pion@stillfail")
-          sf::words_node(nv, fn() { settings::text(v(), "name") }, fn() { sw_name }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+          sf::words_node(nv, fn() { settings::text(v(), "name") }, fn() { if installed() { sw_name } else { sw_name_uninstalled } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           nv.box(fn(vb) {
-            vb.points(.Is(true)) |> ignore
-            sf::words_node(vb, fn() { settings::text(v(), "shownText") }, fn() { sw_version }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+            vb.laid_nowhere(.By(fn() { !installed() }), loc="src/sfpages/station_node.pion@stillfail").points(.Is(true)) |> ignore
+            sf::words_node(vb, fn() { if installed() { settings::text(v(), "shownText") } else { "" } }, fn() { sw_version }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
             if settings::text(signals::untracked(v), "tipText") != "" {
               sf::tip_node(tips, vb, fn() { settings::text(v(), "tipText") }) |> ignore
             }
@@ -2345,43 +2351,66 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
         }, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
-      // (a runtime's ⋯: whether this station offers it, 停用 asked first as it stops the chats on it, 启用 once it is off;
-      // then 卸载, asked first too, as it removes it from the machine)
-      h.show(fn() { runtime_switch() || removable() }, fn(m) {
-        sf::style_node(m, fn() { sw_rest() }, loc="src/sfpages/station_node.pion@stillfail")
-        m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-        sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
-          let token = take_token()
-          let scoped_call = call_for_token(token)
-          let name = settings::text(signals::untracked(v), "name")
-          let switch_item = if !signals::untracked(runtime_switch) {
-            None
-          } else if signals::untracked(disabled) {
-            Some(sf::menu_item_of(sf::t("web-main.versions.runtimeEnable"), fn() { set_enabled_with(scoped_call, true) }))
-          } else {
-            Some(
-              sf::menu_item_of(sf::t("web-main.versions.runtimeDisable"), danger=true, fn() {
-                settings::confirm(sf::t("web-main.versions.runtimeDisableAsk"), sf::t("web-main.versions.runtimeDisableNote"), sf::t("web-main.versions.runtimeDisable"), fn() { set_enabled_with(scoped_call, false) }, facts=[(sf::t("common.confirmFact.runtime"), name)])
-              }),
-            )
-          }
-          let uninstall_item = if signals::untracked(removable) {
-            Some(
-              sf::menu_item_of(sf::t("web-main.versions.runtimeUninstall"), danger=true, fn() {
-                settings::confirm(sf::t("web-main.versions.runtimeUninstallAsk"), sf::t("web-main.versions.runtimeUninstallNote"), sf::t("web-main.versions.runtimeUninstall"), fn() { scoped_call("software.uninstall", [("id", settings::str(id))]) }, danger=true, facts=[(sf::t("common.confirmFact.runtime"), name)])
-              }),
-            )
-          } else {
-            None
-          }
-          sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
-        }, loc="src/sfpages/station_node.pion@stillfail")
-        |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
-        |> ignore
+      // (trailing actions: an uninstalled runtime's 安装, and/or a runtime's ⋯; grouped in one `sw_rest()` box when
+      // ⋯ is shown so `Between` keeps them right-aligned, and zero boxes when neither is shown)
+      h.pick(fn() { (inline_install(), runtime_switch() || removable()) }, contents=true, fn(slot, actions) {
+        let (can_install, has_more) = actions
+        if can_install && !has_more {
+          software_action_node(slot, fn() { sf::t("web-main.versions.install") }, fn() {
+            call("software.update", [("id", settings::str(id))])
+          }, busy, fn() {
+            settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+          })
+        } else if has_more {
+          slot.box(fn(m) {
+            sf::style_node(m, fn() { sw_rest() }, loc="src/sfpages/station_node.pion@stillfail")
+            if can_install {
+              software_action_node(m, fn() { sf::t("web-main.versions.install") }, fn() {
+                call("software.update", [("id", settings::str(id))])
+              }, busy, fn() {
+                settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+              })
+            }
+            m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
+            sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
+              let token = take_token()
+              let scoped_call = call_for_token(token)
+              let name = settings::text(signals::untracked(v), "name")
+              let switch_item = if !signals::untracked(runtime_switch) {
+                None
+              } else if signals::untracked(disabled) {
+                Some(sf::menu_item_of(sf::t("web-main.versions.runtimeEnable"), fn() { set_enabled_with(scoped_call, true) }))
+              } else {
+                Some(
+                  sf::menu_item_of(sf::t("web-main.versions.runtimeDisable"), danger=true, fn() {
+                    settings::confirm(sf::t("web-main.versions.runtimeDisableAsk"), sf::t("web-main.versions.runtimeDisableNote"), sf::t("web-main.versions.runtimeDisable"), fn() { set_enabled_with(scoped_call, false) }, facts=[(sf::t("common.confirmFact.runtime"), name)])
+                  }),
+                )
+              }
+              let uninstall_item = if signals::untracked(removable) {
+                Some(
+                  sf::menu_item_of(sf::t("web-main.versions.runtimeUninstall"), danger=true, fn() {
+                    settings::confirm(sf::t("web-main.versions.runtimeUninstallAsk"), sf::t("web-main.versions.runtimeUninstallNote"), sf::t("web-main.versions.runtimeUninstall"), fn() { scoped_call("software.uninstall", [("id", settings::str(id))]) }, danger=true, facts=[(sf::t("common.confirmFact.runtime"), name)])
+                  }),
+                )
+              } else {
+                None
+              }
+              sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
+            }, loc="src/sfpages/station_node.pion@stillfail")
+            |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
+            |> ignore
+          }, loc="src/sfpages/station_node.pion@stillfail")
+          |> ignore
+        }
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, fn(u) {
-      // what its update has to say and do, on its own line under its name: 有新版本 0.1.1300 and 更新, 安装, 重试…
-      u.pick(fn() { (software_end(v()), online()) }, fn(e, state) {
+      // what its update has to say and do, on its own line under its name: 有新版本 0.1.1300 and 更新, 重试…
+      // (安装 sits inline at the end of the first line above, so "install" maps to "" here)
+      u.pick(fn() {
+        let end = software_end(v())
+        (if end == "install" { "" } else { end }, online())
+      }, fn(e, state) {
         let (end, is_online) = state
         sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_node.pion@stillfail")
         software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token, doing=fn() {
@@ -2543,8 +2572,8 @@ fn software_said(v : Option[codec::Json]) -> String {
 }
 
 ///|
-/// What software_end says is at its first line's end, made in `e`: its words, and the button that does it (where its
-/// managers may: updating it, or repairing it where that is what it needs; not again while that is under way).
+/// What software_end says belongs under the row's first line, made in `e`: its words, and the button that does it
+/// (where its managers may: updating, repairing, or retrying; 安装 is rendered inline on the first line instead).
 fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit, doing? : () -> Bool) -> Unit {
   let take_token = match take_token { Some(x) => x, None => fn() { 0 } }
   let call_for_token = match call_for_token { Some(x) => x, None => fn(_) { call } }
@@ -2595,7 +2624,6 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
     }
     "restore" => button(fn() { sf::t("web-main.versions.restoreOfficial") })
     "repair" => repair(fn() { sf::t("web-main.versions.repairNpm") })
-    "install" => button(fn() { sf::t("web-main.versions.install") })
     "newer" => {
       words(fn() { sf::t("web-main.versions.newerIs", args=[("version", settings::text(v(), "latest"))]) }, sw_newer)
       button(fn() { sf::t("web-main.versions.update") })

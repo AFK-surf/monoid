@@ -4240,3 +4240,251 @@ test "S3 on a legacy station offers history only and warns when it is disabled" 
   t.run_for(ui::move_most_ms)
   if t.find(warning) is None { panic("missing history warning") }
 }
+
+///|
+test "uninstalled runtime rows hide 未安装 and place 安装 inline at the trailing edge across widths, themes, scales, and states" {
+  let mk_updates = fn(copilot_state : String, copilot_installed : Bool) -> codec::Json {
+    let copilot_fields : Array[(String, codec::Json)] = [
+      ("id", settings::str("copilot")),
+      ("name", settings::str("GitHub Copilot")),
+      ("installed", if copilot_installed { codec::Json::True } else { codec::Json::False }),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(copilot_state)),
+      ("shownText", settings::str(if copilot_installed { "1.0.2" } else { "未安装" })),
+      ("updatingText", settings::str("正在安装")),
+      ("failedText", settings::str("安装失败")),
+      ("tipText", settings::str("")),
+    ]
+    codec::Json::Array([
+      settings::obj([
+        ("id", settings::str("claude")),
+        ("name", settings::str("Claude Code")),
+        ("installed", codec::Json::True),
+        ("version", settings::str("2.1.4")),
+        ("latest", settings::str("2.1.4")),
+        ("newer", codec::Json::False),
+        ("updatable", codec::Json::True),
+        ("uninstallable", codec::Json::True),
+        ("state", settings::str("idle")),
+        ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+        ("shownText", settings::str("2.1.4")),
+        ("tipText", settings::str("已是最新")),
+      ]),
+      settings::obj([
+        ("id", settings::str("acp")),
+        ("name", settings::str("ACP")),
+        ("installed", codec::Json::True),
+        ("updatable", codec::Json::False),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("版本未知")),
+        ("tipText", settings::str("")),
+      ]),
+      settings::obj(copilot_fields),
+      settings::obj([
+        ("id", settings::str("kiro")),
+        ("name", settings::str("Kiro")),
+        ("installed", codec::Json::False),
+        ("updatable", codec::Json::False),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("未安装")),
+        ("note", settings::str("Kiro CLI 没有适用于此系统的官方安装脚本，请在这台机器上自行安装 kiro-cli")),
+        ("tipText", settings::str("")),
+      ]),
+      settings::obj([
+        ("id", settings::str("mistral")),
+        ("name", settings::str("Mistral Vibe")),
+        ("installed", codec::Json::False),
+        ("updatable", codec::Json::True),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("未安装")),
+        ("tipText", settings::str("")),
+      ]),
+    ])
+  }
+  let find_word = fn(words : Array[(String, Double, Double, Double, Double, Double)], label : String) -> Option[(String, Double, Double, Double, Double, Double)] {
+    match collections::arr_search_by(words, fn(x) { x.0 == label }) {
+      Some(i) => Some(words[i])
+      Option::None => Option::None
+    }
+  }
+
+  // 1. Matrix: widths, light/dark themes, 1.0x/1.3x font scales — no 未安装, inline 安装, installed versions kept, clean audit.
+  for win in [(320.0, 2), (390.0, 2), (1280.0, 0)] {
+    let (w, platform) = win
+    for dark in [false, true] {
+      for scale in [1.0, 1.3] {
+        let at = "w=\{dmath::format_double_shortest(w)} platform=\{platform} dark=\{dark} scale=\{dmath::format_double_shortest(scale)}"
+        sfbase::reset()
+        reset()
+        settings::reset()
+        sffixture::fixture_reset()
+        sf::presenters_reset()
+        sf::set_words(sfbase::fill)
+        sf::set_dark(Some(dark))
+        let calls : Array[(String, codec::Json)] = []
+        let base = sffixture::fixture("settings")
+        let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+          calls.push((name, params))
+          done(Ok(codec::Json::Null))
+        } }
+        let core = sfbase::settings_core(src, rig_workspace)
+        let tips = sf::TipLayer::new(fn() { Option::None })
+        let rows = mk_updates("idle", false)
+        let t = station_part_tester(fn(p) {
+          sf::group_node(p, fn(g) {
+            software_list_node(g, core, "ws1/st1", fn() {
+              match rows {
+                codec::Json::Array(xs) => xs
+                _ => []
+              }
+            }, true, fn() { false }, fn() { true }, fn() { true }, fn(id) { id == "mistral" }, tips)
+          }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+        }, w=w, h=900.0, platform=platform)
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        t.draw()
+        if t.find("未安装") is Some(_) {
+          sf::set_dark(Option::None)
+          panic("uninstalled row must not render 未安装 (\{at})")
+        }
+        if t.find("2.1.4") is Option::None || t.find("版本未知") is Option::None {
+          sf::set_dark(Option::None)
+          panic("installed version labels must stay visible (\{at})")
+        }
+        if t.find("Kiro CLI 没有适用于此系统的官方安装脚本") is Option::None {
+          sf::set_dark(Option::None)
+          panic("non-updatable runtime note must stay visible (\{at})")
+        }
+        let words = t.words()
+        let installs = collections::arr_filter(words, fn(x) { x.0 == "安装" })
+        if installs.length() != 2 {
+          sf::set_dark(Option::None)
+          panic("expected exactly 2 安装 buttons (copilot and mistral, not kiro), got \{installs.length()} (\{at})")
+        }
+        let copilot = match find_word(words, "GitHub Copilot") {
+          Some(x) => x
+          Option::None => { sf::set_dark(Option::None); panic("missing GitHub Copilot (\{at})") }
+        }
+        let copilot_install = installs[0]
+        if (copilot_install.2 - copilot.2).abs() >= 12.0 || !(copilot_install.1 > copilot.1) {
+          sf::set_dark(Option::None)
+          panic("安装 must sit inline right of GitHub Copilot (\{at}): name=(\{dmath::format_double_shortest(copilot.1)},\{dmath::format_double_shortest(copilot.2)}) install=(\{dmath::format_double_shortest(copilot_install.1)},\{dmath::format_double_shortest(copilot_install.2)})")
+        }
+        // Uninstalled + disabled runtime (Mistral Vibe): both 安装 and ⋯ sit right of the name on the same line, 安装 before ⋯.
+        let mistral = match find_word(words, "Mistral Vibe") {
+          Some(x) => x
+          Option::None => { sf::set_dark(Option::None); panic("missing Mistral Vibe (\{at})") }
+        }
+        let mistral_install = installs[1]
+        let mistral_inline = (mistral_install.2 - mistral.2).abs() < 12.0 && mistral_install.1 > mistral.1
+        let mistral_wrapped = w < 390.0 && scale > 1.0 && mistral_install.2 > mistral.2
+        if !mistral_inline && !mistral_wrapped {
+          sf::set_dark(Option::None)
+          panic("安装 must sit inline right of Mistral Vibe, or wrap below at narrow large text (\{at})")
+        }
+        let mores = collections::arr_filter(t.all(.Button), fn(b) { !b.hidden && b.label == "更多" })
+        if mores.length() != 3 {
+          sf::set_dark(Option::None)
+          panic("expected 3 更多 buttons (claude, acp, and disabled mistral), got \{mores.length()} (\{at})")
+        }
+        let mistral_more = mores[2].rect
+        if !(mistral_install.1 < mistral_more.0) || (mistral_more.1 + mistral_more.3 / 2.0 - (mistral_install.2 + mistral_install.4 / 2.0)).abs() >= 12.0 {
+          sf::set_dark(Option::None)
+          panic("disabled uninstalled runtime must place 安装 before ⋯ on the same line (\{at})")
+        }
+        let audit = t.audit()
+        if audit != [] {
+          sf::set_dark(Option::None)
+          panic("audit faults on uninstalled rows (\{at}): \{repr_array(collections::arr_map(audit, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        let squeeze = t.squeeze_faults()
+        if squeeze != [] {
+          sf::set_dark(Option::None)
+          panic("squeeze faults on uninstalled rows (\{at}): \{repr_array(collections::arr_map(squeeze, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        if w == 390.0 && !dark && scale == 1.0 {
+          t.tap(copilot_install.1 + copilot_install.3 / 2.0, copilot_install.2 + copilot_install.4 / 2.0)
+          t.draw()
+          if !collections::arr_iter(calls).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "id") == "copilot" }) {
+            sf::set_dark(Option::None)
+            panic("tapping inline 安装 must call software.update for copilot")
+          }
+        }
+        sf::set_dark(Option::None)
+      }
+    }
+  }
+
+  // 2. State transitions on an uninstalled row: idle -> updating -> failed -> installed.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let mk_copilot = fn(state : String, installed : Bool) -> codec::Json {
+    settings::obj([
+      ("id", settings::str("copilot")),
+      ("name", settings::str("GitHub Copilot")),
+      ("installed", if installed { codec::Json::True } else { codec::Json::False }),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(state)),
+      ("shownText", settings::str(if installed { "1.0.2" } else { "未安装" })),
+      ("updatingText", settings::str("正在安装")),
+      ("failedText", settings::str("安装失败")),
+      ("tipText", settings::str("")),
+    ])
+  }
+  let row_sig : signals::Signal[codec::Json] = signals::signal(mk_copilot("idle", false))
+  let core_tr = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let tips_tr = sf::TipLayer::new(fn() { Option::None })
+  let t_tr = station_part_tester(fn(p) {
+    sf::group_node(p, fn(g) {
+      software_row_node(g, core_tr, "ws1/st1", fn() { Some(row_sig.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips_tr)
+    }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+  }, w=390.0, h=400.0, platform=2)
+  t_tr.run_for(ui::move_most_ms)
+  if t_tr.find("未安装") is Some(_) || t_tr.query(.Button, label="安装") is Option::None {
+    panic("idle uninstalled row must hide 未安装 and show inline 安装")
+  }
+  row_sig.set(mk_copilot("updating", false))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("正在安装") is Option::None {
+    panic("updating uninstalled row must hide 安装 and show 正在安装 underneath")
+  }
+  row_sig.set(mk_copilot("failed", false))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("安装失败") is Option::None || t_tr.query(.Button, label="重试") is Option::None {
+    panic("failed uninstalled row must hide inline 安装 and show 安装失败 + 重试 underneath")
+  }
+  row_sig.set(mk_copilot("idle", true))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("1.0.2") is Option::None {
+    panic("installed row must hide 安装 and show version text")
+  }
+
+  // 3. Offline / non-manager: hides 未安装 and shows no 安装 button.
+  for case in [(false, true, "offline"), (true, false, "non-manager")] {
+    let (is_online, is_mgr, label) = case
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core_ro = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let tips_ro = sf::TipLayer::new(fn() { Option::None })
+    let t_ro = station_part_tester(fn(p) {
+      sf::group_node(p, fn(g) {
+        software_row_node(g, core_ro, "ws1/st1", fn() { Some(mk_copilot("idle", false)) }, is_mgr, fn() { false }, fn() { false }, fn() { is_online }, tips_ro)
+      }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+    }, w=390.0, h=400.0, platform=2)
+    t_ro.run_for(ui::move_most_ms)
+    if t_ro.find("未安装") is Some(_) || t_ro.query(.Button, label="安装") is Some(_) {
+      panic("\{label} uninstalled row must hide 未安装 and show no 安装 button")
+    }
+  }
+}
