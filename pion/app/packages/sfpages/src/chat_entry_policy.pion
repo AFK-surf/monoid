@@ -7,6 +7,7 @@ import "sfbase"
 
 ///|
 /// How a newly arrived row affects foot-following scroll placement (`chat_body_node`'s `newest`).
+#derive(Eq)
 enum ChatFollowRole {
   Ignore
   ToFoot
@@ -369,4 +370,73 @@ fn chat_key_rekeys_on_prev_change(raw_k : String) -> Bool {
     "feedback" => chat_entry_policy(sfbase::Entry::Feedback).stage.rekey_on_prev_change
     _ => false
   }
+}
+
+///|
+/// Facts used by staging and follow before any row needs painting.
+#derive(Eq)
+struct ChatRowMeta {
+  comes : Bool
+  instant_msg : Bool
+  turn_out_agent : String
+  follow_role : ChatFollowRole
+  auto_scroll_cap : Bool
+  arrival_kind : motion::StageArrivalKind
+  is_working : Bool
+}
+
+///|
+fn chat_row_meta_of_entry(e : sfbase::Entry) -> ChatRowMeta {
+  let pol = chat_entry_policy(e)
+  let arrival_kind : motion::StageArrivalKind = match e {
+    .Out(_) => .ArrivalLocalSend
+    _ => match pol.live_role {
+      .LiveWhenSaid => match e {
+        .Said(m) if m.said => .ArrivalLive
+        _ => .ArrivalCatchUp
+      }
+      .LiveAlways => .ArrivalLive
+      .LiveWhenStarted => match e {
+        .Working(a) if a.started => .ArrivalLive
+        _ => .ArrivalQuietActivity
+      }
+      .LiveNever => .ArrivalStructural
+    }
+  }
+  ChatRowMeta::{
+    comes: pol.comes,
+    instant_msg: match e { .Said(_) | .Out(_) => true; _ => false },
+    turn_out_agent: match e {
+      .Said(m) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" => m.by.agent
+      _ => ""
+    },
+    follow_role: pol.follow_role,
+    auto_scroll_cap: match e { .Said(_) | .NoticeGroup(_) => true; _ => false },
+    arrival_kind,
+    is_working: e is .Working(_),
+  }
+}
+
+///|
+fn chat_row_meta_of_said(s : sfbase::ChatSaid) -> ChatRowMeta {
+  ChatRowMeta::{
+    comes: s.said,
+    instant_msg: true,
+    turn_out_agent: if s.author_kind == "agent" && !s.mine && !s.system && s.ending != "" { s.by_agent } else { "" },
+    follow_role: if s.mine { .ToFoot } else { .CapAtTop },
+    auto_scroll_cap: true,
+    arrival_kind: if s.said { .ArrivalLive } else { .ArrivalCatchUp },
+    is_working: false,
+  }
+}
+
+///|
+/// A notice group can come, but only a Said row counts as live here.
+fn chat_row_meta_of_notice_group(last_said : Bool) -> ChatRowMeta {
+  ChatRowMeta::{ comes: last_said, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: true, arrival_kind: .ArrivalCatchUp, is_working: false }
+}
+
+///|
+fn chat_row_meta_of_sent() -> ChatRowMeta {
+  ChatRowMeta::{ comes: false, instant_msg: false, turn_out_agent: "", follow_role: .CapAtTop, auto_scroll_cap: false, arrival_kind: .ArrivalStructural, is_working: false }
 }
