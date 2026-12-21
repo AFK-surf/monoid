@@ -123,6 +123,7 @@ extern "C" fn stq_column_type(stmt : Int64, index : Int) -> Int
 extern "C" fn stq_column_int64(stmt : Int64, index : Int) -> Int64
 extern "C" fn stq_column_double(stmt : Int64, index : Int) -> Double
 extern "C" fn stq_column_text(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_column_text_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
 extern "C" fn stq_column_blob(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
 extern "C" fn stq_format_js_double(value : Double, out_len : Ptr) -> Ptr
 extern "C" fn stq_free(ptr : Ptr) -> Unit
@@ -180,11 +181,7 @@ pub fn is_valid_checkpoint_mode(mode : Int) -> Bool {
 }
 
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn take_c_bytes(p : Ptr, out_len : Ptr) -> Bytes {
@@ -573,6 +570,15 @@ pub fn Stmt::column_text(self : Stmt, index : Int) -> String {
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
   let p = stq_column_text(self.handle, index, out_len)
   bytes_to_str(take_c_bytes(p, out_len))
+}
+
+/// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
+pub fn Stmt::column_text_with(self : Stmt, index : Int, out_len : Ptr) -> String {
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = stq_column_text_borrowed(self.handle, index, out_len)
+  let n = ptr_read_i64(out_len, 0L)
+  if ptr_is_null(p) || n <= 0L { return "" }
+  bytes_from_ptr(p, n.to_int()).to_string()
 }
 
 pub fn Stmt::column_text_bytes(self : Stmt, index : Int) -> Bytes {

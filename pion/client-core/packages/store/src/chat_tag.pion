@@ -933,6 +933,18 @@ pub fn chat_listed_current(stmt : String) -> Bool {
 
 /// A statement with every run of white space one space, trimmed (schema.ts `spaced`): how a trigger is told the same.
 pub fn spaced(s : String) -> String {
+  let mut gap = false
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 10 || c == 9 || c == 13 || (c == 32 && (gap || i == 0 || i + 1 == s.length())) {
+      return collapse_spaces(s)
+    }
+    gap = c == 32
+  }
+  s
+}
+
+fn collapse_spaces(s : String) -> String {
   let b = s.to_bytes()
   let sb = StringBuilder::new()
   let mut gap = false
