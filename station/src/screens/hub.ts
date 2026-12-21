@@ -79,6 +79,18 @@ export type HubOptions = {
   drop?: () => string | null;
 };
 
+/// How long and for whom a finder waits (`ScreenHub.find`).
+export type FindOptions = { signal?: AbortSignal; by?: number };
+
+/// A source's owner that looks for its screens only while they are asked for, as members are told the screens
+/// (`ScreenHub.teller`).
+export type Teller = {
+  /// Members are told the screens, or go on from what they were told: they read the list no more, so it begins to look.
+  told(): void;
+  /// What is waited for before the screens are told: its first look, a little; null: nothing.
+  first(signal: AbortSignal): Promise<void> | null;
+};
+
 export class ScreenHub implements Screens {
   readonly #sources = makeScreens();
   readonly #o: HubOptions;
@@ -92,6 +104,8 @@ export class ScreenHub implements Screens {
   readonly #taking = new Map<symbol, string>();
   readonly #listeners = new Set<() => void>();
   readonly #refreshers = new Set<() => Promise<void>>();
+  readonly #tellers = new Set<Teller>();
+  readonly #finders = new Set<(id: string, o: FindOptions) => Promise<void> | undefined>();
   readonly #stopping = new Set<() => void>();
   #browser: ScreenBrowser | null = null;
   #accounts: AccountSiblings | null = null;
@@ -147,6 +161,33 @@ export class ScreenHub implements Screens {
   }
   async refresh(): Promise<void> {
     await Promise.all([...this.#refreshers].map((f) => f().catch(() => {})));
+  }
+
+  /// How a source's owner hears that members are told the screens, or go on from what they were told (`told`), and says what
+  /// a list told waits for (`first`; services.ts `tellScreens`). Who goes on from what they hold waits for nothing.
+  teller(teller: Teller): () => void {
+    this.#tellers.add(teller);
+    return () => this.#tellers.delete(teller);
+  }
+  told(): void {
+    for (const t of [...this.#tellers]) t.told();
+  }
+  /// The first looks that go on now, all over (or `signal` aborted); null: none goes on.
+  first(signal: AbortSignal): Promise<void> | null {
+    const looks = [...this.#tellers].flatMap((t) => t.first(signal) ?? []);
+    return looks.length === 0 ? null : Promise.allSettled(looks).then(() => {});
+  }
+
+  /// How a source's owner is asked for a screen before a view of it opens (an Android device away for the moment, or its
+  /// list not yet read, is waited for, a little): `find` returns a promise for a screen it owns, none for one it does not.
+  finder(find: (id: string, o: FindOptions) => Promise<void> | undefined): () => void {
+    this.#finders.add(find);
+    return () => this.#finders.delete(find);
+  }
+  /// `o.signal`: it aborts when the one who asked is gone (nothing is waited for then); `o.by`: the wall time the opening
+  /// it is part of gives up at.
+  async find(id: string, o: FindOptions = {}): Promise<void> {
+    await Promise.all([...this.#finders].map((f) => f(id, o)?.catch(() => {})));
   }
 
   /// What members are told changed: a source came, went or changed, or someone opened or left a view.

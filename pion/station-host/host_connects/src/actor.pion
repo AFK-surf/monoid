@@ -716,7 +716,7 @@ pub fn with_connects_with_sink(
   box.release(w)
   browser.release(w)
   if let Some(logs) = simulator_debug { logs.work.release(w) }
-  if let Some(screens) = android_screens { screens.start.release(w) }
+  if let Some(screens) = android_screens { screens.release(w) }
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }
 }
 

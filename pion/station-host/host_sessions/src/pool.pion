@@ -564,10 +564,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CmftMcp(job)) => job.run(w, s)
           Some(CopiesAsked(job)) => job.run(w)
           Some(MachineAsked(job)) => job.run(w)
-          Some(MemberScreens(job)) => job.run(w)
-          Some(ScreenSnapshot(job)) => job.run(w)
+          Some(MemberScreens(job)) => job.run(w, stop_tok)
+          Some(ScreenSnapshot(job)) => job.run(w, stop_tok)
           Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
-          Some(ScreenTool(job)) => job.run(w)
+          Some(ScreenTool(job)) => job.run(w, stop_tok)
           Some(SessionPreview(job)) => job.run(w)
           Some(NoticeReport(job)) => job.run(w)
           Some(TellFixed(stop,data,box)) => match tell_fixed_for_station(w,stop,data,box) {

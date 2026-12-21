@@ -40,10 +40,13 @@ export const AdbLive = Layer.effectDiscard(
     // The emulators and phones on this machine's own adb, each a screen while it is.
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const androids = new AndroidScreens({ screens, adb: adbPath });
-        // Followed as the screens are asked for (`refresh`), not from the start.
+        const androids = new AndroidScreens({ screens, adb: adbPath, stopping: () => screens.close() });
+        // Followed as the screens are asked for (`refresh`) or told (`told`), not from the start.
         const unrefresh = screens.refresher(() => androids.refresh());
-        return () => (unrefresh(), androids.close());
+        const untell = screens.teller(androids);
+        // A view of one waits, a little, for the list to be read and for a device away for the moment to be back.
+        const unfind = screens.finder((id, o) => (id.startsWith("android:") ? androids.ready(id, o) : undefined));
+        return () => (unrefresh(), untell(), unfind(), androids.close());
       }),
       (stop) => Effect.sync(stop),
     );

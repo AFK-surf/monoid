@@ -25,8 +25,12 @@ struct ScreenSnapshot {
   result : Mutex[Option[ImmArray[ScreenProjection]]]
 }
 
-fn ScreenSnapshot::run(self : ScreenSnapshot, w : World) -> Unit {
+// Runs on a wait pool's thread, so the first look at adb's devices is waited for (a few seconds at most, ended by the
+// station's `stop`) before `screens` is told: an event never beats `GET /screens` with a list that lacks a device adb has.
+// Where they are not followed it begins that, as who is told the list asks for none after it; it keeps no following going.
+fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::CancelToken) -> Unit {
   let rows : Array[ScreenProjection] = []
+  self.connects.android_going_look(w,stop)
   if let Ok(db) = sql_db::Db::attach(self.data+"/stillfail.db") {
     if let Ok(live) = self.connects.agent_browser_screens() {
       let simulators = self.connects.simulator_listing(w,host_runtime::CancelToken::new())

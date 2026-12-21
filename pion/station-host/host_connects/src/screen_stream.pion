@@ -422,7 +422,7 @@ fn screen_prefetch_one(pipe : ScreenCapture) -> ScreenPrefetch {
   }
 }
 
-fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None) -> Result[Unit,String] {
+fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None, writer_failed : Option[AtomicInt] = None) -> Result[Unit,String] {
   let resolve_drop = match drop_folder {
     Some(f) => f
     None => fn() -> String { screen_drop_folder(screen_home_dir(w)) }
@@ -480,14 +480,10 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
     })()
     writer.tx.close()
   })
-  if result.is_ok() {
-    let werr = writer.last_error()
-    if werr != "" { result = Err(werr) }
-  }
   stall.done()
   pipe.desktop_control(false)
   screen_exit_release(pipe, input)
-  result
+  screen_writer_result(result, writer.last_error(), writer_failed)
 }
 
 fn screen_exit_release(pipe : ScreenCapture, input : ScreenInput) -> Unit {

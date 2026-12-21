@@ -934,6 +934,9 @@ export type EventsDeps = {
   /// Every workspace this station belongs to (home and joined), so workspace-scoped broadcasts (screens) emit into the
   /// resume log for all workspaces even when some have no currently connected client.
   workspaces?: () => { workspace: string; home: boolean }[];
+  /// A stream goes on from what it was told before (by the process before this one too): what it holds of the station it
+  /// reads no more.
+  resumed?: () => void;
 };
 
 /// A viewer's streams in one language: what their sidebar and overview are told by. A person in two of the station's
@@ -1429,11 +1432,16 @@ export class Events {
     Object.assign(this.deps, more);
   }
 
+  /// Whether the screens are told to anyone now, or kept for one coming back.
+  tellsScreens(): boolean {
+    return this.listening() || this.taking !== null;
+  }
+
   /// The station's screens changed: `screens` as GET /screens answers it, computed once per language and projected
   /// per workspace (all workspaces the station belongs to plus any active clients), the latest per (lang, workspace)
   /// kept for one coming back.
   screens(listed: (lang: Lang) => ((viewer: InWorkspace) => unknown) | unknown, langs?: Iterable<Lang>) {
-    if (!this.listening() && this.taking === null) return;
+    if (!this.tellsScreens()) return;
     const activeLangs = new Set<Lang>(langs ?? this.langs);
     const scopes = new Map<string, { workspace: string; home: boolean }>();
     const addScope = (workspace: string, home: boolean) => {
@@ -1893,6 +1901,7 @@ export class Events {
     if (resumes) {
       for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(client.sharedSlim ? sharedSlimFrame(told.text) : told.text);
       client.send("replay-end", {});
+      this.deps.resumed?.();
     }
     const head = resumes ? this.log.at() : null;
     // Coming back: their overview as it is now, against what their device's streams were told of it last. Theirs alone:
