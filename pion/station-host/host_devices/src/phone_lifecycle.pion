@@ -165,6 +165,7 @@ fn expire_owner_grants(
           email: owner_lc,
           key: "adb-grant\u{0}" + ended.id,
         })
+        emit_phone_notice(store, event_subs, ended)
       }
     }
   }

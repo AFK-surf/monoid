@@ -141,7 +141,7 @@ fn run_rig_cloud_sync_watcher(
         }
       })
     }
-    let rig_events = host_devices::DeviceEventsQueue::new()
+    let rig_events = host_devices::DeviceEventsQueue::new(notices=false)
     devices.subscribe_device_events(rig_events)
     let dev_changes = devices.clone()
     spawn(s, fn() -> Unit { watch_rig_changes(w, data, move dev_changes, plane, rig_events) })

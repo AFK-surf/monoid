@@ -46,6 +46,6 @@ fn expire_phone_if_due(store : DevicesStore, rec : grant_proto::PhoneRequestReco
   })
   if quiet { return true }
   // (adb/grants.ts `said`, told as `hub.notify` tells it: the agent's station notice, never an entry of its chat)
-  for q in event_subs { q.push_notice(rec.session, "Your request " + rec.id + " to debug " + rec.owner + "'s phone was refused (" + why + ").") }
+  emit_phone_notice(store, event_subs, denied)
   true
 }

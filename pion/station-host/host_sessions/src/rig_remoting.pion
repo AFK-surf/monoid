@@ -561,7 +561,7 @@ pub fn run_rig_remoting(
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices, resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w, stop) }))
   let (remoting, waits) = open_rig_remoting(w, engine, data, mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, devices=Some(devices.clone()))
   jobs.fence_pending = !jobs.fence_resolved
-  let dev_ev = host_devices::DeviceEventsQueue::new()
+  let dev_ev = host_devices::DeviceEventsQueue::new(notices=false)
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L
   let upkeep_gate = JobUpkeepGate::new()
@@ -622,8 +622,6 @@ pub fn run_rig_remoting(
       remoting.fire(now)
       upkeep_gate.poll(waits, requests, data, jobs, now)
       let had_dev_ev = dev_ev.drain().length() > 0
-      // (a rig runs no agent's chat: nobody here to tell)
-      let _ = dev_ev.drain_notices()
       let roster_changed = changed.load() != 0
       if roster_changed { changed.store(0) }
       if roster_changed || had_dev_ev || (remoting.has_active_rig_jobs() && now - last_reconcile >= 250L) {
