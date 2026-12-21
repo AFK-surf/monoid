@@ -23,6 +23,12 @@ fn VaultDoor::foreground_db(self : VaultDoor) -> Result[sql_db::Db, sql_db::SqlE
   sql_db::Db::attach(self.actor.path, wait_ms=VAULT_FG_DB_BUSY_TIMEOUT_MS)
 }
 
+fn vault_shell(env : Map[String, String]) -> Result[String, String] {
+  host_runtime::posix_shell_with(env, station_sys::os_name() == "win32", station_sys::env_get, fn(path : String) -> Bool {
+    match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+  })
+}
+
 struct Capture {
   text : StringBuilder
   mut count : Int
@@ -101,7 +107,7 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
   let mut signal = ""
   let mut timed_out = false
   // (Git's sh on Windows, found by the run's environment, then the station's; none: what to do, as the output)
-  let sh = match host_runtime::posix_shell(w,env,station_sys::os_name() == "win32") {
+  let sh = match vault_shell(env) {
     Ok(v) => v
     Err(why) => return Ok(Ran::{code:None,signal:"",output:why,cut:false,timed_out:false})
   }
@@ -310,7 +316,7 @@ pub fn run_scrubbed_env_command(
   let mut code : Option[Int] = None
   let mut signal = ""
   let mut timed_out = false
-  let sh = match host_runtime::posix_shell(w, vars, station_sys::os_name() == "win32") {
+  let sh = match vault_shell(vars) {
     Ok(v) => v
     Err(why) => return Ok(Ran::{code: None, signal: "", output: why, cut: false, timed_out: false})
   }
@@ -394,7 +400,7 @@ pub fn capture_command(
     Some(err) => return Captured::{ code: None, signal: "", out: "", raw: "", err: err, timed_out: false, too_long: false }
     None => ()
   }
-  let sh = match host_runtime::posix_shell(w, vars, station_sys::os_name() == "win32") {
+  let sh = match vault_shell(vars) {
     Ok(v) => v
     Err(why) => return Captured::{ code: None, signal: "", out: "", raw: "", err: why, timed_out: false, too_long: false }
   }

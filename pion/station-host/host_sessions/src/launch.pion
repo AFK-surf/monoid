@@ -8,6 +8,10 @@ import "station_sessions"
 
 import "station_sys"
 
+fn session_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
 fn station_environment() -> Array[(String,String)] {
   let entries : Array[(String,String)] = []
   for entry in station_sys::env_all() {
@@ -60,7 +64,7 @@ fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
 }
 
 fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
-  let key = env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
+  let key = session_env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
   let hit = POSIX_RUNNER_CACHE.with_lock(fn(m) {
     let hit = m.get(key)
     hit
@@ -81,7 +85,7 @@ fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
 fn raw_runner_binary(w : World, assets : String) -> Option[String] {
   let is_win = station_sys::os_name() == "win32"
   let name = runner_exe_name(is_win)
-  match env_get(w,"STILLFAIL_RUNNER") {
+  match session_env_get(w, "STILLFAIL_RUNNER") {
     Some(path) if path != "" && fs_exists(w, path) => Some(path)
     _ => if assets != "" && fs_exists(w, assets + "/" + name) {
       Some(assets + "/" + name)
@@ -345,7 +349,7 @@ fn setup_access_at(now_ms : Int64, login : base_codec::Json) -> Result[Option[St
 }
 
 fn program_on_path(w : World, prog : String) -> Bool {
-  host_upkeep::program_on_path_for_os(env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
+  host_upkeep::program_on_path_for_os(session_env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
 }
 
 fn spec_env_path(env : ImmArray[(String, String)], base_path : String, os : String) -> String {
@@ -550,7 +554,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
       return Err("cannot write claude instructions file")
     }
   }
-  let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let share_id = field(prop(raw_profile, "share"), "id")
   let pool_borrowed = match raw_profile {
     Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
@@ -612,7 +616,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
   let spec1 = if spec0.pty_mode && spec0.args.length() >= 4 {
     match host_self_executable() {
-      Some(exe) if exe != "" && station_sys::is_executable(exe) && (env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
+      Some(exe) if exe != "" && station_sys::is_executable(exe) && (session_env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
         let native_args : Array[String] = ["claude-tui", exe]
         for i in 2..<spec0.args.length() {
           native_args.push(spec0.args[i])
@@ -624,7 +628,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   } else {
     spec0
   }
-  let base_path = env_get(w, "PATH").unwrap_or("")
+  let base_path = session_env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {

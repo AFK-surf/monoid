@@ -17,6 +17,10 @@ let REGISTRY : String = "https://registry.npmjs.org"
 let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
 let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
 
+fn main_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
 fn is_qoder(kind : String) -> Bool { station_drivers::qoder_command(kind).is_some() }
 
 fn kind_command(kind : String) -> String {
@@ -185,7 +189,7 @@ fn how_to_update_for_path(path : String, kind : String, found : Found, data : St
 }
 
 fn how_to_update(w : World, path : String, kind : String, found : Found, data : String = "") -> Plan {
-  how_to_update_for_os(path, env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
+  how_to_update_for_os(path, main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
 }
 
 /// The prefix's brew package as its path says it (`brewPackageIn`).
@@ -238,7 +242,7 @@ fn how_to_uninstall_with_home(path : String, home : String, kind : String, found
 }
 
 fn how_to_uninstall(w : World, path : String, kind : String, found : Found) -> Plan {
-  how_to_uninstall_for_os(path, station_sys::env_homedir(), env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
+  how_to_uninstall_for_os(path, station_sys::env_homedir(), main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
 }
 
 /// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
@@ -556,7 +560,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
       spawn(s, fn() -> Unit { watch_claude_download(w, stop, watch_stop, door, works, home) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
-      let places = kiro_places(env_get(w, "TMPDIR"), home).to_imm()
+      let places = kiro_places(main_env_get(w, "TMPDIR"), home).to_imm()
       let before = kiro_staging_now(places).to_imm()
       spawn(s, fn() -> Unit { watch_kiro_download(w, stop, watch_stop, door, works, places, before) })
     }
@@ -652,7 +656,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 /// (`extra` set in the program's environment beside its PATH)
 fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   let os = station_sys::os_name()
-  let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
+  let cwd = run_lines_cwd(os, main_env_get(w, "TMPDIR"), main_env_get(w, "TEMP"), main_env_get(w, "TMP"), station_sys::tmpdir())
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))

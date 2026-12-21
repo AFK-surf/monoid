@@ -124,7 +124,7 @@ fn own_node_version_in(app : String) -> String {
 
 /// `Updates.ownNodeSoon`: the station's own Node target for the current host and release.
 fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
-  let sys_root = env_get(w, "SystemRoot").unwrap_or("")
+  let sys_root = main_env_get(w, "SystemRoot").unwrap_or("")
   own_node_for(data, own_node_version_in(app), station_sys::os_name(), station_sys::arch_name(), sys_root)
 }
 

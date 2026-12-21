@@ -1,0 +1,29 @@
+test "Git shell accepts quoted PATH entries and trailing separators in saved paths" {
+  let value = fn(key : String) -> String { if key == "PATH" { "  \"C:\\Program Files\\Git\\cmd\"  " } else { "" } }
+  let exists = fn(p : String) -> Bool { p == "C:\\Program Files\\Git\\cmd\\git.exe" || p == "C:\\Program Files\\Git\\bin\\sh.exe" }
+  debug_assert(git_shell(value, exists) == Some("C:\\Program Files\\Git\\bin\\sh.exe"), "quoted Git cmd")
+  let saved = fn() -> Option[Array[String]] { Some([" \"C:\\Git\\cmd\\\" "]) }
+  let found = git_shell_with_saved(fn(_ : String) -> String { "" }, saved, fn(p : String) -> Bool {
+    p == "C:\\Git\\cmd\\git.exe" || p == "C:\\Git\\bin\\sh.exe"
+  })
+  debug_assert(found == Some("C:\\Git\\bin\\sh.exe"), "saved directory with trailing separator")
+}
+
+test "Git shell skips System32 with either separator" {
+  for dir in ["C:/Windows/System32", "C:/Windows/System32/", "C:\\Windows\\system32", "C:\\Windows\\SYSTEM32\\"] {
+    let value = fn(key : String) -> String { if key == "PATH" { "\"" + dir + "\"" } else { "" } }
+    debug_assert(git_shell(value, fn(_ : String) -> Bool { true }).is_none(), "skip " + dir)
+  }
+}
+
+test "Windows shell uses Unicode LOCALAPPDATA and prefers command overrides regardless of case" {
+  let local = "C:\\Users\\小明\\AppData\\Local"
+  let get = fn(key : String) -> Option[String] { if key == "LOCALAPPDATA" { Some(local) } else { None } }
+  let suffix = "\\Programs\\Git\\bin\\sh.exe"
+  let exists = fn(p : String) -> Bool { p == local + suffix || p == "D:\\应用" + suffix }
+  let env : Map[String, String] = Map::new()
+  debug_assert(posix_shell_with(env, true, get, exists) == Ok(local + suffix), "station environment")
+  env.set("LocalAppData", "D:\\应用")
+  debug_assert(posix_shell_with(env, true, get, exists) == Ok("D:\\应用" + suffix), "command environment")
+  debug_assert(posix_shell_with(env, false, get, exists) == Ok("/bin/sh"), "POSIX shell")
+}
