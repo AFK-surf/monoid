@@ -528,9 +528,9 @@ pub fn AutoArchiveTimer::stop(self : AutoArchiveTimer) -> Unit {
 }
 
 /// Whether this process's memory alone holds `key` back from archiving: a turn, a warm runner, a room or a stopped
-/// arrival, a suspended turn (`autoarchive_member_eligible`, `autoarchive_session_busy`).
+/// arrival, a suspended turn, or an in-flight move/handoff (`autoarchive_member_eligible`, `autoarchive_session_busy`).
 fn autoarchive_mem_held(owner : TurnOwner, key : String) -> Bool {
-  owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key)
+  owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || moving_here(owner, key)
 }
 
 /// `autoarchive_mem_held`, or a job of `key` up or due to restart in the job manager (`session_has_up_job_for_archive`).

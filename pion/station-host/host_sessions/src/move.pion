@@ -859,15 +859,13 @@ fn MoveHandle::hand_with(
       Ok(js) => { for j in js { kept_jobs.push(j) } }
       Err((e, partial)) => {
         for j in partial { kept_jobs.push(j) }
-        self.shown.end(o.id,keep_show=true)
         if kept_jobs.length() > 0 { restore_jobs(kept_jobs) }
+        self.shown.end(o.id,keep_show=true)
         return Err(e)
       }
     }
   }
   let r = run_hand_over(o, connects_to_carry)
-  // Only hand_over knows the chat went. It reports show after committing the hand-over.
-  self.shown.end(o.id,keep_show=r.is_err())
   match r {
     Err(e) => {
       // A Hub or Station route update can fail after the chat has already gone. Keep its jobs for the move.
@@ -876,9 +874,15 @@ fn MoveHandle::hand_with(
       if kept_jobs.length() > 0 && (connects_to_carry.length() == 0 || all_here) {
         restore_jobs(kept_jobs)
       }
+      // Only hand_over knows the chat went. It reports show after committing the hand-over.
+      self.shown.end(o.id,keep_show=true)
       Err(e)
     }
-    Ok(_) => Ok(())
+    Ok(_) => {
+      // Only hand_over knows the chat went. It reports show after committing the hand-over.
+      self.shown.end(o.id,keep_show=false)
+      Ok(())
+    }
   }
 }
 
