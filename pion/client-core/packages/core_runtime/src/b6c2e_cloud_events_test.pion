@@ -435,3 +435,63 @@ test "B6c-2e R2 a reentrant bare roster notification schedules an authoritative 
   answer_me(h, [IT_WS1, IT_WS2])
   rcw_must(sess.core.can_read_workspace(IT_WS2), "the retried list adds the new workspace")
 }
+
+test "B6c-2e removed station: WorkspaceChanged refresh rejected by newer /v1/me retries and drops station from live stations topic" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  send(h, sess, "{\"id\":301,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rcw_must(emitted(IT_ST1) > 0 && emitted(IT_ST2) > 0, "initial stations topic lists both stations")
+  // Bare WorkspaceChanged starts GET /v1/workspaces/ws1 (seq S), then WorkspacesChanged starts /v1/me (seq S+1).
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  guard h.take_fetch(rct_ws_url()) is Some(ws_fetch) else { panic("missing event workspace GET") }
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  // /v1/me commits first (seq S+1), advancing cloud_commit_seq and ws_commit_seq[ws1] while missing_only skips ws1.
+  answer_me(h, [IT_WS1])
+  pion_rt_test_emitted_clear()
+  // Now the earlier event GET (seq S) arrives with IT_ST2 removed and is rejected by can_commit_workspace (Ok(false)).
+  h.reply(ws_fetch, 200, workspace_json(IT_WS1, [IT_ST1]))
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "rejected event workspace GET must be retried; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station")
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
+}
+
+test "B6c-2e removed station: WorkspaceChanged refresh 503 during newer /v1/me retries and drops station" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  send(h, sess, "{\"id\":302,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  guard h.take_fetch(rct_ws_url()) is Some(ws_fetch) else { panic("missing event workspace GET") }
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1])
+  pion_rt_test_emitted_clear()
+  h.reply(ws_fetch, 503, "{\"error\":\"unavailable\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "failed event workspace GET during newer /v1/me must be retried; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station after retry")
+}
+
+test "B6c-2e removed station: unlinked workspace with open stations subscription still refreshes on unpatchable WorkspaceChanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  send(h, sess, "{\"id\":303,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":304,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  rcw_must(!sess.core.links_workspace_now(IT_WS1), "IT_WS1 is unlinked while focus is on IT_WS2")
+  send(h, sess, "{\"id\":305,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pion_rt_test_emitted_clear()
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "watched stations subscription must still trigger workspace GET; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station for watched workspace")
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
+}

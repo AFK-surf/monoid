@@ -185,6 +185,7 @@ pub struct CloudSync {
   memberships_hints : Map[String, Bool]
   mut on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit]
   mut on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit]
+  mut on_workspace_failed : Option[(String, Int64) -> Unit]
   mut on_unauthorized_err : Option[(CloudHttpError) -> Unit]
   mut on_me_unauthorized : Option[((Bool) -> Unit) -> Unit]
   mut on_me_unauthorized_res : Option[((MeRefreshResult) -> Unit) -> Unit]
@@ -240,6 +241,7 @@ pub fn CloudSync::new(
     on_workspace_answered: None,
     on_workspace_fetched: None,
     on_workspace_fetched_with_epoch: None,
+    on_workspace_failed: None,
     on_unauthorized_err: None,
     on_me_unauthorized: None,
     on_me_unauthorized_res: None,
@@ -502,6 +504,7 @@ pub fn CloudSync::set_commit_hooks(
   on_unauthorized_err : Option[(CloudHttpError) -> Unit] = None,
   on_me_unauthorized : Option[((Bool) -> Unit) -> Unit] = None,
   on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit] = None,
+  on_workspace_failed : Option[(String, Int64) -> Unit] = None,
   on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
   on_me_listed : Option[(CloudMe, Int64) -> Unit] = None,
   apply_event_patch : Option[(CloudEvent) -> Bool] = None,
@@ -536,6 +539,7 @@ pub fn CloudSync::set_commit_hooks(
   self.on_me_unauthorized = on_me_unauthorized
   self.on_me_unauthorized_res = on_me_unauthorized_res
   self.on_workspace_fetched_with_epoch = on_workspace_fetched_with_epoch
+  self.on_workspace_failed = on_workspace_failed
   self.on_workspace_unauthorized = on_workspace_unauthorized
 }
 
@@ -724,7 +728,16 @@ fn CloudSync::fork_event_workspace_refresh(
                     None => ()
                   }
                 }
+              } else if herr.status != 429 {
+                match self.on_workspace_failed {
+                  Some(cb) => cb(wid, req_seq)
+                  None => ()
+                }
               }
+            }
+            effect::Exit::Failed(_) => match self.on_workspace_failed {
+              Some(cb) => cb(wid, req_seq)
+              None => ()
             }
             _ => ()
           }

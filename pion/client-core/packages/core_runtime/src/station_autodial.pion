@@ -560,6 +560,40 @@ fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
   })
 }
 
+/// Whether a live `"stations"` or `"workspace"` subscription on `sess` (or its primary slot) is actively watching `ws`.
+fn workspace_watched_by_sub(sess : RuntimeSession, ws : String) -> Bool {
+  if !sess.core.can_read_workspace(ws) {
+    return false
+  }
+  let check = fn(s : RuntimeSession) -> Bool {
+    if s.runtime_subs.any(fn(sub : RuntimeSub) -> Bool {
+      if sub.topic.name != "stations" {
+        return false
+      }
+      match protocol::topic_scope_of(sub.topic) {
+        protocol::TopicScope::Workspace(w) => w == ws
+        protocol::TopicScope::Global => true
+        _ => false
+      }
+    }) {
+      return true
+    }
+    for sub in s.core.router.active_subs_named("workspace") {
+      match sub.1.param("workspace") {
+        Some(base_codec::Json::Str(w)) => if w == ws { return true }
+        None => if ws == s.core.workspace { return true }
+        _ => ()
+      }
+    }
+    false
+  }
+  if check(sess) {
+    return true
+  }
+  let dev = slot_dev(sess)
+  dev.core.db.id != sess.core.db.id && check(dev)
+}
+
 /// A read of `ws`'s view asked as `seq` ended without its view taken (turned away, or not answered): read again where
 /// a `/v1/me` committed while it was out (the view that `/v1/me` asked for is still owed), unless a view asked after
 /// that `/v1/me` was taken already or a read it does not turn away is out; never for a read nothing newer asked for (a
@@ -569,7 +603,7 @@ fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq
     return
   }
   if sess.core.membership.ws_commit_seq_of(ws) <= sess.core.membership.cloud_commit_seq()
-  && sess.core.linked_workspaces().contains(ws) {
+  && (sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws)) {
     read_workspace_view(sess, ws)
   }
 }
