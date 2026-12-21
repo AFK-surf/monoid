@@ -75,6 +75,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Vault", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Stations", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "StationsOverview", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Route, "StationFolder", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Hub", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Scheduling", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Station", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -158,6 +159,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Vault") => "tui.ui.route.vault"
     (Surface::Route, "Stations") => "tui.ui.route.stations"
     (Surface::Route, "StationsOverview") => "tui.ui.route.stationsOverview"
+    (Surface::Route, "StationFolder") => "tui.ui.route.stationFolder"
     (Surface::Route, "Hub") => "tui.ui.route.hub"
     (Surface::Route, "Scheduling") => "tui.ui.route.scheduling"
     (Surface::Route, "Station") => "tui.ui.route.station"

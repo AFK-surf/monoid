@@ -425,6 +425,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.station" => "Station"
       "tui.ui.route.stationArchiving" => "Station 归档"
       "tui.ui.route.stationBackup" => "Station 备份"
+      "tui.ui.route.stationFolder" => "工作站文件夹"
       "tui.ui.route.stationMove" => "迁移 Station 数据"
       "tui.ui.route.stations" => "Station"
       "tui.ui.route.stationsOverview" => "Station 总览"
@@ -473,6 +474,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.noMessages" => "此对话没有已加载的消息。"
       "tui.ui.settings.docs.permissions" => "请在要授予操作系统权限的设备上，使用 Monoid 桌面端或移动端应用。"
       "tui.ui.settings.docs.pluginView" => "插件的视图以图形方式绘制，请在 Monoid 桌面端、移动端或网页端打开。"
+      "tui.ui.settings.docs.stationFolder" => "请在 Monoid 桌面端或移动端管理工作站文件夹；此处可在 {path} 中查看全部工作站。"
       "tui.ui.settings.docs.waitingForStation" => "等待 {station} 发送此文档。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "正在等待更新说明…"
       "tui.ui.settings.forms.acceptOthers" => "接受其他 Station 的备份"
@@ -1134,6 +1136,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.station" => "Station"
       "tui.ui.route.stationArchiving" => "Station 封存"
       "tui.ui.route.stationBackup" => "Station 備份"
+      "tui.ui.route.stationFolder" => "工作站資料夾"
       "tui.ui.route.stationMove" => "遷移 Station 資料"
       "tui.ui.route.stations" => "Station"
       "tui.ui.route.stationsOverview" => "Station 總覽"
@@ -1182,6 +1185,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.noMessages" => "此對話沒有已載入的訊息。"
       "tui.ui.settings.docs.permissions" => "請在要授予作業系統權限的裝置上，使用 Monoid 桌面版或行動版應用程式。"
       "tui.ui.settings.docs.pluginView" => "外掛的檢視以圖形繪製，請在 Monoid 桌面版、行動版或網頁版開啟。"
+      "tui.ui.settings.docs.stationFolder" => "請在 Monoid 桌面端或行動端管理工作站資料夾；此處可在 {path} 中檢視全部工作站。"
       "tui.ui.settings.docs.waitingForStation" => "等待 {station} 傳送此文件。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "正在等待版本說明…"
       "tui.ui.settings.forms.acceptOthers" => "接受其他 Station 的備份"
@@ -1843,6 +1847,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.station" => "Station"
       "tui.ui.route.stationArchiving" => "Station のアーカイブ"
       "tui.ui.route.stationBackup" => "Station のバックアップ"
+      "tui.ui.route.stationFolder" => "ステーションフォルダー"
       "tui.ui.route.stationMove" => "Station データの移行"
       "tui.ui.route.stations" => "Station"
       "tui.ui.route.stationsOverview" => "Station 一覧"
@@ -1891,6 +1896,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.noMessages" => "このチャットには読み込まれたメッセージがありません。"
       "tui.ui.settings.docs.permissions" => "オペレーティングシステムの権限を付与したいデバイスで、Monoid のデスクトップ版またはモバイル版アプリを使用してください。"
       "tui.ui.settings.docs.pluginView" => "プラグインの画面はグラフィックで描画されます。Monoid のデスクトップ版、モバイル版、または Web 版で開いてください。"
+      "tui.ui.settings.docs.stationFolder" => "ステーションフォルダーの管理は Monoid デスクトップまたはモバイルアプリで行います。ここでは {path} からすべてのステーションを確認できます。"
       "tui.ui.settings.docs.waitingForStation" => "{station} がこのドキュメントを送信するのを待っています。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "リリースノートを待っています…"
       "tui.ui.settings.forms.acceptOthers" => "他の Station のバックアップを受け入れる"
@@ -2552,6 +2558,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.station" => "Station"
       "tui.ui.route.stationArchiving" => "Station 보관"
       "tui.ui.route.stationBackup" => "Station 백업"
+      "tui.ui.route.stationFolder" => "스테이션 폴더"
       "tui.ui.route.stationMove" => "Station 데이터 이전"
       "tui.ui.route.stations" => "Station"
       "tui.ui.route.stationsOverview" => "Station 현황"
@@ -2600,6 +2607,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.noMessages" => "이 대화에 불러온 메시지가 없습니다."
       "tui.ui.settings.docs.permissions" => "운영 체제 권한을 부여하려는 기기에서 Monoid 데스크톱 또는 모바일 앱을 사용하세요."
       "tui.ui.settings.docs.pluginView" => "플러그인 화면은 그래픽으로 그려집니다. Monoid 데스크톱, 모바일 또는 웹에서 여세요."
+      "tui.ui.settings.docs.stationFolder" => "스테이션 폴더 관리는 Monoid 데스크톱 또는 모바일 앱에서 할 수 있습니다. 여기서는 {path}에서 모든 스테이션을 확인할 수 있습니다."
       "tui.ui.settings.docs.waitingForStation" => "{station}에서 이 문서를 보내기를 기다리는 중입니다."
       "tui.ui.settings.docs.waitingReleaseNotes" => "릴리스 노트를 기다리는 중…"
       "tui.ui.settings.forms.acceptOthers" => "다른 Station의 백업 허용"
@@ -3261,6 +3269,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.station" => "Station"
       "tui.ui.route.stationArchiving" => "Station archiving"
       "tui.ui.route.stationBackup" => "Station backups"
+      "tui.ui.route.stationFolder" => "Station folder"
       "tui.ui.route.stationMove" => "Move station data"
       "tui.ui.route.stations" => "Stations"
       "tui.ui.route.stationsOverview" => "Station fleet"
@@ -3309,6 +3318,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.noMessages" => "No messages loaded for this chat."
       "tui.ui.settings.docs.permissions" => "Use the Monoid desktop or mobile app on the device where you want to grant operating system permissions."
       "tui.ui.settings.docs.pluginView" => "A plugin's view is drawn with graphics. Open it in Monoid desktop, mobile or web."
+      "tui.ui.settings.docs.stationFolder" => "Manage Station folders in the Monoid desktop or mobile app; use {path} here to view all stations."
       "tui.ui.settings.docs.waitingForStation" => "Waiting for {station} to send this document."
       "tui.ui.settings.docs.waitingReleaseNotes" => "Waiting for release notes…"
       "tui.ui.settings.forms.acceptOthers" => "Accept other stations' backups"
@@ -3975,6 +3985,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.route.station",
     "tui.ui.route.stationArchiving",
     "tui.ui.route.stationBackup",
+    "tui.ui.route.stationFolder",
     "tui.ui.route.stationMove",
     "tui.ui.route.stations",
     "tui.ui.route.stationsOverview",
@@ -4023,6 +4034,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.settings.docs.noMessages",
     "tui.ui.settings.docs.permissions",
     "tui.ui.settings.docs.pluginView",
+    "tui.ui.settings.docs.stationFolder",
     "tui.ui.settings.docs.waitingForStation",
     "tui.ui.settings.docs.waitingReleaseNotes",
     "tui.ui.settings.forms.acceptOthers",
