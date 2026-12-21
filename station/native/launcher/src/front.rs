@@ -107,7 +107,8 @@ pub const STREAMS: u64 = 8;
 /// 27: screen_dgram bypasses RS parity on clean LAN, avoids zero-loss shard clones, and releases stream locks during pacing.
 /// 28: screen_dgram adds AVX2/SSSE3/NEON SIMD GF(256) FEC and backward-compatible packet-level NACK/RTX retransmission.
 /// 29: screen_dgram adds KIND_CAPS / KIND_POINTER 18-byte hover mouse datagram bypass with causal (epoch, seq) ordering.
-pub const GENERATION: u64 = 29;
+/// 30: swarm-discovery stops per-interface mDNS receivers and drops their UDP 5353 sockets on RemoveInterface so flapping VM bridges do not leak sockets.
+pub const GENERATION: u64 = 30;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

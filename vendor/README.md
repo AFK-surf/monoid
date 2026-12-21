@@ -59,6 +59,9 @@ the same.
   - src/socket.rs: a failed send on one interface (a VM bridge that takes no multicast) is logged at debug, not
     error, and failing on every interface is said once when it starts (and once when it ends), not with every
     announcement: both recur with each one (twice a second on a Mac that denies the process the local network).
+  - src/guardian.rs, src/receiver.rs: receivers exit on `NoMoreSenders` so `RemoveInterface` actually stops the
+    per-interface task and drops its UDP 5353 socket instead of leaking it; `guardian` holds the main v4/v6 receiver
+    handles, ignores duplicate `AddInterface` requests, and keeps running when a dynamic interface receiver exits.
 - **iroh-mdns-address-lookup 0.4.0** (src/lib.rs)
   - Multicast goes out on, and is received from, every local IPv4 interface (swarm-discovery's `add_interface_v4`),
     not only the default route's. A machine on two networks was only announced on the first.
