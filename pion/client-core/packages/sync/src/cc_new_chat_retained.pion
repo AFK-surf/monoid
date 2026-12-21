@@ -168,7 +168,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
               chosen.push(present::picked_value(r))
               chosen.push(base_codec::json_bool(src.ready_for(choice, r)))
             }
-            let merged = present::resolve_choice(a.options, choice, self.lang)
+            let merged = a.resolve_choice(self.lang)
+            chosen.push(present::cj_opt_num(merged.context))
             chosen.push(present::ch_str_arr(merged.efforts))
           }
         }

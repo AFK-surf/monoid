@@ -376,13 +376,8 @@ test "choose auto: open new picker follows pool changes and links until pinned" 
 test "choose auto: context and effort must be offered together" {
   let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
   let here = ch_st("st3")
-  let caps = fn(window : String, effort : String) -> String {
-    union_overview("gpt-6-astra", "codex", 0,
-      extra=",\"contextCaps\":{\"runtimes\":[\"codex\"],\"least\":100000,\"windows\":{\"gpt-6-astra\":" + window + "}}",
-      profile=",\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"" + effort + "\"]}}}")
-  }
-  ch_overview(core, "st3", caps("200000", "xhigh"))
-  ch_overview(core, "st2", caps("1000000", "low"))
+  ch_overview(core, "st3", union_caps("gpt-6-astra", 200000, "xhigh"))
+  ch_overview(core, "st2", union_caps("gpt-6-astra", 1000000, "low"))
   let both = "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":\"xhigh\",\"context\":1000000}"
   let key = choose_auto_choice_key(CH_WS)
   let saved = fn() -> base_codec::Json { core.choose_record(key).unwrap_or(base_codec::Json::Null) }
@@ -401,5 +396,78 @@ test "choose auto: context and effort must be offered together" {
   match core.choose_ask_on(here, "new", None, preview=true) {
     Ok(ask) => check_effort(ask, "preview after capabilities change")
     Err(e) => panic(e.message)
+  }
+}
+
+fn union_caps(model : String, window : Int, effort : String) -> String {
+  union_overview(model, "codex", 0,
+    extra=",\"contextCaps\":{\"runtimes\":[\"codex\"],\"least\":100000,\"windows\":{\"" + model + "\":" + window.to_string() + "}}",
+    profile=",\"check\":{\"modelEfforts\":{\"codex\":{\"" + model + "\":[\"" + effort + "\"]}}}")
+}
+
+fn union_check_choice(v : base_codec::Json, model : String, effort : Option[String], context : Option[Double], label : String) -> Unit {
+  ch_must(ch_s(v, "model") == model && present::cj_text(v, "effort") == effort && present::cj_num(v, "context") == context, label + " " + base_codec::json_stringify(v))
+}
+
+fn union_check_views(core : ClientCore, model : String, effort : Option[String], context : Option[Double]) -> Unit {
+  let page = core.choose_new_chat(CH_WS)
+  union_check_choice(present::cj_at(present::cj_at(page, "pick"), "value"), model, effort, context, "closed picker")
+  match core.choose_ask_on(ch_st("st3"), "new", None, preview=true) {
+    Ok(ask) => union_check_choice(ask, model, effort, context, "preview")
+    Err(e) => panic(e.message)
+  }
+}
+
+test "choose auto: changing model keeps the supported context" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st3", union_caps("model-one", 1000000, "max"))
+  ch_overview(core, "st2", union_caps("model-two", 1000000, "low"))
+  union_choose(core, "{\"model\":\"model-one\",\"runtime\":\"codex\",\"effort\":\"max\",\"context\":1000000}")
+  let saved = fn() -> base_codec::Json { core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null) }
+  union_check_choice(saved(), "model-one", Some("max"), Some(1000000.0), "original record")
+  union_choose(core, "{\"model\":\"model-two\"}")
+  union_check_choice(saved(), "model-two", None, Some(1000000.0), "updated record")
+  union_check_views(core, "model-two", None, Some(1000000.0))
+}
+
+test "choose auto: closed picker and preview track a change in station capabilities" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let model = "gpt-6-astra"
+  ch_overview(core, "st3", union_caps(model, 1000000, "xhigh"))
+  ch_overview(core, "st2", union_caps(model, 1000000, "low"))
+  union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":\"xhigh\",\"context\":1000000}")
+  union_check_views(core, model, Some("xhigh"), Some(1000000.0))
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page = core.choose_new_chat(CH_WS)
+  let stamp = core.new_chat_stamp(topic, page)
+  ch_must(stamp.is_some() && core.new_chat_retained_answer(topic, page, stamp.unwrap_or("")).is_some(), "keep retained page before change")
+  ch_overview(core, "st3", union_caps(model, 200000, "xhigh"))
+  ch_must(stamp.is_some() && core.new_chat_retained_answer(topic, page, stamp.unwrap_or("")).is_none(), "invalidate retained page")
+  union_check_views(core, model, Some("xhigh"), None)
+  let panel = cf_panel(core, ch_st("st3"))
+  union_check_choice(present::cj_at(panel, "value"), model, Some("xhigh"), None, "panel value")
+  ch_must(!present::cj_true(panel, "changed"), "panel untouched after drift")
+  union_choose(core, "{\"effort\":\"\"}")
+  let saved = core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null)
+  union_check_choice(saved, model, None, None, "clear effort after drift")
+}
+
+test "choose auto: accumulated picker changes keep the field that differs from the saved choice" {
+  for had_effort in [true, false] {
+    let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+    let model = "gpt-6-astra"
+    ch_overview(core, "st3", union_caps(model, 200000, "xhigh"))
+    ch_overview(core, "st2", union_caps(model, 1000000, "low"))
+    let original = if had_effort { "\"effort\":\"xhigh\"" } else { "\"context\":1000000" }
+    let changed = if had_effort { "\"context\":1000000" } else { "\"effort\":\"xhigh\"" }
+    union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"," + original + "}")
+    let params = "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\""
+    let _ = ch_ok(core, 1, "pick.set", params + "," + original + "}")
+    let _ = ch_ok(core, 2, "pick.set", params + "," + changed + "}")
+    let e = if had_effort { None } else { Some("xhigh") }
+    let c = if had_effort { Some(1000000.0) } else { None }
+    union_check_choice(present::cj_at(cf_panel(core, ch_st("st3")), "next"), model, e, c, "panel")
+    let _ = ch_ok(core, 3, "pick.save", params + "}")
+    union_check_choice(core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null), model, e, c, "saved draft")
   }
 }

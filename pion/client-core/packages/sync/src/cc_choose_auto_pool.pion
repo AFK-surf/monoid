@@ -309,6 +309,29 @@ fn AutoOptions::offers(self : AutoOptions, mid : Option[String], rt : String, ca
   false
 }
 
+// A draft may repeat the saved effort while changing only the context.
+fn auto_prefer_context(draft : base_codec::Json, prev : base_codec::Json) -> Bool {
+  if !present::cj_in(draft, "context") { return false }
+  if !present::cj_in(draft, "effort") { return true }
+  let dm = present::cj_text(draft, "model")
+  if dm.is_some() && dm != present::cj_text(prev, "model") { return false }
+  let dr = present::cj_text(draft, "runtime")
+  if dr.is_some() && dr != present::cj_text(prev, "runtime") { return false }
+  present::context_of(present::cj_get(draft, "context")) != present::context_of(present::cj_get(prev, "context")) &&
+  present::cj_text(draft, "effort") == present::cj_text(prev, "effort")
+}
+
+fn AutoOptions::resolve_choice(self : AutoOptions, lang : String) -> present::Resolved {
+  let r = present::resolve_choice(self.options, self.choice, lang)
+  if r.effort.is_some() && r.context.is_some() {
+    let mid = match r.entry { Some(e) => cj_string(e, "model"); None => None }
+    if !self.offers(mid, r.runtime.unwrap_or(""), "combo", lang, effort=r.effort, context=r.context) {
+      return present::Resolved::{ ..r, context: None }
+    }
+  }
+  r
+}
+
 fn AutoOptions::missing(self : AutoOptions, opt : base_codec::Json, lang : String) -> Array[String] {
   let out : Array[String] = []
   let entries = self.by_key.get(auto_option_key(opt))
