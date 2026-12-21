@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { planMatrix } from "./plan-matrix.ts";
@@ -320,20 +320,11 @@ test("station-host-linux-bin builds the shared host once with slot station-host-
   }
 });
 
-function casHash(yml: string, name: string) {
-  const line = yml.split("\n").find((l) => l.trimStart().startsWith(`${name}:`));
-  const call = line?.match(/hashFiles\([^)]*\)/)?.[0];
-  assert.ok(call, `${name} must call hashFiles`);
-  return call;
-}
+const casAction = join(root, ".github/actions/pion-cas");
+const casInputs = JSON.parse(readFileSync(join(casAction, "inputs.json"), "utf8"));
 
-test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", () => {
+test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", (t) => {
   const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
-  const hostSources = casHash(action, "HOST_SOURCES");
-  assert.ok(hostSources.includes("'pion/station-host/**'"));
-  assert.ok(hostSources.includes("'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml'"));
-  assert.equal(casHash(action, "HOST_GIT_LOCKS"), "hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock')");
-
   const extractStep = (stepId: string) => {
     const marker = `    - id: ${stepId}\n`;
     const start = action.indexOf(marker);
@@ -360,26 +351,16 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(step.includes("SLOT: ${{ inputs.slot }}"));
   }
   assert.ok(keyStep.includes("SCOPE: ${{ steps.scope.outputs.scope }}"));
-  assert.equal(action.match(/hashFiles\(/g)?.length, 8);
-  const station = "steps.scope.outputs.scope == 'station'";
-  const host = "steps.scope.outputs.scope == 'host'";
-  const core = "steps.scope.outputs.scope == 'core'";
-  const guards = {
-    TOOLCHAIN: `${restore} && steps.scope.outputs.scope != 'core'`,
-    CORE_TOOLCHAIN: `${restore} && ${core}`,
-    SOURCES: station,
-    GIT_LOCKS: station,
-    HOST_SOURCES: host,
-    HOST_GIT_LOCKS: host,
-    CORE_SOURCES: core,
-    CORE_GIT_LOCKS: core,
+  assert.doesNotMatch(keyStep, /hashFiles\(/);
+  const fixture = mkdtempSync(join(tmpdir(), "pion-cas-inputs-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const put = (path: string, text = path) => {
+    const file = join(fixture, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
   };
-  for (const [name, guard] of Object.entries(guards)) {
-    const line = `        ${name}: \${{ ${guard} && ${casHash(keyStep, name)} || '' }}`;
-    assert.ok(keyStep.split("\n").includes(line), `guard ${name} with ${guard}`);
-  }
 
-  const runKey = (slot: string, parts = "", cwd = root) => {
+  const runKey = (slot: string, parts = "", cwd = fixture, actionDir = casAction) => {
     const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
     try {
       const ghEnv = join(tmp, "env");
@@ -404,15 +385,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
           ...env,
           GITHUB_OUTPUT: ghOut,
           SCOPE: scope,
-          SEED: "",
-          TOOLCHAIN: scope !== "core" ? "a".repeat(64) : "",
-          CORE_TOOLCHAIN: scope === "core" ? "c".repeat(64) : "",
-          SOURCES: scope === "station" ? "1".repeat(64) : "",
-          HOST_SOURCES: scope === "host" ? "2".repeat(64) : "",
-          CORE_SOURCES: scope === "core" ? "5".repeat(64) : "",
-          GIT_LOCKS: scope === "station" ? "3".repeat(64) : "",
-          HOST_GIT_LOCKS: scope === "host" ? "4".repeat(64) : "",
-          CORE_GIT_LOCKS: scope === "core" ? "6".repeat(64) : "",
+          SEED: "other",
+          GITHUB_ACTION_PATH: actionDir,
         },
       });
       assert.equal(res.status, 0, res.stderr);
@@ -431,6 +405,21 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     }
   };
 
+  // Golden digests from actions/runner v2.338.2 with the original hashFiles arguments.
+  const empty = runKey("station-host");
+  assert.equal(empty.key, "pion-cas-v2-station-host--");
+  assert.equal(empty.git_key, "pion-station-git-host-v2-");
+  for (const path of [
+    "station/TOOLCHAIN", "station/.dot", "station/A", "station/a-dir/x", "station/a-file", "station/pion.lock",
+    "station-main/child/pion.lock", "station-test-harness/pion.lock", "station-host/pion.lock",
+    "station-host/a/pion.lock", "station-host/a/test_test.pion", "station-host/extra/Pion.LOCK",
+    "tools/codecgen/packages/codecgen_rt/source", "tools/codecgen/pion.toml", "tools/codecgen/ignored",
+    "sched/packages/sched_core/source", "rules/pion.lock", "base/pion.lock", "app/TOOLCHAIN",
+    "client-core/pion.toml", "client-core/pion.lock", "client-core/packages/lib/pion.lock",
+  ]) put("pion/" + path);
+  const tc = "810d1c71844066b3d4fa6f047d260ec7c1a9c7982fec17ed4bf68c3141bd0cf0";
+  const hostSources = "842fb3fe69509178a1172d583518e468c7d984903ae998ca8d013569ad58dc50";
+  const stationSources = "f20d7fe9ce712850ba523448dedb174a61bb0f4390f273bd1ce8d3a11eb67da4";
   for (const [slot, parts] of [
     ["station-host", ""],
     ["pipeline-station-host-macos", ""],
@@ -441,8 +430,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-host-v2-");
     assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
-    assert.equal(out.git_key, `pion-station-git-host-v2-${"4".repeat(64)}`);
-    assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
+    assert.equal(out.git_key, `pion-station-git-host-v2-187b218e2519c7260fd1cf9930919dea294ff5296a4cc0bdf3fbf7e84b217648`);
+    assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${hostSources}`);
+    assert.equal(out.seed_key, `pion-cas-v2-other-${tc}-${hostSources}`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
     assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v2-$/);
   }
@@ -458,16 +448,43 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-v2-${"3".repeat(64)}`);
-    assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
+    assert.equal(out.git_key, `pion-station-git-v2-787761148813b0b91f02e598f468c03f8a29d24a966bf4c92242038a98732b90`);
+    assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${stationSources}`);
   }
 
   const coreOut = runKey("station-host-token");
   assert.equal(coreOut.git_scope, "core", "station-host-token scope");
   assert.equal(coreOut.git_prefix, "pion-client-core-git-v2-");
   assert.equal(coreOut.git_seed_prefix, "");
-  assert.equal(coreOut.git_key, `pion-client-core-git-v2-${"6".repeat(64)}`);
-  assert.equal(coreOut.key, `pion-cas-v2-station-host-token-${"c".repeat(64)}-${"5".repeat(64)}`);
+  assert.equal(coreOut.git_key, `pion-client-core-git-v2-38411fa5edb462e479a8d704c847c2737a5b325e107b78b1579a0958440cb646`);
+  assert.equal(coreOut.key, `pion-cas-v2-station-host-token-0cd2a62a0e7c7dd19cd1a83f75bc1b030996b2a71f82354c32a923f3fd02145b-47c1215b5f3e3a99e36b09d5a3cac95f0afe32f16f505b4b10179c5c23ebe242`);
+
+  const reordered = structuredClone(casInputs);
+  reordered.host.sources.reverse();
+  put("hash.mjs", readFileSync(join(casAction, "hash.mjs"), "utf8"));
+  put("inputs.json", JSON.stringify(reordered));
+  const reversed = runKey("station-host", "", fixture, fixture);
+  assert.match(reversed.key!, new RegExp(`^pion-cas-v2-station-host-${tc}-[a-f0-9]{64}$`));
+  assert.notEqual(reversed.key, `pion-cas-v2-station-host-${tc}-${hostSources}`);
+
+  // A sparse station checkout omits tests. File links contribute their bytes once per path.
+  rmSync(join(fixture, "pion/station-host/a/test_test.pion"));
+  const sparse = runKey("station-host");
+  assert.equal(sparse.key, `pion-cas-v2-station-host-${tc}-06413e1086bbe4af38182296d14ca702718289b1a2025d1f1711a21e79e30393`);
+  assert.equal(runKey("main-unit-linux-x64").key, `pion-cas-v2-main-unit-linux-x64-${tc}-${stationSources}`);
+  put("pion/station-host/extra/Pion.LOCK", "edited");
+  assert.notEqual(runKey("station-host").key, sparse.key);
+  assert.equal(runKey("station-host").git_key, sparse.git_key);
+  if (process.platform !== "win32") {
+    symlinkSync("../station", join(fixture, "pion/station-host/linked-dir"));
+    symlinkSync("../station/A", join(fixture, "pion/station-host/linked-file"));
+    const linked = runKey("station-host");
+    assert.equal(linked.key, `pion-cas-v2-station-host-${tc}-205425b4c7265bb75537ca7414d1a45442531681888c3d1931a97b299cfbef01`);
+    assert.equal(linked.git_key, sparse.git_key);
+    // Runner v2.338.2 stats matched links and fails before emitting a partial key.
+    symlinkSync("missing", join(fixture, "pion/station-host/dangling"));
+    assert.throws(() => runKey("station-host"), /ENOENT.*dangling/);
+  }
 
   // Divergent host net rev: host scope switches toolchain segment to the 40-hex net rev (still valid is_long_hex for cache_prune).
   const divergeDir = mkdtempSync(join(tmpdir(), "pion-cas-diverge-"));
@@ -479,9 +496,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     writeFileSync(join(divergeDir, "pion/station-host/pion.lock"), `[[package]]\nname = "net"\nrev = "${hostNetRev}"\nsubdir = "std/net"\n`);
     const hostOut = runKey("station-host", "", divergeDir);
     assert.equal(hostOut.prefix, `pion-cas-v2-station-host-${hostNetRev}-`);
-    assert.equal(hostOut.key, `pion-cas-v2-station-host-${hostNetRev}-${"2".repeat(64)}`);
+    assert.equal(hostOut.key, `pion-cas-v2-station-host-${hostNetRev}-71f453d86cf1fbb61d5b8f4d36708fc107a96d80c8dd979fd80d6106f6d44e2b`);
     const stationOut = runKey("main-unit-linux-x64", "", divergeDir);
-    assert.equal(stationOut.prefix, `pion-cas-v2-main-unit-linux-x64-${"a".repeat(64)}-`);
+    assert.equal(stationOut.prefix, `pion-cas-v2-main-unit-linux-x64-30708bd220da54e69e7abc641e5bee37ccda7dfe83c7c0ef8e7f6ccf8f85bf6d-`);
   } finally {
     rmSync(divergeDir, { recursive: true, force: true });
   }
@@ -1067,11 +1084,11 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.match(warmer, /github\.ref == 'refs\/heads\/main'/);
 
   // The warmer must hash the same files. The cache version also depends on the literal path.
-  for (const name of ["HOST_SOURCES", "HOST_GIT_LOCKS"]) {
-    const expected = `${name}: \${{ ${casHash(pionCas, name)} }}`;
-    assert.ok(warmer.split("\n").some((l) => l.trim() === expected), `macos-pion-cache.yml ${name} must match pion-cas/action.yml`);
-  }
-  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
+  const host = casInputs.host;
+  const patterns = (paths: string[]) => paths.map(path => `'${path}'`).join(", ");
+  assert.ok(warmer.includes(`HOST_SOURCES: \${{ hashFiles(${patterns(host.sources)}) }}`));
+  assert.ok(warmer.includes(`HOST_GIT_LOCKS: \${{ hashFiles('pion/station-host/pion.lock', ${patterns(host.locks)}) }}`));
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$locks") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));

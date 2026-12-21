@@ -2,6 +2,7 @@
 """Unit tests for pion/station-main/scripts/ci_plan_pion_station_main.py."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -56,7 +57,8 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
 
 
 class TestPionCas(unittest.TestCase):
-    action = (REPO_ROOT / ".github/actions/pion-cas/action.yml").read_text(encoding="utf-8")
+    action_dir = REPO_ROOT / ".github/actions/pion-cas"
+    action = (action_dir / "action.yml").read_text(encoding="utf-8")
 
     def step(self, name: str) -> str:
         return self.action.split(f"    - id: {name}\n", 1)[1].split("\n    - ", 1)[0]
@@ -73,19 +75,28 @@ class TestPionCas(unittest.TestCase):
 
     def test_seed_uses_slot_toolchain_and_sources(self) -> None:
         script = textwrap.dedent(self.step("key").split("      run: |\n", 1)[1])
+        # hashFiles hashes the concatenated binary file digests in root order.
+        toolchain = hashlib.sha256(b"tc").digest()
+        tc = hashlib.sha256(toolchain).hexdigest()
+        sources = hashlib.sha256(toolchain + hashlib.sha256(b"src").digest()).hexdigest()
         for seed in ("station-host", ""):
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
-                output = pathlib.Path(tmp) / "output"
+                root = pathlib.Path(tmp)
+                (root / "pion/station").mkdir(parents=True)
+                (root / "pion/station/TOOLCHAIN").write_bytes(b"tc")
+                (root / "pion/station-host").mkdir()
+                (root / "pion/station-host/main.pion").write_bytes(b"src")
+                output = root / "output"
                 env = dict(os.environ, SLOT="station-host-upkeep", SEED=seed, SCOPE="host",
-                           TOOLCHAIN="tc", SOURCES="", HOST_SOURCES="src", HOST_GIT_LOCKS="locks",
-                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(pathlib.Path(tmp) / "env"))
+                           GITHUB_ACTION_PATH=str(self.action_dir),
+                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(root / "env"))
                 subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, check=True)
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertEqual(values["key"], "pion-cas-v2-station-host-upkeep-tc-src")
-                self.assertEqual(values["prefix"], "pion-cas-v2-station-host-upkeep-tc-")
+                self.assertEqual(values["key"], f"pion-cas-v2-station-host-upkeep-{tc}-{sources}")
+                self.assertEqual(values["prefix"], f"pion-cas-v2-station-host-upkeep-{tc}-")
                 if seed:
-                    self.assertEqual(values["seed_key"], "pion-cas-v2-station-host-tc-src")
-                    self.assertEqual(values["seed_prefix"], "pion-cas-v2-station-host-tc-")
+                    self.assertEqual(values["seed_key"], f"pion-cas-v2-station-host-{tc}-{sources}")
+                    self.assertEqual(values["seed_prefix"], f"pion-cas-v2-station-host-{tc}-")
                 else:
                     self.assertNotIn("seed_key", values)
                     self.assertNotIn("seed_prefix", values)
