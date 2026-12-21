@@ -414,9 +414,10 @@ fn burst_same_peeks(prev : base_codec::Json, p : base_codec::Json) -> Bool {
 }
 
 // Run after validation, including for slices already coalesced before their deferred parse.
-// Save displaced shared rows by surviving slot: the same id can recur across a barrier.
-fn coalesce_burst_sessions_and_shared(told : Array[Option[ParsedSseEvent]], head : Option[String]) -> Map[Int, Array[base_codec::Json]] {
-  let displaced : Map[Int, Array[base_codec::Json]] = Map::new()
+// Save displaced shared rows by surviving slot, each with its own event id (what a list read's head covers of it): the
+// same id can recur across a barrier.
+fn coalesce_burst_sessions_and_shared(told : Array[Option[ParsedSseEvent]], head : Option[String]) -> Map[Int, Array[(base_codec::Json, Option[String])]] {
+  let displaced : Map[Int, Array[(base_codec::Json, Option[String])]] = Map::new()
   if told.length() < 2 { return displaced }
   let last_session : Map[String, (Int, ParsedSseEvent)] = Map::new()
   let pending_for : Map[String, Array[(Int, Int64)]] = Map::new()
@@ -492,7 +493,7 @@ fn coalesce_burst_sessions_and_shared(told : Array[Option[ParsedSseEvent]], head
           told[at] = None
           let rows = displaced.get(at).unwrap_or([])
           displaced.remove(at)
-          if !protocol::json_equal(prev, p) { rows.push(prev) }
+          if !protocol::json_equal(prev, p) { rows.push((prev, old.ev.id)) }
           if rows.length() > 0 { displaced.set(i, rows) }
         }
         last_shared.set(id, (i, item))

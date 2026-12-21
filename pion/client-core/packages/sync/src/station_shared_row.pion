@@ -17,6 +17,8 @@ struct StagedShared {
   rows : Array[base_codec::Json]
   reading : Int
   fence : String
+  // the list read (`shared_list_read_gen`) it answers
+  read_gen : Int64
 }
 
 fn StationEvents::cancel_marks_retry(self : StationEvents) -> Unit {
@@ -279,7 +281,7 @@ fn kept_marks_rows(payload : base_codec::Json) -> Option[Array[(String, String, 
 }
 
 fn StationEvents::hold_shared_rows(self : StationEvents) -> Bool {
-  self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
+  self.marks_pending || (self.shared_refetch && !self.woke.shared_slice_draining) || (self.shared_viewer.is_none() && self.is_running())
 }
 
 fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
@@ -292,10 +294,11 @@ fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.shared_list_read = false
   self.shared_list_read_gen += 1L
   self.shared_refetch = false
-  self.staged_shared = None
+  self.clear_staged_shared()
   self.woke.staged_archive_epoch = None
-  self.woke.staged_shared_tag = None
-  self.shared_events.clear()
+  self.woke.shared_watermark = None
+  self.woke.shared_unwritten = SharedUnwritten::Unheld
+  self.clear_shared_events()
   self.marks_reads.clear()
   self.rd.clear_hot()
 }
@@ -355,22 +358,24 @@ fn StationEvents::shared_identity_changed(self : StationEvents, b : sql::Burst, 
   shared_any(b.db, "SELECT 1 FROM shared_sidecar WHERE station = ? LIMIT 1", self.station)
 }
 
-fn StationEvents::retold_shared_rows(self : StationEvents, rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if self.shared_events.length() == 0 { return rows }
+/// `watermark`: what the rows' answer covers; that is not told over them (`uncovered_shared_events`).
+fn StationEvents::retold_shared_rows(self : StationEvents, rows : Array[base_codec::Json], watermark~ : SharedWm = SharedWm::none()) -> Array[base_codec::Json] {
+  let events = self.uncovered_shared_events(watermark)
+  if events.length() == 0 { return rows }
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
   for row in rows {
     let id = j_str(row, "id")
     seen.set(id, true)
-    match self.shared_events.get(id) {
+    match events.get(id) {
       Some(Some(next)) => out.push(next)
       Some(None) => ()
       None => out.push(row)
     }
   }
-  for id in self.shared_events.keys() {
+  for id in events.keys() {
     if seen.get(id).is_none() {
-      match self.shared_events.get(id) {
+      match events.get(id) {
         Some(Some(row)) => out.push(row)
         _ => ()
       }
@@ -788,7 +793,7 @@ fn StationEvents::reproject_shared_thread_in_burst(
   thread : Int,
   affected : Array[String],
 ) -> sql::SqlResult[Unit] {
-  if self.shared_refetch { return sql::SqlResult::Ok(()) }
+  if self.shared_refetch && !self.woke.shared_slice_draining { return sql::SqlResult::Ok(()) }
   let viewer = match self.shared_viewer {
     Some(v) => v
     None => {
@@ -1269,9 +1274,10 @@ fn StationEvents::drop_shared_row_in_burst(self : StationEvents, b : sql::Burst,
   }
 }
 
-fn StationEvents::apply_retold_shared_removals(self : StationEvents, b : sql::Burst, changed : Array[String]) -> sql::SqlResult[Unit] {
-  for id in self.shared_events.keys() {
-    if self.shared_events.get(id) is Some(None) {
+fn StationEvents::apply_retold_shared_removals(self : StationEvents, b : sql::Burst, changed : Array[String], watermark~ : SharedWm = SharedWm::none()) -> sql::SqlResult[Unit] {
+  let events = self.uncovered_shared_events(watermark)
+  for id in events.keys() {
+    if events.get(id) is Some(None) {
       match self.drop_shared_row_in_burst(b, id, changed) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -1286,12 +1292,14 @@ fn StationEvents::apply_retold_shared_rows(
   b : sql::Burst,
   viewer : SharedViewer,
   changed : Array[String],
+  watermark~ : SharedWm = SharedWm::none(),
 ) -> sql::SqlResult[Unit] {
+  let events = self.uncovered_shared_events(watermark)
   let before = changed.length()
   // (the rows they will be written over, read once for all of them)
   let rows : Array[base_codec::Json] = []
-  for id in self.shared_events.keys() {
-    match self.shared_events.get(id) {
+  for id in events.keys() {
+    match events.get(id) {
       Some(Some(row)) => rows.push(row)
       _ => ()
     }
@@ -1301,8 +1309,8 @@ fn StationEvents::apply_retold_shared_rows(
     sql::SqlResult::Ok(k) => k
   }
   let held_marks = HeldMarksCache::for_rows(rows)
-  for id in self.shared_events.keys() {
-    match self.shared_events.get(id) {
+  for id in events.keys() {
+    match events.get(id) {
       Some(Some(row)) => {
         let marks = match held_marks.get(b, self.station, row) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

@@ -71,13 +71,20 @@ fn s1a_query_scoped(pairs : Array[(String, String)]) -> Bool {
   false
 }
 
+// `event_at`: the event head taken before the read (`stillfail-event`, routes/marks.ts `withEvent`), said on a 2xx answer
+// and on the shared list's `304` (admin.ts `applyS1aTag` keeps it).
 fn answer_member_s1a_or_projected(
   ask : host_mesh::MemberAsk,
   raw_r : host_http::Reply,
   shared_etag : Option[String],
+  event_at~ : Option[String] = None,
 ) -> Unit {
+  let with_event = fn(heads : Array[(String, String)]) -> Array[(String, String)] {
+    if let Some(id) = event_at { heads.push(("stillfail-event", id)) }
+    heads
+  }
   if raw_r.status != 200 {
-    ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+    answer_projected_with_event(ask, raw_r, event_at)
     return
   }
   let at = ask.path.index_of("?")
@@ -108,11 +115,11 @@ fn answer_member_s1a_or_projected(
           let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(heads))
           let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), lang_of(ask.headers) + "\u{0}" + rt_csv, pb)
           if readops_core::if_none_match_hit(inm, tag) {
-            ask.answer_headers(304, [("etag", tag)], "")
+            ask.answer_headers(304, with_event([("etag", tag)]), "")
           } else if s1a_query_has(pairs, "check", "1") {
-            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], "{\"changed\":true}")
+            ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), "{\"changed\":true}")
           } else {
-            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+            ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), pb)
           }
         } else {
           ask.answer(ps, "application/json", pb)
@@ -136,7 +143,7 @@ fn answer_member_s1a_or_projected(
       Some(tag) => {
         let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
         if ps == 200 {
-          ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+          ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), pb)
         } else {
           ask.answer(ps, "application/json", pb)
         }
@@ -145,7 +152,21 @@ fn answer_member_s1a_or_projected(
       None => ()
     }
   }
-  ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+  answer_projected_with_event(ask, raw_r, event_at)
+}
+
+// An answer as it was read, with the event head on a 2xx (`answer_member_s1a_or_projected`'s `event_at`).
+fn answer_projected_with_event(ask : host_mesh::MemberAsk, raw : host_http::Reply, at : Option[String]) -> Unit {
+  match at {
+    Some(id) if raw.status >= 200 && raw.status < 300 => {
+      let kind = base_codec::json_stringify(base_codec::json_obj([
+        ("content-type", base_codec::json_str("application/json")),
+        ("stillfail-event", base_codec::json_str(id)),
+      ]))
+      ask.answer_projected(raw.status, kind, raw.body, once_compat_project)
+    }
+    _ => ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
+  }
 }
 
 // A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …) and what `GET

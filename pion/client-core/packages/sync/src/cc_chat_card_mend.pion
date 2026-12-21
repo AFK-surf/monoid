@@ -166,26 +166,34 @@ fn ClientCore::read_card_row(self : ClientCore, read : CardRead, attempt : Int) 
 /// Commit one row without completing a list read, settling a write or advancing the stream.
 fn StationEvents::commit_card_row(self : StationEvents, row : base_codec::Json) -> Unit {
   if self.hold_shared_rows() {
-    self.shared_events.set(j_str(row, "id"), Some(row))
+    // (a row read alone says no head: no read's answer covers it)
+    self.hold_shared_event(j_str(row, "id"), Some(row), None)
     self.woke.staged_shared_tag = None
     self.woke.staged_delta_tag = None
+    self.woke.staged_shared_wm = self.woke.staged_shared_wm.without_advance()
+    self.woke.staged_delta_wm = self.woke.staged_delta_wm.without_advance()
     return
   }
   let changed : Array[String] = []
   self.rows_told_clear()
+  self.woke.sse_event_id = None
+  let dirty_gen_was = self.woke.shared_dirty_gen
+  let dirty_untracked_was = self.woke.shared_dirty_untracked
+  let dirty_was = self.shared_dirty_mark()
   let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.apply_shared_row(b, row, changed, None, false)
   })
   match result {
     sql::SqlResult::Err(_) => {
+      self.shared_dirty_restore(dirty_gen_was, dirty_untracked_was, dirty_was)
       self.burst_rolled_back()
       self.rows_told_clear()
     }
     sql::SqlResult::Ok(_) => {
       self.burst_committed()
-      if self.shared_list_read {
-        self.shared_events.set(j_str(row, "id"), Some(row))
-      }
+      // (held to be told over a list read out whole; otherwise it stands over any frame held of its row)
+      let id = j_str(row, "id")
+      if self.shared_list_read && self.woke.shared_slice_touched.is_none() { self.hold_shared_event(id, Some(row), None) } else { self.forget_shared_event(id) }
       self.publish_changed_rows(changed, false)
     }
   }

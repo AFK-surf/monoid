@@ -26,7 +26,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   if events.length() == 0 { return sql::SqlResult::Ok(0) }
   let changed_chats : Array[String] = []
   let retold_marks : Array[SharedMarkChange] = []
-  let deferred_rows : Array[(String, Option[base_codec::Json])] = []
+  // (what is held of the shared rows, or let go of as this burst's writes stand over it: done once it commits, in order)
+  let shared_ops : Array[BurstSharedOp] = []
   let before_entry = self.db.table_generation("entry")
   let replaced : Array[(Int, Int)] = []
   let entry_writes = [0]
@@ -109,6 +110,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   )
   let burst_wrote = [false]
   let mirror_losses_before = self.mirror.soon_losses
+  // (what of the shared rows heard this burst holds unwritten, let go of if it is rolled back; what reads are judged by,
+  // put back then)
+  let held_unwritten_now : Array[SharedUnwritten] = [SharedUnwritten::Unheld]
+  let dirty_gen_was = self.woke.shared_dirty_gen
+  let dirty_untracked_was = self.woke.shared_dirty_untracked
+  let dirty_was = self.shared_dirty_mark()
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let held_marks = self.hot_burst_begin(b, told, hold_shared)
     let mut applied = 0
@@ -136,6 +143,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           sql::SqlResult::Ok(Some(committed)) => {
             memory_events.push((ev_name, committed, false))
             applied += 1
+            // (moved to another station: nothing held of it is told here again)
+            match chat_move_of(self.station, payload) {
+              Some((session, Some(dest))) if dest.station != self.station => shared_ops.push(BurstSharedOp::ForgetSession(session))
+              _ => ()
+            }
           }
           _ => ()
         }
@@ -145,14 +157,31 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         memory_events.push((ev_name, payload, ev_again))
         continue
       }
-      if hold_shared || self.shared_list_read {
-        if (ev_name == "chat-shared" && is_shared_chat_row(payload)) || ev_name == "chat-shared-removed" {
-          match j_opt_str(payload, "id") {
-            Some(id) => deferred_rows.push((id, if ev_name == "chat-shared" { Some(payload) } else { None }))
-            None => ()
-          }
-          if hold_shared { continue }
+      // (its head: what a list read's answer covers, `station_shared_watermark.pion`; a coalesced frame keeps the latest's)
+      let eid = valid_watermark(ev.id)
+      // (a frame the list written holds already: heard, the cursor moved above, never told over it)
+      if self.shared_frame_stale(ev_name, payload, eid) { continue }
+      self.woke.sse_event_id = eid
+      if (ev_name == "chat-shared" && is_shared_chat_row(payload)) || ev_name == "chat-shared-removed" {
+        let row_id = j_opt_str(payload, "id")
+        let row_opt = if ev_name == "chat-shared" { Some(payload) } else { None }
+        if hold_shared {
+          if let Some(id) = row_id { shared_ops.push(BurstSharedOp::Hold(id, row_opt, eid)) }
+          if row_id.is_some() && held_unwritten_now[0] is SharedUnwritten::Unheld { held_unwritten_now[0] = SharedUnwritten::InEvents }
+          continue
         }
+        // (one the list a slice at a time is writing holds: never written under it, only the list owed brings it)
+        if self.shared_list_read && self.shared_slice_covers(ev_name, payload, eid) {
+          if row_id.is_some() { held_unwritten_now[0] = SharedUnwritten::NeedsList(self.woke.shared_slice_read_gen) }
+          continue
+        }
+        // (written as it comes: held to be told over a list read out whole, else it stands over any frame held of it;
+        // one a slice under way marks touched)
+        if let Some(id) = row_id {
+          shared_ops.push(if self.shared_list_read && self.woke.shared_slice_touched.is_none() { BurstSharedOp::Hold(id, row_opt, eid) } else { BurstSharedOp::Forget(id) })
+        }
+      } else if ev_name == "chat-shared" {
+        if let Some(id) = j_opt_str(payload, "id") { shared_ops.push(BurstSharedOp::Forget(id)) }
       }
       match station_mark_change(ev_name, payload) {
         Some(mark) => {
@@ -176,16 +205,35 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         (self.on_searched)()
       }
       let first = replaced.length()
+      let changed_before = changed_chats.length()
       match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
           let mut n = count
+          // (rows gone with their session or thread: nothing held of them told again)
+          if ev_name == "session-removed" {
+            match j_opt_str(payload, "key") {
+              Some(k) => if k.length() > 0 { shared_ops.push(BurstSharedOp::ForgetSession(k)) }
+              None => ()
+            }
+          } else if ev_name == "thread-removed" {
+            for ci in changed_before..<changed_chats.length() { shared_ops.push(BurstSharedOp::Forget(changed_chats[ci])) }
+            match j_opt_u64(payload, "id") {
+              Some(th) => shared_ops.push(BurstSharedOp::ForgetThread(th.to_int()))
+              None => ()
+            }
+          }
           // A return to the stored row would skip invalidating the shared tag and
           // reconciling pending chats. Replay this run only on that no-change path.
           if n == 0 && ev_name == "chat-shared" && displaced.get(slot) is Some(rows) {
             displaced.remove(slot)
-            rows.push(payload)
-            for row in rows {
+            rows.push((payload, ev.id))
+            for item in rows {
+              // (each told under its own head: one a written list or a slice under way holds is not told)
+              let row = item.0
+              let reid = valid_watermark(item.1)
+              if self.shared_frame_stale(ev_name, row, reid) || self.shared_slice_covers(ev_name, row, reid) { continue }
+              self.woke.sse_event_id = reid
               match self.apply_one_sse_event(b, ev_name, row, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, held_marks=Some(held_marks)) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(writes) => n += writes
@@ -265,7 +313,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
     // from it. Not where the station said it missed some (read afresh now, `snapshot`'s `reading`).
     // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
-    let shared_not_saved = hold_shared && (deferred_rows.length() > 0 || self.shared_events.length() > 0)
+    let shared_not_saved = !(held_unwritten_now[0] is SharedUnwritten::Unheld) || self.heard_held()
     if !missed_flag[0] && !shared_not_saved {
       match self.cursor.to_keep() {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => deferred_heard[0] = Some(id)
@@ -285,6 +333,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     burst_wrote[0] = b.is_open()
     sql::SqlResult::Ok(applied)
   }, released=Some(self.heard_released(staged)))
+  self.woke.sse_event_id = None
+  if res is sql::SqlResult::Err(_) { self.shared_dirty_restore(dirty_gen_was, dirty_untracked_was, dirty_was) }
   // Only an empty burst can defer its position. A failed write must take
   // the same rollback path before any in-memory changes are published.
   let saved = match (res, deferred_heard[0]) {
@@ -337,7 +387,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.moved(th)
       }
       self.retell_overview(overview_told)
-      for item in deferred_rows { self.shared_events.set(item.0, item.1) }
+      for op in shared_ops { self.apply_burst_shared_op(op) }
+      self.note_shared_unwritten(held_unwritten_now[0])
       if retold_marks.length() > 0 {
         for ticket in self.marks_reads.keys() {
           match self.marks_reads.get(ticket) {
@@ -427,6 +478,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
       self.handoff.opening_missed_pending = next_opening_missed
       if missed_flag[0] {
+        // (what the station missed telling is read afresh: no head kept covers a frame after it)
+        self.woke.shared_watermark = None
         self.woke.missed_in_stream = true
         if real_missed {
           self.resync_needed += 1

@@ -656,6 +656,7 @@ fn StationEvents::apply_one_sse_event_untimed(
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     self.woke.shared_dirty_gen += 1
+    self.note_shared_dirty(cid)
     return match self.drop_shared_row_in_burst(b, cid, changed_chats) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
@@ -1452,6 +1453,7 @@ fn StationEvents::apply_shared_row(
         return sql::SqlResult::Ok(0)
       }
       self.woke.shared_dirty_gen += 1
+      self.note_shared_dirty(cid)
       match self.drop_shared_tag_in_burst(b) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()

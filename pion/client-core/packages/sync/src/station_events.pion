@@ -620,6 +620,8 @@ pub struct StationEvents {
   marks_reads : Map[Int64, Map[String, SharedMarkChange]]
   mut staged_shared : Option[StagedShared]
   shared_events : Map[String, Option[base_codec::Json]]
+  // (the head each of those came with: `hold_shared_event`)
+  shared_event_ids : Map[String, Option[String]]
   mut last_event_id : Option[String]
   mut state : ConnectionState
   mut attempts : Int
@@ -832,6 +834,7 @@ pub fn StationEvents::new(
     marks_reads: Map::new(),
     staged_shared: None,
     shared_events: Map::new(),
+    shared_event_ids: Map::new(),
     last_event_id: None,
     state: ConnectionState::Disconnected("initial"),
     attempts: 0,
