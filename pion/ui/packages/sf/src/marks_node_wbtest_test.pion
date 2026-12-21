@@ -260,3 +260,52 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   if !tu.drawn_instances().is_empty() { panic("unknown kind drew unexpected instances") }
   tu.dispose()
 }
+
+///|
+test "maker_of returns empty for unknown makers and maker_mark_node draws the chip icon instead of anthropic" {
+  if maker_of("", "claude") != "anthropic" { panic("claude runtime should map to anthropic") }
+  if maker_of("", "") != "" { panic("empty maker and runtime should return empty") }
+  if maker_of("unknown-lab", "") != "" { panic("unknown maker without runtime should return empty") }
+  if maker_of("", "unknown-rt") != "" { panic("unknown runtime without maker should return empty") }
+  if maker_of("", "dsh", lend=false) != "" { panic("a maker with no mark should not borrow its runtime's when lend is false") }
+  let prev = drawables.v
+  register_drawables(({ let pairs : Array[(String, pixels::Vector)] = [("maker_anthropic", pixels::Vector::{
+    w: 24.0,
+    h: 24.0,
+    layers: [pixels::VectorPath::{
+      d: "M 0 0 H 24 V 24 H 0 Z",
+      fill: 0x000000FFL,
+      stroke: 0x00000000L,
+      width: 0.0,
+      even_odd: false,
+      sx: 1.0,
+      sy: 1.0,
+      tx: 0.0,
+      ty: 0.0,
+    }],
+  })]; collections::ordered_map_from_array(pairs) }))
+  let t_other = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "", "", 14.0) |> ignore
+  })
+  t_other.draw()
+  let other_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if !other_names.contains("/icon/cpu/") {
+    let got = other_names.join(",")
+    panic("expected unknown maker to draw /icon/cpu/, got \{got}")
+  }
+  let t_anth = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "anthropic", "", 14.0) |> ignore
+  })
+  t_anth.draw()
+  let anth_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if anth_names.contains("/icon/cpu/") {
+    panic("anthropic maker should not draw /icon/cpu/")
+  }
+  drawables.v = prev
+}
