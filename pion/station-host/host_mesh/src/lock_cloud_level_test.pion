@@ -281,7 +281,7 @@ test "an owner's device brings a station of a pinned chain that did not move a n
   let ep = lp_pub_hex(lp_seed(284))
   let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
   let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
-  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let (fs_a, fs_b) = lcl_pair(ws, st_a, st_b)
   // A: pinned, not moved.
   let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
@@ -319,7 +319,7 @@ test "a station with no chain pinned, or its lock turned off, is brought a genes
   let ep = lp_pub_hex(lp_seed(294))
   let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
   let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
-  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let body = "{\"entries\":[" + gen.raw_json + "," + moved_raw + "]}"
   let refused = fn(p : Plane, store : station_cloud::CloudStore, why : String) -> Unit {
     let (status, text) = p.lock_route(viewer, "POST", "", body, 1000L, secs)

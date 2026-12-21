@@ -102,7 +102,7 @@ fn feishu_begin(w : World, job : MemberConnects, asker : Asker, call : ConnectsC
   let v = call.viewer
   let context = if is_obj(prop(input,"bind")) {
     base_codec::json_obj([
-      ("viewer",base_codec::json_obj([("sub",base_codec::json_str(v.sub)),("email",base_codec::json_str(v.email)),("name",base_codec::json_str(v.name)),("role",base_codec::json_str(v.role)),("workspace",base_codec::json_str(v.workspace)),("device",base_codec::json_str(v.device)),("home",base_codec::json_bool(v.home)),("managedByOrg",base_codec::json_bool(v.managed_by_org))])),
+      ("viewer",base_codec::json_obj([("sub",base_codec::json_str(v.sub)),("email",base_codec::json_str(v.email)),("name",base_codec::json_str(v.name)),("role",base_codec::json_str(v.role)),("workspace",base_codec::json_str(v.workspace)),("device",base_codec::json_str(v.device)),("home",base_codec::json_bool(v.home)),("managedByOrg",base_codec::json_bool(v.managed_by_org)), ("orgMode", base_codec::json_str(v.org_mode))])),
       ("lang",base_codec::json_str(call.lang)),
       ("input",base_codec::json_obj([("bind",prop(input,"bind")),("mode",prop(input,"mode")),("requireMention",prop(input,"requireMention")),("feishu",base_codec::json_obj([("threads",base_codec::json_bool(prop(input,"threads") is Bool(true)))]))])),
     ])
@@ -146,7 +146,13 @@ fn scan_viewer_of(j : base_codec::Json, current : Option[base_codec::Json]) -> h
     Some(cloud) => prop(prop(cloud, "org"), "managed") is Bool(true)
     None => true
   }
-  host_mesh::Viewer::{ managed_by_org: managed || (prop(j,"managedByOrg") is Bool(true)),sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
+  // The scan must still have the authority it had when it started.
+  let saved = prop(j,"managedByOrg") is Bool(true)
+  let mode = match current {
+    Some(cloud) if managed && saved && field(j,"orgMode") == "agent" => field(prop(cloud,"org"),"mode")
+    _ => ""
+  }
+  host_mesh::Viewer::{ managed_by_org: managed || saved, org_mode: mode,sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
 }
 
 // Every scan still asked, each on its interval, and each app made whose connect waits to be saved, again after a

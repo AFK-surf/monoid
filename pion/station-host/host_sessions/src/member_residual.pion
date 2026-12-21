@@ -157,7 +157,7 @@ fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobMa
 
 // P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
 fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
-  if !ask.viewer.manages() || !ask.viewer.home {
+  if !ask.viewer.manages_station() || !ask.viewer.home {
     return said(403, "only the home workspace's owners and admins can restart this station")
   }
   if control_fd < 0 {
@@ -185,7 +185,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
     ("POST", 3) if parts[1] == "station" && parts[2] == "cloud-origin" => {
       let a = settings_ask(ask)
       let words = ask_words(w, owner.data, a)
-      if !ask.viewer.manages() || !ask.viewer.home { return Some(Some(said(403, words.tr("station.cloudOrigin.managersOnly", [])))) }
+      if !ask.viewer.manages_station() || !ask.viewer.home { return Some(Some(said(403, words.tr("station.cloudOrigin.managersOnly", [])))) }
       let body = match body_of(a, false) { Some(b) => b; None => return Some(Some(generic(400, "invalid JSON"))) }
       if !is_obj(body) || field(body, "origin") != MONOID_ORIGIN || !(prop(body, "origin") is Str(_)) {
         return Some(Some(said(400, "origin: expected " + MONOID_ORIGIN)))

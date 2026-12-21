@@ -19,7 +19,7 @@ fn rtw_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn rtw_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false,
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "a@example.test",
     email: "a@example.test",
     name: "A",

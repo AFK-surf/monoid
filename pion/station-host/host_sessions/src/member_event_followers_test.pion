@@ -245,3 +245,25 @@ test "MemberEvents followers: login screens respect viewer, replacement, unchang
   host_native::release_shell()
   ds_rm_rf(root)
 }
+
+test "agent promotion updates active and pending member events without replacing subscriptions" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("followers-agent")
+  let inbox = host_mesh::PlaneInbox::new()
+  let owner = viewer_of("w1", true, "owner")
+  let active = host_mesh::MemberAsk::new(owner, "GET", "/events?running=1", "{}", "", 1L, inbox)
+  let pending = host_mesh::MemberAsk::new(owner, "GET", "/events", "{}", "", -2L, inbox)
+  ds_must(ev.open_ready(active, true, fn(_) { None }), "opened")
+  ev.shared.pending_opens.push(pending)
+  ev.agent_promoted(1L)
+  ds_must(ev.shared.pending_opens[0].viewer.manages_station(), "only the matching token")
+  ev.agent_promoted(-2L)
+  for ask in [ev.clients[1L].ask, ev.shared.pending_opens[0]] {
+    ds_must(ask.viewer.managed_by_org && ask.viewer.org_mode == "agent", "agent")
+    ds_must(ask.viewer.manages() && !ask.viewer.manages_station(), "workspace only")
+  }
+  ds_must(ev.samples.followers.running.tokens == [1L], "same follower")
+  ev.shared.pending_opens.clear()
+  ev.gone(1L)
+  ev.db.close()
+}

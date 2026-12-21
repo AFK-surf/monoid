@@ -30,6 +30,7 @@ let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
   pub managed_by_org : Bool
+  pub org_mode : String
   pub sub : String
   pub email : String
   pub name : String
@@ -47,8 +48,26 @@ pub struct Viewer {
 // May read but not write (credential.ts `readOnly`).
 pub fn Viewer::read_only(self : Viewer) -> Bool { self.role == "viewer" }
 
-// Manages the station itself (credential.ts `managesStation`).
-pub fn Viewer::manages(self : Viewer) -> Bool { !self.managed_by_org && (self.role == "owner" || self.role == "admin") }
+// Workspace managers keep their tools when the organization takes control of an agent station.
+pub fn Viewer::manages(self : Viewer) -> Bool {
+  (!self.managed_by_org || self.org_mode == "agent") && (self.role == "owner" || self.role == "admin")
+}
+
+pub fn Viewer::manages_station(self : Viewer) -> Bool {
+  !self.managed_by_org && (self.role == "owner" || self.role == "admin")
+}
+
+fn can_promote_org_agent_in_place(viewer : Viewer, store : station_cloud::CloudStore) -> Bool {
+  !viewer.managed_by_org && store.managed_by_org() && store.org_mode() == "agent" && viewer.home
+}
+
+fn recheck_management(viewer : Viewer, store : station_cloud::CloudStore) -> Option[Viewer] {
+  if viewer.managed_by_org == store.managed_by_org() && viewer.org_mode == store.org_mode() { return Some(viewer) }
+  if can_promote_org_agent_in_place(viewer, store) && store.home() == Some(viewer.workspace) {
+    return Some(Viewer::{ ..viewer, managed_by_org: true, org_mode: store.org_mode() })
+  }
+  None
+}
 
 // A member's request: its path after `/admin/api`, its query included. Answer it once.
 pub struct MemberAsk {
@@ -146,6 +165,7 @@ pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
 pub enum MemberNote {
   Asked(MemberAsk)
   Gone(Int64)
+  AgentPromoted(Int64)
   Ready(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
@@ -317,7 +337,9 @@ struct MemberAsked {
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
 // them ends what was opened before it).
-fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + (if v.managed_by_org { "org" } else { "local" }) + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
+// A home agent keeps the same workspace streams and duplex openers. Recheck the direction of
+// the transition separately, including on credential renewal. Response caches still distinguish modes.
+fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + (if v.managed_by_org && !(v.home && v.org_mode == "agent") { "org:" + v.org_mode } else { "local" }) + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
   doors : Map[Int64,Door]
@@ -457,7 +479,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   // closed, once this hello's answer is out: `member_completed`)
   if kept.anew { self.members.recheck = true }
   match role {
-    Ok(r) => Ok((Viewer::{..viewer,managed_by_org:store.managed_by_org(),role:r},kept.lock_id,named,exp,iat,sid))
+    Ok(r) => Ok((Viewer::{..viewer,managed_by_org:store.managed_by_org(),org_mode:store.org_mode(),role:r},kept.lock_id,named,exp,iat,sid))
     Err((why,reason)) => Err((Some(viewer),why,reason))
   }
 }
@@ -528,7 +550,7 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   if named != "owner" && named != "admin" && named != "member" && named != "viewer" { return Err(("not a member's credential","credential_refused")) }
   let proof = base_codec::json_get(line,"lock").unwrap_or(base_codec::json_null())
   let base = match station_common::json_str_field(proof,"device") { Some(d) if d.length() == 64 => Some(d); _ => station_common::json_str_field(proof,"base") }
-  Ok((Viewer::{ managed_by_org: false,sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
+  Ok((Viewer::{ managed_by_org: false, org_mode: "",sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
 }
 
 fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member" => 1; _ => 0 } }
@@ -588,10 +610,13 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       Err(build_lock_refusal(self.client.store,viewer_opt,why,reason,asked,secs))
     }
     Ok((viewer,lock_id,named,exp,iat,sid)) => {
-      door.viewer = Some(viewer)
+      match door.viewer {
+        Some(old) if recheck_management(old, self.client.store) is None => return Err(build_lock_refusal(self.client.store,None,"station management changed","credential_revoked",asked,secs))
+        _ => ()
+      }
+      self.set_member_viewer(door, viewer)
       door.lock_id = lock_id
       self.members.seen.saw(self.client.store.data,secs,viewer,base_codec::json_get(asked,"lock"),verify_fn=self.client.store.verify_fn,sync_persist=false)
-      self.streams_held(door)
       door.named = named
       door.exp = exp
       door.iat = iat
@@ -624,7 +649,10 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   let store = self.client.store
   let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() { None } else { store.membership(viewer.workspace,secs.to_double()) }
   let m = match membership { Some(m) if !m.is_restricted() => m; _ => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
-  if viewer.managed_by_org != store.managed_by_org() { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
+  let viewer = match recheck_management(viewer, store) {
+    Some(v) => v
+    None => return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked")
+  }
   for r in m.revocations {
     if door.iat <= r.at && ((r.kind == "sub" && r.id == viewer.sub) || (r.kind == "sid" && r.id == door.sid)) { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
   }
@@ -634,7 +662,7 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
   let kept = person_kept(self.members.quarantined)
   match lock_role_in(self.client.store,viewer,door.named,None,kept,secs) {
-    Ok(role) => { door.viewer = Some(Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; self.streams_held(door); mesh_door::StreamGuardVerdict::Allow }
+    Ok(role) => { self.set_member_viewer(door, Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
   }
 }

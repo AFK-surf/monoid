@@ -16,7 +16,7 @@ fn ppcc_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn ppcc_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "alice@example.com", name: "Alice", role: "owner", workspace: ws, home: home, device: "d1", lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "alice@example.com", name: "Alice", role: "owner", workspace: ws, home: home, device: "d1", lock_base: None, lock_proof: None }
 }
 
 let PPCC_HOUR : Int64 = 500000L

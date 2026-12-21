@@ -11,7 +11,7 @@ import "station_store"
 import "station_sys"
 
 fn pa_ask(role : String, method : String, path : String, body : String) -> host_mesh::MemberAsk {
-  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "sub_lin", email: "lin@example.com", name: "", role, workspace: "ws1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "sub_lin", email: "lin@example.com", name: "", role, workspace: "ws1", device: "d", home: true, lock_base: None, lock_proof: None }
   host_mesh::MemberAsk::new(v, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
 }
 

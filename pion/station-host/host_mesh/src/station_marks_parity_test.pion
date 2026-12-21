@@ -162,7 +162,7 @@ fn sm_plane(me : String, peer : String) -> Plane {
 }
 
 fn sm_viewer(role : String) -> Viewer {
-  Viewer::{ managed_by_org: false,
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "ana",
     email: "ana@example.com",
     name: "Ana",

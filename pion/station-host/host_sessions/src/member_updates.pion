@@ -36,7 +36,7 @@ fn updates_route(w : World, owner : TurnOwner, pool : WaitPool, ops : MemberOps,
 }
 
 fn updates_check_gate(ask : host_mesh::MemberAsk, has_door : Bool, words : host_upkeep::Words) -> Option[host_http::Reply] {
-  if !ask.viewer.manages() { return Some(said(403, words.tr("station.admin.updatesManagersOnly", []))) }
+  if !ask.viewer.manages_station() { return Some(said(403, words.tr("station.admin.updatesManagersOnly", []))) }
   if !has_door { return Some(said(404, words.tr("station.admin.updatesUnavailable", []))) }
   if input_of(ask.body) is None { return Some(said(400, "invalid JSON")) }
   None

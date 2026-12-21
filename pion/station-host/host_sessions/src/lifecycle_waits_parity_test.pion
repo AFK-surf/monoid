@@ -253,7 +253,7 @@ test "parity(lifecycle-waits): member delete, lease-held deferred delete, full-p
   let ws_mem = lw_mk_room(dir, "member-room")
   lw_insert_session(db, k_mem, "claude", ws_mem, ws_mem, "sid-mem")
   let mem_inbox = host_mesh::PlaneInbox::new()
-  let mem_viewer = host_mesh::Viewer::{ managed_by_org: false,
+  let mem_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "sub-lin",
     email: "lin@example.com",
     name: "Lin",

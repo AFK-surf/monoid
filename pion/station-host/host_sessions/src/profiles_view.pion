@@ -30,7 +30,7 @@ fn profile_share_state(w : World, data : String) -> base_codec::Json {
 fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
   match viewer {
     None => "local"
-    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + (if v.managed_by_org { "\u{0}org" } else { "" }) + "\u{0}" + v.workspace
+    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + (if v.managed_by_org { "\u{0}org:" + v.org_mode } else { "" }) + "\u{0}" + v.workspace
   }
 }
 

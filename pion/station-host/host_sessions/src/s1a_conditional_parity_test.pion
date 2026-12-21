@@ -21,7 +21,7 @@ fn s1a_take_reply(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
 }
 
 fn s1a_viewer(sub : String, email : String, role : String = "member") -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false,
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: sub,
     email: email,
     name: "User",

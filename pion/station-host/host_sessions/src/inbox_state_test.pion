@@ -4,7 +4,7 @@ test "inbox state is a person's own, LWW merged per key, bounded, and notifies o
   let dir = scratch("inbox_state")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
-  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let other = host_mesh::Viewer::{ ..v, sub: "s2", email: "kai@example.com", name: "Kai" }
   let nosub = host_mesh::Viewer::{ ..v, sub: "" }
 
@@ -160,7 +160,7 @@ test "the chats kept: three devices' 256 long keys merge under the body a statio
   let dir = scratch("inbox_state_long")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
-  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let mut last = ""
   for d in [ib_long_kept("a1a1a1a1a1a1a1a1", 1), ib_long_kept("b2b2b2b2b2b2b2b2", 2), ib_long_kept("c3c3c3c3c3c3c3c3", 3)] {
     if d.to_bytes().length() > INBOX_STATE_BODY_MOST { panic("a device's body over") }

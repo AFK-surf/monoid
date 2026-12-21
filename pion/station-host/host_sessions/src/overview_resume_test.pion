@@ -30,7 +30,7 @@ test "overview resume: a stream coming back is told its device's baseline, so a 
   // (a reset far from the wall clock the resume compares at, drifting within its minute)
   let reset = 4102444800000L
   let drift = reset + 20000L
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let ev = open_member_events("", db, None)
@@ -95,7 +95,7 @@ fn orz_table(rows : Array[String], running : Int = 0) -> String {
 
 test "overview resume: a new running count keeps all twenty rows until the reset approaches" (w : World) {
   station_sys::set_world(w)
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   orz_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let ev = open_member_events("", db, None)

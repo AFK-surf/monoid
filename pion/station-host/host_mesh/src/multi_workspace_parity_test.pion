@@ -174,7 +174,7 @@ test "parity(multi-workspace): per-workspace revocation isolation in verify_memb
 
   // 5) GET /workspaces & POST /workspaces/join RBAC across home/joined owners, admins, and members.
   let mk_viewer = fn(ws : String, role : String) -> Viewer {
-    Viewer::{ managed_by_org: false, sub: "u", name: "A", email: "a@x", role: role, workspace: ws, home: ws == "ws1", device: dev, lock_base: None, lock_proof: None }
+    Viewer::{ managed_by_org: false, org_mode: "", sub: "u", name: "A", email: "a@x", role: role, workspace: ws, home: ws == "ws1", device: dev, lock_base: None, lock_proof: None }
   }
   debug_assert(mk_viewer("ws1", "admin").manages() && mk_viewer("w2", "owner").manages(), "admins/owners manage station")
   debug_assert(!mk_viewer("ws1", "member").manages() && !mk_viewer("w2", "member").manages(), "members do not manage station")

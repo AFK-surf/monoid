@@ -183,7 +183,7 @@ test "parity(new-account-cap): ProfileDoor PUT /profiles/:id cap lifecycle, vali
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", init_cfg.to_bytes(), 384), "write init config")
 
   let door = nac_door(dir)
-  let viewer = host_mesh::Viewer::{ managed_by_org: false,
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1", name: "Owner", email: "owner@example.com", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None,
   }
   let updater = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {

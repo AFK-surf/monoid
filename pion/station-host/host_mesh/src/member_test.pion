@@ -90,7 +90,7 @@ fn MemFs::as_fs(self : MemFs) -> station_cloud::CloudFs {
 test "a home workspace whose lock is named and not here yet lets nobody in by the control plane's word" {
   let fs = MemFs::{ files: Map::new() }
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
-  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let open = station_cloud::CloudStore::open("/d", fs.as_fs())
   match lock_role_in(open, viewer, "owner", None, person_kept(Map::new()), 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"" + times("b", 64) + "\"}")
@@ -124,7 +124,7 @@ test "loopback device dials share station, gateway and forwarded port reservatio
 test "a pending lock file that cannot be read, or does not read as one, still lets nobody in by the control plane's word" {
   let fs = MemFs::{ files: Map::new() }
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
-  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"not hex")
   match lock_role_in(station_cloud::CloudStore::open("/d", fs.as_fs()), viewer, "owner", None, person_kept(Map::new()), 1800000000L) {
     Ok(_) => panic("a corrupt pending lock let a member in")
@@ -143,7 +143,7 @@ test "a member bound to a lock of their own is let in by none of what a hello ma
   let state = match lock::fold([entry], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("genesis folds") }
   let fs = MemFs::{ files: Map::new() }
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
-  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: hex64("d"), home: true, lock_base: Some(hex64("b")), lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: hex64("d"), home: true, lock_base: Some(hex64("b")), lock_proof: None }
   let refused = fn(hello : Option[base_codec::Json], what : String) {
     match personal_role(store, state, viewer, "owner", hello, person_kept(Map::new()), 1800000000L) {
       Ok(_) => panic("let in: " + what)
@@ -190,7 +190,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let (_, e2) = person_entry(2L, Some(h1), "device.remove", "{\"key\":\"" + k1 + "\"}", s2)
   state.persons.set("alice", h0)
   let proof = fn(seed : Bytes, endpoint : String) -> String { match crypto::ed25519_sign(seed, endpoint_signed_bytes("w1", endpoint)) { Ok(s) => base_codec::hex_encode(s); Err(_) => panic("sign") } }
-  let on = fn(seed : Bytes, base : String) -> Viewer { Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "ep-" + base.slice(0, 8), home: true, lock_base: Some(base), lock_proof: Some(proof(seed, "ep-" + base.slice(0, 8))) } }
+  let on = fn(seed : Bytes, base : String) -> Viewer { Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "ep-" + base.slice(0, 8), home: true, lock_base: Some(base), lock_proof: Some(proof(seed, "ep-" + base.slice(0, 8))) } }
   let hello = fn(entries : Array[base_codec::Json]) -> Option[base_codec::Json] { Some(base_codec::json_obj([("lock", base_codec::json_obj([("person", base_codec::json_arr(entries))]))])) }
   let fs = MemFs::{ files: Map::new() }
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
@@ -238,7 +238,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   let (k5, b5) = device_of(s5)
   let (h0b, f0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k5 + "\",\"id\":\"" + b5 + "\",\"label\":\"Work phone\"}}", s5)
   state2.persons.set("alice", h0b)
-  let in_w2 = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w2", device: "ep-w2", home: false, lock_base: Some(b5), lock_proof: Some(match crypto::ed25519_sign(s5, endpoint_signed_bytes("w2", "ep-w2")) { Ok(sig) => base_codec::hex_encode(sig); Err(_) => panic("sign") }) }
+  let in_w2 = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w2", device: "ep-w2", home: false, lock_base: Some(b5), lock_proof: Some(match crypto::ed25519_sign(s5, endpoint_signed_bytes("w2", "ep-w2")) { Ok(sig) => base_codec::hex_encode(sig); Err(_) => panic("sign") }) }
   match personal_role(disk, state2, in_w2, "owner", hello([f0]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the other workspace's lock kept: " + why) }
   debug_assert(q.contains(h0) && !q.contains(h0b), "the first lock still set apart, the other's never")
   match personal_role(disk, state, on(s1, b1), "owner", None, person_kept(q), 1800000000L) { Ok(_) => panic("the device taken off let in once another of the person's locks was kept"); Err(_) => () }
@@ -267,7 +267,7 @@ test "a device on its person's own lock is let in by it, one taken off that lock
 }
 
 test "a stream told as it goes is its viewer's as they were: another workspace, role or person is another one" {
-  let v = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "", role: "member", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@example.com", name: "", role: "member", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   debug_assert(viewer_key(v) == viewer_key(Viewer::{ ..v, device: "d2", lock_proof: Some("p") }), "the same member, renewed")
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, workspace: "w2", home: false }), "another workspace")
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, role: "viewer" }), "a role lowered")
@@ -520,14 +520,16 @@ test "admitted door pauses CredentialRead while control write is in flight and r
   debug_assert(resumed_read, "CredentialRead resumed once control write drained")
 }
 
-test "organization management removes station control from workspace managers" {
-  for role in ["owner", "admin"] {
-    let v = Viewer::{ managed_by_org: true, role, home: true, workspace: "ws", name: "", sub: "s", email: "", device: "", lock_base: None, lock_proof: None }
-    debug_assert(!v.manages(), "station management belongs to the organization")
-    let free = Viewer::{ ..v, managed_by_org: false }
-    debug_assert(free.manages(), "ordinary station")
-    debug_assert(viewer_key(free) != viewer_key(v), "different control rights")
-    debug_assert(s1a_get_etag_for(free, "/workspaces", "en", "{}") != s1a_get_etag_for(v, "/workspaces", "en", "{}"), "invalidate member cache")
+test "organization mode separates workspace and station management" {
+  for managed in [false, true] {
+    for mode in ["", "agent", "compute", "unknown"] {
+      for role in ["owner", "admin", "member", "viewer", "unknown"] {
+        let v = Viewer::{ managed_by_org: managed, org_mode: mode, role, home: true, workspace: "ws", name: "", sub: "s", email: "", device: "", lock_base: None, lock_proof: None }
+        let manager = role == "owner" || role == "admin"
+        debug_assert(v.manages_station() == (manager && !managed), "station authority")
+        debug_assert(v.manages() == (manager && (!managed || mode == "agent")), "workspace authority")
+      }
+    }
   }
 }
 
@@ -548,26 +550,58 @@ test "one-way service serves tasks, files, devices and forwards; secrets only wi
   }
 }
 
-test "organization claim closes old member and Hub credentials and refuses workspace joins" (w : World) {
+fn org_test_door(viewer : Viewer) -> Door {
+  Door::{ conn: 10L, device: "dev1", state: mesh_door::DoorConn::new(10L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: Some(viewer), lock_id: None, named: "owner", exp: 1000L, iat: 1L, sid: "sid" }
+}
+
+fn org_test_policy(mode : String) -> station_cloud::OrgPolicy {
+  station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode, allow_external_xshare: false, workspaces: ["w1"] }
+}
+
+test "a home agent keeps its active member stream and loses station control" (w : World) {
   station_sys::set_world(w)
   let p = hub_test_plane()
   let old = hub_test_member(p, 1L, 1000L, "GET")
   let s = match p.client.store.state { Some(st) => st; None => panic("state") }
-  let door = Door::{ conn: 10L, device: "dev1", state: mesh_door::DoorConn::new(10L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: Some(old.viewer), lock_id: None, named: "owner", exp: 1000L, iat: 1L, sid: "sid" }
+  let door = org_test_door(old.viewer)
+  let q = MemberQueue::new()
+  p.install_members(q, 0L)
+  p.members.streams.set(2L, MemberStream::{
+    conn: door.conn, sid: 2L, key: viewer_key(old.viewer),
+    queue: [], queued: 0, writing: true, ending: false, want: false,
+    zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
+    zstd_head: None, raw_queue: [], raw_queued: 0,
+  })
   let free = base_codec::json_obj(p.workspaces_view(Viewer::{ ..old.viewer, role: "owner" }, 10L))
   debug_assert(base_codec::json_get(free, "managedByOrg") is None && base_codec::json_get(free, "canJoin") is Some(Bool(true)), "unmanaged owners keep the original workspace response")
-  s.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["w1"] })
-  debug_assert(p.member_gone(door, 10L) is Close(_, _), "old credential closed")
-  p.hub_recheck(10L)
-  debug_assert(!p.hub.streams.contains(1L), "old Hub membership closed")
-  let managed = Viewer::{ ..old.viewer, managed_by_org: true }
+  s.org = Some(org_test_policy("agent"))
+  debug_assert(p.member_gone(door, 10L) is Allow, "promoted")
+  let managed = match door.viewer { Some(v) => v; None => panic("lost viewer") }
+  debug_assert(managed.managed_by_org && managed.org_mode == "agent" && managed.manages() && !managed.manages_station(), "stored authority")
+  debug_assert(p.member_gone(door, 11L) is Allow && p.members.streams.contains(2L), "stream survives repeated checks")
+  debug_assert(q.try_take() is Some(AgentPromoted(2L)) && q.try_take() is None, "notify the active stream once")
+  debug_assert(s1a_get_etag_for(old.viewer, "/workspaces", "en", "{}") != s1a_get_etag_for(managed, "/workspaces", "en", "{}"), "refresh station rights")
   let view = base_codec::json_obj(p.workspaces_view(managed, 10L))
   debug_assert(base_codec::json_get(view, "managedByOrg") is Some(Bool(true)) && base_codec::json_get(view, "canJoin") is Some(Bool(false)), "managed stations identify the organization restriction")
   let reply = p.workspaces_route(door, 2L, managed, "POST", "/workspaces/join", "{}", 10L)
   debug_assert(match reply { Some((403, body)) => coded_key(body) == "station.refused.org.managedStation"; _ => false }, "organization manages workspace bindings")
-  door.viewer = Some(managed)
   s.org = None
   debug_assert(p.member_gone(door, 10L) is Close(_, _), "refresh after release")
+}
+
+test "member door revokes other management changes" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let v = hub_test_member(p, 1L, 1000L, "GET").viewer
+  let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+  s.org = Some(org_test_policy("agent"))
+  debug_assert(p.member_gone(org_test_door(Viewer::{ ..v, home: false }), 10L) is Close(_, _), "joined")
+  for mode in ["compute", "", "unknown"] {
+    s.org = Some(org_test_policy(mode))
+    debug_assert(p.member_gone(org_test_door(v), 10L) is Close(_, _), "claim")
+    let agent = Viewer::{ ..v, managed_by_org: true, org_mode: "agent" }
+    debug_assert(p.member_gone(org_test_door(agent), 10L) is Close(_, _), "mode changed")
+  }
 }
 
 test "directional workspace rejects reverse requests and revokes active forward streams" (w : World) {

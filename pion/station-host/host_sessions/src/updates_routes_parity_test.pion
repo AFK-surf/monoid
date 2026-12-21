@@ -8,7 +8,7 @@ import "host_upkeep"
 import "station_ops"
 
 fn ur_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false,
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     workspace: "ws1",
     home: true,
     sub: "u1",
@@ -126,4 +126,17 @@ test "parity(updates-routes): manager-only 403 before 404 unavailable, invalid J
   debug_assert(!coded.same(host_upkeep::Said::Text("https://x/releases/station.json: 404")), "coded is not text")
   let plain = updates_refusal(400, "cloud transport closed", None)
   debug_assert(plain.body == "{\"error\":\"cloud transport closed\"}", "uncoded refusal: " + plain.body)
+}
+
+test "agent workspace managers cannot restart or update the station" (w : World) {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  for role in ["admin", "owner"] {
+    let local = ur_ask(role, "POST", "/updates/check", "{}")
+    let agent = host_mesh::Viewer::{ ..local.viewer, managed_by_org: true, org_mode: "agent" }
+    let ask = host_mesh::MemberAsk::{ ..local, viewer: agent }
+    debug_assert(agent.manages() && !agent.manages_station(), "workspace only")
+    debug_assert(match updates_check_gate(ask, true, words) { Some(r) => r.status == 403; None => false }, "update denied")
+    debug_assert(member_station_restart(w, -1, ask).status == 403, "restart denied")
+    debug_assert(member_station_restart(w, -1, local).status == 409, "local manager reaches launcher")
+  }
 }

@@ -15,7 +15,7 @@ fn hub_test_plane() -> Plane {
 }
 
 fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
-  let viewer = Viewer::{ managed_by_org: false, sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0, duplex: false, raw: base_codec::json_obj([]) }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
@@ -34,6 +34,39 @@ fn hub_test_last(p : Plane) -> station_mesh::HubFrame {
   match p.hub.outbox[p.hub.outbox.length() - 1] {
     HubBinary(bytes) => match station_mesh::hub_frame_decode(bytes) { Ok(f) => f; Err(why) => panic(why) }
     _ => panic("expected binary outbox frame")
+  }
+}
+
+test "Hub keeps the home agent stream and revokes all other management changes" (w : World) {
+  station_sys::set_world(w)
+  for target in ["release", "compute", "", "unknown", "joined"] {
+    let p = hub_test_plane()
+    let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+    let st = hub_test_member(p, 1L, 1000L, "GET")
+    let q = MemberQueue::new()
+    p.install_members(q, 0L)
+    st.arrived = true
+    s.org = Some(org_test_policy("agent"))
+    if target == "joined" {
+      st.viewer = Viewer::{ ..st.viewer, home: false }
+    } else {
+      p.hub_recheck(10L)
+      let v = p.hub.streams[1L].viewer
+      debug_assert(v.managed_by_org && v.org_mode == "agent" && v.manages() && !v.manages_station(), "stored authority")
+      p.hub_recheck(11L)
+      debug_assert(p.hub.streams.contains(1L) && p.hub.outbox.length() == 0, "no reset")
+      debug_assert(match q.try_take() { Some(AgentPromoted(t)) => t == st.token; _ => false }, "update the Hub subscriber")
+      debug_assert(q.try_take() is None, "notify once")
+      s.org = if target == "release" { None } else { Some(org_test_policy(target)) }
+    }
+    p.hub_recheck(12L)
+    debug_assert(!p.hub.streams.contains(1L), "revoked")
+    debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_AUTH_REVOKED; _ => false }, "auth reset")
+    if target != "release" && target != "joined" {
+      let _ = hub_test_member(p, 2L, 1000L, "GET")
+      p.hub_recheck(13L)
+      debug_assert(!p.hub.streams.contains(2L), "cannot promote to this mode")
+    }
   }
 }
 

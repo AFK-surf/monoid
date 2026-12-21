@@ -62,7 +62,7 @@ test "domain7 feedback-notice: NoticeReportJob::build_report formats body/contex
   ]
   debug_assert(station_sys::write_file_atomic(dir + "/stillfail.log", (log_lines_arr.join("\n") + "\n").to_bytes()), "write log")
 
-  let viewer = host_mesh::Viewer::{ managed_by_org: false,
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u", name: "Ada", email: "ada@x.com", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None,
   }
   let ask = host_mesh::MemberAsk::new(viewer, "POST", "/threads/" + tid.to_string() + "/report", "{}", "{\"n\":2}", 1L, host_mesh::PlaneInbox::new())

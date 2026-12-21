@@ -129,7 +129,7 @@ test "parity(refusal-routes-chats): unknown session and thread routes answer 404
     Ok(_) => panic("expected unknown thread x")
   }
   // GET /threads/x/entries & GET /threads/999/entries via real production member_read_view_at
-  let viewer = host_mesh::Viewer::{ managed_by_org: false,
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u-test",
     email: "p@example.com",
     name: "P",

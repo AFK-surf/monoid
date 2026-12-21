@@ -945,6 +945,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             while members.next(clock_monotonic_us()) {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
+                Some(AgentPromoted(token)) => {
+                  remoting.events.agent_promoted(token)
+                  continue
+                }
                 Some(Gone(token)) => {
                   let _ = actor_member_stream_note(
                     host_mesh::MemberNote::Gone(token),

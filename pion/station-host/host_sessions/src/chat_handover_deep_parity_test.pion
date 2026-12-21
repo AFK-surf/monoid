@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 fn ch_test_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
 }
 
 fn ch_test_move_handle() -> MoveHandle {

@@ -28,6 +28,7 @@ fn enroll_viewer(role : String, email : String, ws : String) -> host_mesh::Viewe
     role: role,
     home: true,
     managed_by_org: false,
+    org_mode: "",
     device: "",
     lock_base: None,
     lock_proof: None,
