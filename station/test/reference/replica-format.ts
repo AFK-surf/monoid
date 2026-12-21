@@ -12,6 +12,7 @@ export type Rec =
   | { del: string; key: Row }
   | { gone: "session"; key: string }
   | { gone: "thread"; id: number }
+  | { thumb: string; size: number; path: string; ext: string }
   | { file: string; size: number; path: string }
   | { tr: string; room: string | null; size: number; mtime: number; mode: number; chunks: string[]; raw?: true }
   | { tr_del: string };
@@ -165,6 +166,7 @@ CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL
 CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL;
 CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS attached_path ON attached (path);
+CREATE TABLE IF NOT EXISTS thumbs (path TEXT PRIMARY KEY, seq INTEGER, hash TEXT, size INTEGER, line TEXT) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_order ON files (seq);
 CREATE TABLE IF NOT EXISTS transcripts (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID;
@@ -241,6 +243,8 @@ export class Folded {
         this.#s("DELETE FROM attached WHERE tbl = ? AND k = ?").run(r.tbl, r.k);
       }
       this.#s("INSERT INTO gone (line, seq) VALUES (?, ?) ON CONFLICT (line) DO UPDATE SET seq = excluded.seq").run(text, seq);
+    } else if ("thumb" in rec) {
+      this.#s("INSERT OR REPLACE INTO thumbs VALUES (?, ?, ?, ?, ?)").run(rec.path, seq, rec.thumb, rec.size, JSON.stringify(rec));
     } else if ("file" in rec) {
       this.#s("INSERT INTO files (path, seq, hash, size) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET seq = excluded.seq, hash = excluded.hash, size = excluded.size").run(rec.path, seq, rec.file, rec.size);
     } else if ("tr" in rec) {
@@ -272,6 +276,10 @@ export class Folded {
     yield* this.#s("SELECT f.path, f.hash, f.size FROM files f WHERE EXISTS (SELECT 1 FROM attached a JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY f.seq").iterate() as Iterable<{ path: string; hash: string; size: number }>;
   }
 
+  thumb(path: string) {
+    return this.#s("SELECT hash, size FROM thumbs WHERE path = ?").get(path) as { hash: string; size: number } | undefined;
+  }
+
   named(): Map<string, { hash: string; size: number }> {
     return new Map([...this.namedFiles()].map((f) => [f.path, { hash: f.hash, size: f.size }]));
   }
@@ -280,6 +288,7 @@ export class Folded {
   *records(): Iterable<string> {
     for (const r of this.#s("SELECT line FROM rows ORDER BY tbl, seq").iterate() as Iterable<{ line: string }>) yield r.line;
     for (const f of this.namedFiles()) yield JSON.stringify({ file: f.hash, size: f.size, path: f.path });
+    for (const t of this.#s("SELECT t.path, t.line FROM thumbs t JOIN files f ON f.path=t.path WHERE EXISTS (SELECT 1 FROM attached a JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY t.seq").iterate() as Iterable<{ path: string; line: string }>) yield t.line;
     for (const t of this.#s("SELECT line FROM transcripts ORDER BY seq").iterate() as Iterable<{ line: string }>) yield t.line;
   }
 
@@ -293,6 +302,7 @@ export class Folded {
     for (const f of this.#s("SELECT path, hash, size FROM files ORDER BY seq").iterate() as Iterable<{ path: string; hash: string; size: number }>) {
       yield JSON.stringify({ file: f.hash, size: f.size, path: f.path });
     }
+    for (const t of this.#s("SELECT path, line FROM thumbs ORDER BY seq").iterate() as Iterable<{ path: string; line: string }>) yield t.line;
     for (const t of this.#s("SELECT line FROM transcripts ORDER BY seq").iterate() as Iterable<{ line: string }>) yield t.line;
   }
 

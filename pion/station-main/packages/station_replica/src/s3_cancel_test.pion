@@ -1,5 +1,6 @@
 test "s3 cancelled request and pace sleep return Cancelled while transport failures stay Offline" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "cancel-test",
     name: "cancel-test",
     kind: "s3",
@@ -61,6 +62,7 @@ test "s3 cancelled request and pace sleep return Cancelled while transport failu
 
 test "S3StreamUploader reports cancelled on cancel and offline on transport failure" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "up-cancel",
     name: "up-cancel",
     kind: "s3",

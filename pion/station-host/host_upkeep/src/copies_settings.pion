@@ -20,6 +20,7 @@ fn s3_target_raw(t : station_replica::NormalizedS3Target) -> base_codec::Json {
     ("secretAccessKey",base_codec::json_str(t.secret_access_key)),("encryptionKey",base_codec::json_str(t.encryption_key)),
     ("includeTranscripts",base_codec::json_bool(t.include_transcripts)),
   ]
+  if !t.include_attachments { fields.push(("includeAttachments",base_codec::json_bool(false))) }
   if t.kind == "broker" {
     fields.push(("kind",base_codec::json_str(t.kind)))
     fields.push(("brokerDomain",base_codec::json_str(t.broker_domain)))
@@ -40,6 +41,8 @@ pub fn backup_raw(b : station_replica::NormalizedBackupConfig) -> base_codec::Js
     ("acceptOthers",base_codec::json_bool(b.accept_others)),
     ("s3",base_codec::json_arr(s3)),
   ]
+  if !b.include_attachments { fields.push(("includeAttachments",base_codec::json_bool(false))) }
+  if b.include_transcripts { fields.push(("includeTranscripts",base_codec::json_bool(true))) }
   if b.upload_mbps != station_replica::default_upload_mbps { fields.push(("uploadMbps",base_codec::json_num(b.upload_mbps))) }
   if b.evict_archived_after_days != station_replica::default_evict_archived_after_days {
     fields.push(("evictArchivedAfterDays",base_codec::json_num(b.evict_archived_after_days.to_double())))
@@ -152,7 +155,7 @@ pub fn s3_config_version(targets : Array[station_replica::NormalizedS3Target]) -
   for t in targets {
     let base = h(t.id)+"\t"+h(t.name)+"\t"+delete_target_scope(t)+"\t"+h(t.region)+"\t"+
     (if t.force_path_style { "1" } else { "0" })+"\t"+(if t.include_transcripts { "1" } else { "0" })+"\t"+
-    h(t.access_key_id)+"\t"+h(t.secret_access_key)
+    h(t.access_key_id)+"\t"+h(t.secret_access_key)+(if t.include_attachments { "" } else { "\tno-attachments" })
     if t.kind == "broker" {
       rows.push(base+"\t"+h("broker")+"\t"+h(t.broker_domain)+"\t"+h(t.broker_token)+"\n")
     } else {
@@ -274,6 +277,7 @@ pub fn copies_s3_test(w : World, data : String, body : base_codec::Json, stop : 
   match text("secretAccessKey",false) { Some(s) => fields.push(("secretAccessKey",base_codec::json_str(s))); None => () }
   // (an encryption key is not needed to reach S3: a valid stand-in where none is given or saved)
   fields.push(("encryptionKey",base_codec::json_str(match text("encryptionKey",false) { Some(s) => s; None => ZERO_KEY })))
+  match given("includeAttachments") { Some(v) => fields.push(("includeAttachments",v)); None => () }
   match given("includeTranscripts") { Some(v) => fields.push(("includeTranscripts",v)); None => () }
   let target = match station_replica::normalize_s3_target(base_codec::json_obj(fields),0) { Ok(t) => t; Err(e) => return Err((400,e)) }
   if target.kind == "broker" {

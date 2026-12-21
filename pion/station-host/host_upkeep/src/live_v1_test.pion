@@ -55,7 +55,7 @@ test "Live restores a v1 transcript with one GET per chunk and retires the old o
   }
   let cat = live_ok(Catalog::open(client,ws,origin,Some(access)))
   let writer = live_ok(LiveView::new(client,ws,origin,cat))
-  let next = station_replica::Head::{v:1,origin:origin,workspace:ws,gen:"abd-01234567",made:124L,to:3L,name:"source",data_dir:"/example",
+  let next = station_replica::Head::{light_files: None, v:1,origin:origin,workspace:ws,gen:"abd-01234567",made:124L,to:3L,name:"source",data_dir:"/example",
     batches:[],files:Map::new(),transcript_files:None,transcript_manifest:None,partial:false,chats:0,messages:0,bytes:0L,runs:h.head.runs}
   live_ok(writer.publish(live_ok(writer.all_heads()),next,Map::new(),true))
   for f in fields { debug_assert(!bucket.objects.contains(f.0),"old objects gone") }
@@ -152,9 +152,13 @@ fn V1Upgrade::open_writer(self : V1Upgrade) -> Result[Catalog,String] {
   Catalog::open(v.client,v.ws,v.origin,Some(access))
 }
 
-fn V1Upgrade::submit(self : V1Upgrade, head : station_replica::Head, retire : Bool = false) -> Result[Int,String] {
+fn V1Upgrade::submit(self : V1Upgrade, head : station_replica::Head, retire : Bool = false, originals : Bool = true) -> Result[Int,String] {
   let v = self.legacy
-  let level = S3Level::{client:v.client,key:v.key,base:v.base,stop:host_runtime::CancelToken::new(),sink:None}
+  let client = if originals { v.client } else {
+    let target = station_replica::NormalizedS3Target::{..v.client.target,include_attachments:false}
+    station_replica::S3Client::new(target,fn(){1700000000000L},self.bucket.send(target.bucket))
+  }
+  let level = S3Level::{client:client,key:v.key,base:v.base,stop:host_runtime::CancelToken::new(),sink:None}
   let prior = self.receipt
   self.receipt = None
   live_publish(level,self.root,head,fn() { self.open_writer() },fn(_) { Ok(self.paths) },fn(_) { () },retire,fn(_) { () },
@@ -395,5 +399,23 @@ test "Live v1 keeps its head if reading or importing the old attachment fails" (
   rig.bucket.objects.set(rig.file_key,saved)
   let (view,h) = rig.restore(next.gen)
   debug_assert(live_ok(view.read(h,"",rig.hash)) == Some(rig.payload),"the restored legacy object is still selected")
+  brd_rm_rf(rig.root)
+}
+
+test "Light Live retires deleted generations while preserving only available originals" (w : World) {
+  station_sys::set_world(w)
+  let rig = V1Upgrade::new()
+  let next = rig.next(rig.old.head,"abd-01234567")
+  debug_assert(live_ok(rig.submit(next)) == 0,"import")
+  let last = rig.next(next,"abe-01234567")
+  debug_assert(live_ok(rig.submit(last,retire=true,originals=false)) == 0,"retire old heads")
+  let (view,h) = rig.restore(last.gen)
+  debug_assert(!rig.bucket.objects.contains(rig.old.key) && h.meta.contains(rig.hash),"preserve current CAS reference only")
+  let cas = live_ok(view.cat.get("c:"+h.meta[rig.hash].stored_sha256)).unwrap_or("")
+  let _ = rig.bucket.objects.remove(cas)
+  let updated = rig.next(last,last.gen)
+  debug_assert(live_ok(rig.submit(updated,retire=true,originals=false)) == 0,"missing original is optional")
+  let (_,final_head) = rig.restore(updated.gen)
+  debug_assert(!final_head.meta.contains(rig.hash),"no dangling metadata")
   brd_rm_rf(rig.root)
 }

@@ -57,6 +57,7 @@ pub fn s3_retry_fingerprint(target : station_replica::NormalizedS3Target) -> Str
       if target.include_transcripts { "1" } else { "0" },
     ]
   }
+  if !target.include_attachments { parts.push("no-attachments") }
   let sb = StringBuilder::new()
   for p in parts {
     sb.write_string(p.to_bytes().length().to_string())

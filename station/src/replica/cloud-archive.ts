@@ -193,10 +193,11 @@ export class CloudArchive {
     return binding ? deleteTargetScope(target.t) === binding : r.targetId === target.t.id;
   }
 
-  #targets(transcriptsOnly: boolean): Target[] {
+  // Only complete targets can seal and evict. Keep old archives accessible after a policy change.
+  #targets(completeOnly: boolean): Target[] {
     const configured = this.#d.backup().s3;
     for (const id of this.#clients.keys()) if (!configured.some((t) => t.id === id)) this.#clients.delete(id);
-    return configured.filter((t) => !transcriptsOnly || t.includeTranscripts).map((t) => {
+    return configured.filter((t) => !completeOnly || (t.includeTranscripts && t.includeAttachments !== false)).map((t) => {
       const old = this.#clients.get(t.id);
       if (old && JSON.stringify(t) === JSON.stringify(old.t)) return old;
       const supplied = this.#d.client?.(t);

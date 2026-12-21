@@ -735,7 +735,7 @@ fn CloudArchive::display_binding(self : CloudArchive, db : sql_db::Db, t : stati
   }
   if ws != Some(r.ws) || text_of(receipt,"target_scope") != delete_target_scope(t) { return Ok("") }
   let inputs = strs_json([name,self.cfg.origin,t.id,t.name,station_replica::s3_known_fingerprint(t),
-    crypto::sha256_hex((if t.kind == "broker" { t.broker_token } else { t.secret_access_key }).to_bytes()),t.include_transcripts.to_string()])
+    crypto::sha256_hex((if t.kind == "broker" { t.broker_token } else { t.secret_access_key }).to_bytes()),t.include_transcripts.to_string(),t.include_attachments.to_string()])
   Ok(crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([inputs,row_obj(receipt)])).to_bytes()))
 }
 

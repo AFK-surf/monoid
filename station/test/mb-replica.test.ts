@@ -199,7 +199,7 @@ function filesUnder(dir: string, at = ""): Record<string, string> {
 }
 
 /// A new station with the copy of `ws` in `replica` brought to it as a restore brings it, ready to be put in.
-function brought(made: { db: string; data: string }, replica: string, ws: string, clock: ReturnType<typeof testClock>, ready: Json = {}) {
+function brought(made: { db: string; data: string }, replica: string, ws: string, clock: ReturnType<typeof testClock>, ready: Json = {}, lightOnly = false) {
   const head = JSON.parse(readFileSync(join(genDir(ownDir(replica), ws, readdirSync(join(ownDir(replica), ws))[0]!), "head.json"), "utf8")) as Head;
   const dir = genDir(ownDir(replica), ws, head.gen);
   const to = dataDir("new");
@@ -208,7 +208,7 @@ function brought(made: { db: string; data: string }, replica: string, ws: string
   mkdirSync(join(copy, "files"), { recursive: true });
   cpSync(dir, join(copy, head.gen), { recursive: true });
   const src = new Exporter({ db: made.db, replica, dataDir: made.data, origin: ORIGIN, now: () => 1 });
-  for (const hash of Object.keys(head.files)) copyFileSync(src.sourceOf(hash)!, join(copy, "files", hash));
+  for (const hash of Object.keys(lightOnly ? head.lightFiles ?? {} : { ...head.files, ...head.lightFiles })) copyFileSync(src.sourceOf(hash)!, join(copy, "files", hash));
   src.close();
   writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin: ORIGIN, workspace: ws, gen: head.gen, name: "laptop", from: "x", ...ready }));
   return { to, head };
@@ -256,6 +256,58 @@ test("an external workspace's managed uploads survive export and restore to an e
     assert.equal(JSON.parse(result.db.letters[0].attachments)[0].path, join("<to>", relativeDest, names[1]!));
   }
   assert.deepEqual(readdirSync(workspace), []);
+});
+
+test("light backup restores small files and remaps cached images and posters without originals", { skip }, async () => {
+  const data = dataDir("upload-source");
+  const db = join(data, "stillfail.db");
+  const store = Store.open(db);
+  const workspace = dataDir("external-repo");
+  const key = "chat:external";
+  const thread = store.openThread("ember", "C", "upload-thread", "Uploads", "lin@example.com").id;
+  store.insertSession({ key, connect: "chat", runtime: "claude", profile: "cc", workspace, token: "upload-token", createdAt: 1, lastActiveAt: 1, ws: null });
+  store.joinThread(thread, key, "chat");
+  const uploads = sessionUploadsDir(data, key, workspace);
+  const names = ["direct.txt", "image.png", "movie.mp4", "big.bin", "small.jpg"];
+  const attachments = names.map((name) => {
+    const path = join(uploads, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, name === "big.bin" || name === "image.png" ? Buffer.alloc(262145, name.length) : name);
+    return { name, size: Buffer.byteLength(name), path };
+  });
+  store.insertMessage({ thread, ts: "upload-entry", authorKind: "person", author: "lin@example.com", text: "Direct upload", attachments: attachments.slice(1) });
+  store.insertLetter({ thread, ts: "upload-letter", authorKind: "agent", author: key, text: "Forwarded upload", attachments: [attachments[0]!], letter: { way: "out", title: "Letter", link: null } });
+  store.close();
+  mkdirSync(join(data, "thumbs"), { recursive: true });
+  const id = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
+  const replica = join(data, "replica-test");
+  const exporter = new MbExport(db, replica, data, {});
+  await exporter.ask({ type: "places", places });
+  for (let pass = await exporter.ask({ type: "pass", told: nothingTold() }); pass.more; ) {
+    pass = await exporter.ask({ type: "pass", told: nothingTold() });
+  }
+  const before = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(Object.keys(before.heads[HOME].lightFiles).length, 2);
+  for (const [name, ext] of [["image.png", "jpg"], ["movie.mp4", "poster.jpg"]] as const)
+    writeFileSync(join(data, "thumbs", id(join(uploads, name)) + "." + ext), ext);
+
+  const after = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(Object.keys(after.heads[HOME].lightFiles).length, 4);
+  assert.ok(after.heads[HOME].to > before.heads[HOME].to);
+  const idle = await exporter.ask({ type: "pass", told: nothingTold() });
+  assert.equal(idle.heads[HOME].to, after.heads[HOME].to);
+  await exporter.ask({ type: "close" });
+
+  for (const restore of [takeBackSoon, takeBack]) {
+    const { to, head } = brought({ db, data }, replica, HOME, testClock(), {}, true);
+    assert.equal(Object.keys(head.lightFiles ?? {}).length, 4);
+    await restore(to, join(to, "stillfail.db"), 5, binary!);
+    const dest = sessionUploadsDir(to, key, workspace);
+    for (const name of ["direct.txt", "small.jpg"]) assert.equal(readFileSync(join(dest, name), "utf8"), name);
+    for (const name of ["image.png", "movie.mp4", "big.bin"]) assert.equal(existsSync(join(dest, name)), false);
+    for (const [name, ext] of [["image.png", "jpg"], ["movie.mp4", "poster.jpg"]] as const)
+      assert.equal(readFileSync(join(to, "thumbs", id(join(dest, name)) + "." + ext), "utf8"), ext);
+  }
 });
 
 /// What a restore left: its database, the files it placed, what it said of itself, and whether what it brought stayed.

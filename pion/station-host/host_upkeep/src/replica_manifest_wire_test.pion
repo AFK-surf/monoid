@@ -57,6 +57,7 @@ fn rmw_own(data : String, tf : Map[String,Int64], to : Int) -> (station_replica:
     debug_assert(station_sys::write_file_mode(log + "/" + rmw_batch(i), "batch".to_bytes()), "write batch")
   }
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L + to.to_int64(), to: to.to_int64(),
     batches: batches, files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: to, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
@@ -185,6 +186,7 @@ test "replica manifest wire: kept_put takes a manifest whole without its chunks,
   let enc = match station_replica::encode_transcript_manifest(rmw_chunks(tag, [])) { Ok(e) => e; Err(e) => panic(e) }
   debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch")
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1001L, to: 1L,
     batches: [rmw_batch(1)], files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
@@ -225,6 +227,7 @@ test "replica manifest wire: hand_over_one_kept sends a manifest head as it is t
   debug_assert(kept_put_file(mine, RMW_WS, RMW_ORIGIN, enc.root_hash, enc.root_bytes).is_ok(), "root")
   for lh in enc.leaves.keys() { match enc.leaves.get(lh) { Some(l) => debug_assert(kept_put_file(mine, RMW_WS, RMW_ORIGIN, lh, l.bytes).is_ok(), "leaf"); None => () } }
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1001L, to: 1L,
     batches: [rmw_batch(1)], files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
     partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
@@ -252,6 +255,7 @@ test "replica manifest wire: a leaf read once is taken again only from the same 
     let batches : Array[String] = []
     for i in 1..<(to + 1) { batches.push(rmw_batch(i)) }
     station_replica::head_to_bytes(station_replica::Head::{
+      light_files: None,
       v: 1, origin: origin, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L + to.to_int64(), to: to.to_int64(),
       batches: batches, files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
       partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],

@@ -307,7 +307,37 @@ fn read_session_upload_disk(
   read_session_ro_file(ro, mime_name, kind)
 }
 
+// A preview from a chat copy belongs to an authorized session upload. Its
+// original and even its upload directory may never have existed on this host.
+fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, base : String, video : Bool) -> Option[String] {
+  match db.first("SELECT 1 FROM deferred_files d JOIN thread_sessions t ON t.thread=d.thread WHERE t.session=?1 AND d.upload_name=?2 LIMIT 1",[base_codec::json_str(key),base_codec::json_str(base)]) {
+    Ok(None) => ()
+    _ => return None
+  }
+  let exts = if video { ["poster.jpg"] } else { ["jpg","png"] }
+  for dir in [session_uploads_dir(data,key,ws),ws+"/uploads"] {
+    let id = crypto::sha256_hex((dir+"/"+base).to_bytes()).slice(0,32) // cap: the first 16 SHA-256 bytes as hex match idOf in drive/thumbs.ts
+    for ext in exts {
+      let file = id+"."+ext
+      if station_sys::lstat_raw(data+"/thumbs/"+file).unwrap_or("").starts_with("file|") { return Some(file) }
+    }
+  }
+  None
+}
+
 fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
+  if self.thumb == "restored" {
+    let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
+    match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
+      Ok(ro) => {
+        let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
+        if !self.base.ends_with(".poster.jpg") { headers.push(("stillfail-thumb-only","1")) }
+        self.ask.answer_headers(status,headers,body)
+      }
+      Err(_) => self.ask.answer(404,"application/json",coded_body("station.files.notFound","station.files.notFound"))
+    }
+    return
+  }
   let (status, hdrs, body) = read_session_upload_disk(
     self.uploads_dir,
     self.base,
@@ -683,6 +713,12 @@ fn session_file_read(
       ask.answer_headers(status, hdrs, body)
     })
     return None
+  }
+  if thumb_mode_for(kind,thumb) != "" && wanted_image_thumb(base) {
+    if let Some(file) = restored_preview(db,owner.data,key,workspace,base,false) {
+      let job = SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:kind,thumb:"restored",thumbs_dir:"",ask:ask})
+      return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+    }
   }
   // Cross-station zero-file handoff fallback: fetch attachment on demand from source station chain on WaitPool.
   match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {

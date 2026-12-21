@@ -795,6 +795,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
     stopped_flag.store(1)
     h.stop()
     let stop_head = station_replica::Head::{
+      light_files: None,
       v: station_replica::replica_version,
       origin: CL_ORIGIN,
       workspace: CL_HOME,

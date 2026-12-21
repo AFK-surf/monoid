@@ -16,14 +16,16 @@ pub struct AskMeter {
   // The ask goes only direct on the local network (Node bus.ts `LAN_ONLY`): its stream's connection's chosen path is
   // asked before anything is written (`Step::Path`), and where that is not one, nothing goes (`NOT_LAN_WHY`).
   pub lan_only : Bool
+  pub path_limit : String
+  tier_code : AtomicInt
   closing : Option[(Int64,AtomicInt,Int)]
 }
 
-pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, closing: None } }
+pub fn AskMeter::new(lan_only~ : Bool = false, path_limit~ : String = "") -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, path_limit: if lan_only { "lan" } else { path_limit }, tier_code: AtomicInt::new(0), closing: None } }
 
 // A shutdown ask may use an existing LAN connection while the caller is still draining.
 pub fn AskMeter::during_close(self : AskMeter, until_us : Int64, stop : AtomicInt, draining : Int) -> AskMeter {
-  AskMeter::{ ..self, lan_only: true, closing: Some((until_us/1000L,stop,draining)) }
+  AskMeter::{ ..self, lan_only: true, path_limit: "lan", closing: Some((until_us/1000L,stop,draining)) }
 }
 
 fn AskMeter::close_stopped(self : AskMeter, now : Int64) -> Bool {
@@ -51,9 +53,25 @@ pub let NOT_LAN_WHY : String = "that station is not reached directly on this sta
 let LAN_WAIT_MS : Int64 = 3000L
 let LAN_ASK_MS : Int64 = 250L
 
-// Whether `q` goes only direct on the local network.
-fn Exchange::lan_only(self : Exchange) -> Bool {
-  match self.meter { Some(m) => m.lan_only; None => false }
+pub let NOT_DIRECT_WHY : String = "that station is not reached directly"
+
+pub fn AskMeter::tier(self : AskMeter) -> String {
+  match self.tier_code.load() { 1 => "lan"; 2 => "direct"; 3 => "relay"; _ => "unknown" }
+}
+
+fn AskMeter::allows(self : AskMeter, tier : String) -> Bool {
+  self.path_limit == "any" || tier == "lan" || (self.path_limit == "direct" && tier == "direct")
+}
+
+// A stream can migrate after opening. Only its opening path is checked.
+fn AskMeter::admit(self : AskMeter, tier : String) -> Bool {
+  self.tier_code.store(match tier { "lan" => 1; "direct" => 2; "relay" => 3; _ => 0 })
+  self.path.store(match tier { "lan" => 1; "direct" => 1; "relay" => 2; _ => 0 })
+  self.allows(tier)
+}
+
+fn Exchange::path_limit(self : Exchange) -> String {
+  match self.meter { Some(m) => m.path_limit; None => "" }
 }
 
 pub fn AskMeter::sent(self : AskMeter) -> Int64 { self.sent.load().to_int64() }

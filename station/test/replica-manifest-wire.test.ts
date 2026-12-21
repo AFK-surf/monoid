@@ -104,12 +104,13 @@ const readsUnder = (readOf: Map<string, number>, dir: string, hashes: Iterable<s
   return n;
 };
 
-test("hello and held say `manifest` among the heads a station takes, and PeerPlace learns it from held", async () => {
-  assert.deepEqual([...REPLICA_HEADS], ["patch", "manifest"]);
+test("hello and held say `manifest` and `light` among the heads a station takes, and PeerPlace learns it from held", async () => {
+  assert.deepEqual([...REPLICA_HEADS], ["patch", "manifest", "light"]);
   const place = new FolderPlace(tmp("w32-wire-serve"));
   const handler = serve({ place, inWorkspace: () => true, hello: () => [], chat: async () => { throw new Error("unused"); } });
   const hello = await handler(sid("d"), { method: "replica.hello", workspace: HOME, formerly: [], acceptCopies: true, heads: [...REPLICA_HEADS] }, HOME);
   assert.ok(Array.isArray(hello.heads) && hello.heads.includes("manifest"), "hello answers manifest");
+  assert.ok(hello.heads.includes("light"), "hello answers light");
   const ask = async (_s: string, req: any) => {
     const b = bytesOf(req);
     let r = req;
@@ -123,8 +124,10 @@ test("hello and held say `manifest` among the heads a station takes, and PeerPla
   let told: boolean | undefined;
   const peer = new PeerPlace(sid("d"), ask, { onManifest: (v) => { told = v; } });
   assert.equal(peer.takesManifest(), false, "nothing said yet: inline");
+  assert.equal(peer.takesLight(), false);
   await peer.held(HOME, ORIGIN);
   assert.equal(peer.takesManifest(), true);
+  assert.equal(peer.takesLight(), true);
   assert.equal(told, true);
 });
 
