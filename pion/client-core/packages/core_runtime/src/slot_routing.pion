@@ -267,7 +267,7 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
   }
   // (the device's own calls, whatever workspace they name (`prefs.set`'s `workspace`), by the primary and told to the
   // others: `tell_other_slots`)
-  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
+  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "client.memoryWarning" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
     return SlotRoute::To(dev)
   }
   // (an account signed out or deleted with no slot open: the primary signs it out, never a slot opened for it first)
