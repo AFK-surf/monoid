@@ -1,6 +1,11 @@
 import "base_codec"
 import "builders_core"
 import "builders_index"
+import "builders_replica"
+import "builders_search"
+import "host_native"
+import "host_upkeep"
+import "locate"
 import "readops_chats"
 import "readops_usage"
 import "sql_db"
@@ -235,6 +240,155 @@ test "outflow surgical T7 unclassified writes, external commits and returning ba
   let (_, _, _, fresh) = ot_agrees(reader, dir, ot_whole(), "after commit")
   ot_check(fresh.contains("committed"), "committed title")
   reader.close()
+  st.close()
+  ot_rm(dir)
+}
+
+test "history snapshots and replica scratch databases preserve every shared generation and both chat caches" (w : World) {
+  let (st, dir) = surgical_store(w, "snapshots", 3)
+  let db = st.db
+  ot_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<130) INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) SELECT 'member-1','id-'||i,'p',i,'claude' FROM n")
+  let _ = surgical_read(db, dir, 0, 3, "warm")
+  let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str("topic"))]), OT_NOW, "warm")
+  let reader = pli_ok(sql_db::Db::attach(st.path), "reader")
+  let before = isolation_state(db)
+  let stamp = fst_token(db, "before snapshots")
+  let asker = builders_search::Asker::{ workspace: "w1", home: true, scopes: [] }
+  let snap = match builders_search::HistorySessionSnapshot::open(reader, asker) { Ok(s) => s; Err(e) => panic(e) }
+  let sources = pli_ok(locate::HistoryRuntimeSources::open(reader, base_codec::json_str("member-1")), "sources")
+  ot_check(snap.is_temp() && sources.is_temp() && isolation_state(db) == before, "both temp tables created")
+  sources.close()
+  snap.close()
+  ot_check(!snap.is_temp() && !sources.is_temp() && isolation_state(db) == before, "both dropped")
+  let _ = pli_ok(reader.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("CREATE TEMP TABLE history_runtime_snapshot_123 AS SELECT 1", [])?
+    t.exec("DROP TABLE temp.history_runtime_snapshot_123")
+  }), "transaction")
+  ot_check(isolation_state(db) == before, "temp-only transaction")
+  reader.close()
+  ot_check(host_native::acquire_shell(dir), "shell")
+  let client = builders_core::ShellClient::new()
+  let exp = match builders_replica::Exporter::new(client, "/", st.path, dir + "/rep", dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fn() -> Double { 1700000000000.0 }) {
+    Ok(e) => e
+    Err(e) => panic(e)
+  }
+  exp.close()
+  ot_check(isolation_state(db) == before, "export.db")
+  let fold = builders_replica::Folded::with_open(builders_replica::Files::new(client, "/"), dir + "/fold.db", fn(f : builders_replica::Folded) -> Result[Unit, String] {
+    let _ = f.counts()?
+    Ok(())
+  })
+  host_native::release_shell()
+  ot_check(fold.is_ok() && isolation_state(db) == before && db.external_unchanged(stamp.0, stamp.1), "fold")
+  surgical_search(db, "scratch")
+  let _ = surgical_read(db, dir, 3, 0, "scratch")
+  st.close()
+  ot_rm(dir)
+}
+
+test "temp cascades, schema shadowing and conflicting turns invalidate the old answers" (w : World) {
+  let (st, dir) = surgical_store(w, "temp-barrier", 3)
+  let db = st.db
+  let reader = pli_ok(sql_db::Db::attach(st.path), "reader")
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let shadow = fst_token(db, "shadow")
+  let gen = sql_db::outflow_chats_write_gen()
+  fst_ok(reader.run("CREATE TEMP TABLE sessions AS SELECT 1 AS different", []), "shadow sessions")
+  ot_check(!db.external_unchanged(shadow.0, shadow.1) && gen != sql_db::outflow_chats_write_gen(), "shadow barrier")
+  ot_check(!pli_ok(reader.has_column("sessions", "model"), "model") && pli_ok(reader.has_column("sessions", "different"), "different"), "local shadow")
+  let other = pli_ok(sql_db::Db::attach(st.path), "another reader")
+  for d in [other, db] {
+    ot_check(pli_ok(d.has_column("sessions", "model"), "model") && !pli_ok(d.has_column("sessions", "different"), "different"), "main columns only")
+  }
+  other.close()
+  fst_ok(reader.exec("DROP TABLE temp.sessions"), "unshadow")
+  ot_check(pli_ok(reader.has_column("sessions", "model"), "unshadowed"), "main visible again")
+  reader.close()
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  fst_ok(db.set_store_open_pragmas(5000, 1024, 1000, 67108864), "foreign keys")
+  fst_ok(db.exec("CREATE TABLE changes_seen(n); CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY); CREATE TEMP TABLE child(pid REFERENCES parent(id) ON DELETE CASCADE); CREATE TEMP TRIGGER report AFTER DELETE ON child BEGIN INSERT INTO changes_seen VALUES(old.pid); END; INSERT INTO parent VALUES(1); INSERT INTO child VALUES(1)"), "cascade setup")
+  let tok = fst_token(db, "parent")
+  let before = sql_db::outflow_chats_write_gen()
+  fst_ok(db.exec("DROP TABLE IF EXISTS temp.parent"), "cascade")
+  ot_check(pli_ok(db.first("SELECT 1 FROM main.changes_seen WHERE n=1", []), "changes").is_some(), "cascade reached main")
+  ot_check(!db.external_unchanged(tok.0, tok.1) && before != sql_db::outflow_chats_write_gen(), "cascade barrier")
+  let poisoned = fst_token(db, "after cascade")
+  fst_ok(db.exec("CREATE TEMP TABLE history_session_snapshot_5 AS SELECT 1"), "reserved")
+  ot_check(!db.external_unchanged(poisoned.0, poisoned.1), "untrusted connection")
+  ot_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','A','input',1)")
+  let seq = isolation_state(db)[1]
+  fst_ok(db.run_outflow_session("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','B','input',2) ON CONFLICT(id) DO UPDATE SET ended_at=3", [], "B"), "conflict")
+  ot_check(sql_db::outflow_chats_touched_since(seq).is_none() && pli_ok(db.first("SELECT 1 FROM turns WHERE id='t' AND session_key='A' AND ended_at=3", []), "A").is_some(), "all sessions invalidated")
+  st.close()
+  ot_rm(dir)
+}
+
+test "delivery, card edit and manual unarchive keep unrelated chats and the file token" (w : World) {
+  let (st, dir) = surgical_store(w, "handed", 3)
+  let db = st.db
+  ot_run(db, "UPDATE deliveries SET delivered_at=NULL WHERE thread IN (1,2)")
+  ot_run(db, "UPDATE entries SET author='a',card='{\"type\":\"text\",\"adb\":{\"reason\":\"base\"}}' WHERE thread=1 AND n=2")
+  let _ = pli_ok(station_store::ensure_restate_guard(db), "guard")
+  let item = wq2_queue(db, 1L, "2", "adb", "{\"status\":\"granted\"}")
+  let _ = surgical_read(db, dir, 0, 3, "warm")
+  let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str("topic"))]), OT_NOW, "warm")
+  let stamp = fst_token(db, "handed")
+  let check = fn(label : String) -> Unit {
+    ot_check(db.external_unchanged(stamp.0, stamp.1), label + " stamp")
+    surgical_search(db, label)
+    let _ = surgical_read(db, dir, 2, 1, label)
+  }
+  let handed = station_store::HandedToken::{ thread: 1L, n: 1L, apart: false }
+  ot_check(pli_ok(station_store::mark_handed_delivered_db(db, "member-1", [handed], AW_NOW), "handed") == 1, "one handed")
+  check("handed")
+  ot_check(pli_ok(st.mark_delivered(2L, 1L, "member-2", AW_NOW), "delivered"), "one delivered")
+  check("delivered")
+  let result = pli_ok(station_store::restate_queued_card(db, item, AW_NOW), "edit")
+  ot_check(result is station_store::RestateResult::Applied(_), "card applied")
+  check("edit")
+  let _ = pli_ok(host_upkeep::show_session(db, "member-1", AW_NOW), "show")
+  check("show")
+  st.close()
+  ot_rm(dir)
+}
+
+test "session metadata refreshes search filters and just the changed member's chat" (w : World) {
+  let (st, dir) = surgical_store(w, "metadata", 3)
+  let db = st.db
+  let key = "member-1"
+  ot_run(db, "UPDATE sessions SET profile='p-claude' WHERE key='member-1'")
+  let model = scc_args([("model", base_codec::json_str("sonnet"))])
+  let _ = surgical_read(db, dir, 0, 3, "warm")
+  let _ = scc_oracle_check(db, model, OT_NOW, "warm")
+  let stamp = fst_token(db, "metadata")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let check = fn(args : base_codec::Json, label : String) -> Unit {
+    ot_check(db.external_unchanged(stamp.0, stamp.1), label + " stamp")
+    let (full, _, _) = scc_oracle_check(db, args, OT_NOW, label)
+    ot_check(full == 0 && readops_chats::search_chats_cache_counts().1 == fills, label + " rebuilt")
+  }
+  let _ = pli_ok(apply_session_change(db, key, test_args("{\"model\":\"claude-sonnet-4-6\"}"), AW_NOW, test_picker([])("w1")), "configure")
+  check(model, "configure")
+  let _ = surgical_read(db, dir, 2, 1, "configure")
+  let cfg = test_args("{\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"/h\"}]}")
+  let accounts = cmft_accounts_with(cfg, Some("w1"), Some("w1"), fn(_id : String) -> Bool { true })
+  let row = pli_ok(db.all("SELECT * FROM sessions WHERE key='member-1'", []), "row")[0]
+  let target = CmftTarget::{ runtime: "claude", model: None, effort: "", profiles: None, from_bind: true }
+  let (changed, landed) = cmft_converge_with(db, dir, cfg, accounts, key, row, target, AW_NOW, fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] })
+  ot_check(changed && landed && pli_ok(db.first("SELECT 1 FROM sessions WHERE key='member-1' AND model IS NULL", []), "cleared").is_some(), "cmft cleared model")
+  check(model, "cmft")
+  let _ = surgical_read(db, dir, 2, 1, "cmft")
+  fst_ok(db.all_opened_view_sessions("UPDATE sessions SET created_by='sam@example.com' WHERE key='member-1' RETURNING key", [], false), "creator")
+  check(scc_args([("createdBy", base_codec::json_str("sam@"))]), "creator")
+  let _ = surgical_read(db, dir, 2, 1, "creator")
+  fst_ok(db.run_opened_view_session("UPDATE sessions SET ws='w2' WHERE key='member-1'", [], key, false), "workspace")
+  // An empty query without a model or creator uses the separate SQL page path.
+  check(scc_args([("ws", base_codec::json_str("w2")), ("query", base_codec::json_str("topic"))]), "workspace")
+  let _ = scc_oracle_check(db, scc_args([("ws", base_codec::json_str("w2"))]), OT_NOW, "workspace page")
+  ot_check(readops_chats::search_chats_cache_counts().1 == fills, "workspace page rebuilt")
+  ot_run(db, "UPDATE sessions SET model='sonnet' WHERE key='member-1'")
+  let _ = scc_oracle_check(db, model, OT_NOW, "unscoped")
+  ot_check(readops_chats::search_chats_cache_counts().1 > fills, "unscoped write rebuilds")
   st.close()
   ot_rm(dir)
 }

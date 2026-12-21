@@ -18,7 +18,10 @@
   `has_schemas`/`has_columns` (one cookie read). Nothing seen while the connection has a write of its own open that
   may change the schema is kept: a rolled-back change's cookie is handed again to the next one. Only a single
   `INSERT`/`REPLACE`/`UPDATE`/`DELETE` naming one table plainly, not `sqlite_master` (`is_pure_dml_sql`), is taken as
-  leaving the schema alone; widen that only for statements SQLite can never let change it. Outside a transaction what
+  leaving the schema alone, besides the reserved numbered history snapshots on clean connections.
+  Never reuse these names for main tables. After unknown DDL or ATTACH keep the full barrier even after rollback:
+  dropping a temporary parent may cascade through a temporary trigger to main. When a temporary or attached
+  table could shadow a main table, look up columns locally without caching. Outside a transaction what
   a read of it brought is kept only if the cookie, read again after it, has not moved.
 - What a connection read whole of `sqlite_master`, and the columns and rows' SQL it asked, are shared with the
   process's other connections on the same file (`SHARED_SCHEMA`, `SHARED_SCHEMA_COLS`, `SHARED_SCHEMA_SQL`) only once
@@ -56,7 +59,7 @@
 - Name only the thread or session every row and trigger changes. Outflow and card answers accept single-thread
   writes and the actual unmodified `id` or `thread` of every row from `all_outflow_threads`. A thread insert or
   deletion so named also refreshes search's project field. Never alias an expression to those names. Session
-  creation and deletion also name the key to the opened view for search. Outflow must remember even dangling
+  creation, deletion and changes to key, title, archived_at, model, ws or created_by also notify the opened view for search. Outflow must remember even dangling
   memberships. A turn names its session alone, which search ignores, so never treat a model or workspace change
   as a turn write. Other processes' commits are checked by the reader.
 - What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves

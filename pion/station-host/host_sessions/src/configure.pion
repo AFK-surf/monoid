@@ -449,7 +449,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     next_warning
   } else { check_cap(current,None)? }
   if base_codec::json_get(change,"model").is_some() || base_codec::json_get(change,"effort").is_some() {
-    let _ = t.run("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3",[model,effort,k])?
+    let _ = t.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3",[model,effort,k], key, false)?
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }

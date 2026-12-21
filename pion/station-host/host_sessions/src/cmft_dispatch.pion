@@ -155,7 +155,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
       Err(_) => (false, true)
     }
   } else if next_model != cur_model || next_effort != cur_effort {
-    let _ = db.run("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)])
+    let _ = db.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)], key, false)
     (true, true)
   } else {
     (false, true)

@@ -38,6 +38,10 @@ fn outbox_table_ddl(name : String) -> String {
 /// so both Pion and Node consumers automatically record completed dedup keys in the
 /// same transaction, with bounded retention (`CARD_OUTBOX_DONE_KEEP` = 10,000 IDs).
 fn ensure_card_outbox_done_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  // Completion runs for every edit. Even no-op DDL would invalidate every
+  // reader. Check all three objects in this transaction, repairing any loss.
+  let installed = db.has_schemas([("table", "card_outbox_done"), ("index", "card_outbox_done_seq"), ("trigger", "card_outbox_record_done")])?
+  if installed[0] && installed[1] && installed[2] { return Ok(()) }
   db.exec(
     "CREATE TABLE IF NOT EXISTS card_outbox_done(" +
     "thread INTEGER NOT NULL, ts TEXT NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL," +
