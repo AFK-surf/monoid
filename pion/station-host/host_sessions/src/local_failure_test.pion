@@ -81,7 +81,9 @@ test "local_failure keeps setup and agent failures on the same account without m
   let refreshed : Array[String] = []
   owner.failover.on_refresh_models = Some(fn(id : String) -> Unit { refreshed.push(id) })
   let acc_key = circuit_account(None, db, owner, "a", "claude")
+  debug_assert(failure_detail(TurnFailKind::Other, AGY_STATE_DIR_INVALID) == "other: invalid Agy state directory", "directory validation is a local failure")
   for message in [
+    "invalid Agy state directory",
     AGY_STATE_WATCH_FAILED,
     AGY_STATE_DIR_FAILED,
     "agent disconnected before the turn ended",
