@@ -1284,13 +1284,14 @@ jobs:
   # Each Windows job has checked its immutable objects. Restore them from R2
   # on Linux, where delta-fast can compress with libz. A failed download or
   # publish must leave the other architecture free to advance its own feed.
-  publish-windows:
-    needs: [windows, windows-arm64]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && github.event_name == 'push' && (needs.windows.result == 'success' || needs.windows-arm64.result == 'success') }}
+  publish-win:
+    needs: windows
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
-    steps:
+    env: { PART: win }
+    steps: &preview-publish-win-steps
       - uses: actions/checkout@v7
         id: checkout
         timeout-minutes: 1
@@ -1317,40 +1318,27 @@ jobs:
         timeout-minutes: 1
         with: *preview-publish
       - uses: ./.github/actions/node
-      - id: native
-        run: cc -O3 -std=c11 -o "$RUNNER_TEMP/delta-fast" scripts/delta-fast.c -lz
+      - run: cc -O3 -std=c11 -o "$RUNNER_TEMP/delta-fast" scripts/delta-fast.c -lz
       - uses: actions/download-artifact@v8
-        id: x64
-        if: needs.windows.result == 'success'
         timeout-minutes: 1
         with:
-          name: preview-win-${{ github.sha }}
-          path: ${{ runner.temp }}/win/hand
-      - uses: actions/download-artifact@v8
-        id: arm64
-        if: ${{ !cancelled() && steps.native.outcome == 'success' && needs.windows-arm64.result == 'success' }}
-        timeout-minutes: 1
-        with:
-          name: preview-win-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/win-arm64/hand
-      - name: Publish each downloaded preview
-        if: ${{ !cancelled() && (steps.x64.outcome == 'success' || steps.arm64.outcome == 'success') }}
+          name: preview-${{ env.PART }}-${{ github.sha }}
+          path: ${{ runner.temp }}/${{ env.PART }}/hand
+      - name: Publish Windows preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STILLFAIL_DELTA_FAST_BIN: ${{ runner.temp }}/delta-fast
           STILLFAIL_DELTAS_SECONDS: 60
-        run: |
-          parts=()
-          if [ "${{ steps.x64.outcome }}" = success ]; then parts+=(win); fi
-          if [ "${{ steps.arm64.outcome }}" = success ]; then parts+=(win-arm64); fi
-          pids=()
-          for part in "${parts[@]}"; do
-            STILLFAIL_CACHE="$RUNNER_TEMP/$part" bash pion/app/scripts/beta.sh publish-windows "$part" "$((4 / ${#parts[@]}))" &
-            pids+=("$!")
-          done
-          status=0
-          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-          exit "$status"
+        run: STILLFAIL_CACHE="$RUNNER_TEMP/$PART" bash pion/app/scripts/beta.sh publish-windows "$PART" 4
+
+  publish-win-arm64:
+    needs: windows-arm64
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.windows-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    env: { PART: win-arm64 }
+    steps: *preview-publish-win-steps
 
   # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
   # run's, put again over it as an update and taken away (pion/app/e2e/win/setup.sh, as the windows job runs x64's);

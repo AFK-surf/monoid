@@ -2621,29 +2621,37 @@ test("each station shard downloads only delta inputs and shares one worker pool 
 
 test("preview publishes each successful Windows build only on main pushes", () => {
   const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
-  const block = jobBlock(preview, "publish-windows");
-  assert.match(block, /^    needs: \[windows, windows-arm64\]$/m);
+  const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
   assert.match(jobBlock(preview, "windows-arm64-setup"), /^    needs: windows-arm64$/m);
-  const steps = docs[".github/workflows/preview.yml"]!.jobs!["publish-windows"]!.steps!;
-  const downloads = steps.filter(s => s.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(s => s.id), ["x64", "arm64"]);
-  const results = ["success", "failure", "skipped", "cancelled"];
-  for (const x of results) for (const a of results) {
-    for (const [event, ref] of [["push", "main"], ["push", "topic"], ["pull_request", "main"], ["workflow_dispatch", "main"]] as const) {
-      const values: Record<string, string> = {
-        "github.repository_owner": "AFK-surf", "github.ref": "refs/heads/" + ref, "github.event_name": event,
-        "needs.windows.result": x, "needs.windows-arm64.result": a, "steps.native.outcome": "success",
-      };
-      const ctx = { needs: [x, a], cancelled: false, lookup: (key: string) => values[key] };
-      const expected = event === "push" && ref === "main" ? [x === "success", a === "success"] : [false, false];
-      const run = runs(jobIf(block), ctx);
-      assert.equal(run, expected.some(Boolean));
-      assert.deepEqual(downloads.map(s => run && runs(s.if, { ...ctx, needs: [] })), expected);
-      assert.equal(runs(jobIf(block), { ...ctx, cancelled: true }), false);
+  assert.deepEqual(jobs["publish-win"]!.steps, jobs["publish-win-arm64"]!.steps);
+  const events = [["push", "main"], ["push", "topic"], ["pull_request", "main"], ["workflow_dispatch", "main"]] as const;
+  for (const [part, build] of [["win", "windows"], ["win-arm64", "windows-arm64"]] as const) {
+    const block = jobBlock(preview, `publish-${part}`);
+    assert.equal(block.match(/^    needs: (.+)$/m)?.[1], build);
+    const job = jobs[`publish-${part}`]!;
+    assert.equal(job.env?.PART, part);
+    const downloads = job.steps!.filter(s => s.uses?.startsWith("actions/download-artifact@"));
+    assert.equal(downloads.length, 1);
+    const download = downloads[0]!;
+    assert.equal(download.if, undefined);
+    assert.equal(download.with?.name, "preview-${{ env.PART }}-${{ github.sha }}");
+    assert.equal(download.with?.path, "${{ runner.temp }}/${{ env.PART }}/hand");
+    const name = String(download.with?.name).replace("${{ env.PART }}", part);
+    assert.ok(jobs[build]!.steps!.some(s => s.uses?.startsWith("actions/upload-artifact@") && s.with?.name === name));
+    const publish = job.steps!.at(-1)!;
+    assert.equal(publish.if, undefined);
+    assert.equal(publish.run?.trim(), 'STILLFAIL_CACHE="$RUNNER_TEMP/$PART" bash pion/app/scripts/beta.sh publish-windows "$PART" 4');
+
+    const condition = jobIf(block);
+    for (const result of ["success", "failure", "skipped", "cancelled"]) {
+      for (const [event, ref] of events) for (const owner of ["AFK-surf", "fork"]) for (const cancelled of [false, true]) {
+        const values: Record<string, string> = {
+          "github.repository_owner": owner, "github.ref": "refs/heads/" + ref, "github.event_name": event,
+          [`needs.${build}.result`]: result,
+        };
+        const expected = !cancelled && owner === "AFK-surf" && event === "push" && ref === "main" && result === "success";
+        assert.equal(runs(condition, { needs: [result], cancelled, lookup: key => values[key] }), expected);
+      }
     }
   }
-  // A failed first download must not suppress the second or its publish step.
-  const ctx = { needs: ["failure"], cancelled: false, lookup: (k: string) => k === "steps.x64.outcome" ? "failure" : "success" };
-  assert.ok(runs(downloads[1]!.if, ctx));
-  assert.ok(runs(steps.at(-1)!.if, ctx));
 });
