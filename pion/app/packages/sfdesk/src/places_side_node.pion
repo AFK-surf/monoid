@@ -135,14 +135,36 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         _ => Option::None
       }
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    let lit = q.selected(fn() { chosen.get() })
+    let line_address = fn(k : String) {
+      if k.starts_with("fi/") {
+        let parts = k.split("/")
+        parts[4] + "/" + parts[5]
+      } else {
+        utf16::substr(k, start=if k.starts_with("fu/") { 5 } else { 2 }, end=utf16::len(k))
+      }
+    }
+    let picked_line : signals::Signal[Option[String]] = signals::signal(Option::None)
+    let lit = q.selected(fn() {
+      let current = chosen.get()
+      guard current is Some(addr) && grouped.get().is_some() else { return current }
+      let picked = picked_line.get()
+      let mut first : Option[String] = Option::None
+      for entry in lines() {
+        let k = entry.key
+        if !(k.starts_with("fi/") || k.starts_with("fu/")) { continue }
+        if line_address(k) != addr { continue }
+        if picked == Some(k) { return picked }
+        if first.is_none() { first = Some(k) }
+      }
+      Some(first.unwrap_or(addr))
+    })
     place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == 11 || shape == 12 {
         if shape == 12 {
-          line.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line }) }) |> ignore
+          line.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line.then(ui::style(mt=.S2)) }) }) |> ignore
           line.box(fn(h) { sfpages::station_section_node(h, src, w.id, list_at, tips, true) }) |> ignore
           return
         }
@@ -173,10 +195,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       let child = shape >= 20 && shape < 40
       let made_as = if child { shape - 20 } else if shape >= 40 { shape - 40 } else { shape }
-      let address = fn() {
-        let k = key()
-        if child { let parts = k.split("/"); w.id + "/" + parts[5] } else { utf16::substr(k, start=if shape >= 40 { 5 } else { 2 }, end=utf16::len(k)) }
-      }
+      let address = fn() { line_address(key()) }
       let origin = fn() {
         if child { let parts = key().split("/"); parts[1] + "/" + parts[2] } else { "" }
       }
@@ -230,7 +249,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           let is_local = made_as == 5
           let is_console_only = made_as == 9
           let is_console_machine = made_as == 10
-          sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
+          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
             if is_local {
               sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
             } else if is_console_only {
@@ -247,7 +266,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 2 {
           // those that only run tasks: whose each is and how it is, in the figures' place
-          sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else {
           // the workspace's devices (attached to a station, or a person's phone), each opening its panel
           sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {

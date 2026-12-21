@@ -247,6 +247,9 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         let folder = fn() { current().folder }
         let ws = fn() { here().workspace }
         if parts[0] == "folder" {
+          sf::style_node(b, fn() {
+            if sfbase::station_folder_folded(folder().realm, folder().id) { ui::style(pb=.S3) } else { ui::style() }
+          })
           station_folder_heading_node(b, source, ws, .Whole, tl, folder, fn() { current().members.length() }, fn() { current().online })
         } else if parts[0] == "empty" {
           station_folder_empty_node(b, source, ws(), folder, .Whole)

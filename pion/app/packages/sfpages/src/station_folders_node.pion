@@ -220,13 +220,27 @@ fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bu
       }
       picked.set(if add { next } else { collections::arr_filter(next, fn(id) { !collections::arr_any(which, fn(i) { ids[i] == id }) }) })
     }
-    col.show(fn() { !found().is_empty() }, fn(s) {
-      sf::choice_row_node(s, fn() { sf::t(if every() { "web-pages.stations.folders.clear" } else { "web-pages.stations.folders.selectAll" }) }, fn() { false }, compact=true, lead=fn(l) {
-        sf::check_mark_node(l, every)
-      }, press=fn() { change(signals::untracked(found), !signals::untracked(every)) })
-    })
-    col.show(fn() { found().is_empty() }, fn(e) {
-      sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }) |> ignore
+    col.switch_by(fn() { found().is_empty() }, contents=true, fn(s, empty) {
+      if empty {
+        sf::words_node(s, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }) |> ignore
+      } else {
+        s.box(fn(bar) {
+          sf::style_node(bar, fn() { sf::panel_field_in_node(bar) })
+          bar.box(fn(row) {
+            row.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
+            sf::words_node(row, fn() { folder.name }, fn() { folder_heading_words })
+            .shrink(.Is(1.0)).min_width(.Is(Some(0.0))).cuts(.Is(true)).allow_ellipsis(.Is(true)) |> ignore
+            sf::words_node(row, fn() { picked.get().length().to_string() + "/" + all.length().to_string() }, fn() { folder_count_quiet }).shrink(.Is(0.0)) |> ignore
+            row.box(fn(space) { space.grow(.Is(1.0)) |> ignore }) |> ignore
+            let select = fn() { sf::t(if every() { "web-pages.stations.folders.clear" } else { "web-pages.stations.folders.selectAll" }) }
+            sf::action_box_node(row, select, fn(_) { change(signals::untracked(found), !signals::untracked(every)) }, fn(a) {
+              a.min_height(.By(fn() { Some(sf::theme().items.least) })).lies_along(.Is(.Middle)).shrink(.Is(0.0)) |> ignore
+              sf::words_node(a, select, fn() { sp_auto_pill_words_on }) |> ignore
+            }) |> ignore
+          }) |> ignore
+          bar.box(fn(rule) { sf::style_node(rule, fn() { sf::rule_line }) }) |> ignore
+        }) |> ignore
+      }
     })
     sf::panel_list_node(col, found, est=54.0, at_once=true, fn(b, i) {
       let st = Some(all[i])
@@ -624,18 +638,35 @@ pub fn station_drag_row(line : view::View, src : sfbase::Source, ws : String, id
   }
 }
 
+fn station_section_box(h : view::View, at : sf::ListAt, words : () -> String, keys : (view::View, Double) -> Unit) -> Unit {
+  let touch = remote_key_finger()
+  let size = rsection_key(at)
+  sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(sf::list_end_column_in(size, at)) }, loc="src/sfpages/station_folders_node.pion@stillfail")
+  sf::words_node(h, words, fn() { folder_loose_words }, loc="src/sfpages/station_folders_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail")
+  |> ignore
+  h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+  h.box(fn(acts) {
+    // (a finger's keys side by side, a finger's room each, neither reaching into the other's)
+    acts.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").gap(.Is(if touch { 0.0 } else { 2.0 }), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(if touch { size } else { folder_acts_h })), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+    keys(acts, size)
+  }, loc="src/sfpages/station_folders_node.pion@stillfail")
+  |> ignore
+}
+
 pub fn station_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, loose : Bool) -> Unit {
-  if loose {
-    let over = sdrop_node(line, RTarget::{ node: line, key: "loose", kind: "loose", realm: "", folder: "", before: "", src, ws: fn() { ws }, win: ui::reactive_window_id() })
-    line.ground(.By(fn() { if over() { sf::theme().p.selected } else { 0L } })) |> ignore
-    rsection_node(line, at, fn() { sf::t("web-pages.stations.folders.ungrouped") }, fn(_, _) { })
-  } else {
-    rsection_node(line, at, fn() { sf::t("web-main.folders.view_folders") }, fn(acts, size) {
-      // Keep the button clear of the sidebar resize handle.
-      acts.padding(.Is((0.0, 0.0, 8.0, 0.0))) |> ignore
-      sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { station_folder_sheet(src, ws) }, tips=tips, size=size, icon_size=rsection_icon()) |> ignore
-    })
-  }
+  line.box(fn(h) {
+    if loose {
+      let over = sdrop_node(h, RTarget::{ node: h, key: "loose", kind: "loose", realm: "", folder: "", before: "", src, ws: fn() { ws }, win: ui::reactive_window_id() })
+      h.ground(.By(fn() { if over() { sf::theme().p.selected } else { 0L } })) |> ignore
+      station_section_box(h, at, fn() { sf::t("web-pages.stations.folders.ungrouped") }, fn(_, _) { })
+    } else {
+      station_section_box(h, at, fn() { sf::t("web-main.folders.view_folders") }, fn(acts, size) {
+        sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { station_folder_sheet(src, ws) }, tips=tips, size=size, icon_size=rsection_icon()) |> ignore
+      })
+    }
+  }) |> ignore
 }
 
 pub fn station_folder_empty_node(line : view::View, src : sfbase::Source, ws : String, f : () -> core_bus::TypedStationFolder, at : sf::ListAt) -> Unit {
@@ -660,7 +691,7 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
   let end_w = if touch { 14.0 } else { folder_act_btn }
   line.box(fn(slot) {
     let over = sdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::reactive_window_id() })
-    let offers = fn() { touch || sf::lit_in_node(slot) || slot.focus_within() }
+    let offers = fn() { !touch && (sf::lit_in_node(slot) || slot.focus_within()) }
     let btn = sf::action_box_node(slot, fn() { f().name + " " + online().to_string() + "/" + count().to_string() }, fn(_) {
       let now = signals::untracked(f)
       sfbase::station_folder_fold(now.realm, now.id, !signals::untracked(folded))
@@ -668,7 +699,7 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       sf::style_node(row, fn() {
         (if at == .Whole && touch { folder_head_whole } else { folder_head_side })
         .then(sf::list_row_in(at))
-        .then(rend_in(row, end_w, at))
+        .then(sf::list_end_column_in(end_w, at))
         .then(if at != .Whole || !touch { compact_side_corners() } else { ui::style() })
       }, loc="src/sfpages/station_folders_node.pion@stillfail")
       row

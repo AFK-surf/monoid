@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -78,6 +79,7 @@ struct StationPickRole {
 ///|
 /// The many-station picker's rows and what it is searched and sorted by, shared by its wide table and narrow drawer.
 struct StationFilter {
+  icon : String
   key : String
   label : String
   members : Map[String, Bool]
@@ -146,12 +148,12 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
           members.set(id, true)
           names.set(id, names.get(id).unwrap_or("") + "\n" + utf16::to_lower(f.name))
         }
-        filters.push(StationFilter::{ key: f.realm + "/" + f.id, label: f.name, members })
+        filters.push(StationFilter::{ key: f.realm + "/" + f.id, label: f.name, icon: f.icon, members })
       }
       if !filters.is_empty() && !g.stations.is_empty() {
         let loose : Map[String, Bool] = Map::new()
         for row in g.stations { loose.set(sfbase::station_bare_id(row), true) }
-        filters.push(StationFilter::{ key: "loose", label: sf::t("web-pages.stations.folders.ungrouped"), members: loose })
+        filters.push(StationFilter::{ key: "loose", icon: "", label: sf::t("web-pages.stations.folders.ungrouped"), members: loose })
       }
     }
     (filters, names)
@@ -877,7 +879,17 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
     pill(top)
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
   |> ignore
-  sp_folder_filters_node(body, list)
+  // Keep the centred panel under the pointer while a folder reduces the row count.
+  let table_floor = signals::signal(0.0)
+  let table : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  sp_folder_filters_node(body, list, before_pick=fn(key) {
+    if key == "" {
+      if list.query_field.text().trim() == "" { table_floor.set(0.0) }
+    } else if table_floor.untracked() == 0.0 && table.v is Some(dt) && dt.alive() {
+      let (_, _, _, h) = dt.placed_window_now()
+      if h > 0.0 { table_floor.set(h) }
+    }
+  })
   // Sortable table header + hairline divider + virtualized scrollable body via `@sf.data_table_node(Plain)`
   let is_highlighted = body.selected(fn() { list.highlighted_idx.get() })
   let wide_place : view::ListPlace[String] = view::ListPlace::new()
@@ -895,7 +907,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       wide_place.bring(ks[0])
     }
   })
-  sf::data_table_node(body, surface=.Plain, max_height=fn() { sp_table_body_max_h }, fn(dt) {
+  let dt_view = sf::data_table_node(body, surface=.Plain, max_height=fn() { sp_table_body_max_h }, fn(dt) {
     dt.head(fn(h) {
       h.col(fn() { sf::t("web-main.newChat.stationColStation") }, sort_key="name", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
       h.col(fn() { sf::t("web-main.newChat.stationColRunning") }, width=fn() { Some(sp_col_running_w) }, align=.End, sort_key="running", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -1067,7 +1079,11 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  |> ignore
+  table.v = Some(dt_view)
+  dt_view.min_height(.By(fn() {
+    let f = table_floor.get()
+    Some(if f > 0.0 && !(list.filters)().is_empty() { f } else { 0.0 })
+  })) |> ignore
 }
 
 ///|
@@ -1251,29 +1267,68 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sp_empty_words
 
-fn sp_folder_filters_node(body : view::View, list : StationPickList) -> Unit {
+fn sp_folder_chip_node(row : view::View, label : String, icon : String, mark : String, count : String, chosen : () -> Bool, press : () -> Unit) -> Unit {
+  let chosen_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
+  let said = fn() { if count == "" { label } else { label + " " + count } }
+  sf::action_box_node(row, said, fn(_) { press() }, selected=chosen, fn(hit) {
+    hit.shrink(.Is(0.0)).lies_along(.Is(.Middle))
+    .min_height(.By(fn() { Some(if remote_key_finger() { sf::theme().items.least } else { 32.0 }) })) |> ignore
+    hit.reacts(chosen, at_start=false, fn(on) {
+      chosen_w.go_ms(hit, if on { 1.0 } else { 0.0 }, sf::dur_ms)
+    })
+    hit.box(fn(pill) {
+      let ink = fn() {
+        let p = sf::theme().p
+        sf::mix(if sf::comma_look() { p.text } else { p.accent_text }, chosen_w.shown(hit), p.text)
+      }
+      pill.row(.Is(true)).height(.Is(Some(30.0))).lines_up(.Is(Some(.Middle)))
+      .padding(.Is((if icon == "" && mark == "" { 12.0 } else { 10.0 }, 0.0, 12.0, 0.0)))
+      .gap(.Is(6.0)).radius(.By(fn() { ui::tree_theme().corner(.Full) }))
+      .ground(.By(fn() {
+        let t = sf::theme()
+        let on = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
+        let off = if sf::lit_in_node(hit) || hit.focus_shown() { t.p.hover } else { ui::tree_theme().color(.Tint) }
+        sf::mix_seen(on, chosen_w.shown(hit), off)
+      })) |> ignore
+      if mark != "" {
+        let glyph = mark.starts_with("glyph:")
+        sf::station_mark_node(pill, fn() { if glyph { "" } else { mark } }, fn() { if glyph { mark } else { "" } }, 14.0, ink, fn() { 0 })
+      } else if icon != "" {
+        sf::icon_node(pill, icon, 14.0, .By(ink)) |> ignore
+      }
+      sf::words_node(pill, fn() { label }, fn() { sp_auto_pill_words }).words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
+      if count != "" {
+        sf::words_node(pill, fn() { count }, fn() { folder_count_quiet }).words_optical_ink(.Is(true)) |> ignore
+      }
+    }) |> ignore
+  }) |> ignore
+}
+
+fn sp_folder_filters_node(body : view::View, list : StationPickList, before_pick? : (String) -> Unit) -> Unit {
   guard list.folder_topic is Some(topic) else { return }
   let render = fn(host : view::View) {
     let filters = (list.filters)()
     guard !filters.is_empty() else { return }
     host.box(fn(strip) {
-      sf::style_node(strip, fn() { sf::panel_field_in_node(strip) })
+      let sides = sf::panel_sides_at_node(host)
+      sf::style_node(strip, fn() { sf::panel_bleed_node(host).then(ui::style(pb=.S2)) })
       strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
-        row.row(.Is(true)).gap(.Is(6.0)) |> ignore
+        row.row(.Is(true)).padding(.Is((sides, 0.0, sides, 0.0))).gap(.Is(6.0)) |> ignore
         let active_key = fn() {
           let k = list.filter_key.get()
           if k != "" && collections::arr_any((list.filters)(), fn(g) { g.key == k }) { k } else { "" }
         }
-        let chip = fn(key : String, label : String, icon : String) {
-          sp_pill_node(row, fn() { label }, icon, reach=if remote_key_finger() { remote_key_reach() } else { sf::menu_row_min }, fn() { active_key() == key }, fn() {
+        let chip = fn(key : String, label : String, icon : String, mark : String, count : String) {
+          sp_folder_chip_node(row, label, icon, mark, count, fn() { active_key() == key }, fn() {
+            if before_pick is Some(prepare) { prepare(key) }
             list.search_at.set(0)
             list.navigated.set(false)
             list.filter_key.set(key)
           })
         }
-        chip("", sf::t("web-pages.stations.folders.all"), "list")
+        chip("", sf::t("web-pages.stations.folders.all"), "list", "", "")
         for f in filters {
-          chip(f.key, f.label + " " + f.members.length().to_string(), if f.key.starts_with("team/") { "users" } else if f.key == "loose" { "monitor" } else { "folder" })
+          chip(f.key, f.label, if f.key.starts_with("team/") { "users" } else if f.key == "loose" { "monitor" } else { "folder" }, f.icon, f.members.length().to_string())
         }
       }) |> ignore
     }) |> ignore
