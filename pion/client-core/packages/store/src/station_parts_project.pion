@@ -610,6 +610,7 @@ pub fn upsert_overview_with_parts(
   prev_fields : Option[Array[(String, base_codec::Json)]],
   fallback : String,
   pre : Option[OverviewTexts] = None,
+  profile_writes : Option[Array[Int]] = None,
   profiles_checked : Option[Array[Bool]] = None,
   cold_proven : Bool = false,
   reordered : Bool = false,
@@ -658,6 +659,10 @@ pub fn upsert_overview_with_parts(
       }
     }
   } else { 0 }
+  match profile_writes {
+    Some(out) if companion > 0 => out.push(companion)
+    _ => ()
+  }
   // A guarded upsert matching the old primary did not run its cleanup trigger.
   let fields = if primary == 0 && has_overview_fields(b.db) {
     let result = if skip_primary && split {

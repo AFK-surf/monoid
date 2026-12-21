@@ -36,10 +36,11 @@ pub struct OverviewReadings {
   mut db_id : Int
   by : Map[String, Array[(String, base_codec::Json)]]
   writes : Map[String, Int]
+  build_writes : Map[String, (Int, Int, Int)]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), writes: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), writes: Map::new(), build_writes: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -98,7 +99,7 @@ pub fn StationReadings::new() -> StationReadings {
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
 pub fn OverviewReadings::of(self : OverviewReadings, db_id : Int, station : String) -> Array[(String, base_codec::Json)] {
   if self.db_id != db_id {
-    self.by.clear(); self.writes.clear()
+    self.by.clear(); self.writes.clear(); self.build_writes.clear()
     self.db_id = db_id
   }
   match self.by.get(station) {
@@ -224,7 +225,7 @@ fn fields_same_but_updates_progress(a : Array[(String, base_codec::Json)], b : A
 
 fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String, fields : Array[(String, base_codec::Json)]) -> Unit {
   if self.db_id != db_id {
-    self.by.clear(); self.writes.clear()
+    self.by.clear(); self.writes.clear(); self.build_writes.clear()
     self.db_id = db_id
   }
   if fields.length() == 0 {
@@ -235,7 +236,7 @@ fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String,
 }
 
 fn OverviewReadings::note_write(self : OverviewReadings, db_id : Int, mode : String, moved : Option[Map[String, Option[base_codec::Json]]]) -> Unit {
-  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.db_id = db_id }
+  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.db_id = db_id }
   let label = match moved { None => "whole"; Some(m) if m.length() == 0 => "same"; Some(m) => { let ks = m.keys(); ks.sort(); if ks.length() <= 4 { ks.join("+") } else { ks[0] + "+" + ks[1] + "+" + ks[2] + "+" + ks[3] + "+.." } } }
   let b = mode + ":" + label; let k = if !self.writes.contains(b) && self.writes.length() >= 32 { "other" } else { b }
   self.writes.set(k, self.writes.get(k).unwrap_or(0) + 1)
@@ -247,6 +248,46 @@ pub fn OverviewReadings::take_writes(self : OverviewReadings) -> String {
   let out : Array[String] = []; for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) { out.push(xs[i].0 + "=" + xs[i].1.to_string()) }; out.join(",")
 }
 pub fn ClientCore::take_overview_writes(self : ClientCore) -> String { self.overview_readings.take_writes() }
+
+fn OverviewReadings::note_write_build(
+  self : OverviewReadings, db_id : Int, build : String, profile_slots : Int, profile_full : Bool,
+) -> Unit {
+  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.db_id = db_id }
+  let b = if build.length() > 0 { build } else { "?" }
+  let k = if !self.build_writes.contains(b) && self.build_writes.length() >= 32 { "other" } else { b }
+  let cur = self.build_writes.get(k).unwrap_or((0, 0, 0))
+  let slots = if profile_slots > 0 { profile_slots } else { 0 }
+  let full = if slots > 0 && profile_full { 1 } else { 0 }
+  self.build_writes.set(k, (cur.0 + 1, cur.1 + slots, cur.2 + full))
+}
+
+/// Each build says overview writes, profile rows changed and full profile writes, in that order.
+pub fn OverviewReadings::take_write_builds(self : OverviewReadings) -> String {
+  if self.build_writes.length() == 0 { return "" }
+  let xs : Array[(String, Int, Int, Int)] = []
+  for k in self.build_writes.keys() {
+    let v = self.build_writes.get(k).unwrap_or((0, 0, 0))
+    xs.push((k, v.0, v.1, v.2))
+  }
+  self.build_writes.clear()
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && (xs[j].2 > xs[j - 1].2 ||
+      (xs[j].2 == xs[j - 1].2 && xs[j].1 > xs[j - 1].1) ||
+      (xs[j].2 == xs[j - 1].2 && xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
+      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) {
+    out.push(xs[i].0 + "=" + xs[i].1.to_string() + "/" + xs[i].2.to_string() + "/" + xs[i].3.to_string())
+  }
+  out.join(",")
+}
+
+pub fn ClientCore::take_overview_write_builds(self : ClientCore) -> String {
+  self.overview_readings.take_write_builds()
+}
 
 /// What is held of the stations `owns` says let go of (a workspace let go of, a station gone).
 pub fn OverviewReadings::drop_stations(self : OverviewReadings, owns : (String) -> Bool) -> Unit {

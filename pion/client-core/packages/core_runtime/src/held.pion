@@ -313,6 +313,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw) {
     Some(attrs) => {
       match sess.core.take_overview_writes() { "" => (); ov_w => attrs.push(("stillfail.overview.write_top", base_codec::json_str(ov_w))) }
+      match sess.core.take_overview_write_builds() { "" => (); ov_b => attrs.push(("stillfail.overview.write_builds", base_codec::json_str(ov_b))) }
       sess.core.client_span("core.held", attrs)
     }
     None => ()

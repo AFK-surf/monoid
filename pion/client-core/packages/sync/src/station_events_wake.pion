@@ -584,7 +584,12 @@ fn StationEvents::set_shared_no_route_build(self : StationEvents, build : Option
 
 /// Update station build seen on stream/response headers; clears build-keyed `POST /changed/shared` 404 cache on upgrade.
 pub fn StationEvents::note_station_build(self : StationEvents, build : String) -> Unit {
-  if build.length() == 0 || self.woke.station_build == build {
+  if build.length() == 0 { return }
+  match self.woke.reports {
+    Some(r) => r.note_station_build(self.station, build)
+    None => ()
+  }
+  if self.woke.station_build == build {
     return
   }
   self.woke.station_build = build
