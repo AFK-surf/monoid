@@ -41,6 +41,7 @@ test("the console's build carries no core, and its first screen is small in ever
 
   // What the first screen waits on: the page's script, what it imports at once, and one language's words.
   const html = readFileSync(join(out, "index.html"), "utf8");
+  assert.match(html, /<meta name="referrer" content="no-referrer"\s*\/?>/);
   const entry = /<script type="module"[^>]*src="\/assets\/([^"]+\.js)"/.exec(html)?.[1];
   assert.ok(entry, "the page's script");
   const seen = new Set<string>();

@@ -71,10 +71,12 @@ function option(choice: Choice, several: boolean) {
   const target = choice.target;
   const compute = target.mode === "compute";
   const label = compute ? target.pool_name || target.pool : target.workspace && (target.workspace_name || target.workspace);
-  const meta = compute || target.workspace
-    ? target.org_name + " · " + t(compute ? "web-pages.cloud.connect.provision.computePool" : "web-pages.cloud.connect.provision.agent")
-    : t("web-pages.cloud.connect.provision.inventory");
-  return { value, label: label || target.org_name, meta: several ? meta + " · " + email : meta };
+  const parts = compute || target.workspace
+    ? [target.org_name, t(compute ? "web-pages.cloud.connect.provision.computePool" : "web-pages.cloud.connect.provision.agent")]
+    : [t("web-pages.cloud.connect.provision.inventory")];
+  if (several && email) parts.push(email);
+  const meta = parts.length === 1 ? parts[0] : <span className={own.metaParts}>{parts.map((part) => <span>{part}</span>)}</span>;
+  return { value, label: label || target.org_name, meta };
 }
 
 /** What the core said of the workspaces: null until every account answered. */
