@@ -210,6 +210,11 @@ test "shared merge_opened_children deduplicates once per input preserving first-
   let c1_dup = opened_named(base_codec::json_null(), base_codec::json_str("child-1"), base_codec::json_str("One"), led=true, active=true)
   let c1_diff = opened_named(base_codec::json_null(), base_codec::json_str("child-1"), base_codec::json_str("One (updated)"), led=true, active=true)
   let c3 = opened_named(base_codec::json_null(), base_codec::json_str("child-3"), base_codec::json_null())
+  let c4 = opened_named(base_codec::json_null(), base_codec::json_str("child-4"), base_codec::json_str("Archived child"), led=true, archived=true)
+  assert(
+    sql_db::stringify_json_with(c4, fn(d : Double) -> String { d.to_string() }) ==
+    "{\"session\":\"child-4\",\"title\":\"Archived child\",\"led\":true,\"archived\":true}",
+  )
 
   let opened : Map[String, Array[base_codec::Json]] = Map::new()
   opened.set("p1", [c1, c2, c1_dup])

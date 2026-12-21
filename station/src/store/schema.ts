@@ -1694,6 +1694,7 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
   addThreadSessionsJoinedIndex(db);
+  addArchivedKeyIndex(db);
   addEffortIndex(db);
 }
 
@@ -1764,6 +1765,19 @@ function addSaidIndex(db: DatabaseSync): void {
     db.exec("COMMIT");
   } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
   if (prepare) installLegacySaid(db, true);
+}
+
+/// Bounded `sessions_archived_key` installation (as `addEffortIndex`): installs on new or small stores
+/// (<= 64 sessions) inside `BEGIN IMMEDIATE`, skipping large older stores so opening never blocks on full-table index creation.
+function addArchivedKeyIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_archived_key'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM sessions LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS sessions_archived_key ON sessions ((archived_at IS NOT NULL), key, archived_at) WHERE archived_at IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// A new or small store can install this at once. An older large store keeps the existing creator/time lookup for

@@ -557,3 +557,66 @@ test "scroll popover and side panel: 展开其余 stays at top without jumping o
     }
   }
 }
+
+///|
+test "Comma look: archived sub-chat rows use single-line height and 10pt corner while unarchived done rows stay 54pt and 12pt" {
+  let done = subchat_told("done-one", lead="done", state_text=sf::t("core-views.present.done"))
+  let arch = subchat_of("arch-one", archived=true)
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([done, arch])
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=800.0, platform=0, loc="src/sfpages/subchats_node_wbtest_test.pion:563@stillfail")
+  sf::set_comma_look(true)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(h) {
+      h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest_test.pion:568@stillfail") |> ignore
+      subchats_list_node(h, fn() { opened.get() })
+    }, loc="src/sfpages/subchats_node_wbtest_test.pion:567@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    sf::set_comma_look(false)
+    t.dispose()
+    panic("assertion failed: expected Comma look to be active")
+  }
+  t.click(.Button, label=archived_label())
+  t.run_for(ui::move_most_ms)
+  let done_node = collections::opt_unwrap(t.query(.Button, label="子会话 done-one"))
+  let arch_node = collections::opt_unwrap(t.query(.Button, label="子会话 arch-one"))
+  let arch_h = arch_node.rect.3
+  let done_h = done_node.rect.3
+  let max_r = fn(rect : (Double, Double, Double, Double)) -> Double {
+    let (x, y, w, h) = rect
+    let mut best = -1.0
+    for l in t.boxes_held() {
+      if (l.x - x).abs() < 0.5 && (l.y - y).abs() < 0.5 && (l.w - w).abs() < 0.5 && (l.h - h).abs() < 0.5 && l.radius > best {
+        best = l.radius
+      }
+    }
+    best
+  }
+  let done_r = max_r(done_node.rect)
+  let arch_r = max_r(arch_node.rect)
+  let want_done_r = sf::side_item_corner()
+  let want_arch_r = sf::side_compact_corner()
+  let faults = list_faults(t)
+  sf::set_comma_look(false)
+  t.dispose()
+  if !(done_h >= 50.0) {
+    panic("assertion failed: unarchived done row must stay two-line height, got \{done_h}")
+  }
+  if !(arch_h > 28.0 && arch_h <= 36.0) {
+    panic("assertion failed: archived row must use compact single-line height (~34pt), got \{arch_h}")
+  }
+  if !((done_r - want_done_r).abs() < 0.01) {
+    panic("assertion failed: unarchived done row corner must be \{want_done_r}, got \{done_r}")
+  }
+  if !((arch_r - want_arch_r).abs() < 0.01) {
+    panic("assertion failed: archived row corner must be \{want_arch_r}, got \{arch_r}")
+  }
+  if !(faults == []) {
+    panic("assertion failed: list faults in Comma look archived sub-chats: " + faults.join("; "))
+  }
+}

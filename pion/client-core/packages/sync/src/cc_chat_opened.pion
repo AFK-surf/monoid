@@ -22,7 +22,7 @@ struct OpenedKeptEntry {
   mut id : Int64
   station : String
   parent_key : String
-  mut raw_prefix : Array[(String, Option[String], String, Bool)]
+  mut raw_prefix : Array[(String, Option[String], String, Bool, Bool)]
   mut split_raw : String
   mut opened_gen : Int64
   mut chat_gen : Int64
@@ -164,11 +164,12 @@ fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKept
   }
 }
 
-fn opened_raw_sig_fast(o : base_codec::Json) -> (String, Option[String], String, Bool) {
+fn opened_raw_sig_fast(o : base_codec::Json) -> (String, Option[String], String, Bool, Bool) {
   let mut station = ""
   let mut session : Option[String] = None
   let mut title = ""
   let mut led = false
+  let mut archived = false
   // Walk backwards so the first occurrence wins, including a first value of the wrong type.
   match o {
     base_codec::Json::Obj(fs) => {
@@ -181,25 +182,26 @@ fn opened_raw_sig_fast(o : base_codec::Json) -> (String, Option[String], String,
           "session" => session = match v { base_codec::Json::Str(x) => Some(x); _ => None }
           "title" => title = match v { base_codec::Json::Str(x) => x; _ => "" }
           "led" => led = match v { base_codec::Json::Bool(x) => x; _ => false }
+          "archived" => archived = match v { base_codec::Json::Bool(x) => x; _ => false }
           _ => ()
         }
       }
     }
     _ => ()
   }
-  (station, session, title, led)
+  (station, session, title, led, archived)
 }
 
 // Compare against the stored values even if an input array is reused. Allocate a new
 // prefix only at the first difference. The entry retains its original prefix until the patch succeeds.
-fn opened_raw_prefix_of(raw : Array[base_codec::Json], prior : Option[OpenedKeptEntry]) -> Array[(String, Option[String], String, Bool)] {
+fn opened_raw_prefix_of(raw : Array[base_codec::Json], prior : Option[OpenedKeptEntry]) -> Array[(String, Option[String], String, Bool, Bool)] {
   let prev = match prior { Some(e) => e.raw_prefix; None => [] }
-  let out : Array[(String, Option[String], String, Bool)] = []
+  let out : Array[(String, Option[String], String, Bool, Bool)] = []
   for i in 0..<raw.length() {
     let sig = opened_raw_sig_fast(raw[i])
     if out.length() == 0 && i < prev.length() {
       let old = prev[i]
-      if old.0 == sig.0 && old.1 == sig.1 && old.2 == sig.2 && old.3 == sig.3 { continue }
+      if old.0 == sig.0 && old.1 == sig.1 && old.2 == sig.2 && old.3 == sig.3 && old.4 == sig.4 { continue }
     }
     if out.length() == 0 {
       for j in 0..<i { out.push(prev[j]) }
@@ -214,8 +216,8 @@ fn opened_raw_prefix_of(raw : Array[base_codec::Json], prior : Option[OpenedKept
 }
 
 /// Whether a parent's `opened` may be made of what is kept for `prev`: every chat it named still in its place (its
-/// station and session the same), its title and `led` changed in place or not, more appended after or not.
-fn opened_can_incremental_update(prev : Array[(String, Option[String], String, Bool)], raw : Array[(String, Option[String], String, Bool)]) -> Bool {
+/// station and session the same), its title, `led` or `archived` changed in place or not, more appended after or not.
+fn opened_can_incremental_update(prev : Array[(String, Option[String], String, Bool, Bool)], raw : Array[(String, Option[String], String, Bool, Bool)]) -> Bool {
   if raw.length() < prev.length() {
     return false
   }
@@ -229,12 +231,13 @@ fn opened_can_incremental_update(prev : Array[(String, Option[String], String, B
   true
 }
 
-fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool)]) -> String {
+fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool, Bool)]) -> String {
   let sb = StringBuilder::new()
   sb.write_string(raw.length().to_string())
   for sig in raw {
-    let (st, session, ti, is_led) = sig
+    let (st, session, ti, is_led, is_arch) = sig
     let led = if is_led { "1" } else { "0" }
+    let arch = if is_arch { "1" } else { "0" }
     sb.write_string(";")
     sb.write_string(st.length().to_string())
     sb.write_string(":")
@@ -254,6 +257,7 @@ fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool)]) -> St
     sb.write_string(ti)
     sb.write_string(",")
     sb.write_string(led)
+    sb.write_string(arch)
   }
   sb.to_string()
 }
@@ -633,7 +637,7 @@ fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : 
 struct OpenedEntriesDeps {
   items : Array[base_codec::Json]
   ranks : Array[Int]
-  sigs : Array[(String, Option[String], String, Bool)]
+  sigs : Array[(String, Option[String], String, Bool, Bool)]
   dep_stations : Map[String, Bool]
   dep_station_auth : Array[(String, Bool, Bool, Bool)]
   dep_targets : NamedFacts
@@ -991,7 +995,7 @@ fn ClientCore::chat_opened_cached(
               let old = entry.raw_prefix[i]
               let cur = raw_sigs[i]
               if old.1.is_none() { continue }
-              if cur.2 != old.2 || cur.3 != old.3 {
+              if cur.2 != old.2 || cur.3 != old.3 || cur.4 != old.4 {
                 meta_changed.push(asked_at)
                 let (_, at, session) = entry.asked[asked_at]
                 // The pack keeps identities for invalidation, never the records used to project a changed item.
