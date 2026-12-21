@@ -278,21 +278,20 @@ fn obj_or_empty(v : Option[base_codec::Json]) -> base_codec::Json {
 // POST /drive/grant: names of a folder here another station may read for the asker (a read-only member: of a folder
 // pinned, and only to copy), each looked at as this member reads it, so what they may not read is refused now.
 fn drive_route_grant(w : World, data : String, viewer : DriveViewer, state : DriveHttpState, b : base_codec::Json, now : Int64, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
-  let anywhere = viewer.write
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
   let root = text_field(b, "root", "root")?
   let path = station_common::json_str_field(b, "path").unwrap_or("")
   let names = names_of(base_codec::json_get(b, "names"))?
   let allow_move = station_common::json_bool_field(b, "move") == Some(true)
   // Moving lets the originals go: a member who may write.
-  if allow_move && !anywhere { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
+  if allow_move && !viewer.write { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
   let hf = state.get_helper_files()
   for name in names { let _ = drive_op_stat(w, data, viewer, root, if path == "" { name } else { path + "/" + name }, eff_anywhere, helper_files=hf, stop=stop)? }
   let key = match state.grant_key() { Ok(k) => k; Err(e) => return Err(d_err(500, "io", e)) }
   let expires = now + DRIVE_GRANT_MS
   // (the station's own door names no workspace: its home one, as the mesh admits the station reading with it)
   let ws = if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud_of(data), "workspace").unwrap_or("") }
-  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
+  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: eff_anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
   Ok(base_codec::json_obj([("grant", base_codec::json_str(drive_grant_sign(key, g))), ("expires", base_codec::json_int64(expires))]))
 }
 
@@ -312,12 +311,12 @@ fn drive_route_transfer(w : World, data : String, viewer : DriveViewer, state : 
   let into_root = text_field(to, "root", "to.root")?
   let into_path = station_common::json_str_field(to, "path").unwrap_or("")
   // Where they go must be a folder this member may write in.
-  let listed = drive_op_stat(w, data, viewer, into_root, into_path, true, helper_files=state.get_helper_files(), stop=stop)?
+  let listed = drive_op_stat(w, data, viewer, into_root, into_path, viewer.allow_anywhere, helper_files=state.get_helper_files(), stop=stop)?
   if !station_common::json_bool_field(listed, "dir").unwrap_or(false) { return Err(d_err(409, "not_a_directory", "that is not a folder")) }
   let from_root = text_field(from, "root", "from.root")?
   let conflicts = conflicts_of(base_codec::json_get(b, "conflicts"))?
   let spec = TransferSpec::{
-    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: true,
+    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: viewer.allow_anywhere,
     move_files: station_common::json_bool_field(b, "move") == Some(true),
     from_station: station,
     from_station_name: match station { Some(st) => Some(station_name_in(cloud, st)); None => None },
@@ -393,7 +392,7 @@ pub fn execute_drive_http(
   stage_into : Option[(String) -> Result[(String, String), String]] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Unit {
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
   let hf = state.get_helper_files()
   if action == "read" {
     let root = params.get("root").unwrap_or("")
@@ -474,20 +473,28 @@ pub fn execute_drive_http(
       }
     }
     "zip" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
-        Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+      if !eff_anywhere {
+        reply_drive_err(d_err(403, "permission", "a read-only member does not download folders"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => reply_drive_err(e)
+        }
       }
     }
     "stage" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
-      match stage_into {
-        None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
-        Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
-          Ok(v) => json_ok_reply(v)
-          Err(e) => reply_drive_err(e)
+      if !viewer.write {
+        reply_drive_err(d_err(403, "permission", "a read-only member sends nothing"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
+        match stage_into {
+          None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
+          Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
+            Ok(v) => json_ok_reply(v)
+            Err(e) => reply_drive_err(e)
+          }
         }
       }
     }

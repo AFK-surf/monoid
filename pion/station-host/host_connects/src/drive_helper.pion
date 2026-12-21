@@ -54,7 +54,8 @@ fn helper_place_for(
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
   let clean_rel = validate_rel_http(rel)?
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   if !eff_anywhere {
     let configured = read_configured_roots_in_data(data, viewer)
     let mut matched = false
@@ -94,7 +95,7 @@ fn helper_place_for(
     None => top_in
   }
   let asked = if clean_rel == "" { top_real } else { drive_join(top_real, clean_rel) }
-  if is_protected_for(asked, data, prot, eff_anywhere) {
+  if is_protected_for(asked, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   let found = if hf.protected_top_soon(asked, mounts).is_some() {
@@ -105,7 +106,7 @@ fn helper_place_for(
   if !eff_anywhere && !path_within(found, top_real) {
     return Err(d_err(403, "path_escape", "path escapes root via symlink"))
   }
-  if is_protected_for(found, data, prot, eff_anywhere) {
+  if is_protected_for(found, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   let entry = if clean_rel == "" {
@@ -119,7 +120,7 @@ fn helper_place_for(
     }
     drive_join(par_real, drive_base_name(asked))
   }
-  Ok(Some(HelperPlace::{ top_real, clean_rel, asked, found, entry, root_scope, data, allow_ws: eff_anywhere, data_real: drive_data_real(data) }))
+  Ok(Some(HelperPlace::{ top_real, clean_rel, asked, found, entry, root_scope, data, allow_ws: allow_ws, data_real: drive_data_real(data) }))
 }
 
 /// Resolves a non-protected path as a `HelperPlace` when the other end of a `rename` is protected.

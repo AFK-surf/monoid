@@ -44,7 +44,7 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
   DriveViewer::{
     workspace: ws,
     home: is_home,
-    allow_anywhere: is_home && allow_anywhere,
+    allow_anywhere: allow_anywhere,
     write: true,
     manage: is_home,
     who: "",
@@ -53,8 +53,8 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
   }
 }
 
-// A member over the mesh's door: every folder only for one of the home workspace who may write; no watch, an event
-// stream the door does not carry here, so their app reads a folder again as it shows it.
+// A member over the mesh's door: every folder outside the station's own data for one who may write (a chat's working
+// folder stays home-only); no watch, an event stream the door does not carry here, so their app reads a folder again as it shows it.
 pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String, lang : String) -> DriveViewer {
   DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false, lang: lang }
 }
@@ -291,11 +291,12 @@ fn validate_rel_http(rel : String) -> Result[String, DriveErr] {
 fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, anywhere : Bool) -> Result[String, DriveErr] {
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let root_real = match path_realpath_opt(trimmed) {
     Some(p) => p
     None => {
-      if is_protected_for(trimmed, data, prot, eff_anywhere) {
+      if is_protected_for(trimmed, data, prot, allow_ws) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       return Err(d_err(404, "not_found", "root not found"))
@@ -312,7 +313,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
       return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
     }
   }
-  if is_protected_for(trimmed, data, prot, eff_anywhere) || is_protected_for(root_real, data, prot, eff_anywhere) {
+  if is_protected_for(trimmed, data, prot, allow_ws) || is_protected_for(root_real, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   Ok(root_real)
@@ -327,17 +328,18 @@ fn resolve_drive_target_with_prot(
   anywhere : Bool,
   must_exist : Bool,
 ) -> Result[(String, String, String), DriveErr] {
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let root_real = resolve_drive_root_with_prot(data, prot, viewer, root, eff_anywhere)?
   let clean_rel = validate_rel_http(rel)?
   let full = if clean_rel == "" { root_real } else { drive_join(root_real, clean_rel) }
   // By its own name, then as found (links followed): a link into what is protected is refused as it is.
-  if is_protected_for(full, data, prot, eff_anywhere) {
+  if is_protected_for(full, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   match path_realpath_opt(full) {
     Some(target_real) => {
-      if is_protected_for(target_real, data, prot, eff_anywhere) {
+      if is_protected_for(target_real, data, prot, allow_ws) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       if !eff_anywhere && !path_within(target_real, root_real) {
@@ -350,7 +352,7 @@ fn resolve_drive_target_with_prot(
       let par = drive_parent_dir(full)
       match path_realpath_opt(par) {
         Some(par_real) => {
-          if is_protected_for(par_real, data, prot, eff_anywhere) {
+          if is_protected_for(par_real, data, prot, allow_ws) {
             return Err(d_err(403, "protected", "station data directory is protected"))
           }
           if !eff_anywhere && !path_within(par_real, root_real) {
@@ -468,7 +470,8 @@ fn entry_json(name : String, rel_path : String, st : StatInfo) -> base_codec::Js
 }
 
 fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   let (root_real, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, eff_anywhere, true)?
   let st = match stat_follow(full) {
     Ok(s) => s
@@ -496,7 +499,7 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
       Some(p) => p
       None => continue
     }
-    if is_protected_for(child_full, data, prot, eff_anywhere, data_real=data_real) || is_protected_for(child_real, data, prot, eff_anywhere, data_real=data_real) { continue }
+    if is_protected_for(child_full, data, prot, allow_ws, data_real=data_real) || is_protected_for(child_real, data, prot, allow_ws, data_real=data_real) { continue }
     if !eff_anywhere && !path_within(child_real, root_real) { continue }
     match stat_follow(child_full) {
       Ok(cst) => rows.push((cst.is_dir, name, child_rel, cst))
@@ -531,7 +534,7 @@ pub fn drive_op_list(w : World, data : String, viewer : DriveViewer, root : Stri
     let backend = hf.live_backend(w, stop)
     let words = drive_words(w, data, viewer)
     if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
-      return helper_drive_list(backend, prot, root, anywhere && viewer.home && viewer.allow_anywhere, place, hf, words)
+      return helper_drive_list(backend, prot, root, anywhere && viewer.allow_anywhere, place, hf, words)
     }
   }
   drive_op_list_with_prot(data, prot, viewer, root, rel, anywhere)
