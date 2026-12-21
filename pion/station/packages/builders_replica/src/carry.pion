@@ -109,6 +109,7 @@ struct Gathering {
   bundle_keys : Array[String]
   fetched : Map[String, Bool]
   own_gits : Array[String]
+  mut skip_whole : Map[String, Bool]
   mut bytes : Double
   mut before : Map[String, (Double, Double, String)]
   mut seen : Map[String, Bool]
@@ -243,6 +244,9 @@ fn Gathering::add(self : Gathering, path : String) -> Result[Unit, CarryError] {
 }
 
 fn Gathering::whole(self : Gathering, dir : String) -> Result[Unit, CarryError] {
+  if self.skip_whole.contains(dir) {
+    return Ok(())
+  }
   match self.step() {
     Ok(()) => ()
     Err(e) => return Err(e)
@@ -579,15 +583,18 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
     }
   }
   if iw_is_bare_worktree_repo(entries) {
-    match self.tally {
-      Some(_) => {
-        match self.whole(dir) {
+    for i in 0..<entries.length() {
+      let name = entries[i].0
+      if entries[i].1 == "dir" && !iw_is_bare_git_meta_dir(name) {
+        let sub = self.files.join([dir, name])
+        self.skip_whole.set(sub, true)
+        match self.tree(sub, depth + 1) {
           Ok(()) => ()
           Err(e) => return Err(e)
         }
       }
-      None => arr_push_unique_str(self.own_gits, dir)
     }
+    arr_push_unique_str(self.own_gits, dir)
     return Ok(())
   }
   if depth <= ANY_NAME_DEPTH && self.files.rebuilt_of_any_name(dir, entries) {
@@ -850,6 +857,7 @@ fn carry_gather_in(
     bundle_keys: [],
     fetched: Map::new(),
     own_gits: [],
+    skip_whole: Map::new(),
     bytes: 0.0,
     before: Map::new(),
     seen: Map::new(),
@@ -906,6 +914,7 @@ fn carry_gather_in(
       Err(e) => return Err(e)
     }
     g.seen = Map::new()
+    g.skip_whole = Map::new()
     while g.own_gits.length() > 0 {
       let _ = g.own_gits.pop()
     }
@@ -1152,6 +1161,7 @@ pub fn carry_sizes(
     bundle_keys: [],
     fetched: Map::new(),
     own_gits: [],
+    skip_whole: Map::new(),
     bytes: 0.0,
     before: Map::new(),
     seen: Map::new(),
@@ -1181,6 +1191,10 @@ pub fn carry_sizes(
       for pi in 0..<ps.length() {
         let (key, room, transcripts) = ps[pi]
         g.seen = Map::new()
+        g.skip_whole = Map::new()
+        while g.own_gits.length() > 0 {
+          let _ = g.own_gits.pop()
+        }
         g.walked = 0
         let t = Tally::{ files: 0, bytes: 0.0 }
         g.tally = Some(t)
@@ -1238,6 +1252,18 @@ pub fn carry_sizes(
             None => ()
           }
         }
+        if complete {
+          for gi in 0..<g.own_gits.length() {
+            match g.whole(g.own_gits[gi]) {
+              Ok(()) => ()
+              Err(CarryError::Cut) => {
+                complete = false
+                break
+              }
+              Err(CarryError::Other(e)) => return Err(e)
+            }
+          }
+        }
         g.tally = None
         out.push(sized(key, room, transcripts, t, tr_bytes, complete))
       }
@@ -1284,6 +1310,10 @@ fn carry_sizes_in_db(
     let workspace = field_text(s, "workspace")
     let runtime = field_text(s, "runtime")
     g.seen = Map::new()
+    g.skip_whole = Map::new()
+    while g.own_gits.length() > 0 {
+      let _ = g.own_gits.pop()
+    }
     g.walked = 0
     let t = Tally::{ files: 0, bytes: 0.0 }
     g.tally = Some(t)
@@ -1387,6 +1417,18 @@ fn carry_sizes_in_db(
           }
         }
         None => ()
+      }
+    }
+    if complete {
+      for gi in 0..<g.own_gits.length() {
+        match g.whole(g.own_gits[gi]) {
+          Ok(()) => ()
+          Err(CarryError::Cut) => {
+            complete = false
+            break
+          }
+          Err(CarryError::Other(e)) => return Err(e)
+        }
       }
     }
     g.tally = None

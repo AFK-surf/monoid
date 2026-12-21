@@ -12,6 +12,10 @@ fn iw_strict_within(files : Files, path : String, dir : String) -> Bool {
   files.within(path, dir)
 }
 
+fn iw_is_bare_git_meta_dir(name : String) -> Bool {
+  name == "objects" || name == "refs" || name == "hooks" || name == "info" || name == "logs" || name == "worktrees" || name == "branches"
+}
+
 fn iw_is_bare_worktree_repo(entries : Array[(String, String)]) -> Bool {
   let mut has_dotgit = false
   let mut has_head = false
@@ -57,25 +61,38 @@ fn iw_resolve_intra_room_worktree(self : Gathering, dir : String, gitdir_raw : S
     _ => return Ok(None)
   }
   let cd_path = self.files.join([real_admin, "commondir"])
-  let (commondir_is_abs, common_candidate) = match self.files.lstat(cd_path) {
+  let (has_common, commondir_is_abs, common_candidate) = match self.files.lstat(cd_path) {
     Some(("file", _, _, _)) => {
       let raw_cd = match self.files.read(cd_path) {
         Ok(Some(t)) => js_json::trim_js(t)
         _ => ""
       }
       if raw_cd == "" {
-        (false, self.files.dir_of(self.files.dir_of(real_admin)))
+        (false, false, "")
       } else {
         if has_nul(raw_cd) {
           return Ok(None)
         }
         let is_abs = self.files.absolute(raw_cd)
-        (is_abs, if is_abs { raw_cd } else { self.files.resolve_in(real_admin, raw_cd) })
+        (true, is_abs, if is_abs { raw_cd } else { self.files.resolve_in(real_admin, raw_cd) })
       }
     }
-    _ => (false, self.files.dir_of(self.files.dir_of(real_admin)))
+    _ => (false, false, "")
   }
-  let real_common = match self.files.real(common_candidate) {
+  let final_common = if has_common {
+    common_candidate
+  } else {
+    let is_wt_admin = self.files.base_of(self.files.dir_of(real_admin)) == "worktrees"
+    let has_gitdir_file = match self.files.lstat(self.files.join([real_admin, "gitdir"])) {
+      Some(("file", _, _, _)) => true
+      _ => false
+    }
+    if !is_wt_admin || !has_gitdir_file {
+      return Ok(None)
+    }
+    self.files.dir_of(self.files.dir_of(real_admin))
+  }
+  let real_common = match self.files.real(final_common) {
     Some(r) => r
     None => return Ok(None)
   }
@@ -95,25 +112,9 @@ fn iw_resolve_intra_room_worktree(self : Gathering, dir : String, gitdir_raw : S
   if commondir_is_abs {
     self.seen.set(self.files.join([rebased_admin, "commondir"]), true)
   }
-  match self.tally {
-    Some(_) => {
-      match self.whole(rebased_common) {
-        Ok(()) => ()
-        Err(e) => return Err(e)
-      }
-      if !self.files.inside(rebased_admin, rebased_common) {
-        match self.whole(rebased_admin) {
-          Ok(()) => ()
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    None => {
-      arr_push_unique_str(self.own_gits, rebased_common)
-      if !self.files.inside(rebased_admin, rebased_common) {
-        arr_push_unique_str(self.own_gits, rebased_admin)
-      }
-    }
+  arr_push_unique_str(self.own_gits, rebased_common)
+  if !self.files.inside(rebased_admin, rebased_common) {
+    arr_push_unique_str(self.own_gits, rebased_admin)
   }
   let fields : Array[(String, js_json::JValue)] = [
     ("dir", jval_str(dir)),

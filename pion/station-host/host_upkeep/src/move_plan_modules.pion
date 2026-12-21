@@ -72,14 +72,20 @@ fn worktree_info(dir : String) -> Option[(String, String, String, String)] {
     _ => return None
   }
   let cd_path = real_gitdir + "/commondir"
-  let common = match station_sys::lstat_raw(cd_path) {
-    Some(st) if st.starts_with("file|") => {
-      let raw = match station_sys::read_file_strict(cd_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
-      if raw == "" { path_parent(path_parent(real_gitdir)) }
-      else if is_abs_path(raw) { raw }
-      else { real_gitdir + "/" + raw }
+  let raw_cd = match station_sys::lstat_raw(cd_path) {
+    Some(st) if st.starts_with("file|") => match station_sys::read_file_strict(cd_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+    _ => ""
+  }
+  let common = if raw_cd != "" {
+    if is_abs_path(raw_cd) { raw_cd } else { real_gitdir + "/" + raw_cd }
+  } else {
+    let is_wt_admin = path_base(path_parent(real_gitdir)) == "worktrees"
+    let has_gitdir_file = match station_sys::lstat_raw(real_gitdir + "/gitdir") {
+      Some(st) if st.starts_with("file|") => true
+      _ => false
     }
-    _ => path_parent(path_parent(real_gitdir))
+    if !is_wt_admin || !has_gitdir_file { return None }
+    path_parent(path_parent(real_gitdir))
   }
   let real_common = match station_sys::realpath(common) { Some(r) => r; None => return None }
   let config = match station_sys::read_file_strict(real_common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }

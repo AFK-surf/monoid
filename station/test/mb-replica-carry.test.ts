@@ -617,6 +617,60 @@ test("intra-room worktree byte parity: bare sorted before worktree, build-filter
   void made;
 });
 
+test("intra-room worktree R2 byte parity: bare repo nested worktree (r.git/topic) and separate-git-dir", { skip }, async () => {
+  const { data, db, store } = station();
+  store.close();
+  const ws = join(data, "sessions", "chat", "chat:a", "workspace");
+  mkdirSync(ws, { recursive: true });
+
+  const seed = dataDir("iw-r2-seed");
+  const rem = dataDir("iw-r2-rem");
+  git(rem, "init", "-q", "--bare", "-b", "main");
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "f.txt"), "nested\n");
+  git(seed, "add", "f.txt");
+  git(seed, "commit", "-q", "-m", "nested");
+  git(seed, "remote", "add", "origin", rem);
+  git(seed, "push", "-q", "origin", "main");
+  const bare = join(ws, "r.git");
+  git(ws, "clone", "-q", "--bare", rem, bare);
+  const topic = join(bare, "topic");
+  git(bare, "worktree", "add", "-q", "-b", "topic", topic, "main");
+  writeFileSync(join(topic, ".gitignore"), "secret.tmp\n");
+  git(topic, "add", ".gitignore");
+  git(topic, "commit", "-q", "-m", "ignore");
+  writeFileSync(join(topic, "secret.tmp"), "IGNORED\n");
+
+  const sepGit = join(ws, "meta", "repo.git");
+  const sepCo = join(ws, "checkout");
+  mkdirSync(join(ws, "meta"), { recursive: true });
+  mkdirSync(sepCo, { recursive: true });
+  mkdirSync(join(ws, "other", "node_modules"), { recursive: true });
+  git(sepCo, "init", "-q", `--separate-git-dir=${sepGit}`, "-b", "main");
+  writeFileSync(join(sepCo, ".gitignore"), "ignored.bin\n");
+  writeFileSync(join(sepCo, "a.txt"), "ok\n");
+  writeFileSync(join(sepCo, "ignored.bin"), "NO\n");
+  writeFileSync(join(ws, "other", "node_modules", "pkg.js"), "NO\n");
+  git(sepCo, "add", ".gitignore", "a.txt");
+  git(sepCo, "commit", "-q", "-m", "sep");
+
+  const { mb } = await bothGather(data, db, HOME, true, null, ["chat:a"]);
+  const idx = indexOf(mb);
+  assert.equal(idx.gits.length, 1);
+  assert.equal(idx.gits[0]!.dir, topic);
+  assert.equal(idx.gits[0]!.localAdmin, join(bare, "worktrees", "topic"));
+  const listed = idx.sessions.flatMap((s) => [...linesOf(s.at)].map((l) => JSON.parse(l).path as string));
+  for (const omitted of [
+    join(topic, ".git"),
+    join(bare, "worktrees", "topic", "gitdir"),
+    join(topic, "secret.tmp"),
+    join(sepCo, "ignored.bin"),
+    join(ws, "other", "node_modules", "pkg.js"),
+  ]) {
+    assert.ok(!listed.includes(omitted), `must omit ${omitted}`);
+  }
+});
+
 test("a gathering called off is answered at once, its program ended; one called off before it began starts none; one answered has ended as it is", { skip }, async () => {
   const made = station();
   made.store.close();

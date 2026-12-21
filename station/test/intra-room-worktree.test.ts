@@ -122,7 +122,7 @@ test("rebuildGits reconstructs intra-room pointers, stays idempotent, fails clos
     const r1 = await rebuildGits(data, join(data, "repos"), { dataDir: data, gits: entries }, base, async () => {
       throw new Error("git must not be called");
     }, { allowedRooms: [room], made: async (m) => { recorded.push(m); } });
-    assert.deepEqual(r1, { made: 2, failed: 0 });
+    assert.deepEqual(r1, { made: 2, failed: 0, localFailed: 0 });
     assert.equal(recorded.length, 2);
 
     assert.equal(git(wt, "status", "--short"), "");
@@ -136,7 +136,7 @@ test("rebuildGits reconstructs intra-room pointers, stays idempotent, fails clos
     const r2 = await rebuildGits(data, join(data, "repos"), { dataDir: data, gits: entries }, base, async () => {
       throw new Error("git must not be called");
     }, { allowedRooms: [room], made: async () => { throw new Error("must not record on idempotent pass"); } });
-    assert.deepEqual(r2, { made: 2, failed: 0 });
+    assert.deepEqual(r2, { made: 2, failed: 0, localFailed: 0 });
 
     // Fail-closed guards.
     const badWt = join(ws, "bad-wt");
@@ -161,7 +161,7 @@ test("rebuildGits reconstructs intra-room pointers, stays idempotent, fails clos
         { dir: badWt, remote: "https://example.com/r.git", branch: null, head: "a".repeat(40), bundle: null, localAdmin: badAdmin },
       ],
     }, base, gitAsync, { allowedRooms: [room] });
-    assert.deepEqual(rf, { made: 0, failed: 4 });
+    assert.deepEqual(rf, { made: 0, failed: 4, localFailed: 4 });
 
     // Handover #dropFiles rollback WITHOUT git deletes ONLY pointer files and preserves admin dir.
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -194,6 +194,181 @@ test("rebuildGits reconstructs intra-room pointers, stays idempotent, fails clos
       assert.equal(existsSync(join(absAdmin, "HEAD")), true);
       assert.equal(existsSync(join(hoDir, "gits.jsonl")), false);
       assert.equal(readdirSync(absAdmin).includes("HEAD"), true);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("D8b R2: handover localGits capability, fail-closed place, localPtrs preservation, empty worktree, and separate-git-dir", async () => {
+  const base = makeTmp("iw-node-r2-");
+  try {
+    const data = join(base, "data");
+    const room = join(data, "sessions", "chat", "k1");
+    const ws = join(room, "workspace");
+    mkdirSync(ws, { recursive: true });
+
+    // 1. `--separate-git-dir` ignored by `worktreesIn`.
+    const sepCo = join(ws, "sep-co");
+    const sepGit = join(ws, "meta", "repo.git");
+    mkdirSync(join(ws, "meta"), { recursive: true });
+    mkdirSync(sepCo, { recursive: true });
+    git(sepCo, "init", "-q", `--separate-git-dir=${sepGit}`, "-b", "main");
+    const sepRem = join(base, "sep-rem.git");
+    mkdirSync(sepRem, { recursive: true });
+    git(sepRem, "init", "-q", "--bare", "-b", "main");
+    git(sepCo, "remote", "add", "origin", sepRem);
+    assert.deepEqual(await worktreesIn(ws), []);
+
+    // 2. Empty `--no-checkout` worktree rebuild, idempotency, rollback, and symlink ancestor refusal.
+    const repo = join(ws, "rev-repo");
+    const emptyWt = join(ws, "review");
+    initRepo(repo, null, "rev");
+    git(repo, "worktree", "add", "-q", "--no-checkout", "-b", "review", emptyWt, "HEAD");
+    const revAdmin = join(repo, ".git", "worktrees", "review");
+    rmSync(emptyWt, { recursive: true, force: true });
+    rmSync(join(revAdmin, "gitdir"));
+
+    const emptyRec: MadeGit[] = [];
+    const emptyEntries = [{ dir: emptyWt, remote: "", branch: null, head: "", bundle: null, localAdmin: revAdmin }];
+    const er1 = await rebuildGits(data, join(data, "repos"), { dataDir: data, gits: emptyEntries }, base, async () => {
+      throw new Error("no git");
+    }, { allowedRooms: [room], made: async (m) => { emptyRec.push(m); } });
+    assert.deepEqual(er1, { made: 1, failed: 0, localFailed: 0 });
+    assert.equal(git(emptyWt, "status", "--short"), "D  a.txt");
+    const er2 = await rebuildGits(data, join(data, "repos"), { dataDir: data, gits: emptyEntries }, base, async () => {
+      throw new Error("no git");
+    }, { allowedRooms: [room], made: async () => { throw new Error("must be idempotent"); } });
+    assert.deepEqual(er2, { made: 1, failed: 0, localFailed: 0 });
+
+    const symParent = join(ws, "sym-parent");
+    symlinkSync(base, symParent);
+    const badSym = await rebuildGits(data, join(data, "repos"), {
+      dataDir: data,
+      gits: [{ dir: join(symParent, "missing-wt"), remote: "", branch: null, head: "", bundle: null, localAdmin: revAdmin }],
+    }, base, async () => { throw new Error("no git"); }, { allowedRooms: [room] });
+    assert.deepEqual(badSym, { made: 0, failed: 1, localFailed: 1 });
+
+    // 3. `localPtrs` partial creation preserves pre-existing valid `wt/.git`.
+    const pRepo = join(ws, "p-repo");
+    const pWt = join(ws, "p-wt");
+    initRepo(pRepo, null, "partial");
+    git(pRepo, "worktree", "add", "-q", "-b", "p", pWt);
+    const pAdmin = join(pRepo, ".git", "worktrees", "p-wt");
+    rmSync(join(pAdmin, "gitdir"));
+    const pRec: MadeGit[] = [];
+    const pr = await rebuildGits(data, join(data, "repos"), {
+      dataDir: data,
+      gits: [{ dir: pWt, remote: "", branch: null, head: "", bundle: null, localAdmin: pAdmin }],
+    }, base, async () => { throw new Error("no git"); }, { allowedRooms: [room], made: async (m) => { pRec.push(m); } });
+    assert.deepEqual(pr, { made: 1, failed: 0, localFailed: 0 });
+    assert.deepEqual(pRec[0]?.localPtrs, [join(pAdmin, "gitdir")]);
+
+    // 4. `Handover`: `begin` advertises `localGits: true`, `place` fails closed with & without `git`,
+    //    `drop` preserves pre-existing `p-wt/.git` and preserves external entries when `git` is undefined.
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    try {
+      store.insertSession({ key: "chat:k1", connect: "ember", runtime: "claude", profile: "cc", workspace: ws, token: "tok-1", createdAt: 1, lastActiveAt: 1, ws: "wshome" });
+      for (const withGit of [false, true]) {
+        const ho = new Handover({
+          data, store, home: () => "wshome", here: () => "b".repeat(64),
+          ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
+          roster: () => [], peers: () => [], changed: () => {},
+          git: withGit ? gitAsync : undefined,
+          work: {
+            gather: async () => ({ index: "", files: 0, bytes: 0, gits: 0, skipped: 0 }),
+            place: async () => ({ placed: 0, missing: 0, kept: 0 }),
+            drop: async () => {},
+            settle: async () => {},
+          },
+          told: { settle: async () => {} },
+          fibers: { now: () => 1_700_000_000_000, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+        } as any);
+        const answer = ho.answers(() => true);
+        const id = withGit ? "ho-r2-wg" : "ho-r2-ng";
+        const begun = await answer("a".repeat(64), {
+          method: "handover.begin", workspace: "wshome", origin: "a".repeat(64), id, keys: ["chat:recv"], ws: "wshome", dataDir: data,
+          accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+        }, "wshome");
+        assert.equal(begun.localGits, true);
+
+        const rRoom = join(data, "sessions", "chat", "recv");
+        const rWs = join(rRoom, "workspace");
+        const cWt = join(rWs, "c-wt");
+        const cAdmin = join(rWs, "c-repo", ".git", "worktrees", "c-wt");
+        mkdirSync(cWt, { recursive: true });
+        mkdirSync(cAdmin, { recursive: true });
+        writeFileSync(join(cAdmin, "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(cWt, ".git"), "gitdir: /conflict\n");
+        const idxJson = JSON.stringify({
+          v: 2, dataDir: data, sessions: [], skipped: [], jobs: [], bundles: {}, files: 0, bytes: 0, agent: null,
+          gits: [{ dir: cWt, remote: "", branch: null, head: "", bundle: null, localAdmin: cAdmin }],
+        });
+        const idxHash = (await import("node:crypto")).createHash("sha256").update(idxJson).digest("hex");
+        const inDir = join(data, "replica", "handover", "in", id);
+        mkdirSync(join(inDir, "files"), { recursive: true });
+        writeFileSync(join(inDir, "files", idxHash), idxJson);
+        await assert.rejects(
+          () => answer("a".repeat(64), { method: "handover.place", workspace: "wshome", origin: "a".repeat(64), id, carry: idxHash }, "wshome"),
+          /没能带上它的文件|git worktree rebuild failed/,
+        );
+
+        if (!withGit) {
+          // Union-merge `localPtrs` + preserve external entry when `git` is undefined.
+          const extRec: MadeGit = { dir: join(ws, "ext-wt"), repo: join(data, "repos", "r"), branch: null, ref: null, beside: null };
+          const bogusPtr = join(base, "keep-outside.txt");
+          writeFileSync(bogusPtr, "KEEP");
+          writeFileSync(
+            join(inDir, "gits.jsonl"),
+            [emptyRec[0], pRec[0], { ...pRec[0], localPtrs: [join(pAdmin, "gitdir"), bogusPtr] }, extRec].map((m) => `${JSON.stringify(m)}\n`).join(""),
+          );
+          await answer("a".repeat(64), { method: "handover.drop", workspace: "wshome", origin: "a".repeat(64), id }, "wshome");
+          await ho.settle();
+          assert.equal(existsSync(emptyWt), false, "empty review dir reclaimed");
+          assert.equal(existsSync(join(pWt, ".git")), true, "pre-existing valid p-wt/.git preserved");
+          assert.equal(existsSync(join(pAdmin, "gitdir")), false, "created pAdmin/gitdir removed");
+          assert.equal(existsSync(bogusPtr), true, "outside path preserved");
+          const left = readFileSync(join(inDir, "gits.jsonl"), "utf8");
+          assert.ok(left.includes("ext-wt") && !left.includes("p-wt") && !left.includes("review"));
+        }
+      }
+
+      // Sender rejects old peer lacking `localGits: true`.
+      const idxPath = join(base, "sender-idx.json");
+      writeFileSync(idxPath, JSON.stringify({
+        v: 2, dataDir: data, sessions: [], skipped: [], jobs: [], bundles: {}, files: 0, bytes: 0, agent: null,
+        gits: [{ dir: pWt, remote: "", branch: null, head: "", bundle: null, localAdmin: pAdmin }],
+      }));
+      const sender = new Handover({
+        data, store, home: () => "wshome", here: () => "c".repeat(64),
+        ask: async (_to: string, req: any) => req.method === "handover.begin" ? { ok: true, free: 10e9, total: 20e9, git: true } : { ok: true },
+        carry: {} as any, configs: {} as any,
+        hub: {
+          wsOf: () => "wshome",
+          busy: () => false,
+          holdChat: async () => () => {},
+          wakeChat: () => {},
+        },
+        accounts: { of: () => ({ id: "cc", kind: "api", owned: true, label: "cc" }), lendable: () => true },
+        roster: () => [{ id: "d".repeat(64), name: "old-peer", online: true }],
+        peers: () => [],
+        changed: () => {},
+        work: {
+          gather: async () => ({ index: idxPath, files: 0, bytes: 0, gits: 1, skipped: 0 }),
+          place: async () => ({ placed: 0, missing: 0, kept: 0 }),
+          drop: async () => {},
+          settle: async () => {},
+        },
+        told: { settle: async () => {} },
+        fibers: { now: () => 1_700_000_000_000, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+      } as any);
+      await assert.rejects(
+        () => sender.handOver("chat:k1", "d".repeat(64)),
+        /Update old-peer.*intra-room linked git worktree/,
+      );
+      await sender.settle();
     } finally {
       store.close();
     }

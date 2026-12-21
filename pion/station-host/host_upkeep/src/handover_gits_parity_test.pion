@@ -118,13 +118,13 @@ test "parity(replica-node-hardening): gits.jsonl rollback removes worktree regis
 
   // Record entry A across two lines (testing merge of branch/ref/beside per handover.ts:2635).
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: repo_dir, repo: shared_repo, branch: None, ref_name: Some("refs/carried/aaa"), beside: Some(recorded_beside), local_admin: None, local_common: None,
+    dir: repo_dir, repo: shared_repo, branch: None, ref_name: Some("refs/carried/aaa"), beside: Some(recorded_beside), local_admin: None, local_common: None, local_ptrs: None,
   }).is_ok(), "record git A line 1")
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: repo_dir, repo: shared_repo, branch: Some("feat/carried"), ref_name: None, beside: None, local_admin: None, local_common: None,
+    dir: repo_dir, repo: shared_repo, branch: Some("feat/carried"), ref_name: None, beside: None, local_admin: None, local_common: None, local_ptrs: None,
   }).is_ok(), "record git A line 2")
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: fail_repo_dir, repo: shared_repo, branch: Some("feat/fail"), ref_name: None, beside: Some(bystander), local_admin: None, local_common: None,
+    dir: fail_repo_dir, repo: shared_repo, branch: Some("feat/fail"), ref_name: None, beside: Some(bystander), local_admin: None, local_common: None, local_ptrs: None,
   }).is_ok(), "record git B")
 
   let git_calls : Array[String] = []
@@ -214,6 +214,7 @@ test "parity(replica-node-hardening): real git repo rollback handles already-del
     beside: None,
     local_admin: None,
     local_common: None,
+    local_ptrs: None,
   }).is_ok(), "record real git worktree")
   // Detach worktree HEAD so we can delete the branch beforehand (simulating already-deleted branch before rollback).
   debug_assert(hg_real_git(wt_dir, ["checkout", "-q", "--detach", head_sha]).is_ok(), "detach wt")

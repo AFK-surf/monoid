@@ -35,3 +35,12 @@ test "iw_is_bare_worktree_repo requires HEAD file, objects dir, worktrees dir, a
     "symlink worktrees rejected",
   )
 }
+
+test "iw_is_bare_git_meta_dir matches only bare repository metadata directories" {
+  for name in ["objects", "refs", "hooks", "info", "logs", "worktrees", "branches"] {
+    debug_assert(iw_is_bare_git_meta_dir(name), "meta dir matched: " + name)
+  }
+  for name in ["topic", "main", "worktree", "src", ".git"] {
+    debug_assert(!iw_is_bare_git_meta_dir(name), "non-meta dir excluded: " + name)
+  }
+}

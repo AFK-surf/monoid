@@ -200,10 +200,13 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
   /// A gathering's: the session's own repositories (a checkout's `.git` directory), walked whole once its room was: a
   /// linked worktree of one walked after it in the room fetches into it (`linked`).
   let ownGits: string[] = [];
+  let skipWhole = new Set<string>();
   let currentRoom: { path: string; real: string } | null = null;
   const pushUniqueOwnGit = (p: string) => {
     if (!ownGits.includes(p)) ownGits.push(p);
   };
+  const isBareGitMetaDir = (name: string): boolean =>
+    name === "objects" || name === "refs" || name === "hooks" || name === "info" || name === "logs" || name === "worktrees" || name === "branches";
   const strictWithinDir = (p: string, dir: string): boolean => {
     if (dir === "" || dir === "/" || p === dir) return false;
     return within(p, dir);
@@ -232,18 +235,28 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       return null;
     }
     const cdPath = join(realAdmin, "commondir");
+    let hasCommon = false;
     let commondirIsAbs = false;
-    let commonCandidate = dirname(dirname(realAdmin));
+    let commonCandidate = "";
     try {
       if (lstatSync(cdPath).isFile()) {
         const rawCd = readFileSync(cdPath, "utf8").trim();
         if (rawCd !== "") {
           if (rawCd.includes("\0")) return null;
+          hasCommon = true;
           commondirIsAbs = isAbsolute(rawCd);
           commonCandidate = commondirIsAbs ? rawCd : resolve(realAdmin, rawCd);
         }
       }
     } catch {}
+    if (!hasCommon) {
+      let hasGitdirFile = false;
+      try {
+        hasGitdirFile = lstatSync(join(realAdmin, "gitdir")).isFile();
+      } catch {}
+      if (basename(dirname(realAdmin)) !== "worktrees" || !hasGitdirFile) return null;
+      commonCandidate = dirname(dirname(realAdmin));
+    }
     let realCommon: string;
     try {
       realCommon = realpathSync(commonCandidate);
@@ -257,13 +270,8 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
     if (!strictWithinDir(rebasedAdmin, currentRoom.path) || !strictWithinDir(rebasedCommon, currentRoom.path)) return null;
     seen.add(join(rebasedAdmin, "gitdir"));
     if (commondirIsAbs) seen.add(join(rebasedAdmin, "commondir"));
-    if (sizing !== null) {
-      whole(rebasedCommon);
-      if (!within(rebasedAdmin, rebasedCommon)) whole(rebasedAdmin);
-    } else {
-      pushUniqueOwnGit(rebasedCommon);
-      if (!within(rebasedAdmin, rebasedCommon)) pushUniqueOwnGit(rebasedAdmin);
-    }
+    pushUniqueOwnGit(rebasedCommon);
+    if (!within(rebasedAdmin, rebasedCommon)) pushUniqueOwnGit(rebasedAdmin);
     const entry: CarriedGit = { dir, remote: "", branch: null, head: "", bundle: null, localAdmin: rebasedAdmin };
     if (commondirIsAbs) entry.localCommon = rebasedCommon;
     return entry;
@@ -304,6 +312,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
   };
   /// Every file under `dir` as it is (a checkout's own repository).
   const whole = (dir: string) => {
+    if (skipWhole.has(dir)) return;
     step();
     let names: string[];
     try {
@@ -338,8 +347,21 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
     }
     if (names.includes(".git") && checkout(dir, depth)) return;
     if (isBareWorktreeRepo(dir, names)) {
-      if (sizing !== null) whole(dir);
-      else pushUniqueOwnGit(dir);
+      for (const name of names.sort()) {
+        if (isBareGitMetaDir(name)) continue;
+        const sub = join(dir, name);
+        let st;
+        try {
+          st = lstatSync(sub);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          skipWhole.add(sub);
+          tree(sub, depth + 1);
+        }
+      }
+      pushUniqueOwnGit(dir);
       return;
     }
     if (depth <= ANY_NAME_DEPTH && rebuiltOfAnyName(dir, names)) return;
@@ -496,6 +518,8 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
     for (const p of sizing.places) {
       seen = new Set();
       walkedOf = 0;
+      ownGits = [];
+      skipWhole = new Set();
       const tally = new Tally();
       list = tally;
       let complete = true;
@@ -513,6 +537,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
         }
         trBytes = tally.bytes;
         if (p.room !== null) roomWalk(p.room);
+        for (const dotgit of ownGits) whole(dotgit);
       } catch (e) {
         if (e !== CUT) throw e;
         complete = false;
@@ -543,6 +568,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       seen = new Set();
       walkedOf = 0;
       ownGits = [];
+      skipWhole = new Set();
       list = sizing !== null ? new Tally() : new ListFile(at);
       let complete = true;
       /// (a sizing's: where its transcripts are, which the other station is asked to size of its own)

@@ -1349,7 +1349,32 @@ export class Handover {
     const whole = g.bytes + Math.ceil(g.bytes / 20);
     // (below the floor with all of it: a reminder, logged; what it lacks there may well leave the floor free)
     if (!held && typeof begun?.free === "number" && begun.free - whole < floor) log.warn("handover", "may go below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, whole, floor });
-    if (g.gits > 0 && begun?.git === false) throw new Said(whyCode("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
+    if (g.gits > 0) {
+      let localGitCount = 0;
+      let externalGitCount = 0;
+      try {
+        const parsed = JSON.parse(await readFile(g.index, "utf8")) as { gits?: unknown };
+        if (Array.isArray(parsed.gits)) {
+          for (const entry of parsed.gits) {
+            if (entry !== null && typeof entry === "object" && typeof (entry as { localAdmin?: unknown }).localAdmin === "string" && (entry as { localAdmin: string }).localAdmin !== "") {
+              localGitCount++;
+            } else {
+              externalGitCount++;
+            }
+          }
+        } else {
+          externalGitCount = g.gits;
+        }
+      } catch {
+        externalGitCount = g.gits;
+      }
+      if (localGitCount > 0 && begun?.localGits !== true) {
+        throw new Refused(`Update ${o.toName || o.to.slice(0, 12)} to move a chat with an intra-room linked git worktree`);
+      }
+      if (externalGitCount > 0 && begun?.git === false) {
+        throw new Said(whyCode("noGit", { station: o.toName || o.to.slice(0, 12), n: externalGitCount }));
+      }
+    }
     d.fail?.("files");
     const carry = await sendGathered(g, {
       // (where each goes and how big, so that what is in place there already is not sent again)
@@ -2183,7 +2208,7 @@ export class Handover {
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, threadMentions: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}), ...(stationConnectors ? { stationConnectors: true } : {}) };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, threadMentions: true, cutOffLetBe: true, localGits: true, ...(hubConnectors ? { hubConnectors } : {}), ...(stationConnectors ? { stationConnectors: true } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {
@@ -2302,12 +2327,20 @@ export class Handover {
     );
     // (each worktree git makes for it kept, as the files it makes are: a drop takes it out again)
     const gits = inGits(this.#d.data, i.id);
-    if (c.gits.length > 0 && this.#d.git !== undefined) {
-      await rebuildGits(this.#d.data, this.#d.reposDir, c, files, this.#d.git, {
+    const hasLocalGits = c.gits.some((g) => typeof g.localAdmin === "string" && g.localAdmin !== "");
+    if (c.gits.length > 0 && (this.#d.git !== undefined || hasLocalGits)) {
+      const targetCarry = this.#d.git !== undefined
+        ? c
+        : { ...c, gits: c.gits.filter((g) => typeof g.localAdmin === "string" && g.localAdmin !== "") };
+      const gitFn = this.#d.git ?? (async () => { throw new Error("git is not available"); });
+      const rebuilt = await rebuildGits(this.#d.data, this.#d.reposDir, targetCarry, files, gitFn, {
         clone: false,
         allowedRooms: Object.values(allowedRoomsMap),
         made: (m) => appendFile(gits, `${JSON.stringify(m)}\n`),
       });
+      if (rebuilt.localFailed > 0) {
+        throw new Error(`git worktree rebuild failed (${rebuilt.localFailed})`);
+      }
     }
     // (what it took and placed written out once, before the sender is told it is placed: its files came unflushed,
     // as a drive's flush a file was 70% of taking a small one, 2026-11-16; failing, the placing fails)
@@ -2974,6 +3007,9 @@ export class Handover {
         : null,
     )) {
       const was = gits.get(m.dir);
+      const mergedLocalPtrs = was === undefined
+        ? (Array.isArray(m.localPtrs) ? [...new Set(m.localPtrs)] : undefined)
+        : (Array.isArray(m.localPtrs) && Array.isArray(was.localPtrs) ? [...new Set([...was.localPtrs, ...m.localPtrs])] : undefined);
       gits.set(m.dir, {
         ...m,
         branch: m.branch ?? was?.branch ?? null,
@@ -2981,7 +3017,9 @@ export class Handover {
         beside: m.beside ?? was?.beside ?? null,
         localAdmin: m.localAdmin ?? was?.localAdmin,
         localCommon: m.localCommon ?? was?.localCommon,
+        ...(mergedLocalPtrs !== undefined ? { localPtrs: mergedLocalPtrs } : {}),
       });
+      if (mergedLocalPtrs === undefined) delete gits.get(m.dir)!.localPtrs;
     }
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it, the
@@ -3012,7 +3050,10 @@ export class Handover {
           ) {
             continue;
           }
-          const ptrs = commonFile !== null ? [dotgit, gitdirFile, commonFile] : [dotgit, gitdirFile];
+          const allowed = commonFile !== null ? [dotgit, gitdirFile, commonFile] : [dotgit, gitdirFile];
+          const ptrs = Array.isArray(m.localPtrs)
+            ? [...new Set(m.localPtrs)].filter((p) => allowed.includes(p) && carriedPlace(this.#d.data, p))
+            : allowed;
           for (const p of ptrs) {
             await rm(p, { force: true }).catch((e) => {
               if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -3026,7 +3067,11 @@ export class Handover {
         if (ptrFailed) remainingGits.push(m);
         continue;
       }
-      if (this.#d.git === undefined || !carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
+      if (this.#d.git === undefined) {
+        remainingGits.push(m);
+        continue;
+      }
+      if (!carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
       let gitFailed = false;
       try {
         const dirRoom = sessionRoomOfPath(this.#d.data, m.dir);
@@ -3110,7 +3155,7 @@ export class Handover {
     if (unexpectedAside.length > 0) {
       throw new Error(`refusing to delete non-empty aside dir with untracked originals: ${unexpectedAside.join(", ")}`);
     }
-    const preserveGits = gits.size > 0 && this.#d.git === undefined;
+    const preserveGits = remainingGits.length > 0 && this.#d.git === undefined;
     i.step = "dropped";
     this.#letIn(i.id);
     await this.#saveIn(i);

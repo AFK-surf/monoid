@@ -7,7 +7,7 @@
 // (chats.ts), and its own move only adds the worktree (replica/retire.ts `rebuildGits` with `clone: false`).
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { Refused, withBytes, type Bytes } from "../mesh/bus.ts";
 import { fileBytes } from "../mesh/files.ts";
@@ -86,7 +86,14 @@ async function worktreeInfo(dir: string): Promise<{ repo: string; url: string; r
   const realGitdir = await realpath(gitdir).catch(() => null);
   if (realGitdir === null) return null;
   const rawCd = (await readFile(join(realGitdir, "commondir"), "utf8").catch(() => "")).trim();
-  const common = rawCd === "" ? resolve(realGitdir, "..", "..") : isAbsolute(rawCd) ? rawCd : resolve(realGitdir, rawCd);
+  let common: string;
+  if (rawCd !== "") {
+    common = isAbsolute(rawCd) ? rawCd : resolve(realGitdir, rawCd);
+  } else {
+    const gitdirSt = await lstat(join(realGitdir, "gitdir")).catch(() => null);
+    if (basename(dirname(realGitdir)) !== "worktrees" || gitdirSt === null || !gitdirSt.isFile()) return null;
+    common = resolve(realGitdir, "..", "..");
+  }
   const realCommon = await realpath(common).catch(() => null);
   if (realCommon === null) return null;
   const config = await readFile(join(realCommon, "config"), "utf8").catch(() => "");

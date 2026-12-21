@@ -58,8 +58,24 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     let index_path = jstr(g,"index")
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no copy index") }
     // (before anything is sent: a linked worktree this station does not make again there, room there, files that fit a request)
+    let mut local_git_count = 0
+    let mut ext_git_count = 0
+    match jget(index,"gits") {
+      Arr(gs) => {
+        for gi in 0..<gs.length() {
+          if jstr(gs[gi],"localAdmin") != "" { local_git_count += 1 } else { ext_git_count += 1 }
+        }
+      }
+      _ => match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 => { ext_git_count = n.to_int() }; _ => () }
+    }
+    let peer_local_gits = base_codec::json_get(begun,"localGits") is Some(Bool(true))
+    if local_git_count > 0 && !peer_local_gits {
+      return Err("Update " + to_name + " to move a chat with an intra-room linked git worktree")
+    }
     let peer_git = base_codec::json_get(begun,"git") is Some(Bool(true))
-    match base_codec::json_get(g,"gits") { Some(Num(n,_)) if n > 0.0 && !peer_git => return Err(why_in(lang,"noGit",[("station",to_name),("n",n.to_int().to_string())])); _ => () }
+    if ext_git_count > 0 && !peer_git {
+      return Err(why_in(lang,"noGit",[("station",to_name),("n",ext_git_count.to_string())]))
+    }
     let sessions : Array[base_codec::Json] = match jget(index,"sessions") { Arr(xs) => xs; _ => [] }
     match jget(index,"agent") { Obj(_) => sessions.push(jget(index,"agent")); _ => () }
     let bytes = match base_codec::json_get(g,"bytes") { Some(Num(n,_)) => n; _ => 0.0 }

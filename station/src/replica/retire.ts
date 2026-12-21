@@ -1558,6 +1558,10 @@ export class Retire {
       });
       t.gits = made.made;
       t.gitsFailed = made.failed;
+      if (made.localFailed > 0) {
+        await this.#saveTaking(t);
+        throw new Error(`intra-room git worktree rebuild failed (${made.localFailed})`);
+      }
       t.step = "copy";
       await this.#saveTaking(t);
     }
@@ -1795,7 +1799,7 @@ export class Retire {
 /// repository moved before it by the repos module (move/repos.ts), and only adds its worktree.
 /// A linked worktree `rebuildGits` made: its directory, its repository, the branch and the ref it made there (none: there
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
-export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null; localAdmin?: string; localCommon?: string };
+export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null; localAdmin?: string; localCommon?: string; localPtrs?: string[] };
 
 const strictWithinReal = (p: string, roomReal: string): boolean => {
   const trim = (s: string) => {
@@ -1819,9 +1823,10 @@ async function writePointerAtomic(path: string, content: string): Promise<void> 
   }
 }
 
-export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number }> {
+export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number; localFailed: number }> {
   let made = 0;
   let failed = 0;
+  let localFailed = 0;
   const repos = new Map<string, string>();
   const repoOf = async (remote: string): Promise<string> => {
     const kept = repos.get(remote);
@@ -1883,11 +1888,30 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
           const rp = await realpath(p);
           if (!strictWithinReal(rp, roomReal)) throw new Error(`directory escapes session room: ${p}`);
         };
-        await checkRealDir(dir);
         await checkRealDir(admin);
         if (common !== undefined) await checkRealDir(common);
         const headSt = await lstat(join(admin, "HEAD"));
         if (!headSt.isFile() || headSt.isSymbolicLink()) throw new Error("missing regular HEAD in admin dir");
+        // Validate every existing ancestor from `room` down to `dir` (allows missing checkout dir from `--no-checkout`).
+        const normRoom = resolve(room);
+        if (normRoom === "" || normRoom === sep || !dir.startsWith(normRoom + sep)) {
+          throw new Error(`checkout dir escapes session room: ${dir}`);
+        }
+        const segs = dir.slice(normRoom.length + 1).split(sep);
+        let cur = normRoom;
+        for (const seg of segs) {
+          if (seg === "" || seg === "." || seg === "..") throw new Error(`unsafe checkout dir segment: ${dir}`);
+          cur = join(cur, seg);
+          const st = await lstat(cur).catch((e) => {
+            if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+            throw e;
+          });
+          if (st === null) break;
+          if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`not a real directory: ${cur}`);
+          const rp = await realpath(cur);
+          if (!strictWithinReal(rp, roomReal)) throw new Error(`directory escapes session room: ${cur}`);
+        }
+        const dirMissing = (await lstat(dir).catch(() => null)) === null;
         const targets: [string, string][] = [
           [dotgit, `gitdir: ${admin}\n`],
           [gitdirFile, `${dir}/.git\n`],
@@ -1895,26 +1919,35 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
         if (common !== undefined && commonFile !== undefined) targets.push([commonFile, `${common}\n`]);
         const toWrite: [string, string][] = [];
         for (const [p, want] of targets) {
+          if (dirMissing && p === dotgit) {
+            toWrite.push([p, want]);
+            continue;
+          }
           const st = await lstat(p).catch(() => null);
           if (st === null) {
             toWrite.push([p, want]);
             continue;
           }
           if (!st.isFile() || st.isSymbolicLink()) throw new Error(`unsafe pointer target: ${p}`);
-          const cur = await readFile(p, "utf8");
-          if (cur !== want) throw new Error(`conflicting pointer content: ${p}`);
+          const curText = await readFile(p, "utf8");
+          if (curText !== want) throw new Error(`conflicting pointer content: ${p}`);
         }
-        if (toWrite.length === 0) {
+        if (!dirMissing && toWrite.length === 0) {
           made++;
           continue;
         }
-        const rec: MadeGit = { dir, repo: "", branch: null, ref: null, beside: null, localAdmin: admin };
+        const rec: MadeGit = { dir, repo: "", branch: null, ref: null, beside: null, localAdmin: admin, localPtrs: toWrite.map(([p]) => p) };
         if (common !== undefined) rec.localCommon = common;
         await opts.made?.(rec);
+        if (dirMissing) {
+          await mkdir(dir, { recursive: true });
+          await checkRealDir(dir);
+        }
         for (const [p, want] of toWrite) await writePointerAtomic(p, want);
         made++;
       } catch (e) {
         failed++;
+        localFailed++;
         log.warn("retire", "refused intra-room carried git entry", { dir: g.dir, error: (e as Error).message });
       }
       continue;
@@ -2009,7 +2042,7 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
       log.warn("retire", "a checkout not made again by git: its files are there", { dir, error: (e as Error).message });
     }
   }
-  return { made, failed };
+  return { made, failed, localFailed };
 }
 
 const MAX_RETIRE_BATCH_BYTES = 64 << 20;
