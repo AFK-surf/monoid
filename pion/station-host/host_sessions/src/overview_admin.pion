@@ -390,6 +390,7 @@ fn overview_batch(
   cfg : base_codec::Json,
   machine_logins : Option[host_upkeep::MachineLogins],
   previous : Map[String, ProfileEmail],
+  emails~ : Option[ProfileEmails] = None,
 ) -> OverviewBatch {
   OverviewBatch::{
     cfg,
@@ -399,7 +400,7 @@ fn overview_batch(
     profiles: Map::new(),
     state: profile_share_state(w, data),
     statuses: statuses_kept(db),
-    emails: ProfileEmails::new(previous),
+    emails: match emails { Some(e) => e; None => ProfileEmails::new(previous) },
   }
 }
 
@@ -420,9 +421,16 @@ fn publish_overview(
   let publish_overview_once = fn() -> Bool {
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
-    let cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    let emails = ProfileEmails::new(match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+    if upgrade_default_profile_names(w, data, cfg, owner.borrow.share, emails=Some(emails)) {
+      match disk_json(w, data + "/config.json") {
+        Ok(Obj(fs)) => cfg = base_codec::json_obj(fs)
+        _ => ()
+      }
+    }
     owner.borrow.drain_placed_statuses(w, db)
-    let batch = overview_batch(w, db, data, cfg, machine_logins, match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails))
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
       Ready(j) => j
       NotReady | Err(_) => return false
