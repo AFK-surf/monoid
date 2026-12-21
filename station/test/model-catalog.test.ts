@@ -10,6 +10,7 @@ import { seesImages } from "../src/accounts/models.ts";
 import { Readers } from "../src/read/pool.ts";
 import { price, priceTable } from "./reference/usage.ts";
 import { ModelCatalog } from "../src/models/module.ts";
+import { Fibers } from "../src/ops/fibers.ts";
 import { modelMakers } from "../src/api/overview.ts";
 import { Store } from "../src/store/store.ts";
 import { keepUsage, repriceUsage } from "../src/usage/module.ts";
@@ -281,5 +282,75 @@ test("catalog refresh skips malformed usage and reads only the unpriced index af
     assert.deepEqual(store.unpricedUsageSessions(), []);
     db.exec("DELETE FROM session_usage WHERE session='target'");
     first = last + 1;
+  }
+});
+
+test("catalog reprices all 140 summaries without the partial index, synchronously or a page per turn", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "catalog-pages-"));
+  const path = join(dir, "stillfail.db");
+  const time = new Fibers("reprice");
+  const pending: (() => void)[] = [];
+  t.mock.method(time, "after", (ms: number, f: () => void) => {
+    assert.equal(ms, 0);
+    pending.push(f);
+    return () => {};
+  });
+  let store = Store.open(path);
+  const keys = Array.from({ length: 140 }, (_, i) => "s-" + (100 + i));
+  const model = "gemini-4-carbon";
+  let notified = 0;
+  const live = { usageCounted: () => { notified++; } } as any;
+  try {
+    learn(null);
+    for (const key of keys) {
+      store.insertSession({ key, connect: "ember", runtime: "agy", profile: "agy", workspace: "/w", token: key, ws: "W", createdAt: 0, lastActiveAt: 0 });
+      const owner = { turn: null, thread: null, person: "p", profile: "agy" };
+      const call = { id: key, at: 60_000, model, subagent: false, fast: false, input: 1_000_000,
+        cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null };
+      store.recordUsage("/" + key, { session: key, offset: 1, model }, "agy", [[call, owner]]);
+      keepUsage(store, key, true);
+    }
+    const priceModel = () => learn({ [model]: { cost: { input: 2, output: 10, cacheRead: 0.1 } } });
+    priceModel();
+    repriceUsage(store, live, time);
+    assert.equal(pending.length, 0);
+    assert.equal(notified, 1);
+    assert.deepEqual(store.unpricedUsageSessions(), []);
+    learn(null);
+    for (const key of keys) keepUsage(store, key, true);
+    store.db.exec("DROP INDEX session_usage_unpriced");
+    store.close();
+    store = Store.open(path);
+    assert.equal(store.hasUnpricedUsageIndex(), false);
+    assert.deepEqual(store.unpricedUsageSessions(), keys);
+    priceModel();
+    repriceUsage(store, live);
+    assert.equal(notified, 2);
+    for (const key of keys) assert.equal(store.sessionUsage(key)?.cost, 2);
+
+    learn(null);
+    for (const key of keys) keepUsage(store, key, true);
+    priceModel();
+    repriceUsage(store, live, time);
+    repriceUsage(store, live, time);
+    pending.shift()!(); // superseded
+    assert.deepEqual(store.unpricedUsageSessions(), keys);
+    for (const end of [64, 128, 140]) {
+      assert.equal(pending.length, 1);
+      pending.shift()!();
+      assert.deepEqual(store.unpricedUsageSessions(), keys.slice(end));
+    }
+    assert.equal(pending.length, 0);
+    assert.ok(notified > 2);
+    for (const key of keys) assert.equal(store.sessionUsage(key)?.cost, 2);
+    repriceUsage(store, live, time);
+    store.close();
+    pending.shift()!();
+    assert.equal(pending.length, 0);
+  } finally {
+    learn(null);
+    await time.close();
+    if (store.db.isOpen) store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

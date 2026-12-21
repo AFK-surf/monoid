@@ -310,7 +310,7 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       // the mesh let go of every stream): the last it tells is told by then.
       admin.attachWorkloadStore(store.db, () => events.workloadChanged(), { deferFlush: true });
       yield* Effect.addFinalizer(() => Effect.promise(async () => {
-        await admin.flushWorkload();
+        await admin.flushWorkloadOnShutdown();
         admin.attachWorkloadStore(null);
         await events.handOver();
       }));

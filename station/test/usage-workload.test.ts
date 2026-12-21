@@ -511,6 +511,9 @@ test("deferred host beats buffer CPU and memory until the first beat after start
     beat(1);
     beat(2);
     assert.equal(rows.get(), undefined);
+    await host.flushWorkloadOnShutdown();
+    assert.equal(prepare.mock.callCount(), 0, "shutdown before readiness runs no SQL");
+    assert.equal(rows.get(), undefined);
     host.markWorkloadFlushReady();
     assert.equal(prepare.mock.callCount(), 0);
     assert.equal(rows.get(), undefined);
@@ -519,6 +522,10 @@ test("deferred host beats buffer CPU and memory until the first beat after start
     assert.equal(flushes, 1);
     assert.equal(rows.get()?.cpu_up_ms, 45_000);
     assert.equal(rows.get()?.mem_up_ms, 45_000);
+    beat(4);
+    assert.equal(rows.get()?.cpu_up_ms, 45_000);
+    await host.flushWorkloadOnShutdown();
+    assert.equal(rows.get()?.cpu_up_ms, 60_000);
   } finally {
     if (prev === undefined) delete process.env.STILLFAIL_TEST_HOST;
     else process.env.STILLFAIL_TEST_HOST = prev;

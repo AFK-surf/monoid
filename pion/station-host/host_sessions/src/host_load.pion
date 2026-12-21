@@ -238,7 +238,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }
   match (workload, db) {
-    (Some(wl), Some(d)) => wl.flush_now(w, data, d)
+    (Some(wl), Some(d)) => wl.flush_on_shutdown(w, data, d, serving)
     _ => ()
   }
   match db { Some(d) => d.close(); None => () }

@@ -683,3 +683,24 @@ test "usage-workload: sampler first prunes on a quarter change" {
   }
   db.close()
 }
+
+test "usage-workload: shutdown before serving leaves buffered samples off disk" (w : World) {
+  let db = wl_db()
+  let sampler = WorkloadSampler::new()
+  let now = clock_now_ms(w)
+  for at in [now - 15000L, now] {
+    let _ = sampler.note_sample(at, true, 4, None, Some((4000000000L, 8000000000L)), true)
+  }
+  let ran : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("host_15m") { ran.push(sql) }
+  }))
+  let serving = AtomicInt::new(0)
+  sampler.flush_on_shutdown(w, ".", db, Some(serving))
+  debug_assert(ran.length() == 0, "no host_15m SQL during startup")
+  serving.store(1)
+  sampler.flush_on_shutdown(w, ".", db, Some(serving))
+  debug_assert(ran.length() > 0, "serving shutdown drains samples")
+  debug_assert(uc_i64(db, "SELECT COUNT(*) AS n FROM host_15m") > 0L, "persisted")
+  db.close()
+}

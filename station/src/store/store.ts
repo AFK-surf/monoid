@@ -805,6 +805,7 @@ export class Store {
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
   readonly #effortsIndex: boolean;
+  readonly #unpricedUsageIndex: boolean;
   readonly #legacySaid: boolean;
   readonly #legacyAgent: boolean;
   readonly #legacyLoginCards: boolean;
@@ -834,6 +835,7 @@ export class Store {
 
   private constructor(db: DatabaseSync, archiveDir: string, temp: string | null, clock: Clock.Clock, backfillPriority: SharedArrayBuffer) {
     this.db = db;
+    this.#unpricedUsageIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'session_usage_unpriced'").get() !== undefined;
     this.#effortsIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_efforts'").get() !== undefined;
     this.#hasPasswordRequests = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'").get() !== undefined;
     this.#legacySaid = hasLegacySaid(db);
@@ -2336,8 +2338,32 @@ export class Store {
     return r ? JSON.parse(r.usage) : null;
   }
 
+  hasUnpricedUsageIndex(): boolean {
+    return this.#unpricedUsageIndex;
+  }
+
+  /// Limit the rows examined, including priced and malformed summaries. Advance past the last row examined.
+  unpricedUsageSessionsPage(after: string, limit = 64): { keys: string[]; next: string | null } {
+    const rows = this.#all(`SELECT session, CASE WHEN json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0
+      THEN 1 ELSE 0 END AS unpriced FROM session_usage WHERE session > ? ORDER BY session LIMIT ?`, after, limit);
+    return {
+      keys: rows.filter((r) => r.unpriced === 1).map((r) => r.session as string),
+      next: rows.length === limit ? rows[rows.length - 1]!.session as string : null,
+    };
+  }
+
   /// Keys of sessions whose kept usage summary still has calls of an unpriced model, so a catalog update can price them.
   unpricedUsageSessions(): string[] {
+    if (!this.#unpricedUsageIndex) {
+      const keys: string[] = [];
+      let after = "";
+      for (;;) {
+        const page = this.unpricedUsageSessionsPage(after);
+        keys.push(...page.keys);
+        if (page.next === null) return keys;
+        after = page.next;
+      }
+    }
     return this.#all("SELECT session FROM session_usage WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0").map((r) => r.session as string);
   }
 
