@@ -128,6 +128,22 @@ pub fn check_release(w : World, source : ReleaseSource, token : host_runtime::Ca
   station_cli::verify_feed(source.feed(w,token)?,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))
 }
 
+fn is_windows_platform(platform : String) -> Bool { platform.starts_with("win32-") }
+
+fn bundled_installer_path(app : String, lang : String, platform : String, sep~ : String = staging_sep()) -> String {
+  let ext = if is_windows_platform(platform) { "ps1" } else { "sh" }
+  nodepath::join(sep, [app, "bin", "install." + lang + "." + ext])
+}
+
+fn back_archive_suffix(platform : String) -> String { if is_windows_platform(platform) { ".zip" } else { ".tar.gz" } }
+
+fn back_archive_filename(platform : String) -> String { "stillfail" + back_archive_suffix(platform) }
+
+fn back_archive_url(source : ReleaseSource, build_num : Int64, sha256 : String) -> String {
+  source.origin + "/releases/station/archive/" + source.channel + "/" +
+  build_num.to_string() + "-" + sha256 + "-" + source.platform + back_archive_suffix(source.platform)
+}
+
 // A plan can only be built from an older, signed entry for this exact machine.
 pub struct BackPlan {
   source : ReleaseSource
@@ -155,9 +171,9 @@ pub fn plan_back_coded(
   display_lang~ : Option[station_ops::Lang] = None,
   product~ : Option[station_ops::Product] = None,
 ) -> Result[BackPlan,(String,Option[base_codec::Json])] {
-  if fs_exists(w,app + "/OVERRIDE") { return Err(("remove the local OVERRIDE before rolling back",Some(station_ops::notice_code("station.refused.update.localOverride")))) }
+  if fs_exists(w,nodepath::join(staging_sep(), [app, "OVERRIDE"])) { return Err(("remove the local OVERRIDE before rolling back",Some(station_ops::notice_code("station.refused.update.localOverride")))) }
   if lang != "en" && lang != "zh" { return Err(("unknown installer language",None)) }
-  let current = match station_cli::version_build(Some("0.1." + (match fs_read(w,app + "/BUILD") { Ok(t) => t; Err(e) => return Err((e,None)) }).trim())) {
+  let current = match station_cli::version_build(Some("0.1." + (match fs_read(w,nodepath::join(staging_sep(), [app, "BUILD"])) { Ok(t) => t; Err(e) => return Err((e,None)) }).trim())) {
     Some(b) => b
     None => return Err(("cannot determine the running station build",None))
   }
@@ -183,10 +199,9 @@ fn plan_back_from_feed(
       Ok(b) => b
       Err(_) => return Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.noBuild", [("version", release.version)]), None))
     }
-    let script = app + "/bin/install." + lang + ".sh"
+    let script = bundled_installer_path(app, lang, source.platform)
     if !fs_exists(w,script) { return Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.noInstaller", []), None)) }
-    let url = source.origin + "/releases/station/archive/" + source.channel + "/" +
-    release.build.to_string() + "-" + build.sha256 + "-" + source.platform + ".tar.gz"
+    let url = back_archive_url(source, release.build, build.sha256)
     return Ok(BackPlan::{ app:app,current:current,feed:feed,source:source, build:build, url:url, script:script, lang:lang, version:version })
   }
   Err((station_ops::tr_with_product(ui_lang, ui_product, "station.updates.backUnknown", [("version", version)]), None))
@@ -194,7 +209,7 @@ fn plan_back_from_feed(
 
 pub fn take_archive(w : World, plan : BackPlan, token : host_runtime::CancelToken) -> Result[String,String] {
   let dir = staging_dir(w)?
-  let file = nodepath::join(staging_sep(), [dir, "stillfail.tar.gz"])
+  let file = nodepath::join(staging_sep(), [dir, back_archive_filename(plan.source.platform)])
   match download(w,token,plan.source.entry,plan.url,file,plan.build.size,plan.build.sha256,600000) {
     Ok(_) => Ok(file)
     Err(e) => {
@@ -219,17 +234,45 @@ pub fn install_back(w : World, data : String, plan : BackPlan, token : host_runt
   result
 }
 
+fn rollback_env(data : String, plan : BackPlan, archive : String) -> Array[(String, String)] {
+  [
+    ("STILLFAIL_ARCHIVE", archive),
+    ("STILLFAIL_ORIGIN", plan.source.origin),
+    ("STILLFAIL_CHANNEL", plan.source.channel),
+    ("STILLFAIL_RELEASE_SHA256", plan.build.sha256),
+    ("STILLFAIL_NODE_SHA256", plan.build.node_sha256),
+    ("STILLFAIL_INSTALL_LANG", plan.lang),
+    ("STILLFAIL_DATA", data),
+  ]
+}
+
+fn launch_back_windows_with(
+  w : World, data : String, plan : BackPlan, archive : String, token : host_runtime::CancelToken,
+  runner~ : Option[(String) -> Bool] = None, boot_id~ : Option[String] = station_sys::boot_id(),
+) -> Result[Unit,String] {
+  if host_runtime::cancelled(token) { return Err("rollback cancelled") }
+  let sep = staging_sep()
+  if fs_exists(w, nodepath::join(sep, [plan.app, "OVERRIDE"])) { return Err("remove the local OVERRIDE before rolling back") }
+  let build = fs_read(w, nodepath::join(sep, [plan.app, "BUILD"]))?
+  if build.trim() != plan.current.to_string() { return Err("station build changed before rollback") }
+  let dir = nodepath::join(sep, [data, "run"])
+  if !fs_mkdir_p(w, dir) { return Err("cannot create station run directory") }
+  let current = "0.1." + plan.current.to_string()
+  let held = hold_auto(w, data, current)?
+  for name in ["update.exit", "update.step"] { let _ = fs_remove(w, nodepath::join(sep, [dir, name])) }
+  if !start_windows_installer(w, data, plan.app, plan.script, rollback_env(data, plan, archive), Some(current), clock_now_ms(w), runner=runner, boot_id=boot_id) {
+    if held { undo_hold(w, data, current)? }
+    return Err("could not start the bundled installer")
+  }
+  Ok(())
+}
+
 fn launch_back(w : World, data : String, plan : BackPlan, archive : String, token : host_runtime::CancelToken) -> Result[Unit,String] {
+  if station_sys::os_name() == "win32" { return launch_back_windows_with(w, data, plan, archive, token) }
   let dir = data + "/run"
   if !fs_mkdir_p(w,dir) { return Err("cannot create station run directory") }
   let opts = proc::spawn_options()
-  opts.env_set.set("STILLFAIL_ARCHIVE",archive)
-  opts.env_set.set("STILLFAIL_ORIGIN",plan.source.origin)
-  opts.env_set.set("STILLFAIL_CHANNEL",plan.source.channel)
-  opts.env_set.set("STILLFAIL_RELEASE_SHA256",plan.build.sha256)
-  opts.env_set.set("STILLFAIL_NODE_SHA256",plan.build.node_sha256)
-  opts.env_set.set("STILLFAIL_INSTALL_LANG",plan.lang)
-  opts.env_set.set("STILLFAIL_DATA",data)
+  for kv in rollback_env(data, plan, archive) { opts.env_set.set(kv.0, kv.1) }
   opts.env_unset.push("STILLFAIL_INSTALLER_HANDED")
   opts.env_unset.push("STILLFAIL_RELEASE_BUILD")
   if host_runtime::cancelled(token) { return Err("rollback cancelled") }
