@@ -23,6 +23,11 @@ function heard() {
 
 const HUNG = { at: 1795091426000, kind: "node_hung_killed", level: "error", pid: 4242, version: "0.1.1000", uptimeMs: 3600000, heartbeatTimeoutMs: 90000, healthAgeMs: 92000, rssBytes: 734003200, openFds: 812, heldMaxMs: 1200, front: "ok", presenceOnline: true, relayConflict: false };
 
+test("pre-ready crashes keep the startup duration and reason", () => {
+  const fields = { kind: "node_crashed", startMs: 60003, reason: "ready_timeout" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(fields)), { kind: fields.kind, level: "error", fields });
+});
+
 test("each event is said once at its level, and the file is gone", async () => {
   const data = dataWith([JSON.stringify(HUNG), JSON.stringify({ at: 1, kind: "front_gone", level: "warn", retries: 2 })]);
   const { said, emit } = heard();

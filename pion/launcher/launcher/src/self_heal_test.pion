@@ -21,7 +21,7 @@ test "no Node keeps a breaker until a new binary and backs off between plans" (w
   forget(app + node_file)
   debug_assert(!node_available(w, c), "no binary")
   let e = Engine::{ program : "", script : "", kind : "pion", version : "0.1.16818", key : "bad" }
-  let a = child(101, -1, e, never)
+  let a = child(101, -1, e, 0L, never)
   for t in [1L, 2L, 3L] { let _ = crash(w, s, a, t, 1) }
   let rec = breaker(c.latch)
   debug_assert(str(rec, "fallbackEngine") == "none" && holds(rec, e) && !holds(rec, none_engine(e.version, "new")), "latch")

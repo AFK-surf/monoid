@@ -7,7 +7,7 @@ import "host_shim"
 import "station_sys"
 
 let LAUNCHER_EVENT_FIELDS : ImmArray[String] = [
-  "kind", "at", "pid", "version", "how", "uptimeMs", "taken", "failures",
+  "kind", "at", "pid", "version", "how", "uptimeMs", "startMs", "taken", "failures",
   "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs",
   "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline",
   "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack",

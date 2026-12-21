@@ -28,7 +28,7 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
     version : "0.1.16351",
     key : "prev-stamp-1"
   }
-  let a = child(101, -1, prev, never)
+  let a = child(101, -1, prev, 0L, never)
   let slow = initial(cfg, s.ports, s.times, "", never)
   debug_assert(!crash(w, slow, a, 1000L, 1), "slow crash 1")
   debug_assert(!crash(w, slow, a, 501000L, 1), "slow crash 2")
@@ -185,7 +185,7 @@ fn check_rotation(w : World, scenario : String) -> Unit {
   debug_assert(previous(w, cfg, "", v1.version, v1.key, "whole").program == kept_binary(fallback), "pinned v1")
   let s = fixture()
   let state = initial(cfg, s.ports, s.times, "", never)
-  let a = child(101, -1, v2, never)
+  let a = child(101, -1, v2, 0L, never)
   debug_assert(!crash(w, state, a, 7200000L, 1), "late crash")
   debug_assert(!crash(w, state, a, 7380000L, 1), "second crash")
   debug_assert(crash(w, state, a, 7560000L, 1), "third crash")

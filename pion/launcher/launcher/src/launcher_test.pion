@@ -94,7 +94,7 @@ test "G6 excludes ordinary exits and retains a rolling window" {
 
 test "ready promotes once and publication waits for both ports and retirement" {
   let s = fixture()
-  let a = child(20, -1, empty_engine(), 60L)
+  let a = child(20, -1, empty_engine(), 0L, 60L)
   s.current = a
   a.mcp = 5
   a.admin = 6
@@ -103,7 +103,7 @@ test "ready promotes once and publication waits for both ports and retirement" {
   ready(s, a, 11L, "ignored")
   debug_assert(can_publish(s) && a.version == "1", "first ready")
   a.taken = true
-  let b = child(21, -1, empty_engine(), 70L)
+  let b = child(21, -1, empty_engine(), 0L, 70L)
   s.next = b
   ready(s, b, 20L, "2")
   debug_assert(s.current.id == 21 && s.retiring.id == 20 && s.next.id == 0 && a.by == 30020L, "promoted")
@@ -132,7 +132,7 @@ test "failure delay saturates and fifth failed start exits" {
 }
 
 test "wake grants one heartbeat interval, never a stop extension" {
-  let a = child(10, -1, empty_engine(), 500L)
+  let a = child(10, -1, empty_engine(), 0L, 500L)
   a.taken = true
   a.heartbeat = 100L
   extend(a, 99L, 100L)
@@ -173,22 +173,39 @@ test "sample follows only the heaviest branch of the main thread" {
 
 test "retry direct binding separately from restoring the front" {
   let s = fixture()
-  s.current = child(20, -1, empty_engine(), never)
+  s.current = child(20, -1, empty_engine(), 0L, never)
   s.current.linked = true
   retry_switch(s, 10L)
   debug_assert(s.relink == 110L && s.front.due == never, "first retry")
   retry_switch(s, 110L)
   debug_assert(s.relink == 310L, "backoff")
-  s.next = child(21, -1, empty_engine(), never)
+  s.next = child(21, -1, empty_engine(), 0L, never)
   ready(s, s.next, 320L, "v")
   debug_assert(!needs_switch(s) && s.relink == never, "direct bind ready")
 }
 
+test "only a launcher timeout explains a pre-ready signal 9" {
+  let a = child(22, -1, empty_engine(), 10L, 60010L)
+  let external = parse("{" + crash_fields(a, 25L, 265, 0) + "}")
+  debug_assert(num(external, "startMs") == 15, "time before signal")
+  debug_assert(!json::obj_get(external, "reason").is_some(), "unknown cause")
+  debug_assert(!json::obj_get(external, "uptimeMs").is_some(), "never ready")
+  a.reason = abandon_reason(a, "Pion not ready")
+  let timeout = parse("{" + crash_fields(a, 60013L, 265, 0) + "}")
+  debug_assert(str(timeout, "reason") == "ready_timeout", "launcher deadline")
+  debug_assert(num(timeout, "startMs") == 60003, "time through exit")
+  debug_assert(!json::obj_get(timeout, "uptimeMs").is_some(), "never ready")
+  a.reason = "take_failed_reported"
+  debug_assert(abandon_reason(a, "failed") == a.reason, "keep the reported cause")
+}
+
 test "crash fields use fixed reasons and the virtual clock" {
-  let a = child(22, -1, empty_engine(), never)
+  let a = child(22, -1, empty_engine(), 5L, never)
   a.ready = 12L
-  a.reason = "take_timeout_" + missing(a)
+  debug_assert(abandon_reason(a, "") == "hung", "heartbeat timeout")
+  a.reason = abandon_reason(a, "did not take over")
   let obj = parse("{" + crash_fields(a, 20L, 265, 3) + "}")
+  debug_assert(!json::obj_get(obj, "startMs").is_some(), "already ready")
   debug_assert(str(obj, "reason") == "take_timeout_missing_admin_mcp", "reason")
   debug_assert(str(obj, "how") == "was ended by signal 9" && num(obj, "uptimeMs") == 8, "status")
   debug_assert(!yes(obj, "taken") && num(obj, "failures") == 3, "context")
@@ -209,7 +226,7 @@ test "both transports advertise carry heartbeat and sleep, only Unix installs" {
 }
 
 test "Windows renew round trip includes the remote handle and an unfinished line" {
-  let a = child(42, 10, Engine::{kind : "pion-prev", program : "", script : "", key : "", version : "v"}, never)
+  let a = child(42, 10, Engine::{kind : "pion-prev", program : "", script : "", key : "", version : "v"}, 0L, never)
   a.version = "v"
   a.heartbeat = 10L
   a.pending = decode_bytes(parse("[0,255,123]")).unwrap_or("")
@@ -343,8 +360,8 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
     key : ""
   }
   let path = run + "handoff-failed"
-  s.current = child(20, -1, empty_engine(), never)
-  s.next = child(21, -1, e, never)
+  s.current = child(20, -1, empty_engine(), 0L, never)
+  s.next = child(21, -1, e, 0L, never)
   ended(w, s, s.next, 10L, 0)
   let early = read(w, path)
   forget(path)
@@ -354,11 +371,15 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
     let id = spawn_station(args, 1, 2, "".as_cstr())
     ptr_free(args)
     debug_assert(id > 1, "spawn")
-    s.next = child(id, peer(), e, 20L)
+    s.next = child(id, peer(), e, 0L, 20L)
     tick(w, s, s.next, 20L, ptr_null())
     let _ = close_fd(s.next.fd)
     while reap(id) < 0 {}
     let timeout = read(w, path)
+    let events = read(w, run + "launcher-events.jsonl").trim().split("\n")
+    debug_assert(events.length() == 2, "one event for each failed handoff")
+    let last = parse(events[1])
+    debug_assert(str(last, "kind") == "handoff_failed" && str(last, "reason") == label + " not ready", kind)
     forget(path)
     debug_assert(timeout == label + " not ready\n", kind)
   }

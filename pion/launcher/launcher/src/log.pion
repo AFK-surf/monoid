@@ -47,6 +47,9 @@ fn crash_fields(a : Child, t : Int64, status : Int, failures : Int) -> String {
   let mut fields = "\"pid\":" + a.id.to_string() + ",\"version\":" + quote(a.version) + ",\"how\":" + quote(how(status))
   fields = fields + ",\"taken\":" + (if a.taken { "true" } else { "false" }) + ",\"failures\":" + failures.to_string()
   if a.ready <= t { fields = fields + ",\"uptimeMs\":" + (t - a.ready).to_string() }
+  if a.ready == never && a.started > 0L && a.started <= t {
+    fields = fields + ",\"startMs\":" + (t - a.started).to_string()
+  }
   if a.reason != "" { fields = fields + ",\"reason\":" + quote(a.reason) }
   fields
 }

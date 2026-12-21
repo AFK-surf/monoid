@@ -1,6 +1,6 @@
 test "renew keeps unsent bytes, ports and linked front" {
   let s = fixture()
-  s.current = child(99, 14, empty_engine(), never)
+  s.current = child(99, 14, empty_engine(), 0L, never)
   s.current.pending = "partial"
   s.current.outgoing = "unfinished\n"
   s.current.linked = true

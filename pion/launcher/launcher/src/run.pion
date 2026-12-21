@@ -23,7 +23,8 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
   } else {
     info(label + " started (pid " + id.to_string() + ")")
   }
-  let a = child(id, peer(), e, now() + s.times.ready)
+  let started = now()
+  let a = child(id, peer(), e, started, started + s.times.ready)
   a.linked = s.front.id > 1
   if next { s.next = a } else { s.current = a }
 }
