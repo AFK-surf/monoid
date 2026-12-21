@@ -986,6 +986,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.minute_clock.on = false
   self.minute_clock.let_go()
   self.hub_samplers_let_go()
+  self.hub_connects_let_go()
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()

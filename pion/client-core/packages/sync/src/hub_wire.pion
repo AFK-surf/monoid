@@ -235,6 +235,12 @@ fn hub_workspaces(routes : Map[String, String], url : String) -> Array[String] {
 }
 
 pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, String]) -> Unit {
+  let changed_ws : Array[String] = []
+  for ws in self.routes.keys() {
+    if routes.get(ws) != self.routes.get(ws) {
+      changed_ws.push(ws)
+    }
+  }
   for ws in self.probe_auth_gens.keys() {
     if routes.get(ws) != self.routes.get(ws) { self.probe_auth_gens.remove(ws) }
   }
@@ -271,6 +277,9 @@ pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, Strin
       }
       None => ()
     }
+  }
+  for ws in changed_ws {
+    (self.connector_changed)(ws, false)
   }
   self.presence_moved()
 }
@@ -335,13 +344,11 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
     self.handle = 0L
   }
   let _ = self.ready.fail(hub_error(why))
-  if !self.superseded && self.connectors {
-    self.connectors = false
-    for ws in self.workspaces { self.connector_changed(ws, false) }
-  }
+  self.connectors = false
   if !self.superseded {
     (self.cancel_rotation)()
     (self.disconnected)(self.token_refused, self.probe_lost)
+    for ws in self.workspaces { self.connector_changed(ws, false) }
   }
   self.public_hash = ""
   self.out_drain()
@@ -534,9 +541,7 @@ fn SharedHubLink::complete_roster(self : SharedHubLink, ready : effect::Deferred
     let _ = self.ready.succeed(())
     (self.probe_ready)()
     (self.presence)()
-    if self.connectors {
-      for ws in self.workspaces { self.connector_changed(ws, true) }
-    }
+    for ws in self.workspaces { self.connector_changed(ws, self.connectors) }
   } else {
     (self.presence)()
   }
@@ -1120,6 +1125,20 @@ pub fn HubClientPool::connectors_available(self : HubClientPool, workspace : Str
   }
 }
 
+pub fn HubClientPool::connectors_pending(self : HubClientPool, workspace : String) -> Bool {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return false
+  }
+  if self.refused_urls.contains(url) {
+    return false
+  }
+  match self.links.get(url) {
+    Some(link) => if !link.closed { !link.welcomed || link.pending_rosters > 0 } else { self.probes.get(url).is_some() }
+    None => self.probes.get(url).is_some()
+  }
+}
+
 fn HubClientPool::clear_probe(self : HubClientPool, url : String) -> Unit {
   match self.probes.get(url) {
     Some(probe) => {
@@ -1166,6 +1185,7 @@ fn HubClientPool::retry_probe(self : HubClientPool, url : String, now : Bool = f
 
 pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String, auth_gen : Int = 0) -> Unit {
   guard self.routes.get(workspace) is Some(url) else { return }
+  let was_pending = self.connectors_pending(workspace)
   let auth_changed = match self.probe_auth_gens.get(workspace) {
     Some(previous) => previous != auth_gen
     None => auth_gen > 0
@@ -1181,6 +1201,9 @@ pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String,
   match self.probes.get(url) {
     Some(probe) if probe.retry.is_some() => ()
     _ => { let _ = self.link(workspace) }
+  }
+  if !was_pending && self.connectors_pending(workspace) {
+    (self.connector_changed)(workspace, false)
   }
 }
 
