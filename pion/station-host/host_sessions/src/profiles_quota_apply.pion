@@ -49,6 +49,19 @@ fn ProfileDoor::apply_quota_reset_done(
   notify_share
 }
 
+fn quota_urgent_transition(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
+  match (before, after) {
+    (Some(b), Some(a)) => {
+      if quota_moved(before, a) || field(b, "state") != field(a, "state") { return true }
+      for key in ["restricted", "signedOut", "unanswered", "plan"] {
+        if base_codec::json_stringify(prop(b, key)) != base_codec::json_stringify(prop(a, key)) { return true }
+      }
+      false
+    }
+    _ => true
+  }
+}
+
 fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Json, prev_check : Option[base_codec::Json], now : Int64) -> Bool {
   match before {
     None => false
@@ -124,6 +137,7 @@ fn ProfileDoor::apply_quota_checked(
   stands~ : Bool = true,
   coalesce~ : Bool = false,
   now_mono~ : Int64 = 0L,
+  background~ : Bool = false,
 ) -> (Bool, base_codec::Json, Option[String]) {
   let (prev_check, stored) = self.status_of_with_pending(db, id)
   if !self.quota_answer_current(id, ticket, login_gen) {
@@ -200,5 +214,9 @@ fn ProfileDoor::apply_quota_checked(
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
   let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
+  // Internal flags are stripped from out. Classify here while they are still available.
+  if background && !signed_out && !unanswered && !(prop(quota, "recheck") is Bool(true)) && !clears_revoked && !keep_standing && notify_err.is_none() {
+    self.tokens.last_done_urgent = quota_urgent_transition(stored, Some(out))
+  }
   ((!keep_standing && !quota_unchanged) || signed_out, out, notify_err)
 }

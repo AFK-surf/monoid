@@ -1623,7 +1623,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,accepted)
                 if changed {
                   match done {
-                    Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed(events_now())
+                    Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed_or_bg(events_now(), profiles.tokens.last_done_urgent)
                     _ => publish()
                   }
                 }

@@ -45,10 +45,14 @@ fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
 fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
-  if self.clients.length() == 0 || self.overviews.due >= 0L { return }
-  let now = events_now()
-  let at = self.overviews.told_at + OVERVIEW_SOON_MS
-  self.overviews.due = if at <= now { now } else { at }
+  if self.clients.length() == 0 { return }
+  self.overviews.soon(events_now())
+}
+
+fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
+  let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
+  let at = if paced > now { paced } else { now }
+  if self.due < 0L || at < self.due { self.due = at }
 }
 
 // A round can finish dozens of account checks together. Each answer goes back at once,
@@ -56,6 +60,20 @@ fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
   let at = now + 250L
   if self.due < 0L || at < self.due { self.due = at }
+}
+
+// Replies from a single background round can arrive several seconds apart.
+let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
+
+fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
+  let min_at = now + OVERVIEW_ACCOUNTS_BG_MS
+  let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
+  let at = if paced > min_at { paced } else { min_at }
+  if self.due < 0L || at < self.due { self.due = at }
+}
+
+fn OverviewsTold::accounts_changed_or_bg(self : OverviewsTold, now : Int64, urgent : Bool) -> Unit {
+  if urgent { self.accounts_changed(now) } else { self.accounts_changed_background(now) }
 }
 
 // Whether the member overviews are due to be made again (`overview_soon`), taken as asked.
