@@ -627,7 +627,12 @@ fn summary_with_row(
     None => ()
   }
   match l.station_auto.get(key) {
-    Some(auto_ok) => readops_chats::obj_set(v, "stationAuto", base_codec::json_bool(auto_ok))
+    Some(auto_ok) => {
+      let conn = readops_core::js_text(readops_core::field(row, "connect"))
+      if conn == "chat" || conn == "stillfail" || conn == "ember" {
+        readops_chats::obj_set(v, "stationAuto", base_codec::json_bool(auto_ok))
+      }
+    }
     None => ()
   }
   Ok(base_codec::json_obj(v))

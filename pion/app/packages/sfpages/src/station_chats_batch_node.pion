@@ -438,7 +438,10 @@ fn station_chats_batch_foot(f : view::View, st : BatchChatsState) -> Unit {
           let v = Some(res_val)
           let unlocked = settings::number(v, "unlocked").to_int()
           let skipped = settings::number(v, "skipped").to_int()
-          let msg = if skipped > 0 {
+          let pinned_skipped = settings::number(v, "pinnedSkipped").to_int()
+          let msg = if pinned_skipped > 0 {
+            sf::t("web-main.station.batchChats.unlockedPinnedSkippedToast", args=[("unlocked", unlocked.to_string()), ("skipped", skipped.to_string()), ("pinned", pinned_skipped.to_string())])
+          } else if skipped > 0 {
             sf::t("web-main.station.batchChats.unlockedSkippedToast", args=[("unlocked", unlocked.to_string()), ("skipped", skipped.to_string())])
           } else {
             sf::t("web-main.station.batchChats.unlockedToast", args=[("unlocked", unlocked.to_string())])

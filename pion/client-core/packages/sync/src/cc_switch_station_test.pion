@@ -118,7 +118,7 @@ test "switch_station: ops request routes and doing policy" {
     ("station", base_codec::json_str("ws/st1")),
   ]))
   match req4 {
-    OpResult::Ok(r) => sws_must(r.method == "GET" && r.path == "/sessions/switchable", "station.switchableChats route: " + r.path)
+    OpResult::Ok(r) => sws_must(r.method == "GET" && r.path == "/switchable-chats", "station.switchableChats route: " + r.path)
     _ => sws_must(false, "station.switchableChats should succeed")
   }
   sws_must(call_doing_policy("session.handoff", base_codec::json_obj([])) is CallDoingPolicy::TrackInFlight, "handoff tracked")
@@ -211,29 +211,45 @@ test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted pe
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
     _ => panic("bad reset")
   }
-  sws_must(profile_list_fit(p_blocked, "claude", "claude-sonnet-4-6", now_ms).0 == 3, "blocked skipped")
-  sws_must(profile_list_fit(p_spent, "claude", "claude-sonnet-4-6", now_ms).0 == 3, "100% future reset skipped")
-  sws_must(profile_list_fit(p_trouble, "claude", "claude-sonnet-4-6", now_ms).0 == 3, "trouble skipped")
-  sws_must(profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms).0 == 0, "past reset ready")
-  // End-to-end target ordering: st2 (Alpha, exhausted) vs st3 (Beta, fresh) -> Beta first.
+  sws_must(profile_list_fit(p_blocked, "claude", "claude-sonnet-4-6", now_ms).is_none(), "blocked excluded")
+  sws_must(profile_list_fit(p_spent, "claude", "claude-sonnet-4-6", now_ms).is_none(), "100% future reset excluded")
+  sws_must(profile_list_fit(p_trouble, "claude", "claude-sonnet-4-6", now_ms).is_none(), "trouble excluded")
+  sws_must(profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms) == Some((0, "ready")), "past reset ready")
+  // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) kept as rank 3 "other", st3 (Beta, fresh) first.
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let sim_db = SimAccountDb::new(rt)
   sim_db.user_version = Some(store::schema_version())
   let core = lt_core_on(rt, st, sim_db)
   let ws = OPS_WS
-  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"}]"
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"}]"
   let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
   let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\"}", confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\"}", confirmed=Some(1000L))
   core.station_links.set(ws + "/st2", sws_link("online"))
   core.station_links.set(ws + "/st3", sws_link("online"))
+  core.station_links.set(ws + "/st4", sws_link("online"))
   let locked_stuck = "{\"key\":\"k-rank\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
   sws_seed_chat(core, DL_ST, "k-rank", locked_stuck)
   let shown = lt_page(core, 20, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-rank\"}")
   let i_beta = shown.index_of("\"id\":\"st3\"")
-  let i_alpha = shown.index_of("\"id\":\"st2\"")
-  sws_must(i_beta >= 0 && i_alpha >= 0 && i_beta < i_alpha, "fresh peer st3 ranks ahead of blocked peer st2: " + shown)
+  let i_cedar = shown.index_of("\"id\":\"st4\"")
+  sws_must(i_beta >= 0, "fresh peer st3 present: " + shown)
+  sws_must(!shown.contains("\"id\":\"st2\""), "all-blocked peer st2 excluded: " + shown)
+  sws_must(i_cedar > i_beta && shown.contains("\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"other\""), "unloaded-profiles peer st4 kept as other behind st3: " + shown)
+}
+
+test "switch_station: multi-agent chat skips healthy locked agent and surfaces stuck agent" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let agents = "{\"key\":\"k-ok\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"completed\",\"detail\":\"\",\"startedAt\":1000,\"endedAt\":2000}},{\"key\":\"k-bad\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-multi", agents)
+  let shown = lt_page(core, 30, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-multi\"}")
+  sws_must(shown.contains("\"switchStation\":{") && shown.contains("\"session\":\"k-bad\"") && shown.contains("\"reason\":\"rate_limit\""), "picks stuck agent k-bad after healthy k-ok: " + shown)
 }

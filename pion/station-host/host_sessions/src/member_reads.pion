@@ -161,7 +161,7 @@ fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, Strin
       Err(_) => said(500,"cannot read folders")
     })
   }
-  if path == "/sessions/switchable" && changed.is_none() {
+  if path == "/switchable-chats" && changed.is_none() {
     return Some(read_switchable_chats(conn, data, who))
   }
   let viewer = viewer_json(who)

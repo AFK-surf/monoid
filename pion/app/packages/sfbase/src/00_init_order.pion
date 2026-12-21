@@ -3948,6 +3948,7 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.switchStation.activating\u{1e}" +
 "web-main.chat.switchStation.dismiss\u{1e}" +
 "web-main.chat.switchStation.menuSwitch\u{1e}" +
 "web-main.chat.switchStation.menuUnlock\u{1e}" +
@@ -4912,6 +4913,7 @@ let words_keys : String =
 "web-main.station.batchChats.target\u{1e}" +
 "web-main.station.batchChats.title\u{1e}" +
 "web-main.station.batchChats.unlockAction\u{1e}" +
+"web-main.station.batchChats.unlockedPinnedSkippedToast\u{1e}" +
 "web-main.station.batchChats.unlockedSkippedToast\u{1e}" +
 "web-main.station.batchChats.unlockedToast\u{1e}" +
 "web-main.stationUpdate.updateAction\u{1e}" +
@@ -9288,6 +9290,7 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Switching to “{station}” and unlocking auto-handoff…\u{1e}" +
 "Dismiss switch prompt\u{1e}" +
 "Switch to another station\u{1e}" +
 "Allow auto-handoff\u{1e}" +
@@ -10252,6 +10255,7 @@ let en_packed : String =
 "Target station\u{1e}" +
 "Batch switch and unlock chats\u{1e}" +
 "Unlock auto-handoff ({count})\u{1e}" +
+"Unlocked {unlocked}, skipped {skipped} ({pinned} pinned)\u{1e}" +
 "Unlocked {unlocked}, skipped {skipped}\u{1e}" +
 "Unlocked {unlocked} chats\u{1e}" +
 "update the station\u{1e}" +
@@ -14616,6 +14620,7 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"「{station}」へ切り替えて自動引き継ぎを解除中…\u{1e}" +
 "切り替えの案内を閉じる\u{1e}" +
 "別の station に切り替え\u{1e}" +
 "自動引き継ぎを許可\u{1e}" +
@@ -15580,6 +15585,7 @@ let ja_packed : String =
 "切り替え先 station\u{1e}" +
 "チャットを一括切り替え・解除\u{1e}" +
 "自動引き継ぎを一括解除 ({count})\u{1e}" +
+"{unlocked} 件解除、{skipped} 件スキップ（固定アカウント {pinned} 件）\u{1e}" +
 "{unlocked} 件解除、{skipped} 件スキップ\u{1e}" +
 "{unlocked} 件を解除しました\u{1e}" +
 "station をアップデート\u{1e}" +
@@ -19944,6 +19950,7 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"“{station}”(으)로 전환 및 자동 인계 해제 중…\u{1e}" +
 "전환 안내 닫기\u{1e}" +
 "다른 station으로 전환\u{1e}" +
 "자동 인계 허용\u{1e}" +
@@ -20908,6 +20915,7 @@ let ko_packed : String =
 "대상 station\u{1e}" +
 "대화 일괄 전환 및 해제\u{1e}" +
 "자동 인계 일괄 해제 ({count})\u{1e}" +
+"{unlocked}개 해제, {skipped}개 건너뜀 (고정 계정 {pinned}개)\u{1e}" +
 "{unlocked}개 해제, {skipped}개 건너뜀\u{1e}" +
 "{unlocked}개 대화를 해제했습니다\u{1e}" +
 "station 업데이트\u{1e}" +
@@ -25272,6 +25280,7 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"正在切换到「{station}」并解锁自动交接…\u{1e}" +
 "关闭切换提示\u{1e}" +
 "切换到其他 station\u{1e}" +
 "允许自动交接\u{1e}" +
@@ -26236,6 +26245,7 @@ let zh_packed : String =
 "目标 station\u{1e}" +
 "批量切换与解锁对话\u{1e}" +
 "批量解锁自动交接 ({count})\u{1e}" +
+"已解锁 {unlocked} 个，跳过 {skipped} 个（其中 {pinned} 个已固定账号）\u{1e}" +
 "已解锁 {unlocked} 个，跳过 {skipped} 个\u{1e}" +
 "已解锁 {unlocked} 个对话\u{1e}" +
 "更新 station\u{1e}" +
@@ -30600,6 +30610,7 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"正在切換到「{station}」並解鎖自動交接…\u{1e}" +
 "關閉切換提示\u{1e}" +
 "切換到其他 station\u{1e}" +
 "允許自動交接\u{1e}" +
@@ -31564,6 +31575,7 @@ let zh_tw_packed : String =
 "目標 station\u{1e}" +
 "批次切換與解鎖對話\u{1e}" +
 "批次解鎖自動交接 ({count})\u{1e}" +
+"已解鎖 {unlocked} 個，跳過 {skipped} 個（其中 {pinned} 個已固定帳號）\u{1e}" +
 "已解鎖 {unlocked} 個，跳過 {skipped} 個\u{1e}" +
 "已解鎖 {unlocked} 個對話\u{1e}" +
 "更新 station\u{1e}" +

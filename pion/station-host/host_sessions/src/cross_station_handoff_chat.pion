@@ -110,6 +110,7 @@ pub struct NativeChatHandoffOutcome {
 }
 
 pub struct NativeChatActivateJob {
+  pub token : Int64
   pub data : String
   pub ws : String
   pub home_ws : String
@@ -291,7 +292,21 @@ fn try_submit_native_chat_handoff(
     return Err("chat stays on the station it was opened on: only a person moves it")
   }
   let wire_scope = if reason == "manual" && unlock_auto {
-    SessionStations::{ auto: true, stations: [] }
+    if !session_stations_allow_auto(kept_to) {
+      SessionStations::{ auto: true, stations: [] }
+    } else if !kept_to.auto && explicit_to != "" {
+      let bare_to = session_station_bare(explicit_to)
+      if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
+        let next : Array[String] = []
+        for s in kept_to.stations { next.push(s) }
+        next.push(bare_to)
+        SessionStations::{ auto: false, stations: next }
+      } else {
+        kept_to
+      }
+    } else {
+      kept_to
+    }
   } else {
     kept_to
   }

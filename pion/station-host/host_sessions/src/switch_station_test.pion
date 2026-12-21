@@ -1,5 +1,5 @@
 // Unit tests for member native chat switch + unlock auto-handoff, batch unlock/switch,
-// `GET /sessions/switchable`, and `readops_views` `stationAuto` summary field.
+// `GET /switchable-chats`, and `readops_views` `stationAuto` summary field.
 import "base_codec"
 import "builders_core"
 import "host_mesh"
@@ -115,6 +115,10 @@ test "switch_station: readops summary exposes stationAuto and handles missing ta
   debug_assert(prop(s_auto, "stationAuto") is Bool(true), "auto=1 -> true")
   debug_assert(prop(s_two, "stationAuto") is Bool(true), "two distinct bare ids -> true")
   debug_assert(prop(s_one, "stationAuto") is Bool(false), "one distinct bare id -> false")
+  // Non-native sessions omit `stationAuto`.
+  let _ = db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('slack:sw-nn','slack','thread','claude','prof-1','/w','tok-nn',1,1,'ws-1');INSERT INTO session_turns(session, n) VALUES('slack:sw-nn', 0);")
+  let s_nn = match readops_views::session_summary(db, builders_core::ShellClient::new(), dir, "/", ask_of("slack:sw-nn")) { Ok(v) => v; Err(e) => panic("nn: " + sw_err(e)) }
+  debug_assert(base_codec::json_get(s_nn, "stationAuto").is_none(), "non-native session omits stationAuto")
   // Fail-safe when an older DB lacks `session_stations`.
   debug_assert(db.exec("DROP TABLE session_stations;").is_ok(), "drop session_stations")
   let s_old = match readops_views::session_summary(db, builders_core::ShellClient::new(), dir, "/", ask_of("chat:sw-none")) { Ok(v) => v; Err(e) => panic("old: " + sw_err(e)) }
@@ -285,7 +289,7 @@ test "switch_station: handoff-batch bounded draining and skipped reporting" (w :
   db.close()
 }
 
-test "switch_station: GET /sessions/switchable classifies stuck, locked, running, and workspace isolation" (w : World) {
+test "switch_station: GET /switchable-chats classifies stuck, locked, running, pinned, routes via unseen_path+member_read_at, and isolates ws" (w : World) {
   station_sys::set_world(w)
   let dir = sw_dir("switchable")
   let db = sw_db(dir)
@@ -297,9 +301,19 @@ test "switch_station: GET /sessions/switchable classifies stuck, locked, running
     "INSERT INTO session_stations(session, auto, stations) VALUES('chat:s-auto', 1, NULL);" +
     "INSERT INTO turns(id, session_key, kind, outcome, detail, started_at, ended_at) VALUES('t1', 'chat:s-stuck', 'user', 'failed', 'rate_limit:quota exhausted', 100, 200);" +
     "INSERT INTO turns(id, session_key, kind, outcome, detail, started_at, ended_at) VALUES('t2', 'chat:s-run', 'user', NULL, NULL, 300, NULL);" +
-    "UPDATE sessions SET running=1 WHERE key='chat:s-run';",
+    "UPDATE sessions SET running=1 WHERE key='chat:s-run';" +
+    "UPDATE sessions SET profile_pinned=1 WHERE key='chat:s-stuck';",
   )
-  let rep = read_switchable_chats(ReadConn::of(db), dir, pft_viewer("member", "ws-1"))
+  let viewer = pft_viewer("member", "ws-1")
+  let moved_fn = fn() -> String { "moved" }
+  // End-to-end member read routing: unseen_path returns None and member_read_at returns 200.
+  debug_assert(unseen_path(db, viewer, "GET", "/switchable-chats", moved_fn).is_none(), "unseen_path allows GET /switchable-chats")
+  let plane = host_mesh::PlaneInbox::new()
+  let ask = sw_member_ask(plane, 99L, "ws-1", "GET", "/switchable-chats")
+  let rep = match member_read_at(ReadConn::of(db), dir, Map::new(), ask, "/switchable-chats", "", 1000L) {
+    Some(r) => r
+    None => panic("member_read_at must serve GET /switchable-chats")
+  }
   debug_assert(rep.status == 200, "switchable 200")
   let j = sw_parse(rep)
   debug_assert(sw_num(prop(j, "stuckCount")) == 1.0, "1 stuck")
@@ -312,10 +326,10 @@ test "switch_station: GET /sessions/switchable classifies stuck, locked, running
   for it in items {
     match field(it, "key") {
       "chat:s-stuck" => {
-        saw_stuck = prop(it, "stuck") is Bool(true) && field(it, "stuckReason") == "rate_limit" && prop(it, "canSwitch") is Bool(true) && prop(it, "stationAuto") is Bool(false)
+        saw_stuck = prop(it, "stuck") is Bool(true) && field(it, "stuckReason") == "rate_limit" && prop(it, "canSwitch") is Bool(true) && prop(it, "stationAuto") is Bool(false) && prop(it, "profilePinned") is Bool(true)
       }
       "chat:s-run" => {
-        saw_run = prop(it, "running") is Bool(true) && prop(it, "canSwitch") is Bool(false) && field(it, "cannotReason") == "running"
+        saw_run = prop(it, "running") is Bool(true) && prop(it, "canSwitch") is Bool(false) && field(it, "cannotReason") == "running" && prop(it, "profilePinned") is Bool(false)
       }
       "chat:s-auto" => {
         saw_auto = prop(it, "stationAuto") is Bool(true) && field(it, "status") == "ready"
@@ -324,6 +338,14 @@ test "switch_station: GET /sessions/switchable classifies stuck, locked, running
     }
   }
   debug_assert(saw_stuck && saw_run && saw_auto, "all three classifications accurate")
+  // Workspace isolation for ws-2 via member_read_at.
+  let ask2 = sw_member_ask(plane, 100L, "ws-2", "GET", "/switchable-chats")
+  let rep2 = match member_read_at(ReadConn::of(db), dir, Map::new(), ask2, "/switchable-chats", "", 1000L) {
+    Some(r) => r
+    None => panic("member_read_at ws-2")
+  }
+  let j2 = sw_parse(rep2)
+  debug_assert(values(prop(j2, "items")).length() == 1 && field(values(prop(j2, "items"))[0], "key") == "chat:s-other", "ws-2 sees only chat:s-other")
   db.close()
 }
 
@@ -357,7 +379,7 @@ test "switch_station: write_targets rejects single-chat handoff on handed sessio
   db.close()
 }
 
-test "switch_station: batch slots release and drain on stale prepared outcome and missing activate pool" (w : World) {
+test "switch_station: batch slots ignore stale tokens, release on matching token and missing activate pool" (w : World) {
   station_sys::set_world(w)
   let dir = sw_dir("batch-release")
   csh_write_config(dir, true)
@@ -379,7 +401,8 @@ test "switch_station: batch slots release and drain on stale prepared outcome an
   )
   debug_assert(rep.status == 202, "batch 202")
   debug_assert(owner.failover.handoff_batch_active.length() == 2 && owner.failover.handoff_batch_queue.length() == 2, "2 active, 2 queued")
-  // 1. Stale prepared response for r1 MUST release r1's slot and drain r3.
+  let tok_r1 = match owner.failover.handoff_in_flight.get("chat:r1") { Some(t) => t; None => panic("r1 in flight") }
+  // 1. Stale prepared response with mismatched token MUST NOT release r1's newer active slot.
   let stale = NativeChatHandoffOutcome::{
     token: 999999L, key: "chat:r1", ws: "ws-1", home_ws: "ws-1", reason: "manual",
     ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
@@ -391,10 +414,20 @@ test "switch_station: batch slots release and drain on stale prepared outcome an
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, stale)
   })
-  debug_assert(!owner.failover.handoff_batch_active.contains("chat:r1"), "r1 slot released on stale response")
-  debug_assert(owner.failover.handoff_batch_active.contains("chat:r3"), "r3 drained after stale r1")
+  debug_assert(owner.failover.handoff_batch_active.get("chat:r1") == Some(tok_r1), "stale token does not release newer r1 slot")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 2, "queue unchanged after stale callback")
+  // 2. Direct stale token release check is also ignored.
+  handoff_batch_finished(Some(w), db, owner, "chat:r1", token=Some(999999L))
+  debug_assert(owner.failover.handoff_batch_active.get("chat:r1") == Some(tok_r1), "handoff_batch_finished ignores stale token")
+  // 3. Matching token failure releases r1's slot and drains r3.
+  let fail_r1 = NativeChatHandoffOutcome::{ ..stale, token: tok_r1, error: "target unreachable" }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, fail_r1)
+  })
+  debug_assert(!owner.failover.handoff_batch_active.contains("chat:r1"), "r1 slot released on matching token failure")
+  debug_assert(owner.failover.handoff_batch_active.contains("chat:r3"), "r3 drained after r1 failure")
   debug_assert(owner.failover.handoff_batch_queue.length() == 1, "1 left queued (r4)")
-  // 2. Missing activate pool on committed r2 MUST release r2's slot and drain r4.
+  // 4. Missing activate pool on committed r2 MUST release r2's slot and drain r4.
   let tok_r2 = match owner.failover.handoff_in_flight.get("chat:r2") { Some(t) => t; None => panic("r2 in flight") }
   owner.failover.handoff_pool = None
   let committed_r2 = NativeChatHandoffOutcome::{
@@ -410,5 +443,98 @@ test "switch_station: batch slots release and drain on stale prepared outcome an
   })
   debug_assert(!owner.failover.handoff_batch_active.contains("chat:r2"), "r2 slot released when activate pool missing")
   debug_assert(owner.failover.handoff_batch_queue.length() == 0, "r4 drained (or attempted) with queue empty")
+  db.close()
+}
+
+test "switch_station: batch handoff reports pool-full items in skipped when active is 0" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("pool-full")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = csh_chat_seed_native(db, dir, "chat:pf1", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:pf2", "ws-1", 1)
+  let pool = WaitPool::new(1, 0)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let rep = handle_member_handoff_batch(
+    w, db, owner,
+    sw_member_ask(plane, 81L, "ws-1", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:pf1\",\"chat:pf2\"],\"to\":\"maple\",\"unlockAuto\":true}"),
+  )
+  debug_assert(rep.status == 202, "pool-full returns 202")
+  let j = sw_parse(rep)
+  debug_assert(values(prop(j, "queued")).length() == 0, "no false queued entries when pool full")
+  debug_assert(values(prop(j, "skipped")).length() == 2, "both items reported in skipped")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 0, "queue emptied")
+  db.close()
+}
+
+test "switch_station: unlock_auto preserves multi-station allowlist and appends new peer" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("allowlist")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let k_multi = "chat:multi-st"
+  let k_single = "chat:single-st"
+  let _ = csh_chat_seed_native(db, dir, k_multi, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_single, "ws-1", 1)
+  let _ = db.exec("INSERT INTO session_stations(session, auto, stations) VALUES('chat:multi-st', 0, '[\"st-a\",\"st-b\"]');")
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let cloud = base_codec::json_obj([("station", base_codec::json_str("willow")), ("origin", base_codec::json_str("https://still.example")), ("workspace", base_codec::json_str("ws-1"))])
+  // Multi-station allowlist preserved and new peer st-c appended.
+  let _ = match try_submit_native_chat_handoff(
+    db, owner, cloud, "willow", "Willow", "ws-1", pool, plane, k_multi, "manual", "ws-1/st-c",
+    1000L, "", "", TurnFailKind::Other, None, None, unlock_auto=true, allow_pinned_manual=true,
+  ) { Ok(t) => t; Err(e) => panic("multi handoff: " + e) }
+  let job_m = match pool.queue.try_recv() {
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+    _ => panic("expected multi StartChat job")
+  }
+  let scope_m = session_stations_of_wire(match base_codec::json_parse(job_m.station_scope_json) { Ok(v) => v; Err(_) => base_codec::json_null() })
+  debug_assert(!scope_m.auto && scope_m.stations.length() == 3 && scope_m.stations.contains("st-a") && scope_m.stations.contains("st-b") && scope_m.stations.contains("st-c"), "multi allowlist preserved and appended")
+  // Single-station chat unlocked to auto=true, stations=[].
+  let _ = match try_submit_native_chat_handoff(
+    db, owner, cloud, "willow", "Willow", "ws-1", pool, plane, k_single, "manual", "st-c",
+    1000L, "", "", TurnFailKind::Other, None, None, unlock_auto=true, allow_pinned_manual=true,
+  ) { Ok(t) => t; Err(e) => panic("single handoff: " + e) }
+  let job_s = match pool.queue.try_recv() {
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+    _ => panic("expected single StartChat job")
+  }
+  let scope_s = session_stations_of_wire(match base_codec::json_parse(job_s.station_scope_json) { Ok(v) => v; Err(_) => base_codec::json_null() })
+  debug_assert(scope_s.auto && scope_s.stations.length() == 0, "single chat unlocked to auto=true")
+  db.close()
+}
+
+test "switch_station: unlock-auto preserves pinned profiles (409 single, pinnedSkipped batch)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("unlock-pinned")
+  let db = sw_db(dir)
+  let _ = csh_chat_seed_native(db, dir, "chat:up-pin", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:up-list", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:up-free", "ws-1", 1)
+  let _ = db.exec(
+    "UPDATE sessions SET profile_pinned=1 WHERE key='chat:up-pin';" +
+    "UPDATE sessions SET profiles='[\"prof-1\"]' WHERE key='chat:up-list';",
+  )
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  // Single pinned key -> 409 and remains locked.
+  let r_single = handle_member_unlock_auto(db, owner, sw_member_ask(plane, 1L, "ws-1", "POST", "/sessions/unlock-auto", body="{\"keys\":[\"chat:up-pin\"]}"))
+  debug_assert(r_single.status == 409, "single pinned unlock returns 409")
+  debug_assert(!session_stations_allow_auto(session_stations_read(db, "chat:up-pin")), "pinned remains locked")
+  // Multi-key batch unlocks only unpinned and reports pinnedSkipped=2.
+  let r_batch = handle_member_unlock_auto(db, owner, sw_member_ask(plane, 2L, "ws-1", "POST", "/sessions/unlock-auto", body="{\"keys\":[\"chat:up-pin\",\"chat:up-list\",\"chat:up-free\"]}"))
+  debug_assert(r_batch.status == 200, "batch unlock returns 200")
+  let jb = sw_parse(r_batch)
+  debug_assert(sw_num(prop(jb, "unlocked")) == 1.0 && sw_num(prop(jb, "skipped")) == 2.0 && sw_num(prop(jb, "pinnedSkipped")) == 2.0, "batch unlock reports pinnedSkipped=2")
+  debug_assert(session_stations_allow_auto(session_stations_read(db, "chat:up-free")), "unpinned unlocked")
+  debug_assert(!session_stations_allow_auto(session_stations_read(db, "chat:up-pin")) && !session_stations_allow_auto(session_stations_read(db, "chat:up-list")), "pinned and listed stay locked")
   db.close()
 }

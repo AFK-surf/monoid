@@ -515,24 +515,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   items.extend(share_menu(shared, share_from, along=along))
   let resolved_station_auto : Option[Bool] = match station_auto {
     Some(x) => x
-    Option::None =>
-    if item.station != "" && item.session != "" {
-      match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
-        Some(v) => {
-          let mut found : Option[Bool] = Option::None
-          for a in v.agents {
-            if a.station_auto == Some(false) {
-              found = Some(false)
-              break
-            }
-          }
-          found
-        }
-        Option::None => Option::None
-      }
-    } else {
-      Option::None
-    }
+    Option::None => Option::None
   }
   if !src.read_only && item.station != "" && item.session != "" && resolved_station_auto == Some(false) {
     items.push(Some(sf::menu_item_of(sf::t("web-main.chat.switchStation.menuUnlock"), icon="refresh", fn() {
@@ -542,7 +525,9 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       ])
       (src.call)("session.unlockAuto", params, fn(res) {
         match res {
-          Ok(_) => sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+          Ok(res_val) => if settings::number(Some(res_val), "unlocked").to_int() > 0 {
+            sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+          }
           Err(e) => {
             ui::haptic(.Reject)
             sfbase::toast_later(sfbase::error_words(e))
@@ -955,8 +940,8 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
         Some(v) => {
           let mut found : Option[Bool] = Option::None
           for a in v.agents {
-            if a.station_auto == Some(false) {
-              found = Some(false)
+            if (item.session != "" && a.key == item.session) || (r.session != "" && a.key == r.session) || v.agents.length() == 1 {
+              found = a.station_auto
               break
             }
           }

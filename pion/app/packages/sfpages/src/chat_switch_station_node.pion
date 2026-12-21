@@ -105,7 +105,14 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
     (src.call)("session.handoff", params, fn(res) {
       switching.set(false)
       match res {
-        Ok(_) => sfbase::toast_later(sf::t("web-main.chat.switchStation.switched", args=[("station", to_name)]))
+        Ok(res_val) => {
+          let msg_key = if settings::flag(Some(res_val), "activating") {
+            "web-main.chat.switchStation.activating"
+          } else {
+            "web-main.chat.switchStation.switched"
+          }
+          sfbase::toast_later(sf::t(msg_key, args=[("station", to_name)]))
+        }
         Err(e) => {
           ui::haptic(.Reject)
           sfbase::toast_later(sfbase::error_words(e))
@@ -124,7 +131,9 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
     (src.call)("session.unlockAuto", params, fn(res) {
       unlocking.set(false)
       match res {
-        Ok(_) => sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+        Ok(res_val) => if settings::number(Some(res_val), "unlocked").to_int() > 0 {
+          sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+        }
         Err(e) => {
           ui::haptic(.Reject)
           sfbase::toast_later(sfbase::error_words(e))
@@ -286,7 +295,14 @@ fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, 
     ])
     (src.call)("session.handoff", call_params, fn(res) {
       match res {
-        Ok(_) => sfbase::toast_later(sf::t("web-main.chat.switchStation.switched", args=[("station", to_name)]))
+        Ok(res_val) => {
+          let msg_key = if settings::flag(Some(res_val), "activating") {
+            "web-main.chat.switchStation.activating"
+          } else {
+            "web-main.chat.switchStation.switched"
+          }
+          sfbase::toast_later(sf::t(msg_key, args=[("station", to_name)]))
+        }
         Err(e) => {
           ui::haptic(.Reject)
           sfbase::toast_later(sfbase::error_words(e))

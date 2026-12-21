@@ -108,7 +108,7 @@ struct FailoverState {
   // session_key -> the handoff whose held turn a person stopped: its end settles the turn as stopped, nothing more
   handoff_stopped_tokens : Map[String, Int64]
   handoff_batch_queue : Array[BatchHandoffItem]
-  handoff_batch_active : Map[String, Bool]
+  handoff_batch_active : Map[String, Int64]
   mut handoff_next_token : Int64
   mut handoff_pool : Option[WaitPool]
   mut handoff_plane : Option[host_mesh::PlaneInbox]

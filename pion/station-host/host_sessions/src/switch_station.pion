@@ -1,6 +1,6 @@
 // Member-facing native chat cross-station switch, unlock auto-handoff, batch switch,
 // and read-lane switchable chat listing (`POST /sessions/:key/handoff`, `POST /sessions/unlock-auto`,
-// `POST /sessions/handoff-batch`, `GET /sessions/switchable`).
+// `POST /sessions/handoff-batch`, `GET /switchable-chats`).
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -189,9 +189,10 @@ fn handle_member_unlock_auto(
     for k in req_keys { candidate_keys.push(k) }
   }
   let unlocked_keys : Array[String] = []
+  let pinned_keys : Array[String] = []
   let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     for k in candidate_keys {
-      let row = match t.first("SELECT key, ws, connect, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+      let row = match t.first("SELECT key, ws, connect, archived_at, profile_pinned, profiles FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
         Ok(Some(r)) => r
         _ => { skipped = skipped + 1; continue }
       }
@@ -211,6 +212,11 @@ fn handle_member_unlock_auto(
         skipped = skipped + 1
         continue
       }
+      if int_column(row, "profile_pinned") != 0L || parse_session_profiles(row).length() > 0 {
+        pinned_keys.push(k)
+        skipped = skipped + 1
+        continue
+      }
       match session_stations_write_in_tx(t, k, SessionStations::{ auto: true, stations: [] }) {
         Ok(_) => unlocked_keys.push(k)
         Err(e) => return Err(e.message)
@@ -221,6 +227,9 @@ fn handle_member_unlock_auto(
   match tx_res {
     Err(e) => return said(500, e)
     Ok(_) => ()
+  }
+  if req_keys.length() == 1 && unlocked_keys.length() == 0 && pinned_keys.length() == 1 {
+    return said(409, "chat is pinned to a specific account; switch station directly or unpin the account first")
   }
   if unlocked_keys.length() > 0 {
     let evs : Array[base_codec::Json] = []
@@ -233,6 +242,7 @@ fn handle_member_unlock_auto(
       ("ok", base_codec::json_bool(true)),
       ("unlocked", base_codec::json_int(unlocked_keys.length())),
       ("skipped", base_codec::json_int(skipped)),
+      ("pinnedSkipped", base_codec::json_int(pinned_keys.length())),
       ("keys", station_common::json_str_arr(unlocked_keys)),
     ])),
   )
@@ -247,7 +257,7 @@ fn handoff_batch_contains(owner : TurnOwner, key : String) -> Bool {
 }
 
 /// Drains queued batch native chat handoffs up to `HANDOFF_BATCH_MAX_IN_FLIGHT` concurrent jobs.
-fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> Unit {
+fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, sync_failed~ : Option[Array[(String, String)]] = None) -> Unit {
   let now_ms = match w_opt { Some(w) => clock_now_ms(w); None => host_shim::wall_ms() }
   while owner.failover.handoff_batch_active.length() < HANDOFF_BATCH_MAX_IN_FLIGHT && owner.failover.handoff_batch_queue.length() > 0 {
     let item = owner.failover.handoff_batch_queue.remove(0)
@@ -281,10 +291,24 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
       resume_unanswered=item.resume_unanswered,
       allow_pinned_manual=true,
     ) {
-      Ok(_) => owner.failover.handoff_batch_active.set(item.key, true)
+      Ok(token) => owner.failover.handoff_batch_active.set(item.key, token)
       Err(err) => {
         if err.contains("connect pool is full") && owner.failover.handoff_batch_active.length() > 0 {
           owner.failover.handoff_batch_queue.insert(0, item)
+          break
+        }
+        match sync_failed {
+          Some(sf) => sf.push((item.key, err))
+          None => ()
+        }
+        if err.contains("connect pool is full") {
+          while owner.failover.handoff_batch_queue.length() > 0 {
+            let rest = owner.failover.handoff_batch_queue.remove(0)
+            match sync_failed {
+              Some(sf) => sf.push((rest.key, err))
+              None => ()
+            }
+          }
           break
         }
       }
@@ -292,9 +316,18 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
   }
 }
 
-fn handoff_batch_finished(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
-  if owner.failover.handoff_batch_active.contains(key) {
-    let _ = owner.failover.handoff_batch_active.remove(key)
+fn handoff_batch_finished(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, token~ : Option[Int64] = None) -> Unit {
+  match token {
+    Some(tok) => {
+      if owner.failover.handoff_batch_active.get(key) == Some(tok) {
+        let _ = owner.failover.handoff_batch_active.remove(key)
+      }
+    }
+    None => {
+      if owner.failover.handoff_batch_active.contains(key) {
+        let _ = owner.failover.handoff_batch_active.remove(key)
+      }
+    }
   }
   if owner.failover.handoff_batch_queue.length() > 0 {
     drain_handoff_batch(w_opt, db, owner)
@@ -363,22 +396,37 @@ fn handle_member_handoff_batch(
       Err(err) => skip(k, err)
     }
   }
-  drain_handoff_batch(Some(w), db, owner)
+  let sync_failed : Array[(String, String)] = []
+  drain_handoff_batch(Some(w), db, owner, sync_failed=Some(sync_failed))
+  let final_queued : Array[String] = if sync_failed.length() == 0 {
+    queued
+  } else {
+    let failed_map : Map[String, Bool] = Map::new()
+    for pair in sync_failed {
+      failed_map.set(pair.0, true)
+      skip(pair.0, pair.1)
+    }
+    let kept : Array[String] = []
+    for k in queued {
+      if !failed_map.contains(k) { kept.push(k) }
+    }
+    kept
+  }
   reply(
     202,
     base_codec::json_stringify(base_codec::json_obj([
       ("ok", base_codec::json_bool(true)),
-      ("queued", station_common::json_str_arr(queued)),
+      ("queued", station_common::json_str_arr(final_queued)),
       ("skipped", base_codec::json_arr(skipped)),
     ])),
   )
 }
 
-/// `GET /sessions/switchable` — read-lane snapshot of live non-archived non-handed native chats in caller's workspace.
+/// `GET /switchable-chats` — read-lane snapshot of live non-archived non-handed native chats in caller's workspace.
 fn read_switchable_chats(conn : ReadConn, data : String, viewer : host_mesh::Viewer) -> host_http::Reply {
   let db = conn.db
   let rows = match db.all(
-    "SELECT s.key, s.title, s.runtime, s.model, s.running, s.last_active_at, s.ws, " +
+    "SELECT s.key, s.title, s.runtime, s.model, s.running, s.profile_pinned, s.profiles, s.last_active_at, s.ws, " +
     "(SELECT t.id FROM threads t WHERE t.home=s.key AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1) AS thread_id, " +
     "(SELECT l.outcome FROM turns l WHERE l.session_key=s.key ORDER BY l.started_at DESC, l.rowid DESC LIMIT 1) AS last_outcome, " +
     "(SELECT l.detail FROM turns l WHERE l.session_key=s.key ORDER BY l.started_at DESC, l.rowid DESC LIMIT 1) AS last_detail, " +
@@ -409,6 +457,7 @@ fn read_switchable_chats(conn : ReadConn, data : String, viewer : host_mesh::Vie
     let thread_id = int_column(r, "thread_id")
     let last_active_at = int_column(r, "last_active_at")
     let station_auto = auto_map.get(key).unwrap_or(false)
+    let profile_pinned = int_column(r, "profile_pinned") != 0L || parse_session_profiles(r).length() > 0
     let (stuck, stuck_reason) = switch_detail_is_stuck(text_column(r, "last_outcome"), text_column(r, "last_detail"))
     let mut can_switch = true
     let mut cannot_reason = ""
@@ -443,6 +492,7 @@ fn read_switchable_chats(conn : ReadConn, data : String, viewer : host_mesh::Vie
       ("stuck", base_codec::json_bool(stuck)),
       ("stuckReason", base_codec::json_str(stuck_reason)),
       ("stationAuto", base_codec::json_bool(station_auto)),
+      ("profilePinned", base_codec::json_bool(profile_pinned)),
       ("running", base_codec::json_bool(running)),
       ("canSwitch", base_codec::json_bool(can_switch)),
       ("cannotReason", base_codec::json_str(cannot_reason)),

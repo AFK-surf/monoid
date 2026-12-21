@@ -136,8 +136,9 @@ fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Do
   false
 }
 
-fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> (Int, String) {
+fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> Option[(Int, String)] {
   let mut runtime_match = false
+  let mut any_usable = false
   for p in profiles {
     if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
       continue
@@ -155,6 +156,7 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
     if profile_quota_exhausted(present::cj_at(p, "quota"), model, now_ms) {
       continue
     }
+    any_usable = true
     let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
     if runtime != "" && rts.length() > 0 && !rts.contains(runtime) {
       continue
@@ -162,19 +164,21 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
     let models = present::ch_strings(present::cj_arr(p, "models"))
     if model != "" && models.length() > 0 {
       if models.contains(model) {
-        return (0, "ready")
+        return Some((0, "ready"))
       }
       runtime_match = true
     } else if runtime == "" || rts.contains(runtime) {
-      return (0, "ready")
+      return Some((0, "ready"))
     } else {
       runtime_match = true
     }
   }
   if runtime_match {
-    (1, "compatible")
+    Some((1, "compatible"))
+  } else if any_usable {
+    Some((2, "other"))
   } else {
-    (3, "other")
+    None
   }
 }
 
@@ -229,8 +233,49 @@ fn ClientCore::switch_station_view(
   let mut sess_key = ""
   let mut runtime = ""
   let mut model = ""
-  let mut found_turn : Option[base_codec::Json] = None
+  let mut reason = ""
+  let mut last_turn_at = 0.0
   let mut matched = false
+  let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String)] {
+    let mut rt = rt_in
+    let mut md = md_in
+    let lt = match r_turn {
+      Some(t) => t
+      None => {
+        let src_opt = match fb_opt {
+          Some(s) => Some(s)
+          None => match store::session_summary(self.db, station, key) {
+            Some(sum) => Some(sum)
+            None => store::session_detail_session(self.db, station, key)
+          }
+        }
+        match src_opt {
+          Some(src) => {
+            if rt == "" { rt = cj_string(src, "runtime").unwrap_or("") }
+            if md == "" { md = cj_string(src, "model").unwrap_or("") }
+            match switch_obj_or_none(src, "lastTurn") {
+              Some(t) => t
+              None => return None
+            }
+          }
+          None => return None
+        }
+      }
+    }
+    let out_s = cj_string(lt, "outcome").unwrap_or("")
+    let det_s = cj_string(lt, "detail").unwrap_or("")
+    let r = match switch_station_stuck_reason(out_s, det_s) {
+      Some(x) => x
+      None => return None
+    }
+    let ended_at = present::cj_num(lt, "endedAt").unwrap_or(0.0)
+    let started_at = present::cj_num(lt, "startedAt").unwrap_or(0.0)
+    let at = if ended_at > 0.0 { ended_at } else { started_at }
+    if at <= 0.0 {
+      return None
+    }
+    Some((r, at, rt, md))
+  }
   if out_agents.length() > 0 {
     for a in out_agents {
       let sess = present::cj_at(a, "session")
@@ -302,12 +347,20 @@ fn ClientCore::switch_station_view(
       if !is_native {
         continue
       }
-      sess_key = a_key
-      runtime = cj_string(sess, "runtime").unwrap_or(cj_string(row_j, "runtime").unwrap_or(""))
-      model = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
-      found_turn = r_turn
-      matched = true
-      break
+      let rt0 = cj_string(sess, "runtime").unwrap_or(cj_string(row_j, "runtime").unwrap_or(""))
+      let md0 = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
+      match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
+        Some((r, at, rt, md)) => {
+          sess_key = a_key
+          reason = r
+          last_turn_at = at
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
     }
   } else {
     for r in row_agents {
@@ -358,48 +411,23 @@ fn ClientCore::switch_station_view(
       if !is_native {
         continue
       }
-      sess_key = r_key
-      runtime = cj_string(r, "runtime").unwrap_or("")
-      model = cj_string(r, "model").unwrap_or("")
-      found_turn = r_turn
-      matched = true
-      break
+      let rt0 = cj_string(r, "runtime").unwrap_or("")
+      let md0 = cj_string(r, "model").unwrap_or("")
+      match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
+        Some((rs, at, rt, md)) => {
+          sess_key = r_key
+          reason = rs
+          last_turn_at = at
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
     }
   }
   if !matched || sess_key == "" {
-    return None
-  }
-  // If full `lastTurn` is absent on `row_agents` for this locked session, fall back to cached session summary/detail.
-  let last_turn = match found_turn {
-    Some(lt) => lt
-    None => {
-      let fallback_src = match store::session_summary(self.db, station, sess_key) {
-        Some(sum) => Some(sum)
-        None => store::session_detail_session(self.db, station, sess_key)
-      }
-      match fallback_src {
-        Some(src) => {
-          if runtime == "" { runtime = cj_string(src, "runtime").unwrap_or("") }
-          if model == "" { model = cj_string(src, "model").unwrap_or("") }
-          match switch_obj_or_none(src, "lastTurn") {
-            Some(lt) => lt
-            None => return None
-          }
-        }
-        None => return None
-      }
-    }
-  }
-  let outcome = cj_string(last_turn, "outcome").unwrap_or("")
-  let detail = cj_string(last_turn, "detail").unwrap_or("")
-  let reason = match switch_station_stuck_reason(outcome, detail) {
-    Some(r) => r
-    None => return None
-  }
-  let ended_at = present::cj_num(last_turn, "endedAt").unwrap_or(0.0)
-  let started_at = present::cj_num(last_turn, "startedAt").unwrap_or(0.0)
-  let last_turn_at = if ended_at > 0.0 { ended_at } else { started_at }
-  if last_turn_at <= 0.0 {
     return None
   }
   if last_turn_at <= self.switch_station_dismissed_at(station, sess_key) {
@@ -426,8 +454,11 @@ fn ClientCore::switch_station_view(
     }
     let name = cj_string(s, "name").unwrap_or(id)
     let (rank, fit) = match self.choose_readable_profiles(addr) {
-      Some(profiles) => profile_list_fit(profiles, runtime, model, now_ms)
-      None => (2, "unknown")
+      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms) {
+        Some(rf) => rf
+        None => continue
+      }
+      None => (3, "other")
     }
     ranked.push((rank, name, id, fit))
   }

@@ -631,8 +631,6 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   }
   if mode == "station-chats-batch" {
     sf::set_words(sfbase::fill)
-    sfbase::open_setting("station:ws1/st1")
-    sfdesk::bring_page()
     sfpages::open_station_chats_batch_panel(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1/st1")
   }
   if mode == "home-monoid-dialog" {
