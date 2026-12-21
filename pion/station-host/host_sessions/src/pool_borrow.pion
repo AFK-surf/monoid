@@ -155,7 +155,7 @@ fn maybe_return_to_pool(
     Err(_) => false
   }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, snap~) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, exclude_key=key, snap~) {
     Ok(back) if back.id != prof_id => {
       let upgrading_to_paid = cur_billed && !station_drivers::billed_per_use(back)
       if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
@@ -165,7 +165,7 @@ fn maybe_return_to_pool(
         Ok(1) => {
           row_switched(db, key, row, rt, back.id)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-          owner.borrow.release_slot(key)
+          owner.release_slot(key)
           told_session(owner, key)
           Some(back.id)
         }

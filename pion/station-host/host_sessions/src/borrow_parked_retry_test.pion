@@ -179,11 +179,23 @@ test "borrowed retry: stopped before the loan came, let go of first and never as
 }
 
 test "borrowed compaction and resume: kept while lent, done as the loan comes" (w : World) {
-  bpr_run(w, "compact-resume", ["s1", "s2"], fn(s, engine, db, owner, told) {
+  bpr_run(w, "compact-resume", ["s1", "s2", "later"], fn(s, engine, db, owner, told) {
     match compact_chat(w, s, engine, db, owner, "s1") { Ok(_) => (); Err(why) => panic("compaction refused: " + why.text()) }
     debug_assert(bpr_kept(owner, "s1"), "the compaction kept")
     let row = match db.first("SELECT * FROM sessions WHERE key='s2'", []) { Ok(Some(r)) => r; _ => panic("row") }
     match resume_turn(w, s, engine, db, owner, row, "s2", 2L, station_drivers::GO_ON_AFTER_SWITCH) { Ok(_) => (); Err((_, why)) => panic("resume refused: " + why) }
+    debug_assert(owner.borrow.slot_asking.contains("s2") && owner.failover.cap_queue.is_queued("s2") && !owner.active.contains("s2"), "resume waits for a slot before the loan")
+    let (queued, _) = owner.failover.cap_queue.counts()
+    debug_assert(queued == 0, "pending grant is already counted as active")
+    keep_auto(owner, "later", BPR_PROFILE, ResumeWake(3L, "next", false, None))
+    owner.borrow.slot_asking.set("later", (BPR_PROFILE, Channel::new(1)))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "still waiting")
+    debug_assert(owner.failover.cap_queue.state.with_lock(fn(st) { st.order[0] }) == "s2", "pending grant stays first")
+    let _ = owner.borrow.slot_asking.remove("later")
+    let _ = owner.failover.cap_queue.remove("later")
+    let _ = owner.borrow.slot_asking.remove("s2")
+    owner.borrow.slot_ready.set("s2", (BPR_PROFILE, Ok("{}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "slot granted")
     debug_assert(bpr_kept(owner, "s2") && bpr_launched(told).length() == 0 && bpr_said(db, 2L).length() == 0, "the resume kept, nothing said")
     bpr_answered(w, s, engine, db, owner, Ok(""))
     let launched = bpr_launched(told)

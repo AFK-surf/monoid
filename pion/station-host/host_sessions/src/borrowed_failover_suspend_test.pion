@@ -43,6 +43,7 @@ test "borrowed_failover_suspend: rate limit keeps the turn open after the switch
   }))
   debug_assert(fo_session_profile(db, "s") == "copy", "committed borrowed profile")
   debug_assert(handled, "switch to a borrowed profile suspended the original turn")
+  debug_assert(owner.failover.in_flight_claims.contains("s") && collect_active_profile_counts(owner).get("copy") == Some(1), "new profile reserved once during slot wait")
   let notices = fo_notices(db, "s")
   debug_assert(notices.length() == 1 && notices[0].1.contains("runAccountChanged"), "only switch notice, no stale rate limit")
   debug_assert(started.length() == 0 && !owner.borrow.slot_held.contains("s"), "old slot released, no premature launch")

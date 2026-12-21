@@ -375,13 +375,14 @@ fn wait_over_prompt(seconds : Int64) -> String {
 }
 
 fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
+  owner.unclaim(key)
   let _ = owner.waiting.remove(key)
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover.
 fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Bool {
-  match db.run_outflow_session("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })], key) {
+  match db.run_outflow_session("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })], key) {
     Ok(n) => n > 0
     Err(_) => false
   }
@@ -393,7 +394,7 @@ fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Boo
   net_forget(owner, key)
   let _ = owner.failover.refill_failures.remove(key)
   let _ = owner.failover.overloaded_retries.remove(key)
-  if owner.failover.cap_queue.remove(key) { owner.borrow.release_slot(key) }
+  if owner.failover.cap_queue.remove(key) { owner.release_slot(key) }
   stop_wait_in_db(db, key, refill=had_wait)
 }
 
@@ -444,18 +445,18 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
     let home = failover_home_ws(w_opt, owner.data)
     let since_ms = match sql_db::row_val(row, "ended_at") { Num(e, _) if e > 0.0 => e.to_int64(); _ => eff_now }
-    let active : Map[String, Int] = Map::new()
-    for ak in owner.active.keys() { let id = owner.active[ak].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+    let active = collect_active_profile_counts(owner, exclude_key=key)
     let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
     let listed = parse_session_profiles(srow)
+    let capped : Array[String] = []
     let refill_at = session_refills_at_with_config(
       db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
-      eff_now, since_ms, fn(_ : String, _ : String) -> Bool { false },
-      owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt,
+      eff_now, since_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, eff_now) },
+      on_capped=Some(fn(id : String) -> Unit { capped.push(id) }), owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt,
     )
     let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
-    let clamped = if refill_at >= min_at { refill_at } else { min_at }
+    let clamped = if capped.length() == 0 && refill_at >= min_at { refill_at } else { min_at }
     owner.failover.refill_failures.set(key, if prev_failures < 6 { prev_failures + 1 } else { 6 })
     let wait_ms = clamped - eff_now
     let rsecs = (wait_ms + 999L) / 1000L
@@ -475,6 +476,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 //    in `declared = 'waiting'` with eligible `outcome` (even when `handover.json` was present, for waits not in the
 //    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
+  restore_cap_waits(db, owner, handed_waiting, now_mono_ms)
   for key in handed_waiting.keys() {
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let (ms, secs) = handed_waiting[key]
@@ -635,13 +637,10 @@ fn resolve_due_refill(
     Num(e, _) if e > 0.0 => e.to_int64()
     _ => now_ms
   }
-  let active : Map[String, Int] = Map::new()
-  for k in owner.active.keys() {
-    let id = owner.active[k].profile
-    active.set(id, active.get(id).unwrap_or(0) + 1)
-  }
+  let active = collect_active_profile_counts(owner, exclude_key=key)
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let listed = parse_session_profiles(srow)
+  let capped : Array[String] = []
   let refill_at = session_refills_at_with_config(
     db,
     cfg,
@@ -651,7 +650,8 @@ fn resolve_due_refill(
     optional(text_column(srow, "model")),
     now_ms,
     since_ms,
-    fn(_id : String, _rt : String) -> Bool { false },
+    fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
+    on_capped=Some(fn(id : String) -> Unit { capped.push(id) }),
     owner=Some(owner),
     listed=listed,
     pinned=pinned,
@@ -660,6 +660,11 @@ fn resolve_due_refill(
     w_opt=w_opt,
   )
   if refill_at > now_ms {
+    // Keep the exhausted profile until a slot actually opens. The notice
+    // describes the eligible account, not the one whose quota ran out.
+    if capped.length() > 0 {
+      pause_for_alternative(w_opt, db, owner, cfg, srow, key, capped[0], now_ms, WaitingWake(last, 1L))
+    }
     let wait_ms = refill_at - now_ms
     let rsecs = (wait_ms + 999L) / 1000L
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: if rsecs < 1L { 1L } else { rsecs } })
@@ -699,12 +704,18 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let timer = owner.waiting[key]
     if timer.due_mono_ms <= now_mono_ms { due.push((key, timer)) }
   }
+  let mut drain = false
   for item in due {
     let (key, timer) = item
     if owner.rooms.held(key) || moving_here(owner,key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
+    if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto.is_some() {
+      owner.failover.cap_queue.state.with_lock(fn(st) { let _ = st.blocked.remove(key) })
+      drain = true
+      continue
+    }
     let k = base_codec::json_str(key)
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
       Ok(Some(r)) => r
@@ -722,91 +733,113 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let db_secs = wait_seconds_of(last)
     let secs = if timer.seconds > 0L { timer.seconds } else { db_secs }
     if !refill && secs <= 0L { continue }
-    let retrying = is_retrying_wait(last)
-    let mut refill_spec : Option[(String, String)] = None
-    let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-    if refill {
-      let now_ms = owner.wall_ms(w)
-      let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-      let home = home_workspace(w, owner.data)
-      match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home=home, w_opt=Some(w)) {
-        Some(spec) => {
-          refill_spec = Some(spec)
-          let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
-        }
-        None => continue
-      }
-    } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
-    // (a model not reached: one session of its runtime tries at a time, the others wait on it: net_retry.pion)
-    if retrying && text_column(last, "detail").starts_with("network:") && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { continue }
-    if !refill {
-      let now_ms = owner.wall_ms(w)
-      let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
-      let home = home_workspace(w, owner.data)
-      let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
-    }
-    let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-    let held = if refill || retrying { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
-    if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); continue }
-    let rt = text_column(srow, "runtime")
-    if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    let prof_now = text_column(srow, "profile")
-    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
-    // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
-    if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
-      continue
-    }
-    // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context, the wait asked
-    // again after a while)
-    match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
-      Err(err) => {
-        io_eprintln(w, err)
-        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + AFRESH_PENDING_RETRY_MS, seconds: if secs > 0L { secs } else { 1L } })
-        continue
-      }
-      Ok(_) => ()
-    }
-    let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
-      Err(err) => {
-        io_eprintln(w, "cmft: deferring waiting turn (" + key + "): " + err)
-        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: if secs > 0L { secs } else { 1L } })
-        continue
-      }
-      Ok(p) => p
-    }
-    let turn = new_id(w)
-    if turn == "" { continue }
-    let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
-    let _ = owner.nudging.remove(key)
-    let turn_kind = match refill_spec {
-      Some((k_kind, _)) => k_kind
-      None => if retrying { "resume" } else { "nudge" }
-    }
-    match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
-      Err(err) => { io_eprintln(w, err); continue }
-      _ => ()
-    }
-    let body = match refill_spec {
-      Some((_, r_body)) => r_body
-      None => if retrying && text_column(last, "detail").starts_with("network:") { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
-        // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
-        let now_wall = owner.wall_ms(w)
-        match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
-          Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
-          None => wait_over_prompt(secs)
-        }
+    run_waiting_wake(w, s, e, db, owner, key, srow, last, secs, now_mono_ms)
+  }
+  if drain { let _ = deliver_pending(w, s, e, db, owner) }
+}
+
+fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn) -> Unit {
+  if owner.rooms.held(key) || moving_here(owner, key) || has_suspended_turn(owner, key) || owner.failover.handoff_in_flight.contains(key) { return }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = owner.failover.cap_queue.remove(key); owner.release_slot(key); cancel_waiting(owner, key); return }
+    Err(_) => return
+  }
+  if has_pending_delivery(db, key, notices=Some(owner.notices)) { return }
+  if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
+    let _ = owner.failover.cap_queue.remove(key)
+  }
+  match intent {
+    WaitingWake(last, secs) => {
+      let _ = owner.waiting.remove(key)
+      run_waiting_wake(w, s, e, db, owner, key, row, last, secs, owner.mono_ms())
+      // A grant may still have to wait for a login or for usage to settle.
+      // The latest turn in SQLite is now the cap notice, so keep the original wake.
+      if owner.waiting.contains(key) && !owner.failover.cap_queue.is_queued(key) {
+        keep_auto(owner, key, text_column(row, "profile"), intent)
       }
     }
-    let prompt = user_line(body)
-    let failure = [TurnFailKind::Other]
-    match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep, failure~) {
-      Err(err) => {
-        let _ = finish(w, e, db, key, turn, Some(err), fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
+    ResumeWake(tid, words, strict, pending) => {
+      match resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~) {
+        Err((_, err)) => io_eprintln(w, err)
+        Ok(_) => ()
       }
-      Ok(_) => {
-        let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-        owner.active[key].thread_id = tid_live
-      }
+    }
+  }
+}
+
+fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64) -> Unit {
+  let k = base_codec::json_str(key)
+  let refill = is_rate_limit_refill(last)
+  let retrying = is_retrying_wait(last)
+  let now_ms = owner.wall_ms(w)
+  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+  let home = home_workspace(w, owner.data)
+  let pinned = row_flag(srow, "profile_pinned").unwrap_or(false)
+  if refill {
+    // A deferred launch has already left the exhausted profile.
+    if text_column(last, "profile") == "" || text_column(last, "profile") == text_column(srow, "profile") {
+      if resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home~, w_opt=Some(w)).is_none() { return }
+    }
+  } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { return }
+  if retrying && text_column(last, "detail").starts_with("network:") && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { return }
+  let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
+  let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let held = if refill || retrying { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
+  if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); return }
+  let rt = text_column(srow, "runtime")
+  if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return }
+  if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return }
+  let prof_now = text_column(srow, "profile")
+  let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
+  // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
+  if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
+    return
+  }
+  // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context, the wait asked
+  // again after a while)
+  match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
+    Err(err) => {
+      io_eprintln(w, err)
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + AFRESH_PENDING_RETRY_MS, seconds: if secs > 0L { secs } else { 1L } })
+      return
+    }
+    Ok(_) => ()
+  }
+  let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
+    Err(err) => {
+      io_eprintln(w, "cmft: deferring waiting turn (" + key + "): " + err)
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: if secs > 0L { secs } else { 1L } })
+      return
+    }
+    Ok(p) => p
+  }
+  let turn = new_id(w)
+  if turn == "" { owner.release_slot(key); return }
+  let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
+  let _ = owner.nudging.remove(key)
+  let turn_kind = if refill || retrying { "resume" } else { "nudge" }
+  match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
+    Err(err) => { owner.release_slot(key); io_eprintln(w, err); return }
+    _ => ()
+  }
+  let body = if refill { station_drivers::GO_ON_AFTER_SPENT } else if retrying && text_column(last, "detail").starts_with("network:") { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+    // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
+    let now_wall = owner.wall_ms(w)
+    match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
+      Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
+      None => wait_over_prompt(secs)
+    }
+  }
+  let prompt = user_line(body)
+  let failure = [TurnFailKind::Other]
+  match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep, failure~) {
+    Err(err) => {
+      let _ = finish(w, e, db, key, turn, Some(err), fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
+    }
+    Ok(_) => {
+      let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+      owner.active[key].thread_id = tid_live
     }
   }
 }

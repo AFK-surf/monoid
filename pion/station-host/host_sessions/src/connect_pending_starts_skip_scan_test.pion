@@ -82,7 +82,7 @@ fn cps_busy(db : sql_db::Db, owner : TurnOwner, key : String, state : Int) -> Un
   match state {
     0 => owner.active.set(key, nac_fake_running("cc", key, 1L))
     1 => {
-      let paused = CapPausedInfo::{ profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
+      let paused = CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
       debug_assert(owner.failover.cap_queue.enqueue(key, paused), "queued")
     }
     2 => owner.failed_input.set(key, "failed")

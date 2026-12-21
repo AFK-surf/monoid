@@ -1141,7 +1141,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   settle_pending_launches(owner, None, fn(key, turn) {
     match w_opt {
       Some(w) => {
-        owner.borrow.release_slot(key)
+        owner.release_slot(key)
         let _ = finish(w, e, db, key, turn, Some("station stopped"), group_bridge=Some(owner.group_bridge), data=owner.data, hooks=owner.hooks)
         wake_turn_waiters(owner, key)
       }

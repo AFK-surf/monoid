@@ -69,18 +69,6 @@ fn AccountLeases::add_active_counts(self : AccountLeases, counts : Map[String, I
   }
 }
 
-/// Counts active and in-flight external leases holding `profile_id`.
-fn AccountLeases::count_for_profile(self : AccountLeases, profile_id : String) -> Int {
-  let mut n = 0
-  for id in self.leases.keys() {
-    if self.leases[id].profile_id == profile_id { n += 1 }
-  }
-  for sk in self.pending.keys() {
-    if self.pending[sk] == profile_id { n += 1 }
-  }
-  n
-}
-
 /// Expires leases past `lease_expires_at_ms`, releasing borrowed slots on their host station.
 fn AccountLeases::sweep(self : AccountLeases, now_ms : Int64, share : Option[host_upkeep::ShareHandle]) -> Bool {
   let expired : Array[String] = []
@@ -529,13 +517,7 @@ fn lease_profile_under_cap(owner : TurnOwner, slots : Map[String, String], entry
 }
 
 fn lease_active_map(owner : TurnOwner) -> Map[String, Int] {
-  let active : Map[String, Int] = Map::new()
-  for k in owner.active.keys() {
-    let pid = owner.active[k].profile
-    active.set(pid, active.get(pid).unwrap_or(0) + 1)
-  }
-  owner.failover.account_leases.add_active_counts(active)
-  active
+  collect_active_profile_counts(owner)
 }
 
 /// Evaluates `GET /v1/availability` synchronously on the sessions actor (zero blocking I/O).
@@ -548,7 +530,7 @@ fn handle_account_lease_availability(
   query : String,
   now_ms : Int64,
 ) -> (Int, Array[(String, String)], String) {
-  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner) }
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
   let qstr = "?" + query
   let raw_rts_str = query_param(qstr, "runtimes").unwrap_or("claude,agy")
   let runtimes : Array[String] = []
@@ -652,7 +634,7 @@ fn handle_account_lease_release(
   body_text : String,
   now_ms : Int64,
 ) -> (Int, Array[(String, String)], String) {
-  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner) }
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
   let body = if body_text.trim() == "" {
     base_codec::json_obj([])
   } else {
@@ -675,6 +657,7 @@ fn handle_account_lease_release(
     }
   }
   owner.borrow.sync_local_active(owner)
+  owner.inbox_changed = true
 
   let outcome = http::ascii_lower(field(body, "outcome").trim())
   let detail = non_empty_lease_str(prop(body, "detail"), max_len=512).unwrap_or("")
@@ -875,7 +858,7 @@ fn start_account_lease_acquire_step(
   done : host_http::Pending,
 ) -> Unit {
   let now_ms = owner.wall_ms(w)
-  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner) }
+  if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
 
   if runtime_refused(w, owner.data, cfg, runtime).is_some() {
     send_lease_json(done, 503, lease_err_json("no_available_account", reason=Some("runtime_disabled"), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC)), retry_after=Some(ACCOUNT_LEASE_DEFAULT_RETRY_AFTER_SEC))
@@ -1075,7 +1058,7 @@ fn handle_account_lease_command(
   }
 
   if action == "renew" {
-    if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner) }
+    if owner.failover.account_leases.sweep(now_ms, owner.borrow.share) { owner.borrow.sync_local_active(owner); owner.inbox_changed = true }
     let lease = match owner.failover.account_leases.leases.get(id) {
       Some(l) => l
       None => { send_lease_json(done, 404, lease_err_json("lease_not_found")); return }

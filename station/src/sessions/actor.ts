@@ -204,7 +204,7 @@ export type SessionDeps = {
   /// at `startedAt`: clears what it says is over of that account's limits.
   turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
-  refillsAt?(key: string): number;
+  refillsAt?(key: string): number | { cappedUntil: number };
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);
   /// `force`: refused on it again in the same turn, its login taken as over; `reason`: the failure text (FB-68).
   recheck?(profile: string, force?: boolean, reason?: string): Promise<void>;

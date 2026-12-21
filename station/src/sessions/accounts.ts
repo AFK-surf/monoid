@@ -1548,7 +1548,7 @@ export class Accounts {
   /// its own profile is (`refillOf`), or, left to the station, the first of those it could go on on, another runtime's
   /// too (`runOn` moves it there as it wakes): one that can actually run it now (not tools-out, disabled, or at its
   /// session cap) at once, one that cannot sign in never.
-  refillsAt(key: string): number {
+  refillsAt(key: string, onCapped?: () => void): number {
     const row = this.deps.store.getSession(key);
     const now = this.deps.clock.currentTimeMillisUnsafe();
     if (!row) return now + SPENT_FOR_MS;
@@ -1560,21 +1560,27 @@ export class Accounts {
     const active = same.length > 0 || across.length > 0 ? this.activeMap(key) : null;
     const load = same.length > 0 || across.length > 0 ? this.loadMap(key) : new Map<string, number>();
     const roomy = (p: Profile) => this.roomOn(p, row.model, load);
-    const capped = (p: Profile) =>
-      active !== null && !billedPerUse(p) && isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0);
+    let waitingForSlot = false;
+    const capped = (p: Profile) => {
+      if (active === null || billedPerUse(p) || !isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0)) return false;
+      waitingForSlot = true;
+      return true;
+    };
     const sameCanNow = (p: Profile) =>
-      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && !capped(p) && roomy(p);
+      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && roomy(p) && !capped(p);
     const acrossCanNow = (p: Profile) =>
       runtime !== null &&
       this.can(p.id, row.model) &&
       p.runtimes.some((r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
-      !capped(p) &&
-      roomy(p);
-    return Math.min(
+      roomy(p) &&
+      !capped(p);
+    const at = Math.min(
       own,
       ...same.map((p) => (sameCanNow(p) ? now : this.refillOf(p.id, row.model, now))),
       ...across.map((p) => (acrossCanNow(p) ? now : this.refillOf(p.id, row.model, now))),
     );
+    if (waitingForSlot && at > now) onCapped?.();
+    return at;
   }
 
   /// When profile `id`, unable to run `model` now, is expected to: the last refill of its used-up windows, or, none
