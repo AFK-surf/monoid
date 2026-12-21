@@ -316,6 +316,10 @@ fn ClientCore::with_chat_station(
     }
   }
   // (its agent's prompt cache over: said over the composer, made again as the next one's is over)
+  match self.switch_station_view(station, out, row_agents, host) {
+    Some(sw) => out = present::cj_with(out, "switchStation", sw)
+    None => ()
+  }
   if !present::cj_true(out, "archived") {
     let context = present::cj_get(overview, "context").unwrap_or(base_codec::Json::Null)
     let above = match present::cj_get(context, "afreshAbove") {

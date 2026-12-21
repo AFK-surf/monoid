@@ -463,6 +463,40 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       effect: OpEffect::Process(key_raw),
     })
   }
+  if op == "session.handoff" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/" + key_enc + "/handoff",
+      body: Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered"])),
+      fallback: None,
+      effect: OpEffect::Session(p_word(params, "key")),
+    })
+  }
+  if op == "session.unlockAuto" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/unlock-auto",
+      body: Some(p_pick(params, ["keys", "all"])),
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
+  if op == "session.handoffBatch" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/handoff-batch",
+      body: Some(p_pick(params, ["keys", "to", "unlockAuto", "resumeUnanswered"])),
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
   if op == "session.warm" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -912,6 +946,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   }
   if op == "station.interrupted" {
     return make_station_op(params, "GET", "/interrupted", None, OpEffect::None)
+  }
+  if op == "station.switchableChats" {
+    return make_station_op(params, "GET", "/sessions/switchable", None, OpEffect::None)
   }
   if op == "station.resumeInterrupted" {
     let body = if p_has(params, "keys") { Some(p_pick(params, ["keys"])) } else { None }

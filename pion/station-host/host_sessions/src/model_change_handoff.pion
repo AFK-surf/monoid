@@ -15,9 +15,22 @@ pub enum SettingsDestination {
   MemberSettings(host_mesh::MemberAsk)
 }
 
+pub enum HandoffWaiter {
+  Http(host_http::Pending)
+  Member(host_mesh::MemberAsk)
+}
+
+fn HandoffWaiter::send(self : HandoffWaiter, r : host_http::Reply) -> Bool {
+  match self {
+    Http(p) => p.send(r)
+    Member(a) => { a.answer(r.status, "application/json", r.body); true }
+  }
+}
+
 pub enum HandoffReply {
   DeferredModelChange(String,String)
   ManualMove(host_http::Pending)
+  MemberHandoff(host_mesh::MemberAsk)
   ModelChange(SettingsDestination,String,String)
 }
 
@@ -30,7 +43,7 @@ fn HandoffReply::send(self : HandoffReply, r : host_http::Reply) -> Bool {
       true
     }
     ManualMove(p) | ModelChange(LocalSettings(p),_,_) => p.send(r)
-    ModelChange(MemberSettings(a),_,_) => { a.answer(r.status,"application/json",r.body); true }
+    MemberHandoff(a) | ModelChange(MemberSettings(a),_,_) => { a.answer(r.status,"application/json",r.body); true }
   }
 }
 

@@ -92,7 +92,7 @@ pub enum Request {
   ConnectRouteChosen(String, String, String, String, String, Int)
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
-  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[host_http::Pending])
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter])
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)

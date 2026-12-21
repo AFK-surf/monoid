@@ -381,6 +381,12 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
         Option::None => ()
       }
     }
+    if !v.archived && !v.offline && v.moving is Option::None {
+      match v.switch_station {
+        Some(sw) => put_tail(sfbase::Entry::SwitchStation(sw))
+        Option::None => ()
+      }
+    }
     if v.archived {
       put_tail(sfbase::Entry::Archived)
     }

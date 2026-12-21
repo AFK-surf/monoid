@@ -1020,6 +1020,7 @@ pub struct Agent {
   pub started : Bool
   pub last_turn : String
   pub about : Option[Double]
+  pub station_auto : Option[Bool]
 }
 
 ///|
@@ -1028,6 +1029,11 @@ pub fn agent_of(a : codec::Json) -> Agent {
   let session = settings::field(s, "session")
   let status = settings::text(s, "status")
   let last_turn = settings::field(session, "lastTurn")
+  let station_auto = match settings::field(s, "stationAuto") {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ => Option::None
+  }
   Agent::{
     key: settings::text(session, "key"),
     runtime: settings::text(session, "runtime"),
@@ -1047,6 +1053,7 @@ pub fn agent_of(a : codec::Json) -> Agent {
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
+    station_auto: station_auto,
   }
 }
 
@@ -1198,6 +1205,43 @@ pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
 #derive(Eq)
+pub struct ChatSwitchTarget {
+  pub id : String
+  pub name : String
+  pub fit : String
+}
+
+///|
+#derive(Eq)
+pub struct ChatSwitchStation {
+  pub session : String
+  pub reason : String
+  pub at : Double
+  pub targets : Array[ChatSwitchTarget]
+}
+
+///|
+fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] {
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let session = settings::text(v, "session")
+  let reason = settings::text(v, "reason")
+  let at = settings::number(v, "at")
+  let targets : Array[ChatSwitchTarget] = []
+  for t in settings::items(v, "targets") {
+    let to = Some(t)
+    let id = settings::text(to, "id")
+    if id != "" {
+      targets.push(ChatSwitchTarget::{ id, name: settings::text(to, "name"), fit: settings::text(to, "fit") })
+    }
+  }
+  if session == "" || targets.length() == 0 {
+    return Option::None
+  }
+  Some(ChatSwitchStation::{ session, reason, at, targets })
+}
+
+///|
+#derive(Eq)
 pub struct ChatView {
   pub title : String
   /// The thread belongs to a different station from the one the page opened on.
@@ -1230,6 +1274,7 @@ pub struct ChatView {
   pub link_cause : Option[String]
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
+  pub switch_station : Option[ChatSwitchStation]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -1396,6 +1441,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None
     },
+    switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))
       _ => Option::None

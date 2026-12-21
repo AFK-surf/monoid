@@ -173,6 +173,7 @@ pub struct Lists {
   pub watches : Map[String, base_codec::Json]
   pub lengths : Map[String, base_codec::Json]
   pub usages : Map[String, base_codec::Json]
+  pub station_auto : Map[String, Bool]
 }
 
 fn str_array_to_json(xs : Array[String]) -> Array[base_codec::Json] {
@@ -423,6 +424,77 @@ fn lengths_and_usages(
   (lengths, usages)
 }
 
+fn station_auto_bare(s : String) -> String {
+  let t = s.trim()
+  let mut at = 0
+  for i in 0..<t.length() {
+    if t.code_unit_at(i) == 47 { at = i + 1 }
+  }
+  t.slice(at, t.length())
+}
+
+fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if keys.length() == 0 {
+    return out
+  }
+  let has_table = match db.has_schema("table", "session_stations") {
+    Ok(b) => b
+    Err(_) => false
+  }
+  if !has_table {
+    return out
+  }
+  for i in 0..<keys.length() {
+    out.set(keys[i], false)
+  }
+  match db.all(SESSION_STATIONS_OF_SQL, [readops_core::key_set_json(keys)]) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        let k = readops_core::js_text(readops_core::field(r, "key"))
+        let sk = if k != "" { k } else { readops_core::js_text(readops_core::field(r, "session")) }
+        if sk == "" { continue }
+        let auto_on = match readops_core::field(r, "auto") {
+          base_codec::Json::Num(n, _) => n != 0.0
+          _ => false
+        }
+        if auto_on {
+          out.set(sk, true)
+          continue
+        }
+        let mut distinct = 0
+        let seen : Map[String, Bool] = Map::new()
+        match readops_core::field(r, "stations") {
+          base_codec::Json::Str(raw) if raw != "" => {
+            match js_json::parse(raw) {
+              Ok(js_json::JValue::Arr(xs)) => {
+                for j in 0..<xs.length() {
+                  match xs[j] {
+                    js_json::JValue::Str(s) => {
+                      let id = station_auto_bare(js_json::sanitize_str(s))
+                      if id != "" && !seen.contains(id) {
+                        seen.set(id, true)
+                        distinct = distinct + 1
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        out.set(sk, distinct >= 2)
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
 pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_core::ReadError] {
   let bindings = match list_bindings(db, keys) {
     Ok(b) => b
@@ -441,6 +513,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     Err(e) => return Err(e)
   }
   let (lengths, usages) = lengths_and_usages(db, keys)
+  let station_auto = station_autos_of(db, keys)
   Ok(Lists::{
     stats: stats,
     bindings: bindings,
@@ -448,6 +521,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     watches: watches,
     lengths: lengths,
     usages: usages,
+    station_auto: station_auto,
   })
 }
 
@@ -550,6 +624,10 @@ fn summary_with_row(
   }
   match l.usages.get(key) {
     Some(u) => readops_chats::obj_set(v, "usage", u)
+    None => ()
+  }
+  match l.station_auto.get(key) {
+    Some(auto_ok) => readops_chats::obj_set(v, "stationAuto", base_codec::json_bool(auto_ok))
     None => ()
   }
   Ok(base_codec::json_obj(v))

@@ -161,6 +161,9 @@ fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, Strin
       Err(_) => said(500,"cannot read folders")
     })
   }
+  if path == "/sessions/switchable" && changed.is_none() {
+    return Some(read_switchable_chats(conn, data, who))
+  }
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)
