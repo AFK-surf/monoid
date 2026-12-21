@@ -842,7 +842,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl)
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,write_carry=write_volatile_run_file)
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -907,7 +907,12 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         host_runtime::cancel(session_stop)
         host_sessions::wake()
         host_runtime::cancel(token)
+        // Wake these workers before the doors join. The outer shutdown also covers a failed sessions startup.
+        exports.close()
+        if let Some(bg) = read_indexes_bg { bg.stop() }
+        host_sessions::stop_usage_maintenance()
       })
+      let _ = host_upkeep::stop_step(w, "doors", stop_at[1])
       // Also closes on startup failure before the supervisor takes the fd.
       close_power(power)
     } else { failed.store(1); host_runtime::cancel(token) }

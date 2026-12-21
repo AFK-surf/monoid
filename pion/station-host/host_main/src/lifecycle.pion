@@ -169,6 +169,11 @@ fn drain_or_disable_watch(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
   handle_directory_watch_event(watch, 0, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
 }
 
+// The next process reads these files on the same kernel. Rename publishes a complete file without a disk flush.
+fn write_volatile_run_file(path : String, data : Bytes) -> Result[Unit, String] {
+  if station_sys::write_file_atomic(path, data, mode=384, sync=false) { Ok(()) } else { Err("cannot write " + path) }
+}
+
 fn supervise_loop_with(
   watch : AtomicInt,
   cpu_profile : CpuProfileCoordinator,
@@ -270,16 +275,16 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
   let a = shown_port(admin_port, control.shown_admin).to_string()
   let m = shown_port(mcp_port, control.shown_mcp).to_string()
-  fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
+  write_volatile_run_file(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
-  fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
+  write_volatile_run_file(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
     host_upkeep::write_private_retrying(w, p, body, p_id, seq, durable=false)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
   let mon = match monitor { Some(hm) => hm; None => HealthMonitor::new() }
   let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane, monitor=Some(mon)), getpid(), 0, None, token, write_health, log_health_err)
-  fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  write_volatile_run_file(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")

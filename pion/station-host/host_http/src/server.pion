@@ -556,7 +556,7 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // connections here), taken as this door's authority too.
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[Unit, String] {
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -618,7 +618,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   reactor.close(w)
   answers.release(w)
   match (result, carry) {
-    (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())
+    (Ok(_), Some(path)) => write_carry(path, history.snapshot().to_bytes())
     _ => result
   }
 }
