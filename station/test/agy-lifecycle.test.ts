@@ -11,7 +11,7 @@ import { after, describe, test } from "node:test";
 import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { isUnixSocketListening, mcpSocket } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_STALL_MS, splitMcpServers } from "../src/agents/acp.ts";
+import { ACP_DECLARED_TERMINAL_GRACE_MS, ACP_STALL_MS, splitMcpServers } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -2153,6 +2153,167 @@ test("agy handover preserves elapsed silence budget, fatal notice hang ends in 1
     assert.equal(lentOutcome.reason, "auth", "silent stall on expired borrowed lease must classify as auth");
     assert.equal(lentOutcome.message, "Antigravity CLI sign-in expired");
     assert.equal("silent" in lentOutcome, false);
+  }
+});
+
+test("declared-terminal grace ends agy held open by a backgrounded call and preserves all_done as completed", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { FakeChat, message, settle: hubSettle } = await import("./hub-fakes.ts");
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const heardText = (ev: RuntimeEvent[], text: string) => ev.some((e) => e.type === "live" && e.event.kind === "delta" && e.event.text.includes(text));
+
+  // 1. Default agy with a backgrounded call: stays alive while undeclared, then finishes in 60s
+  //    once declaredTerminal(true) is set, with silent=true.
+  const defBg = setup();
+  const s1 = await driver.open(defBg.options, (e) => defBg.events.push(e));
+  await s1.prompt("deaf-bg-call");
+  await until(() => heardText(defBg.events, "continuing after background"));
+  await settle(5);
+  await time.adjust(ACP_STALL_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(defBg.events), [], "undeclared agy stays alive while bg1 runs");
+  s1.declaredTerminal(true);
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS - 1);
+  await settle(20);
+  assert.deepEqual(ended(defBg.events), [], "declared-terminal grace does not fire 1ms early");
+  await time.adjust(1);
+  await until(() => closed(defBg.events));
+  assert.equal(ended(defBg.events).length, 1);
+  const out1 = ended(defBg.events)[0]!.outcome;
+  assert.equal(out1.kind, "failed");
+  if (out1.kind === "failed") {
+    assert.equal(out1.reason, "network");
+    assert.equal(out1.silent, true);
+    assert.match(out1.message, /60 seconds after declaring the turn finished: its process was ended/);
+  }
+
+  // 2. Active foreground call (d1) still holds off declared-terminal grace until d1 finishes, even while bg1 hangs.
+  const fgHold = setup();
+  const s2 = await driver.open(fgHold.options, (e) => fgHold.events.push(e));
+  await s2.prompt("deaf-bg-and-fg");
+  await until(() => fgHold.events.some((e) => e.type === "live" && e.event.kind === "start" && e.event.id === "call:d1"));
+  s2.declaredTerminal(true);
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(fgHold.events), [], "open foreground call d1 holds off declared-terminal grace");
+  s2.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-call" }));
+  await until(() => fgHold.events.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:d1"));
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS - 1);
+  await settle(20);
+  assert.deepEqual(ended(fgHold.events), [], "grace timer starts only after d1 finishes");
+  await time.adjust(1);
+  await until(() => closed(fgHold.events));
+  assert.equal(ended(fgHold.events).length, 1);
+
+  // 3. Clearing declaredTerminal(false) disarms grace while bg1 remains open, and handover preserves
+  //    declaredTerminal + elapsed silence.
+  const hoDecl = setup();
+  const s3 = await driver.open(hoDecl.options, (e) => hoDecl.events.push(e));
+  await s3.prompt("deaf-bg-text");
+  await until(() => heardText(hoDecl.events, "Waiting for background workflow..."));
+  s3.declaredTerminal(true);
+  await settle(5);
+  await time.adjust(25_000);
+  await settle(10);
+  s3.declaredTerminal(false);
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(hoDecl.events), [], "clearing declaredTerminal disarms grace while bg1 is open");
+  s3.declaredTerminal(true);
+  await settle(5);
+  await time.adjust(25_000);
+  await settle(10);
+  await driver.freeze();
+  const snap3 = s3.snapshot();
+  assert.equal(snap3.declaredTerminal, true, "snapshot persists declaredTerminal");
+  assert.equal(typeof snap3.silentSince, "number", "snapshot persists silentSince during declared-terminal grace");
+  s3.detach();
+  await allLeft();
+  const nextDriver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(nextDriver);
+  const later3: RuntimeEvent[] = [];
+  await nextDriver.adopt(hoDecl.options, snap3, (e) => later3.push(e));
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS - 25_000 - 1);
+  await settle(20);
+  assert.deepEqual(ended(later3), [], "handed-over declaredTerminal still alive 1ms before remaining 35s");
+  await time.adjust(1);
+  await until(() => closed(later3));
+  assert.equal(ended(later3).length, 1);
+
+  // 4. Starting a fresh turn via prompt() resets declaredTerminal state from any previous turn.
+  const reuse = setup();
+  const s4 = await driver.open(reuse.options, (e) => reuse.events.push(e));
+  s4.declaredTerminal(true);
+  await s4.prompt("deaf-bg-call");
+  await until(() => heardText(reuse.events, "continuing after background"));
+  await settle(5);
+  await time.adjust(ACP_DECLARED_TERMINAL_GRACE_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(reuse.events), [], "prompt() resets stale declaredTerminal before starting a new turn");
+  await s4.dispose();
+
+  // 5. Full Hub + sessions_actors + AgyDriver E2E: turn hangs on backgrounded call after declaring all_done;
+  //    after ACP_DECLARED_TERMINAL_GRACE_MS, process closes cleanly and turn ends completed/all_done with no error notice.
+  const hubDir = mkdtempSync(join(data, "hub-agy-declared-bg-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  mkdirSync(home, { recursive: true });
+  const cfg = hubConfig(
+    {
+      askToName: false,
+      profiles: [{ id: "ag", runtime: "agy", home, access: { kind: "api-provider", provider: "google", key: "gemini-key" }, env: { PATH: fake, FAKE_DUMP: dump } }],
+      connects: [{ id: "cl", bind: { runtime: "agy" } }],
+    },
+    hubDir,
+  );
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const hubTime = testClock();
+  const hubDriver = new AgyDriver({ data: hubDir, clock: hubTime.clock });
+  const sessions = openings();
+  let heardHubText = false;
+  const origOpen = hubDriver.open.bind(hubDriver);
+  hubDriver.open = (options, events) => {
+    sessions.opened();
+    return origOpen(options, (ev) => {
+      if (ev.type === "live" && ev.event.kind === "delta" && ev.event.text.includes("Waiting for background workflow...")) heardHubText = true;
+      if (ev.type === "closed") sessions.closed();
+      events(ev);
+    });
+  };
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [hubDriver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 0;
+    await hub.accept("cl", message({ text: "deaf-bg-text" }));
+    await until(() => heardHubText && store.listSessions()[0]?.running === true);
+    await hubSettle();
+    const row = store.listSessions()[0]!;
+    assert.equal(await hub.actor(row).declare({ kind: "all_done" }), true);
+    await hubSettle();
+    await hubTime.adjust(ACP_DECLARED_TERMINAL_GRACE_MS - 1);
+    await hubSettle();
+    assert.equal(store.listSessions()[0]!.running, true, "turn still running 1ms before 60s grace");
+    await hubTime.adjust(1);
+    await until(() => store.listSessions()[0]?.running === false);
+    await hubSettle();
+    const last = store.lastTurn(row.key);
+    assert.equal(last?.outcome, "completed", "hung declared all_done turn must finish completed");
+    assert.equal(last?.declared, "final", "declared state must stay all_done (stored as final in Node store)");
+    assert.deepEqual(chat.texts(), [], "no false disconnect/failure notice posted to chat");
+  } finally {
+    await hub.shutdown();
+    await hubDriver.shutdown();
+    await sessions.allClosed();
+    store.close();
   }
 });
 });

@@ -217,6 +217,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   }
   let stall = station_drivers::AcpTurnGuard::new(spec.runtime)
   stall.stop.busy = true
+  if prompt != "" {
+    p.warm.declared_terminal = false
+  }
+  if input.data != "" && input.key != "" && input.turn != "" && is_declared_terminal_turn(input.data, input.key, input.turn) {
+    p.warm.declared_terminal = true
+  }
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
@@ -292,6 +298,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
     }
     p.maybe_renew_vibe_live(w, input.profile_home)
+    if asked_stop < 0L && o.stage == 4 && input.data != "" && input.key != "" && input.turn != "" {
+      let decl_term = is_declared_terminal_turn(input.data, input.key, input.turn)
+      if stall.declared_terminal != decl_term {
+        let _ = stall.set_declared_terminal(decl_term, clock_monotonic_us() / 1000L)
+        p.warm.declared_terminal = decl_term
+        p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
+          Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+        } else {
+          None
+        }
+      }
+    }
     if asked_stop < 0L {
       match stall.tick(clock_monotonic_us()/1000L) {
         Some(why) => {
@@ -427,7 +445,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         let _ = input.report(Request::Read(input.key,input.turn))
       }
       acp_sync_terminal_notice(spec, p, stall)
-      acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
+      acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
       p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
         Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
       } else {
@@ -481,6 +499,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
+          p.warm.silent_since_wall_ms = None
+          p.warm.declared_terminal = false
           p.warm.devin_usage = None
           stall.on_turn_ended()
           finish_chunk(idx,acked)
@@ -611,6 +631,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         p.warm.aborting = false
         p.warm.asked_stop_wall_ms = 0L
         p.warm.silent_since_wall_ms = None
+        p.warm.declared_terminal = false
         p.warm.devin_usage = None
         stall.on_turn_ended()
         finish_chunk(idx,acked)
@@ -647,12 +668,20 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   Err("agent stopped")
 }
 
-// Track foreground tool calls for the ACP stall guard and re-arm the deadline after updating them.
+// Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
+fn acp_content_has_text(content : base_codec::Json) -> Bool {
+  if field(content,"text") != "" { return true }
+  if field(content,"type") == "content" { return acp_content_has_text(prop(content,"content")) }
+  false
+}
+
+// Track foreground and backgrounded tool calls for the ACP stall guard and re-arm the deadline after updating them.
 // Mirrors Node `acp.ts` `#watch` + `parse_acp` `Live.background_open`:
 // - ignores `session/update` frames while opening or replaying `session/load` (`stage != 4`);
 // - removes single-frame completed/failed `tool_call`s and deduplicates open calls;
-// - arms `stall` after mutating `open_calls` so finishing the last foreground call re-arms the deadline.
-fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, now : Int64) -> Unit {
+// - moves open calls into `bg_calls` once that session resumes non-empty thinking/text or a superseded prompt answers;
+// - arms `stall` after mutating calls so finishing the last foreground call re-arms the deadline.
+fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, waiting_id : String, now : Int64) -> Unit {
   let method = field(frame,"method")
   if stage == 4 {
     if method == "session/update" {
@@ -673,6 +702,13 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
         let call = field(update,"toolCallId")
         let status = field(update,"status")
         if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
+      } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
+        stall.background_open_calls(prefix)
+      }
+    } else if method == "" {
+      match prop(frame,"id") {
+        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.background_open_calls("call:")
+        _ => ()
       }
     }
   }

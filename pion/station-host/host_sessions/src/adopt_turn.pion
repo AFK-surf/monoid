@@ -510,6 +510,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   owner.active.set(key, adopted_run)
+  restore_adopted_declared_terminal(db, owner.data, key, turn)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)

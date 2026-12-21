@@ -39,6 +39,10 @@ type Json = any;
 /// in the background before its process is ended and the turn fails: a call or a background task may run quietly for
 /// long, the model's own request does not.
 export const ACP_STALL_MS = 15 * 60_000;
+/// Grace period after a running ACP turn has declared a terminal state (`all_done` or `need_help`) with no foreground
+/// tool call open and no further output before ending a hung process that never answers `session/prompt` (for example
+/// `agy` held open by an orphaned background command).
+export const ACP_DECLARED_TERMINAL_GRACE_MS = 60_000;
 
 /// The ids of the requests the station makes. A prompt carries its own (prompt:<uuid>), and so does a prompt put in the
 /// running turn (steer:<uuid>), so whatever answers one (after a crash too) is known for what it is.
@@ -129,6 +133,8 @@ export type AcpSnapshot = ProcessSnapshot & {
   /// Clock timestamp (ms) when the running turn's current silent stretch began, persisted across handovers so station
   /// updates subtract elapsed silence instead of resetting the stall watchdog back to zero.
   silentSince?: number | null;
+  /// Whether the running turn had already declared a terminal state (`all_done` or `need_help`) before handover.
+  declaredTerminal?: boolean;
 };
 
 /// The transcript the station keeps of a session whose runtime keeps none it can read (Devin keeps its sessions in a
@@ -298,13 +304,20 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// Previous prompt id when the reader reported `loadReplay`, resent after `heardHosted` finishes `take(turn)`.
   #resendFrom: string | null = null;
   /// The running turn's calls open and its background tasks, as its live steps say: while any runs, the turn may be
-  /// quiet (`ACP_STALL_MS`).
+  /// quiet (`ACP_STALL_MS`). Superseded calls that stay open after the model moves on to thinking, text, or a steering
+  /// takeover live in `#bgCalls` so undeclared turns still hold off stall while declared-terminal turns can finish.
   #calls = new Set<string>();
+  #bgCalls = new Set<string>();
   #background = 0;
   /// Calls off the running turn's deadline for hearing something.
   #stallDeadline: (() => void) | null = null;
   /// Timeout that ended this process, if any.
   #stalledMs: number | null = null;
+  /// Whether the running turn has declared a terminal state (`all_done` or `need_help`), enabling the shorter
+  /// `ACP_DECLARED_TERMINAL_GRACE_MS` deadline even while backgrounded calls remain open.
+  #declaredTerminal = false;
+  /// Whether `#stalledMs` fired on the declared-terminal grace deadline.
+  #stalledDeclaredTerminal = false;
   /// Accumulated assistant text since the last non-text turn step (capped to keep tail lines bounded).
   #saidLast = "";
   /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
@@ -417,14 +430,42 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     return out;
   }
 
+  /// Whether open foreground calls (or backgrounded calls/tasks while undeclared) hold off stall.
+  #hasBlockingCalls(): boolean {
+    if (this.#calls.size > 0) return true;
+    if (this.#declaredTerminal) return false;
+    return this.#bgCalls.size > 0 || this.#background > 0;
+  }
+
+  declaredTerminal(terminal: boolean): void {
+    if (this.#declaredTerminal === terminal) return;
+    this.#declaredTerminal = terminal;
+    this.#armStall();
+  }
+
+  /// Moves foreground calls for the main session (`call:`) or one subagent (`sub:<child>:call:`) into `#bgCalls` once
+  /// that session moves on to thinking, text, or a superseded steering prompt (`parse_acp` `Live.background_open`).
+  /// Undeclared/waiting turns still treat `#bgCalls` as blocking; declared-terminal turns do not.
+  #backgroundOpenCalls(prefix = "call:") {
+    for (const id of this.#calls) {
+      if (id.startsWith(prefix)) {
+        this.#calls.delete(id);
+        this.#bgCalls.add(id);
+      }
+    }
+  }
+
   /// What the running turn has open, as its events say.
   #watch(e: Json) {
     if (e?.type === "turnStarted") {
       this.#stalledMs = null;
+      this.#stalledDeclaredTerminal = false;
+      this.#declaredTerminal = false;
       this.#saidLast = "";
       this.#silentSince = null;
       this.#queuedTakeovers.length = 0;
       this.#calls.clear();
+      this.#bgCalls.clear();
       this.#background = 0;
       return;
     }
@@ -433,26 +474,37 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#silentSince = null;
       this.#queuedTakeovers.length = 0;
       this.#calls.clear();
+      this.#bgCalls.clear();
+      this.#declaredTerminal = false;
       this.#background = 0;
       this.#stopStall();
       this.onTurnEnded();
       return;
     }
+    if (e?.type === "answered" && e.outcome === undefined) {
+      this.#backgroundOpenCalls("call:");
+      return;
+    }
     if (e?.type !== "live") return;
     const live = e.event;
     if (live?.kind === "start" && live.step === "tool" && typeof live.id === "string") {
+      this.#bgCalls.delete(live.id);
       this.#calls.add(live.id);
       if (!live.id.startsWith("sub:")) {
         this.#saidLast = "";
       }
     } else if (live?.kind === "end" && typeof live.id === "string") {
       this.#calls.delete(live.id);
+      this.#bgCalls.delete(live.id);
     } else if (live?.kind === "tasks") {
       this.#background = Array.isArray(live.tasks) ? live.tasks.length : 0;
     } else if (
       typeof live?.id === "string" &&
       ((live.kind === "start" && (live.step === "text" || live.step === "thinking")) || (live.kind === "delta" && live.field === "text"))
     ) {
+      const subSep = live.id.startsWith("sub:") ? live.id.indexOf(":", 4) : -1;
+      const prefix = subSep > 4 ? `${live.id.slice(0, subSep + 1)}call:` : "call:";
+      this.#backgroundOpenCalls(prefix);
       if (!live.id.startsWith("sub:")) {
         const isAssistantText = (live.kind === "start" && live.step === "text") || (live.kind === "delta" && live.field === "text" && live.id.endsWith("/text"));
         if (isAssistantText) {
@@ -469,19 +521,21 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// Its running turn's deadline for hearing something, from now (or subtracting elapsed silence after a handover when
   /// `preserveElapsed` is true): only while it runs, is not being stopped (that has its own deadline, own-process.ts
-  /// `abort`), and has no open call or background work. A terminal notice can set
-  /// a shorter grace window (e.g. `agy` already streamed a fatal `⚠ agent executor error:` banner without returning
-  /// `session/prompt`), use that shorter grace window so dead turns recover quickly.
+  /// `abort`), and has no blocking call or background work. A declared terminal state uses
+  /// `ACP_DECLARED_TERMINAL_GRACE_MS` (60 s) once no foreground call is open, and a shorter terminal error notice grace
+  /// (e.g. `agy` fatal `⚠ agent executor error:` banner) still wins over both.
   #armStall(preserveElapsed = false) {
     this.#stopStall();
     const proc = this.proc as typeof this.proc | undefined;
-    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) {
+    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#hasBlockingCalls()) {
       this.#silentSince = null;
       return;
     }
+    const declaredTerminal = this.#declaredTerminal;
+    const baseMs = declaredTerminal ? Math.min(ACP_STALL_MS, ACP_DECLARED_TERMINAL_GRACE_MS) : ACP_STALL_MS;
     const noticeGrace = this.terminalNoticeGraceMs();
-    const terminalNotice = noticeGrace !== null && noticeGrace < ACP_STALL_MS;
-    const ms = terminalNotice ? noticeGrace : ACP_STALL_MS;
+    const terminalNotice = noticeGrace !== null && noticeGrace < baseMs;
+    const ms = terminalNotice ? noticeGrace : baseMs;
     const now = this.driver.fibers.now();
     const since = preserveElapsed && this.#silentSince !== null ? this.#silentSince : now;
     this.#silentSince = since;
@@ -490,12 +544,15 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     // timer: a timeout or deadline (a running ACP turn that hears nothing for ms has its process ended)
     this.#stallDeadline = this.driver.fibers.after(waitMs, () => {
       this.#stallDeadline = null;
-      if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
+      if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#hasBlockingCalls()) return;
       this.#stalledMs = ms;
+      this.#stalledDeclaredTerminal = declaredTerminal && !terminalNotice;
       this.endProcess(
         terminalNotice
           ? `its turn emitted a terminal error notice and heard nothing for ${ms / 1000} s`
-          : `its turn heard nothing for ${ms / 60_000} min with no call open`,
+          : declaredTerminal
+            ? `its turn declared finished and heard nothing for ${ms / 1000} s`
+            : `its turn heard nothing for ${ms / 60_000} min with no call open`,
       );
     });
   }
@@ -508,21 +565,26 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#stallDeadline = null;
   }
 
-  /// Seeds what is open of a turn taken up (a snapshot's or a crash's live steps): its tool calls (a subagent's too),
-  /// named by their live step ids so their end events clear them.
+  /// Seeds what is open of a turn taken up (a snapshot's or a crash's live steps): its foreground and backgrounded
+  /// tool calls (a subagent's too), named by their live step ids so their end events clear them.
   #seed(state: Json) {
     this.#calls.clear();
+    this.#bgCalls.clear();
     this.#background = 0;
+    const bg = new Set(Array.isArray(state?.live?.background) ? state.live.background.filter((id: unknown): id is string => typeof id === "string") : []);
     for (const id of Array.isArray(state?.live?.open) ? state.live.open : []) {
       if (typeof id !== "string" || !id.startsWith("call:")) continue;
-      this.#calls.add(id);
+      if (bg.has(id)) this.#bgCalls.add(id);
+      else this.#calls.add(id);
     }
     for (const child of Array.isArray(state?.children) ? state.children : []) {
       if (!Array.isArray(child) || typeof child[0] !== "string") continue;
+      const childBg = new Set(Array.isArray(child[1]?.live?.background) ? child[1].live.background.filter((id: unknown): id is string => typeof id === "string") : []);
       for (const id of Array.isArray(child[1]?.live?.open) ? child[1].live.open : []) {
         if (typeof id !== "string" || !id.startsWith("call:")) continue;
         const scoped = `sub:${child[0]}:${id}`;
-        this.#calls.add(scoped);
+        if (childBg.has(id)) this.#bgCalls.add(scoped);
+        else this.#calls.add(scoped);
       }
     }
   }
@@ -537,7 +599,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     const outcome = super.exitOutcome(said, why);
     if (outcome.kind !== "failed" || this.#stalledMs === null) return outcome;
     const mins = this.#stalledMs / 60_000;
-    const message = `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes with no tool running: its process was ended`;
+    const secs = this.#stalledMs / 1000;
+    const message = this.#stalledDeclaredTerminal
+      ? `${runtimeLabel(this.kind)} heard nothing from its model for ${secs} seconds after declaring the turn finished: its process was ended`
+      : `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes with no tool running: its process was ended`;
     return { kind: "failed", reason: "network", message, silent: true };
   }
 
@@ -607,9 +672,12 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.proc.say("acpPrompt", resend ? { owner, resend: true } : { owner, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(owner, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
     this.#stalledMs = null;
+    this.#stalledDeclaredTerminal = false;
+    this.#declaredTerminal = false;
     this.#saidLast = "";
     this.#silentSince = null;
     this.#calls.clear();
+    this.#bgCalls.clear();
     this.#background = 0;
     this.#armStall();
   }
@@ -632,6 +700,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.turn.steering = [...steering];
     this.proc.say("acpInject", { id, takeOver, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(id, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
+    if (takeOver) this.#backgroundOpenCalls("call:");
     this.#saidLast = "";
     this.#silentSince = null;
     this.#armStall();
@@ -678,6 +747,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.model = snapshot.model ?? this.model;
     this.#saidLast = typeof snapshot.saidLast === "string" ? snapshot.saidLast : "";
     this.#silentSince = snapshot.turn.busy && typeof snapshot.silentSince === "number" && Number.isFinite(snapshot.silentSince) && snapshot.silentSince >= 0 ? snapshot.silentSince : null;
+    this.#declaredTerminal = snapshot.turn.busy && snapshot.declaredTerminal === true;
     this.#open = true;
     this.taken(snapshot);
     this.#seed(this.liveState);
@@ -693,6 +763,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.liveState = replayed.live ?? null;
     this.#saidLast = typeof replayed.live?.saidLast === "string" ? replayed.live.saidLast : "";
     this.#silentSince = null;
+    this.#declaredTerminal = false;
     this.#seed(this.liveState);
     this.#open = true;
     const configured = this.model;
@@ -728,6 +799,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       ...(state.saidMsg ? { saidMsg: state.saidMsg } : {}),
       children: state.children ?? [],
       ...(busy && silentSince !== null ? { silentSince } : {}),
+      ...(busy && this.#declaredTerminal ? { declaredTerminal: true } : {}),
       ...this.kept(),
     };
   }
