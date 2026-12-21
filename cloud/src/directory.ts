@@ -15,6 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { nowSeconds, type Identity } from "./auth";
 import type { Part } from "./changelog";
+import { normalizeClassicPrefs, serializeClassicPrefs } from "./classic";
 import type { Env } from "./env";
 import type { FeedbackInput } from "./feedback";
 import { setCloud, type Lang } from "./i18n.ts";
@@ -340,7 +341,7 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.joinBySignIn(email, role);
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string> } & ReturnType<typeof relays> {
+  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string>; classic_rev: number } & ReturnType<typeof relays> {
     const view = this.#workspaces.me(sub);
     return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.map((w) => w.id)) };
   }
@@ -460,8 +461,19 @@ export class Directory extends DurableObject<Env> {
     this.#locks.personalLockChanged(sub, head, notifyAccount);
   }
 
-  userClassicChanged(sub: string, classic: ClassicPrefs, rev: number): void {
-    this.#sockets.sendPrimaryAccount(sub, { type: "classic", classic, rev });
+  userClassicChanged(sub: string, classic: ClassicPrefs, rev: number, notifyPrimary = false): void {
+    const normalized = normalizeClassicPrefs(classic);
+    const serialized = serializeClassicPrefs(normalized);
+    if (Number.isInteger(rev) && rev > 0) {
+      const row = this.#db.one("SELECT classic_rev FROM users WHERE sub = ?", sub);
+      if (row && (row.classic_rev === null || (row.classic_rev as number) < rev)) {
+        this.#db.run("UPDATE users SET classic = ?, classic_rev = ? WHERE sub = ?", serialized, rev, sub);
+        this.#admin.adminChanged("users");
+      }
+    }
+    if (notifyPrimary) {
+      this.#sockets.sendPrimaryAccount(sub, { type: "classic", classic: normalized, rev });
+    }
   }
 
   clearLock(

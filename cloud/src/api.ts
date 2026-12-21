@@ -583,7 +583,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
         note,
       ]);
-      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(classic.rev > 0 ? { user_classic: classic } : {}) };
+      const { classic_rev: dirClassicRev, ...meView } = me;
+      if (classic.rev > (dirClassicRev ?? 0)) {
+        await onceMore(() => dir.userClassicChanged(sub, classic.classic, classic.rev, false)).catch(() => undefined);
+      }
+      return { ...meView, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(classic.rev > 0 ? { user_classic: classic } : {}) };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
@@ -649,8 +653,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "PATCH") {
       const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic, input.ops);
       if (!res.ok) return reply({ error: res.error }, 400);
-      if (res.changed && sockets.where(env) === "primary") {
-        await dir.userClassicChanged(sub, res.classic, res.rev);
+      const notifyPrimary = res.changed && sockets.where(env) === "primary";
+      if (res.changed || res.rev > 0) {
+        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary));
       }
       return reply({ classic: res.classic, rev: res.rev });
     }

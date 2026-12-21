@@ -173,6 +173,27 @@ const accountTitle = (a: J) => strOf(a, "name") || strOf(a, "email");
 
 type Kind = { filters: [string, string, (v: J) => boolean][]; sorts: [string, string][] };
 
+const CLASSIC_SWITCH_KEYS = [
+  ["stopOnEmpty", "web-pages.classic.stopOnEmpty.title"],
+  ["escStop", "web-pages.classic.escStop.title"],
+  ["composerOpen", "web-pages.classic.composerOpen.title"],
+  ["autoScroll", "web-pages.classic.autoScroll.title"],
+  ["workingStop", "web-pages.classic.workingStop.title"],
+  ["instantReply", "web-pages.classic.instantReply.title"],
+] as const;
+
+const CLASSIC_SWITCH_ID_SET: ReadonlySet<string> = new Set(CLASSIC_SWITCH_KEYS.map(([id]) => id));
+
+function classicOf(u: J): string[] {
+  const seen = new Set<string>();
+  for (const id of items(u, "classic")) {
+    if (typeof id === "string" && CLASSIC_SWITCH_ID_SET.has(id)) seen.add(id);
+  }
+  return CLASSIC_SWITCH_KEYS.filter(([id]) => seen.has(id)).map(([id]) => id);
+}
+
+export { CLASSIC_SWITCH_KEYS };
+
 function userKind(now: number): Kind {
   const seen = (u: J) => num(u, "last_seen");
   // What an account did says nothing of an email nobody signed in with yet.
@@ -195,6 +216,7 @@ function userKind(now: number): Kind {
       })],
       ["creators", t("core-views.admin.filter.creators"), (u) => get(u, "may_create") === true],
       ["beta", channelLabel("beta"), (u) => get(u, "beta") === true],
+      ["classic", t("web-pages.classic.title"), account((u) => classicOf(u).length > 0)],
       ["blocked", t("core-views.admin.blocked"), (u) => get(u, "blocked") === true],
       ["pending", t("core-views.admin.pending"), isPending],
     ],
@@ -439,6 +461,7 @@ function row(list: string, v: J, now: number): J {
     if (typeof admission !== "string") marks.push(mark(t("core-views.admin.not_in"), "amber"));
     else if (admission === "admin") marks.push(mark(roleLabel("admin"), "accent"));
     if (get(v, "beta") === true) marks.push(mark(channelLabel("beta"), "accent"));
+    if (classicOf(v).length > 0) marks.push(mark(t("web-pages.classic.title"), "neutral"));
     const workspaces = items(v, "workspaces").map((w) => strOf(w, "name"));
     let line = strOf(v, "email");
     if (workspaces.length > 0) line = `${line} · ${workspaces.join(t("core-views.list_separator"))}`;
@@ -667,6 +690,7 @@ export function user(id: string, users: J, workspaces: J, codes: J, now: number)
     mayCreateFixed: admission === "admin" || creator,
     beta: typeof get(u, "beta") === "boolean" ? u.beta : null,
     blocked: typeof get(u, "blocked") === "boolean" ? u.blocked : null,
+    classic: ((enabled) => CLASSIC_SWITCH_KEYS.filter(([k]) => enabled.has(k)).map(([k, key]) => ({ id: k, label: t(key) })))(new Set(classicOf(u))),
     workspaces: theirs,
     seen: seen !== null ? now - seen : null,
   };
@@ -692,6 +716,7 @@ function pending(id: string, users: J): J {
     mayCreateFixed: false,
     beta: p.beta,
     blocked: null,
+    classic: [],
     workspaces: [],
     seen: null,
   };
@@ -954,6 +979,14 @@ export function overview(usersV: J, workspacesV: J, codesV: J, feedbackV: J, now
   want(outdated, t("core-views.admin.todo.outdated", { n: outdated }), newest !== null ? t("core-views.admin.todo.outdated_hint", { version: newest }) : "", "neutral", "workspaces", "outdated");
   want(expiring, t("core-views.admin.todo.expiring", { n: expiring }), t("core-views.admin.todo.expiring_hint"), "neutral", "invite-codes", "open");
   const pct = users.length === 0 ? 0 : Math.trunc((active * 100) / users.length);
+  const classicCounts = new Map<string, number>(CLASSIC_SWITCH_KEYS.map(([id]) => [id, 0]));
+  let classicUsers = 0;
+  for (const u of users) {
+    const enabled = classicOf(u);
+    if (enabled.length > 0) classicUsers++;
+    for (const id of enabled) classicCounts.set(id, (classicCounts.get(id) ?? 0) + 1);
+  }
+  const classicPct = users.length === 0 ? 0 : Math.trunc((classicUsers * 100) / users.length);
   const usedWs = count(workspaces, (w) => {
     const at = latestStation(w);
     return at !== null && now - at < 7 * DAY;
@@ -970,6 +1003,11 @@ export function overview(usersV: J, workspacesV: J, codesV: J, feedbackV: J, now
       { label: "Station", value: stations.length, note: t("core-views.admin.stat.stations_note", { n: today }), list: "workspaces", filter: "all" },
     ],
     weeks,
+    classic: {
+      users: classicUsers,
+      percent: classicPct,
+      switches: CLASSIC_SWITCH_KEYS.map(([id, key]) => ({ id, label: t(key), count: classicCounts.get(id) ?? 0 })),
+    },
     todo,
   };
 }

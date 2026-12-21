@@ -2,7 +2,8 @@
 export type Role = "owner" | "admin" | "member";
 
 /** Known classic mode switch ids (matching `pion/client-core/packages/store/src/classic.pion`). */
-export type ClassicSwitchId = "autoScroll" | "composerOpen" | "escStop" | "instantReply" | "stopOnEmpty" | "workingStop";
+export const CLASSIC_SWITCH_IDS = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"] as const;
+export type ClassicSwitchId = (typeof CLASSIC_SWITCH_IDS)[number];
 export type ClassicPrefs = Partial<Record<ClassicSwitchId, true>>;
 export interface ClassicState { classic: ClassicPrefs; rev: number }
 
@@ -254,6 +255,8 @@ export interface AdminUser extends UserView {
   creator?: boolean;
   /** Blocked by the admin from the console. Missing from a cloud from before. */
   blocked?: boolean;
+  /** Enabled Classic mode switch IDs (sorted); omitted when none are enabled or from a cloud before Classic mode. */
+  classic?: ClassicSwitchId[];
 }
 /** Rights the admin gave an email nobody has signed in with yet: the account it signs in with first has them. */
 export interface AdminPending {

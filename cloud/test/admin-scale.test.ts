@@ -109,6 +109,10 @@ describe("the first page and the items, of one cloud seeded once", () => {
     // (each of its counts something: the seed reaches every line)
     assert.ok(counts.users.stuck > 0 && counts.workspaces.bare > 0 && counts.stations.outdated > 0 && counts.stations.stale7d > 0);
     assert.ok(counts.invite_codes.expiring3d > 0 && counts.feedback.fresh > 0 && counts.feedback.replied > 0);
+    assert.ok(counts.classic.users > 0);
+    for (const [id, n] of Object.entries(counts.classic.switches) as [string, number][]) {
+      assert.ok(n > 0, `classic switch ${id} seeded`);
+    }
   });
 
   test("one user's or workspace's own read is what the console makes of the whole lists; one not there is 404", async () => {
@@ -141,8 +145,8 @@ describe("the first page and the items, of one cloud seeded once", () => {
     // Each of a page's reads (admin.ts adminUsers, adminWorkspaces, db.ts stationViews and rigViews of its ids) and the
     // whole-list orders, as they are written there; `sorted`: one that never sorts in a temporary b-tree.
     const plans: [string, unknown[], RegExp, boolean?][] = [
-      ["SELECT sub, email, name, COALESCE(own_picture, picture) AS picture, created_at, last_seen, admitted, beta, blocked FROM users ORDER BY created_at DESC", [], /SCAN users USING INDEX users_by_created/, true],
-      ["SELECT sub, email, name, COALESCE(own_picture, picture) AS picture, created_at, last_seen, admitted, beta, blocked FROM users WHERE sub IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC", [ids], /SEARCH users USING INDEX sqlite_autoindex_users_1 \(sub=\?\)/],
+      ["SELECT sub, email, name, COALESCE(own_picture, picture) AS picture, created_at, last_seen, admitted, beta, blocked, classic FROM users ORDER BY created_at DESC", [], /SCAN users USING INDEX users_by_created/, true],
+      ["SELECT sub, email, name, COALESCE(own_picture, picture) AS picture, created_at, last_seen, admitted, beta, blocked, classic FROM users WHERE sub IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC", [ids], /SEARCH users USING INDEX sqlite_autoindex_users_1 \(sub=\?\)/],
       ["SELECT m.sub, w.id, w.name, m.role FROM members m JOIN workspaces w ON w.id = m.workspace WHERE m.sub IN (SELECT value FROM json_each(?)) ORDER BY w.created_at", [ids], /SEARCH m USING (COVERING )?INDEX (members_by_user|sqlite_autoindex_members_1) \((sub|workspace)=\?/],
       ["SELECT m.workspace, m.sub, COALESCE(u.email, '') AS email, m.role, m.added_at, u.last_seen FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace IN (SELECT value FROM json_each(?)) ORDER BY m.added_at", [ids], /SEARCH m USING INDEX sqlite_autoindex_members_1 \(workspace=\?\)/],
       ["SELECT i.workspace, i.id FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ? AND i.workspace IN (SELECT value FROM json_each(?)) ORDER BY i.expires_at", [0, ids], /SEARCH i USING INDEX invitations_by_workspace \(workspace=\? AND expires_at>\?\)/],

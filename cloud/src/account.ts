@@ -3,15 +3,15 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
+import { normalizeClassicPrefs } from "./classic";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
-import type { ClassicPrefs, ClassicState, ClassicSwitchId, LockHead } from "./types";
+import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
 const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic"];
-const CLASSIC_KEYS: readonly ClassicSwitchId[] = ["autoScroll", "composerOpen", "escStop", "instantReply", "stopOnEmpty", "workingStop"];
-const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_KEYS);
+const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_SWITCH_IDS);
 const USER_CLASSIC_KEY = "user-classic";
 const MAX_CLASSIC_RECENT_OPS = 64;
 const MAX_CLASSIC_OP_ID_LEN = 128;
@@ -28,16 +28,6 @@ function normalizeClassicOps(raw: unknown): string[] {
     }
   }
   return out.length > MAX_CLASSIC_RECENT_OPS ? out.slice(out.length - MAX_CLASSIC_RECENT_OPS) : out;
-}
-
-function normalizeClassic(raw: unknown): ClassicPrefs {
-  const out: ClassicPrefs = {};
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
-  const obj = raw as Record<string, unknown>;
-  for (const key of CLASSIC_KEYS) {
-    if (obj[key] === true) out[key] = true;
-  }
-  return out;
 }
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
@@ -385,7 +375,7 @@ export class Account extends DurableObject<Env> {
       return { classic: {}, rev: 0, recent_ops: [] };
     }
     return {
-      classic: normalizeClassic(stored.classic),
+      classic: normalizeClassicPrefs(stored.classic),
       rev: Math.floor(stored.rev),
       recent_ops: normalizeClassicOps(stored.recent_ops),
     };
@@ -444,10 +434,10 @@ export class Account extends DurableObject<Env> {
     if (nextOps.length > MAX_CLASSIC_RECENT_OPS) {
       nextOps.splice(0, nextOps.length - MAX_CLASSIC_RECENT_OPS);
     }
-    const next = normalizeClassic(merged);
+    const next = normalizeClassicPrefs(merged);
     const makeRecord = (classic: ClassicPrefs, rev: number): StoredClassicState =>
       nextOps.length > 0 ? { classic, rev, recent_ops: nextOps } : { classic, rev };
-    const changed = CLASSIC_KEYS.some((key) => Boolean(cur.classic[key]) !== Boolean(next[key]));
+    const changed = CLASSIC_SWITCH_IDS.some((key) => Boolean(cur.classic[key]) !== Boolean(next[key]));
     if (!changed) {
       if (opsChanged) {
         this.ctx.storage.kv.put(USER_CLASSIC_KEY, makeRecord(cur.classic, cur.rev));

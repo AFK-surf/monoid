@@ -735,3 +735,48 @@ test("a_workspaces_page_says_whether_its_chat_lists_show_only_each_members_own_c
     ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：开启"],
   ]);
 });
+
+test("classic_mode_adoption_is_counted_filtered_marked_and_shown_on_user_detail", () => {
+  const input: J = {
+    users: [
+      { sub: "a", email: "ann@x.io", name: "Ann", picture: "", created_at: NOW - 2 * DAY, last_seen: NOW - 3600, admission: "code", workspaces: [], classic: ["escStop", "stopOnEmpty"] },
+      { sub: "b", email: "bob@y.io", name: "Bob", picture: "", created_at: NOW - 3 * DAY, last_seen: NOW - 3600, admission: "code", workspaces: [], classic: ["composerOpen", "stopOnEmpty"] },
+      { sub: "c", email: "cat@x.io", name: "Cat", picture: "", created_at: NOW - 4 * DAY, last_seen: null, admission: "invitation", workspaces: [] },
+    ],
+    pending: [{ email: "dan@z.io", beta: false, may_create: false, added_at: NOW - DAY }],
+  };
+  const all = list("users", input, "", null, null, null, NOW);
+  assert.equal(count(all, "classic"), 2);
+  assert.deepEqual(ids(list("users", input, "", "classic", null, null, NOW)), ["a", "b"]);
+  assert.deepEqual(all.rows.find((r: J) => r.id === "a").marks.map((m: J) => m.label), ["经典模式"]);
+  assert.deepEqual(all.rows.find((r: J) => r.id === "c").marks.map((m: J) => m.label), []);
+  assert.deepEqual(all.rows.find((r: J) => r.id === "email:dan@z.io").marks.map((m: J) => m.label), ["未登录"]);
+
+  const ov = overview(input, workspaces(), { codes: [] }, null, NOW, 480);
+  assert.deepEqual(ov.classic, {
+    users: 2,
+    percent: 66,
+    switches: [
+      { id: "stopOnEmpty", label: "空输入时发送键变为停止", count: 2 },
+      { id: "escStop", label: "按 Esc 停止当前任务", count: 1 },
+      { id: "composerOpen", label: "输入框保持展开", count: 1 },
+      { id: "autoScroll", label: "新回复自动滚到底部", count: 0 },
+      { id: "workingStop", label: "运行状态行常显停止按钮", count: 0 },
+      { id: "instantReply", label: "关闭消息飞行与吐出动效", count: 0 },
+    ],
+  });
+
+  // Canonical display order in user detail, empty for non-enabled and pending rows.
+  assert.deepEqual(user("a", input, workspaces(), null, NOW).classic, [
+    { id: "stopOnEmpty", label: "空输入时发送键变为停止" },
+    { id: "escStop", label: "按 Esc 停止当前任务" },
+  ]);
+  assert.deepEqual(user("c", input, workspaces(), null, NOW).classic, []);
+  assert.deepEqual(user("email:dan@z.io", input, workspaces(), null, NOW).classic, []);
+
+  // Legacy users without classic field produce all-zero Classic counts.
+  const legacyOv = overview(users(), workspaces(), { codes: [] }, null, NOW, 480);
+  assert.equal(legacyOv.classic.users, 0);
+  assert.equal(legacyOv.classic.percent, 0);
+  assert.ok(legacyOv.classic.switches.every((s: J) => s.count === 0));
+});

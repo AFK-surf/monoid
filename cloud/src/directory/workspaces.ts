@@ -473,8 +473,8 @@ export class DirectoryWorkspaces {
     });
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[] } & ReturnType<typeof relays> {
-    const row = this.#db.one(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, own_picture, beta FROM users WHERE sub = ?`, sub);
+  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; classic_rev: number } & ReturnType<typeof relays> {
+    const row = this.#db.one(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, own_picture, beta, classic_rev FROM users WHERE sub = ?`, sub);
     // beta and own_picture only when set: clients from before them know no such field, and an account without them says
     // nothing.
     const user = row ? { sub: row.sub as string, email: row.email as string, name: row.name as string, picture: row.picture as string, ...(row.own_picture ? { own_picture: true as const } : {}), ...(row.beta ? { beta: true as const } : {}) } : undefined;
@@ -498,7 +498,12 @@ export class DirectoryWorkspaces {
         // (`org` only for a workspace of one: clients from before orgs know no such field)
         return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...(garden ? { garden } : {}), ...(org ? { org } : {}), ...(ui ? { ui_config: ui } : {}) };
       }) as unknown as WorkspaceSummary[];
-    return { user: user ?? null, workspaces, ...relays(this.#db.relays(this.#host.meshRelays()), true) };
+    return {
+      user: user ?? null,
+      workspaces,
+      classic_rev: typeof row?.classic_rev === "number" ? row.classic_rev : 0,
+      ...relays(this.#db.relays(this.#host.meshRelays()), true),
+    };
   }
 
   /**

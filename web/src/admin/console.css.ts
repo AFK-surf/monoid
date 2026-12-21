@@ -176,8 +176,9 @@ export const replySend = style({ display: "flex", justifyContent: "flex-end" });
 export const resetLimits = style({ display: "grid", justifyItems: "start", gap: "8px", marginTop: "4px" });
 
 // ── the overview ──
+export const overviewCards = style({ display: "grid", gap: "8px", marginBottom: "32px" });
 export const stats = style({
-  display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px", marginBottom: "8px",
+  display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px",
   "@media": { [NARROW]: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } },
 });
 export const stat = style({
@@ -187,7 +188,34 @@ export const stat = style({
 });
 export const statValue = style({ fontSize: vars.textDisplay, lineHeight: "40px", fontWeight: "600", fontVariantNumeric: "tabular-nums" });
 export const statNote = style({ color: vars.subtle });
-export const chart = style({ padding: "16px 18px 12px", borderRadius: vars.rCard, background: vars.sidebar, cornerShape: vars.cornerShape, marginBottom: "32px" });
+export const chart = style({ padding: "16px 18px 12px", borderRadius: vars.rCard, background: vars.sidebar, cornerShape: vars.cornerShape });
+export const classicCard = style({ padding: "16px 18px", borderRadius: vars.rCard, background: vars.sidebar, cornerShape: vars.cornerShape });
+export const classicHead = style({ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: "4px 10px", marginBottom: "14px", fontSize: vars.textUi });
+globalStyle(`${classicHead} > b`, { fontWeight: "600" });
+export const classicSummary = style({ fontSize: vars.textMeta, color: vars.muted, fontVariantNumeric: "tabular-nums" });
+export const classicLink = style({
+  marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: "2px", fontSize: vars.textMeta, color: vars.muted, whiteSpace: "nowrap",
+  transition: `color ${vars.dur} ${vars.easeOut}`,
+  selectors: { "&:hover": { color: vars.text } },
+});
+export const classicGrid = style({
+  display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px 24px",
+  "@media": { [NARROW]: { gridTemplateColumns: "minmax(0, 1fr)" } },
+});
+export const classicItem = style({ display: "grid", gap: "5px", minWidth: "0" });
+export const classicItemRow = style({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "8px", fontSize: vars.textMeta, lineHeight: "18px" });
+export const classicItemLabel = style({ color: vars.text, minWidth: "0" });
+export const classicItemCount = style({
+  flex: "none", fontWeight: "500", fontVariantNumeric: "tabular-nums", color: vars.text,
+  selectors: { "&[data-zero]": { color: vars.subtle } },
+});
+export const classicTrack = style({ height: "4px", borderRadius: "2px", background: vars.line, overflow: "hidden" });
+export const classicFill = style({ height: "100%", borderRadius: "2px", background: vars.accent });
+export const classicPills = style({ display: "flex", flexWrap: "wrap", gap: "6px" });
+export const classicPill = style({
+  display: "inline-flex", alignItems: "center", padding: "2px 8px", borderRadius: vars.rOption,
+  background: vars.canvas, cornerShape: vars.cornerShape, fontSize: vars.textMeta, lineHeight: "18px", color: vars.text,
+});
 export const chartHead = style({ display: "flex", alignItems: "baseline", gap: "8px", marginBottom: "12px", fontSize: vars.textUi });
 globalStyle(`${chartHead} > b`, { fontWeight: "600" });
 globalStyle(`${chartHead} > span`, { fontSize: vars.textMeta });

@@ -53,7 +53,7 @@ export async function pages(directory: J, name: string, ask: { q?: string; filte
 }
 
 export const FILTERS: Record<string, string[]> = {
-  users: ["all", "active", "new", "stuck", "dormant", "creators", "beta", "blocked", "pending", "bogus"],
+  users: ["all", "active", "new", "stuck", "dormant", "creators", "beta", "classic", "blocked", "pending", "bogus"],
   workspaces: ["all", "bare", "stale", "outdated", "invited", "full", "hub", "bogus"],
   "invite-codes": ["all", "open", "used", "expired", "revoked"],
 };

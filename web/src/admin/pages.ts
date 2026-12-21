@@ -5,12 +5,14 @@
 // none of these (store.ts falls back to the whole lists).
 import { t } from "../../ui/src/words.ts";
 import * as format from "../../../client/format.ts";
+import { CLASSIC_SWITCH_KEYS } from "./views/admin.ts";
 
 // (its own names for what types.ts says, so the cloud's tests, which hold these to the core, read no page of the console)
 type List = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
 type Overview = {
   stats: { label: string; value: number; note: string; list: List; filter: string }[];
   weeks: { count: number; label: string }[];
+  classic: { users: number; percent: number; switches: { id: string; label: string; count: number }[] };
   todo: { text: string; hint: string; tone: string; list: List; filter: string }[];
 };
 
@@ -22,6 +24,8 @@ export type OverviewCounts = {
   stations: { total: number; active24h: number; stale7d: number; outdated: number; newest_version: string | null };
   invite_codes: { expiring3d: number };
   feedback: { fresh: number; replied: number };
+  /** Classic mode adoption counts; omitted from clouds before Classic mode. */
+  classic?: { users: number; switches?: Partial<Record<string, number>> };
   weeks: { start: number; end: number; count: number }[];
   /** When a count by the clock next holds otherwise (of the cloud's clock); a cloud from before says nothing. */
   next_expiry?: number | null;
@@ -54,6 +58,8 @@ export function overviewOf(o: OverviewCounts, offsetMin: number): Overview {
   const users = o.users.total;
   const active = o.users.active7d;
   const pct = users === 0 ? 0 : Math.trunc((active * 100) / users);
+  const classicUsers = o.classic?.users ?? 0;
+  const classicPct = users === 0 ? 0 : Math.trunc((classicUsers * 100) / users);
   return {
     stats: [
       { label: t("core-views.admin.stat.users"), value: users, note: t("core-views.admin.stat.users_note", { n: o.users.new7d }), list: "users", filter: "all" },
@@ -62,6 +68,11 @@ export function overviewOf(o: OverviewCounts, offsetMin: number): Overview {
       { label: "Station", value: o.stations.total, note: t("core-views.admin.stat.stations_note", { n: o.stations.active24h }), list: "workspaces", filter: "all" },
     ],
     weeks,
+    classic: {
+      users: classicUsers,
+      percent: classicPct,
+      switches: CLASSIC_SWITCH_KEYS.map(([id, key]) => ({ id, label: t(key), count: o.classic?.switches?.[id] ?? 0 })),
+    },
     todo,
   };
 }
