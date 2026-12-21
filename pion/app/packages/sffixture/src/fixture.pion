@@ -2803,7 +2803,7 @@ fn made_fixture(mode : String) -> Fixture {
 /// A source of made-up chats (see the top of this file for `mode`).
 pub fn fixture(mode : String) -> sfbase::Source {
   fixture_answers.clear()
-  fix_records_seed(mode)
+  fix_records_seed(if mode == "place-station-folder-detail" { "place-stations-folders" } else { mode })
   paged_days.v = Option::None
   board_started_rows.clear()
   // the board shown and its drafts, as the prefs keep them (but board-list: the same chats as Home's list)

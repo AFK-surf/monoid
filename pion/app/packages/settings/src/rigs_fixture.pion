@@ -37,7 +37,7 @@ struct RigsFixture {
 ///|
 /// Whether the fixture's `mode` is one with the made-up rigs in it.
 fn rigs_fixture_mode(mode : String) -> Bool {
-  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks" || mode.contains("stations-folders")
+  mode.starts_with("settings-stations-tasks") || mode.starts_with("settings-station-tasks") || mode == "place-stations-tasks" || mode.contains("stations-folders") || mode == "place-station-folder-detail"
 }
 
 ///|

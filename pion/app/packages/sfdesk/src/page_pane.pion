@@ -456,6 +456,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("stations", fn(a, core, here, _stint, frame, width) {
       sfpages::stations_list_node(a, core, here, src=src, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
+    .Setting(.StationFolder(fk)) =>
+    made("station-folder/" + fk, fn(a, core, here, _stint, frame, width) {
+      sfpages::station_folder_page_node(a, src, core, here, fk, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(a, core, here, _stint, frame, width) {
       sfpages::stations_overview_node(a, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, width=width, tips=tips)

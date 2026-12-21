@@ -211,3 +211,91 @@ test "station folders: only the chosen occurrence of Willow is lit, falling back
   station_press_word(t, "我的调试")
   if !lit(0) { panic("fall back to the first visible row") }
 }
+
+test "station folders: grouped cards push members and return to the same list" {
+  for mode in ["place-stations-folders", "settings-stations-folders"] {
+    let t = screen_in(mode, ("",390.0,844.0,2,""), "zh", comma=true, moves_held=false)
+    let plus = collections::opt_unwrap(fkey(t, "新建文件夹")).rect
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let (_,y) = fat(t,"生产节点")
+    let arrow = collections::opt_unwrap(collections::arr_find_first(tree.drawn(),fn(d) { tree.drawn_name(d.id) == "/icon/chevron-right/" && d.y <= y && y <= d.y+d.h }))
+    let dx = arrow.x + arrow.w/2.0 - plus.0 - plus.2/2.0
+    if plus.2 < 44.0 || plus.3 < 44.0 || dx < -0.5 || dx > 0.5 { panic("folder creation target") }
+    let before = sfbase::app.nav.top()
+    if t.find("Willow") is Some(_) || t.find("build-box") is Some(_) { panic("inline members") }
+    station_press_word(t, "生产节点")
+    if sfbase::app.nav.top() != .Setting(.StationFolder("team/sf0")) || t.find("Willow") is None || t.find("build-box") is None { panic(mode + " missing station folder members") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != before || t.find("生产节点") is None || t.find("GPU 执行集群") is None { panic("station folder back") }
+  }
+}
+
+test "station folders: Comma list, detail and picker have room and matching corners" {
+  for mode in ["place-stations-folders", "place-station-folder-detail", "newchat-stations-folders"] {
+    for dark in [false, true] {
+      for size in [(320.0,568.0),(390.0,844.0)] {
+        let (w,h) = size
+        let t = screen_in(mode, ("",w,h,2,""), "zh", comma=true, dark=dark, moves_held=false)
+        if mode == "place-station-folder-detail" && t.find("build-box") is None { panic("missing folder detail") }
+        let faults = collections::arr_concat(t.audit(), t.corner_faults())
+        if faults != [] { panic(mode + " " + w.to_string() + " " + faults.join("\n")) }
+      }
+    }
+  }
+}
+
+test "station folders: sidebar rows share edges and align marks and status" {
+  let t = screen_in("place-stations-folders", ("",1280.0,800.0,0,""), "zh", comma=true, moves_held=false)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let drawn = tree.drawn()
+  let rect = fn(name : String) { collections::opt_unwrap(fkey(t, name)).rect }
+  let base = rect("概览")
+  let near = fn(x : Double, y : Double, room : Double) { x - y <= room && y - x <= room }
+  let left = collections::opt_unwrap(collections::arr_find_first(t.words(), fn(w) { w.0 == "生产节点" })).1
+  let arrow = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) { d.x < 290.0 && tree.drawn_name(d.id) == "/icon/chevron-down/" }))
+  for name in ["Willow", "build-box", "gpu-01"] {
+    let (x,y,w,h) = rect(name)
+    if !near(x,base.0,0.5) || !near(x+w,base.0+base.2,0.5) { panic(name + " row edges") }
+    if !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && d.w == 6.0 && d.h == 6.0 && near(d.x + d.w/2.0, arrow.x + arrow.w/2.0, 0.5)
+    }) { panic(name + " state column") }
+    if name == "build-box" && !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && tree.drawn_name(d.id) == "/icon/boxes/" && near(d.x,left,1.0)
+    }) { panic("child mark") }
+  }
+  let willow = rect("Willow")
+  if !collections::arr_any(t.words(), fn(w) { w.0 == "420G" && w.1 > willow.0 && w.1+w.3 <= willow.0+willow.2 && w.2 >= willow.1 && w.2 < willow.1+willow.3 && w.5 > 0.5 }) { panic("missing sidebar disk reading") }
+}
+
+test "station folders: Comma filters keep contrast and the table stays in place" {
+  for dark in [false,true] {
+    let t = screen_in("newchat-stations-folders", ("",1280.0,800.0,0,""), "zh", comma=true, dark=dark, moves_held=false)
+    let gpu = fn() { collections::opt_unwrap(fkey(t,"GPU 执行集群 3")).rect }
+    let panel = fn() {
+      let (x,y,_,_) = gpu()
+      let sheet = collections::arr_find_first(t.drawn_rects(), fn(r) { r.0 > 0.0 && r.1 > 0.0 && r.0 < x && r.0+r.2 > x && r.1 < y && r.1+r.3 > y && r.3 > 150.0 })
+      collections::opt_unwrap(sheet).3
+    }
+    let start = gpu()
+    let height = panel()
+    let contrast = fn(label : String, other : String) {
+      let p = sf::theme().p
+      let cap = (0.0,0.0,1280.0,800.0)
+      if p.text == p.muted || !bar_words_inks(t,label,cap).contains(p.text) || !bar_words_inks(t,other,cap).contains(p.muted) { panic("filter label contrast " + label) }
+      let filled = fn(word : String) {
+        let (x,y) = fat(t,word)
+        collections::arr_any(t.drawn_rects(),fn(r) {
+          r.0 < x && x < r.0+r.2 && r.1 < y && y < r.1+r.3 && r.3 == 30.0 && r.4 == (if dark { p.chip } else { p.selected })
+        })
+      }
+      if !filled(label) || filled(other) { panic("filter ground " + label) }
+    }
+    contrast("全部","生产节点")
+    station_press_word(t,"生产节点")
+    t.move_to(10.0,10.0)
+    t.run_for(ui::move_most_ms)
+    contrast("生产节点","全部")
+    if start != gpu() || height != panel() { panic("filter changed sibling bounds or panel height") }
+  }
+}

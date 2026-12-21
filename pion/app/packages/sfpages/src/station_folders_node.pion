@@ -676,7 +676,7 @@ pub fn station_folder_empty_node(line : view::View, src : sfbase::Source, ws : S
     sf::group_node(line, fn(g) { sf::link_row_node(g, label, add) })
   } else {
     sf::action_box_node(line, label, fn(_) { add() }, fn(b) {
-      sf::style_node(b, fn() { folder_none_side.then(sf::list_row_in(at)) })
+      sf::style_node(b, fn() { folder_none_side.then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_row_in))) })
       sf::words_node(b, label, fn() { folder_count_quiet }) |> ignore
     }) |> ignore
   }

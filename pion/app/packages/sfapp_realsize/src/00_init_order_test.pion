@@ -809,9 +809,9 @@ let real_size_change_known : collections::OrderedMap[String, (Int, Int, Int, Int
 // origin: real_size_known_test.mbt:138:1:54:73
 let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collections::ordered_map_from_array([
   ("phone newchat-stations-folders", (797, 477, 70)),
-  ("phone place-stations-folders", (474, 327, 33)),
-  ("phone place-stations-folders-40", (476, 329, 33)),
-  ("phone settings-stations-folders", (800, 550, 70)),
+  ("phone place-stations-folders", (533, 369, 46)),
+  ("phone place-stations-folders-40", (554, 385, 49)),
+  ("phone settings-stations-folders", (802, 548, 78)),
   ("wide newchat-stations-folders", (1171, 729, 93)),
   ("wide place-stations-folders", (1004, 778, 126)),
   ("wide place-stations-folders-40", (1017, 787, 126)),
@@ -995,7 +995,7 @@ let real_size_change_due : Array[() -> Unit] = []
 let real_size_change_channel : String = "real-size"
 
 // origin: shown_test.mbt:12:1:35:35
-let shown_known : Array[String] = ["Starting", "Sign in", "Landing", "Share", "Home", "Chat", "Archived", "History", "NewChat", "Files", "Drive", "DriveRead", "DrivePlay", "Service", "Screen", "Terminal", "SideTab", "Place remote", "Place stations", "Place profiles", "Settings", "Setting General", "Setting Appearance", "Setting Experimental", "Setting Classic", "Setting Projects", "Setting Project", "Setting Me", "Setting Workspace", "Setting Security", "Setting SecurityOpen", "Setting Vault", "Setting VaultItems", "Setting VaultItem", "Setting VaultGrants", "Setting Plugins", "Setting Plugin", "Setting Stations", "Setting StationsOverview", "Setting Station", "Setting StationMove", "Setting AdbShare", "Setting Profiles", "Setting ProfilesOverview", "Setting ProfilesManage", "Setting Profile", "Setting ProfileAccount", "Setting NewProfile", "Setting Connects", "Setting Connect", "Setting Memory", "Setting MemoryDoc", "Setting McpServers", "Setting Usage", "Setting Archive", "Setting KeptFiles", "Setting Fonts", "Setting AutoPolicy", "Setting AutoDecisions", "Setting Progress", "Setting AutoCompletion", "Setting BarSettings", "Setting About", "Setting Changelog", "Setting UsagePrices", "Setting Notifications", "Setting Backup", "Setting StationBackup"]
+let shown_known : Array[String] = ["Starting", "Sign in", "Landing", "Share", "Home", "Chat", "Archived", "History", "NewChat", "Files", "Drive", "DriveRead", "DrivePlay", "Service", "Screen", "Terminal", "SideTab", "Place remote", "Place stations", "Place profiles", "Settings", "Setting General", "Setting Appearance", "Setting Experimental", "Setting Classic", "Setting Projects", "Setting Project", "Setting Me", "Setting Workspace", "Setting Security", "Setting SecurityOpen", "Setting Vault", "Setting VaultItems", "Setting VaultItem", "Setting VaultGrants", "Setting Plugins", "Setting Plugin", "Setting Stations", "Setting StationsOverview", "Setting StationFolder", "Setting Station", "Setting StationMove", "Setting AdbShare", "Setting Profiles", "Setting ProfilesOverview", "Setting ProfilesManage", "Setting Profile", "Setting ProfileAccount", "Setting NewProfile", "Setting Connects", "Setting Connect", "Setting Memory", "Setting MemoryDoc", "Setting McpServers", "Setting Usage", "Setting Archive", "Setting KeptFiles", "Setting Fonts", "Setting AutoPolicy", "Setting AutoDecisions", "Setting Progress", "Setting AutoCompletion", "Setting BarSettings", "Setting About", "Setting Changelog", "Setting UsagePrices", "Setting Notifications", "Setting Backup", "Setting StationBackup"]
 
 // origin: sizes_across_known_test.mbt:5:1:9:55
 let init_sizes_across_known_test : Unit = {

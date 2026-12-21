@@ -904,6 +904,9 @@ pub fn open_mode(mode : String) -> Unit {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Hub)
+  } else if mode == "place-station-folder-detail" {
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::app.nav.push(.Setting(.StationFolder("team/sf0")))
   } else if mode.starts_with("place-stations-folders") {
     sfbase::app.nav.replace(.Place("stations"))
     sfdesk::place_pick_station("ws1", "ws1/st1")

@@ -541,6 +541,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::stations_list_node(p, core, here, src=src, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
+    .Setting(.StationFolder(fk)) =>
+    made("station-folder/" + fk, fn(p, core, here, _stint, told, acts) {
+      context_node(p)
+      sfpages::station_folder_page_node(p, src, core, here, fk, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+    })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, _stint, told, acts) {
       context_node(p)

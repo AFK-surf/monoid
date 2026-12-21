@@ -1277,17 +1277,22 @@ fn sp_folder_chip_node(row : view::View, label : String, icon : String, mark : S
       chosen_w.go_ms(hit, if on { 1.0 } else { 0.0 }, sf::dur_ms)
     })
     hit.box(fn(pill) {
+      let lit = fn() { sf::lit_in_node(hit) || hit.focus_shown() }
       let ink = fn() {
         let p = sf::theme().p
-        sf::mix(if sf::comma_look() { p.text } else { p.accent_text }, chosen_w.shown(hit), p.text)
+        sf::mix(if sf::comma_look() { p.text } else { p.accent_text }, chosen_w.shown(hit), if sf::comma_look() && !lit() { p.muted } else { p.text })
       }
       pill.row(.Is(true)).height(.Is(Some(30.0))).lines_up(.Is(Some(.Middle)))
-      .padding(.Is((if icon == "" && mark == "" { 12.0 } else { 10.0 }, 0.0, 12.0, 0.0)))
+      .padding(.Is((if icon == "" && mark == "" { 12.0 } else { 9.0 }, 0.0, 12.0, 0.0)))
       .gap(.Is(6.0)).radius(.By(fn() { sf::word_key_corner(30.0) }))
+      .edge(.By(fn() {
+        let p = sf::theme().p
+        if sf::comma_look() { (sf::comma_control_edge_w, sf::mix_seen(p.line_strong, chosen_w.shown(hit), p.line)) } else { (0.0, 0L) }
+      }))
       .ground(.By(fn() {
         let t = sf::theme()
-        let on = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-        let off = if sf::lit_in_node(hit) || hit.focus_shown() { t.p.hover } else { ui::tree_theme().color(.Tint) }
+        let on = if sf::comma_look() { if t.dark { t.p.chip } else { t.p.selected } } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
+        let off = if lit() { t.p.hover } else if sf::comma_look() { 0L } else { ui::tree_theme().color(.Tint) }
         sf::mix_seen(on, chosen_w.shown(hit), off)
       })) |> ignore
       if mark != "" {
@@ -1296,9 +1301,9 @@ fn sp_folder_chip_node(row : view::View, label : String, icon : String, mark : S
       } else if icon != "" {
         sf::icon_node(pill, icon, 14.0, .By(ink)) |> ignore
       }
-      sf::words_node(pill, fn() { label }, fn() { sp_auto_pill_words }).words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
+      sf::words_node(pill, fn() { label }, fn() { if sf::comma_look() && chosen() { sp_auto_pill_words_on } else { sp_auto_pill_words } }).words_optical_ink(.Is(true)).ink(.By(ink)) |> ignore
       if count != "" {
-        sf::words_node(pill, fn() { count }, fn() { folder_count_quiet }).words_optical_ink(.Is(true)) |> ignore
+        sf::words_node(pill, fn() { count }, fn() { folder_count_quiet }).words_optical_ink(.Is(true)).ink(.By(fn() { let p = sf::theme().p; if sf::comma_look() { sf::mix(p.muted, chosen_w.shown(hit), p.subtle) } else { p.subtle } })) |> ignore
       }
     }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
@@ -1311,8 +1316,9 @@ fn sp_folder_filters_node(body : view::View, list : StationPickList, before_pick
     guard !filters.is_empty() else { return }
     host.box(fn(strip) {
       let sides = sf::panel_sides_at_node(host)
-      sf::style_node(strip, fn() { sf::panel_bleed_node(host).then(ui::style(pb=.S2)) })
-      strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
+      sf::style_node(strip, fn() { if remote_key_finger() { sf::panel_bleed_node(host) } else { sf::panel_bleed_node(host).then(ui::style(pb=.S2)) } })
+      let scroll = view::Scroll::across()
+      strip.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
         row.row(.Is(true)).padding(.Is((sides, 0.0, sides, 0.0))).gap(.Is(6.0)) |> ignore
         let active_key = fn() {
           let k = list.filter_key.get()
@@ -1326,11 +1332,13 @@ fn sp_folder_filters_node(body : view::View, list : StationPickList, before_pick
             list.filter_key.set(key)
           })
         }
-        chip("", sf::t("web-pages.stations.folders.all"), "list", "", "")
+        chip("", sf::t("web-pages.stations.folders.all"), "", "", "")
         for f in filters {
           chip(f.key, f.label, if f.key.starts_with("team/") { "users" } else if f.key == "loose" { "monitor" } else { "folder" }, f.icon, f.members.length().to_string())
         }
-      }) |> ignore
+      })
+      |> ignore
+      sf::scroll_fades_across(strip, scroll, start_in=fn() { sides }, end_in=fn() { sides })
     }) |> ignore
   }
   if signals::untracked(fn() { topic.get().value.is_some() }) && signals::untracked(list.filters).is_empty() {

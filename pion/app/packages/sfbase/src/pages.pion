@@ -1266,6 +1266,7 @@ fn setting_kind(r : settings::Route) -> String {
     .SecurityOpen => "SecurityOpen"
     .Vault => "Vault"
     .Stations => "Stations"
+    .StationFolder(_) => "StationFolder"
     .StationsOverview => "StationsOverview"
     .Hub => "Hub"
     .Scheduling => "Scheduling"
@@ -1605,7 +1606,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
   match r {
     .Memory(_) => [.Memories]
     .StationMove(a) => [.Stations, .Station(a)]
-    .StationsOverview => [.Stations]
+    .StationFolder(_) | .StationsOverview => [.Stations]
     .Hub => [.Stations]
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
@@ -2011,6 +2012,7 @@ pub fn back_label(p : Page) -> String {
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several
     // stations, a station's own page)
     .Setting(settings::Route::Stations) | Page::Place("stations") => sf::t("android-misc.bar.place.stations")
+    .Setting(settings::Route::StationFolder(_)) => sf::t("web-main.folders.view_folders")
     .Setting(settings::Route::StationsOverview) => sf::t("web-pages.stations.overview.title")
     .Setting(settings::Route::Hub) => sf::t("web-pages.stations.hub.title")
     .Setting(settings::Route::Scheduling) => sf::t("web-pages.stations.scheduling.title")

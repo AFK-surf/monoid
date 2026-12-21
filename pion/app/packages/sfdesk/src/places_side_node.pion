@@ -128,6 +128,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // (worked out once as the list changes, told on only as it comes out otherwise)
     let chosen = signals::computed(fn(_) {
       match place_route(src, w, "stations") {
+        Some(.StationFolder(_)) => Option::None
         Some(.StationsOverview) => Some("ov")
         Some(.Hub) => Some("hb")
         Some(.Scheduling) => Some("sc")
@@ -158,16 +159,14 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       Some(first.unwrap_or(addr))
     })
-    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
+    // Section rules keep their full width as the folder and station rows move into place.
+    let moves = fn(key : String) { key != "folders" && key != "loose" }
+    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == 11 || shape == 12 {
-        if shape == 12 {
-          line.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line.then(ui::style(mt=.S2)) }) }) |> ignore
-          line.box(fn(h) { sfpages::station_section_node(h, src, w.id, list_at, tips, true) }) |> ignore
-          return
-        }
+        line.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line.then(ui::style(mt=.S2)) }) }) |> ignore
         sfpages::station_section_node(line, src, w.id, list_at, tips, shape == 12)
         return
       }
@@ -186,6 +185,9 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           let group = fn() { current().unwrap_or(first) }
           let folder = fn() { group().folder }
           if shape == 13 {
+            sf::style_node(slot, fn() {
+              if sfbase::station_folder_folded(folder().realm, folder().id) { ui::style(pb=.S0) } else { sf::list_more(list_at) }
+            })
             sfpages::station_folder_heading_node(slot, src, fn() { w.id }, list_at, tips, folder, fn() { group().members.length() }, fn() { group().online })
           } else {
             sfpages::station_folder_empty_node(slot, src, w.id, folder, list_at)
@@ -194,6 +196,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         return
       }
       let child = shape >= 20 && shape < 40
+      let indent = if child { Some(sfpages::folder_row_in_now) } else { Option::None }
       let made_as = if child { shape - 20 } else if shape >= 40 { shape - 40 } else { shape }
       let address = fn() { line_address(key()) }
       let origin = fn() {
@@ -263,10 +266,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             } else {
               sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
             }
-          }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, end=fn(e) { if shape >= 20 { sfpages::station_side_end_node(e, list_at) }; sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data, nested=child) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 2 {
           // those that only run tasks: whose each is and how it is, in the figures' place
-          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { if shape >= 20 { sfpages::station_side_end_node(e, list_at) }; sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else {
           // the workspace's devices (attached to a station, or a person's phone), each opening its panel
           sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {
@@ -283,7 +286,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       if child || shape >= 15 {
         line.switch_by(key, fn(slot, _k) {
-          if child { sf::style_node(slot, fn() { sfpages::folder_line_style(list_at, Some(!more()), true, two_lines=true) }) }
+          if child { sf::style_node(slot, fn() { ui::style(pb=sf::room_of(if more() { 0.0 } else { sfpages::folder_end_room(list_at, true) })) }) }
           sfpages::station_drag_row(slot, src, w.id, fn() { sfbase::remote_bare_station(address()) }, fn() { settings::text(data(), "name") }, signals::untracked(origin), made_as == 2)
           draw(slot)
         })
@@ -1309,13 +1312,13 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is. Every
 /// place's list (收件箱's too) stands so, in from the sidebar's edge by the theme's side_list: the room between its rows
 /// is each row's own (`more`: sf::list_more, nav_item_node's), never this list's, so it is given once.
-fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+fn place_list_node(l : view::View, list_at : sf::ListAt, moves? : (String) -> Bool, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let scroll = match scroll { Some(v) => v, None => view::Scroll::list() }
-  l.scrolls_reused(scroll, fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
+  l.scrolls_reused(scroll, fn() { keys.get() }, comes?=moves, goes?=moves, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
     b.box(fn(back) {
       back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")

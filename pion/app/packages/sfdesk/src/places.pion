@@ -27,6 +27,7 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     // workspace listing it so before the rigs' topic first answers)
     // (a station or profile gone from the list: the first, not its page waiting for it; one just made a rig stays, its
     // workspace listing it so before the rigs' topic first answers)
+    Option::Some(.StationFolder(fk)) => Some(.StationFolder(fk))
     Option::Some(.StationsOverview) =>
     if stations_listed(src, w).is_empty() && settings::rigs_listed(sfbase::settings_core(src, w), settings::here_of(sfbase::settings_core(src, w), w.id, w.name)).is_empty() {
       Option::None
@@ -152,6 +153,7 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
           _ => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
+          Option::Some(.StationFolder(fk)) => return Some(sfbase::route_reads(src, ws, .StationFolder(fk)))
           Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) => return Option::None
           Option::Some(.Station(a)) => if listed.contains(a) { Option::Some(a) } else { Option::None }
           _ => collections::arr_get(listed, 0)
@@ -241,6 +243,7 @@ fn has_profile_route(list : Array[codec::Json], target : settings::Route) -> Boo
 
 #derive(Eq)
 enum StationsShown {
+  Folder(String)
   Overview
   Hub
   Scheduling
@@ -258,6 +261,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
     match sfbase::workspace_in_view(src).0 {
       Some(w) =>
       match place_route(src, w, "stations") {
+        Some(.StationFolder(fk)) => StationsShown::Folder(fk)
         Some(.StationsOverview) => StationsShown::Overview
         Some(.Hub) => StationsShown::Hub
         Some(.Scheduling) => StationsShown::Scheduling
@@ -270,6 +274,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
   v.pick_kept(shown, fn(p, at) {
     p.grow(.Is(1.0), loc="src/sfdesk/places.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places.pion@stillfail") |> ignore
     match at {
+      StationsShown::Folder(fk) => sfpages::station_folder_page_node(p, src, core, here, fk, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::Overview =>
       sfpages::stations_overview_node(p, core, here, open_station=fn(address) {
         let ws = here().workspace
