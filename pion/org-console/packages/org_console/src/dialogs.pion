@@ -224,6 +224,16 @@ fn invites_self(a : App) -> Bool {
 // Whether the caller may invite anyone: who manages the organization's people, or a department it may put people in.
 fn can_invite(a : App) -> Bool { writer(a) && (has_org_perm(a, "people.manage") || invite_teams(a).length() > 0) }
 
+fn adopt_workspace_name(a : App, it : codec::Json) -> String {
+  let name = str(it, "workspace_name")
+  if name != "" { return name }
+  let id = str(it, "workspace")
+  for w in a.mine {
+    if str(w, "id") == id && str(w, "name") != "" { return str(w, "name") }
+  }
+  tr(a, "workspace")
+}
+
 // (an adoption's guests the organization lets in nowhere: the cloud's `workspace_has_external_members`)
 fn adopt_blocked(a : App) -> Bool { a.dialog == "adoptConfirm" && rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
 
@@ -420,9 +430,20 @@ fn form(n : view::View, a : App) -> Unit {
     }
     "adoptConfirm" => {
       text(n, tr(a, "managed"), c.text_secondary)
-      subject(n, a, tr(a, "workspace"), str(it, "workspace"))
-      let guests = rows(it, "guests").length()
-      text(n, tr(a, "adoptGuests").replace("{n}", guests.to_string()), c.text_primary)
+      subject(n, a, adopt_workspace_name(a, it), str(it, "workspace"))
+      let guest_rows = rows(it, "guests")
+      text(n, tr(a, "adoptGuests").replace("{n}", guest_rows.length().to_string()), c.text_primary)
+      if guest_rows.length() > 0 {
+        let who : Array[String] = []
+        for guest in guest_rows {
+          let email = str(guest, "email")
+          let label = if email == "" { str(guest, "sub") } else { email }
+          if label == "" { continue }
+          if who.length() == 5 { who.push("…"); break }
+          who.push(label)
+        }
+        if who.length() > 0 { text(n, who.join(", "), c.text_secondary) }
+      }
       let pending = rows(it, "unclaimed_stations")
       if pending.length() > 0 {
         let names : Array[String] = []
