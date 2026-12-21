@@ -482,12 +482,22 @@ fn cached_station_count(sess : RuntimeSession, ws : String) -> Option[Int] {
 /// read of it replayed), handed there (`hand_off_live_ws_replay_to_current_boundary`: one read at a time, one made
 /// again where the last ended without committing it). One confirmed of the cloud whose stations'
 /// confirmation alone waits is read here as any other.
-fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_only : Bool = false, only_unfetched : Bool = false) -> Unit {
+/// A list-only refresh supplies the cached station counts from the account merge in `after_list`.
+/// Focus and preference changes check the current rows for workspaces that become linked again.
+fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list : Option[Map[String, Int]] = None, only_unfetched : Bool = false) -> Unit {
   if sess.stopped || sess.cloud.is_none() {
     return
   }
-  let counts = if missing_only { listed_station_counts(sess) } else { Map::new() }
+  let counts = if after_list.is_some() || only_unfetched { listed_station_counts(sess) } else { Map::new() }
   let ids = sess.core.linked_workspaces()
+  // Check subscriptions only for stale rows. An unfocused workspace with no viewers waits until focus returns.
+  if after_list is Some(cached) && !sess.core.other_workspaces_on() {
+    for ws in counts.keys() {
+      if cached.get(ws) is Some(n) && n > counts.get(ws).unwrap_or(n) && !ids.contains(ws) && workspace_watched_by_sub(sess, ws) {
+        ids.push(ws)
+      }
+    }
+  }
   for i in 0..<ids.length() {
     let ws = ids[i]
     if ws == skip {
@@ -502,13 +512,15 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
       continue
     }
     // A smaller summary means the cached list still contains a removed station.
-    if missing_only && cached_station_count(sess, ws) is Some(n) && n <= counts.get(ws).unwrap_or(n) {
+    if after_list is Some(cached) && cached.get(ws) is Some(n) && n <= counts.get(ws).unwrap_or(n) {
       continue
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
     if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
-      continue
+      guard counts.get(ws) is Some(expected) else { continue }
+      guard cached_station_count(sess, ws) is Some(n) else { continue }
+      if n <= expected { continue }
     }
     read_workspace_view(sess, ws)
   }
@@ -538,14 +550,14 @@ fn workspace_view_read_ended(sess : RuntimeSession, gen : Int64, ws : String, se
   }
 }
 
-/// Whether a read of `ws`'s view is out that the cloud's account as last committed does not turn away: asked after
-/// the latest `/v1/me` committed (`MembershipAuthority::can_commit_workspace`). One asked before it answers for nothing.
+/// Only a read newer than both the account and workspace commits can supply the requested view.
 fn workspace_view_read_out(sess : RuntimeSession, ws : String) -> Bool {
-  let latest = sess.core.membership.cloud_commit_seq()
   match sess.ws_detail_inflight.get(sess.session_gen.to_string() + "|" + ws) {
     Some(seqs) => {
+      let account_seq = sess.core.membership.cloud_commit_seq()
+      let workspace_seq = sess.core.membership.ws_commit_seq_of(ws)
       for s in seqs {
-        if s > latest { return true }
+        if s > account_seq && s > workspace_seq { return true }
       }
       false
     }

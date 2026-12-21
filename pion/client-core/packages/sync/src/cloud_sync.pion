@@ -677,19 +677,27 @@ fn CloudSync::fork_event_workspace_refresh(
   if waits || self.token.length() == 0 {
     return
   }
+  // Reserve the read before the fiber can yield to an account refresh or wait for a token.
+  let end_read = match self.on_workspace_read {
+    Some(begin) => begin(wid, req_seq)
+    None => fn() -> Unit { () }
+  }
   let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.resolve_token_in_fiber_k(fn(tex : effect::Exit[Result[String, protocol::CoreError]]) -> Unit {
       if !self.context_matches(orig_sub, orig_session, orig_gen) || self.token.length() == 0 {
+        end_read()
         fk(effect::Exit::Succeeded(()))
         return
       }
       let cur_token = match tex {
         effect::Exit::Interrupted => {
+          end_read()
           fk(effect::Exit::Interrupted)
           return
         }
         effect::Exit::Succeeded(Ok(t)) if t.length() > 0 => t
         effect::Exit::Succeeded(Err(ce)) if ce.code == "signed_out" => {
+          end_read()
           fk(effect::Exit::Succeeded(()))
           return
         }
@@ -697,11 +705,6 @@ fn CloudSync::fork_event_workspace_refresh(
       }
       let cur_origin = self.origin
       let captured_bearer_gen = self.current_bearer_gen()
-      // Share this read with concurrent account refreshes. Release it even if the session changes.
-      let end_read = match self.on_workspace_read {
-        Some(begin) => begin(wid, req_seq)
-        None => fn() -> Unit { () }
-      }
       fetch_workspace_structured_k(
         self.sh,
         cur_origin,
