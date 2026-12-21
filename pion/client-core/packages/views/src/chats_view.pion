@@ -150,7 +150,9 @@ pub struct RowsMemo {
   mut row_gen_to : Int64
   row_touched : Map[String, Int64]
   pending_listed : Map[String, base_codec::Json]
-  mut lru_keys : Array[String]
+  mut lru_keys : Array[(String, Int)]
+  lru_gen : Map[String, Int]
+  mut lru_clock : Int
   mut lru_head : Int
   pub mut rows_made : Int
   pub mut rows_reused : Int
@@ -158,7 +160,7 @@ pub struct RowsMemo {
   pub mut listed_prefix_builds : Int
 }
 
-let memo_max_entries : Int = 512
+let memo_max_entries : Int = 1024
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
@@ -169,7 +171,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     rows: Map::new(),
     row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(),
     pending_listed: Map::new(),
-    lru_keys: [],
+    lru_keys: [], lru_gen: Map::new(), lru_clock: 0,
     lru_head: 0,
     rows_made: 0,
     rows_reused: 0,
@@ -187,24 +189,6 @@ pub fn RowsMemo::reset_counters(self : RowsMemo) -> Unit {
 
 pub fn RowsMemo::cached_count(self : RowsMemo) -> Int {
   self.rows.length()
-}
-
-fn memo_put(memo : RowsMemo, key : String, entry : MemoEntry) -> Unit {
-  let existed = memo.rows.get(key).is_some()
-  memo.rows.set(key, entry)
-  if !existed {
-    memo.lru_keys.push(key)
-    while memo.rows.length() > memo_max_entries && memo.lru_head < memo.lru_keys.length() {
-      memo.rows.remove(memo.lru_keys[memo.lru_head])
-      memo.lru_head += 1
-    }
-    if memo.lru_head >= 256 && memo.lru_head * 2 >= memo.lru_keys.length() {
-      let kept : Array[String] = []
-      for i in memo.lru_head..<memo.lru_keys.length() { kept.push(memo.lru_keys[i]) }
-      memo.lru_keys = kept
-      memo.lru_head = 0
-    }
-  }
 }
 
 fn memo_key(station : String, id : String) -> String {
@@ -670,7 +654,7 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
   // (the Arc list's reads its own: a list by time of the same filter, beside it, shows another window of them, and
   // each made after the other would let go of what the other read)
-  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + arc_apart_sig(arc_apart) + (match reader { Some(pg) if pg.arc => "\u{3}arc"; _ => "" })
+  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + (match reader { Some(pg) if pg.arc => "\u{3}arc"; _ => "" })
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
   if list.db_id != db.id {
@@ -692,7 +676,7 @@ pub fn project_chats(
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
-  if tag_changes.length() == 0 && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
+  if tag_changes.length() == 0 && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
   (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(paging, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
@@ -952,17 +936,20 @@ pub fn project_chats(
         station_map.get(wr.station) is Some(st) && memo.record_current(prev, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta(wr, st, prev.db_unread, prev.thread, empty_change_overlay(), marks,
           slack_keys.get(wr.station).unwrap_or(""), archive_hint, gone_at(fails_gone_by_station, wr.station, no_gone)) {
+          memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
           continue
         }
         if memo_fresh(prev, db, trusted, row_gen) { fresh_rows.set(dk, true) }
+        memo_touch(memo, mk)
         payloads.set(dk, (prev.raw_json, prev.db_unread))
       } else {
         let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
         let session = j_opt_str(prev.row, "session").unwrap_or(wr.id)
         if !row_has_changing_overlay(wr.station, wr.id, session, sent_overlay_thread(prev.row), changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, session)) &&
         listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks, prev.db_unread) == prev.meta_fp {
+          memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
           match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
@@ -1059,7 +1046,7 @@ pub fn project_chats(
         }
         // (the record its row was made of, read again as it was: what it says is held with the row, `MemoEntry`)
         let held = match memo.rows.get(mk) {
-          Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => Some(p)
+          Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => { memo_touch(memo, mk); Some(p) }
           _ => None
         }
         let raw = match held {
@@ -1455,6 +1442,8 @@ pub fn project_chats(
   let raw = base_codec::json_obj(view_fields)
   let (body, unknown) = match prepare_body { Some(prepare) => prepare(raw); None => (raw, []) }
   list.group_window = next_groups
+  list.arc_threads = arc_apart.0.copy()
+  list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
   list.made = if trusted {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out)

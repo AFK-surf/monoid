@@ -664,16 +664,89 @@ fn arc_classed_slim(unread_only : Bool, filter : views::ChatFilter, slim : store
   views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: !personal, unread: filter.unread || unread_only })
 }
 
-/// Every listed chat in a personal folder of `stations` (`store::query_personal_folder_rows`), kept by `chat`'s
-/// generation and whether `chat_pin_folder` is made yet.
-fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String]) -> sql::SqlResult[Array[store::ArcApartRow]] {
-  let cache = self.chats_windows.arc_folders
-  let ck = (if self.db.indexes_later.contains("chat_pin_folder") { "later\u{1}" } else { "made\u{1}" }) + stations.join("\u{1}")
-  match cache.hit(self.db,ck) { Some(rows) => return sql::SqlResult::Ok(rows); None => () }
-  match store::query_personal_folder_rows(self.db,stations) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => { if cache.is_current(self.db) { cache.put(ck,rows) }; sql::SqlResult::Ok(rows) }
+fn ChatsWindows::reset_arc_refs(self : ChatsWindows, db : Int) -> Unit {
+  self.arc_folders_prev.clear()
+  self.arc_folders_snap = None
+  self.arc_folders_prev_db = db
+}
+
+// A previous array can save a projection only after a fresh read proved every field equal.
+fn arc_apart_rows_eq(a : Array[store::ArcApartRow], b : Array[store::ArcApartRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.rowid != y.rowid || x.station != y.station || x.id != y.id || x.folder != y.folder ||
+    x.thread != y.thread || x.session != y.session || x.created_at != y.created_at || x.pinned_at != y.pinned_at ||
+    x.last_active != y.last_active || x.ord != y.ord || x.mine != y.mine || x.hidden != y.hidden ||
+    x.led != y.led || x.watched != y.watched || x.unread != y.unread || x.project != y.project || x.run != y.run { return false }
   }
+  true
+}
+
+fn ChatsWindows::remember_arc_rows(self : ChatsWindows, key : String, rows : Array[store::ArcApartRow]) -> Unit {
+  let prev = self.arc_folders_prev
+  if prev.length() < 128 || prev.contains(key) { prev.set(key, rows) }
+}
+
+fn ChatsWindows::drop_arc_key(self : ChatsWindows, key : String) -> Unit {
+  if self.arc_folders.get(key) is Some(rows) {
+    self.remember_arc_rows(key, rows)
+    self.arc_folders.remove(key)
+  }
+}
+
+fn arc_station_keys(st : String) -> Array[String] { ["made\u{1}" + st, "later\u{1}" + st] }
+
+fn arc_folder_drop_station(cw : ChatsWindows, st : String) -> Unit {
+  for key in arc_station_keys(st) { cw.drop_arc_key(key) }
+}
+
+/// Read all missing stations together. SQLite walks json_each in input order, including duplicate stations.
+fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String]) -> sql::SqlResult[Array[store::ArcApartRow]] {
+  let cw = self.chats_windows
+  if cw.arc_folders_prev_db != self.db.id { cw.reset_arc_refs(self.db.id) }
+  let cache = cw.arc_folders
+  let mode = if self.db.indexes_later.contains("chat_pin_folder") { "later\u{1}" } else { "made\u{1}" }
+  let by : Map[String, Array[store::ArcApartRow]] = Map::new()
+  let missing : Array[String] = []
+  for st in stations {
+    if by.contains(st) { continue }
+    match cache.hit(self.db, mode + st) {
+      Some(rows) => by.set(st, rows)
+      None => { missing.push(st); by.set(st, []) }
+    }
+  }
+  if missing.length() > 0 {
+    match store::query_personal_folder_rows(self.db, missing) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => { for r in rows { if by.get(r.station) is Some(part) { part.push(r) } } }
+    }
+    let current = cache.is_current(self.db)
+    for st in missing {
+      let key = mode + st
+      let fresh = by.get(st).unwrap_or([])
+      let chosen = match cw.arc_folders_prev.get(key) {
+        Some(prev) if arc_apart_rows_eq(prev, fresh) => prev
+        _ => fresh
+      }
+      by.set(st, chosen)
+      cw.remember_arc_rows(key, chosen)
+      if current { cache.put(key, chosen) }
+    }
+  }
+  let refs : Array[Array[store::ArcApartRow]] = []
+  for st in stations { refs.push(by.get(st).unwrap_or([])) }
+  let key = mode + stations.join("\u{1}")
+  if cw.arc_folders_snap is Some(snap) && snap.0 == self.db.id && snap.1 == key && snap.2.length() == refs.length() {
+    let mut same = true
+    for i in 0..<refs.length() { if !physical_equal(snap.2[i], refs[i]) { same = false; break } }
+    if same { return sql::SqlResult::Ok(snap.3) }
+  }
+  let out : Array[store::ArcApartRow] = []
+  for part in refs { for row in part { out.push(row) } }
+  cw.arc_folders_snap = Some((self.db.id, key, refs, out))
+  sql::SqlResult::Ok(out)
 }
 
 /// An Arc top's `pin:<station>/<id>` key's station and id (`arc_chat_of`'s), none where it names none.
@@ -703,19 +776,13 @@ fn ArcTopCached::affected(self : ArcTopCached, st : String, all : Bool, touched 
   false
 }
 
-fn arc_folder_station(key : String, st : String) -> Bool {
-  let parts = key.split("\u{1}")
-  for i in 1..<parts.length() { if parts[i] == st { return true } }
-  false
-}
-
 fn ClientCore::advance_arc_over_chat_writes(self : ClientCore, st : String, rows : Array[RowTold], archived : ArchivedTold, touched : Map[String, Bool], span : (Int64, Int64)) -> Unit {
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
-  if st == "" { folders.clear(); tops.clear(); return }
+  if st == "" { folders.clear(); tops.clear(); self.chats_windows.reset_arc_refs(-1); return }
   if folders.length() > 0 && folders.advance(self.db, [span.0], [span.1]) {
     if archived.touched || !self.arc_folders_carried(st, rows) {
-      for key in folders.entries.keys() { if arc_folder_station(key, st) { folders.remove(key) } }
+      arc_folder_drop_station(self.chats_windows, st)
     }
   }
   if tops.length() > 0 && tops.advance(self.db, [span.0], [span.1]) {
@@ -729,6 +796,7 @@ fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span :
   if span is Some(pair) && st != "" {
     self.advance_arc_over_chat_writes(st, [], ArchivedTold::{ touched: true, all: true, keys: [] }, Map::new(), pair)
   } else {
+    self.chats_windows.reset_arc_refs(-1)
     self.chats_windows.arc_folders.clear()
     self.chats_windows.arc_tops.clear()
   }
@@ -789,8 +857,7 @@ fn ClientCore::arc_folders_carried(self : ClientCore, st : String, rows : Array[
   if missing.length() + now.length() == 0 { return true }
   // (each list of `st` made again as it would be carried, those with a row put anew checked against what is kept)
   let made_lists : Array[(String, Array[store::ArcApartRow], Array[store::ArcApartRow])] = []
-  for key in folders.entries.keys() {
-    if !arc_folder_station(key, st) { continue }
+  for key in arc_station_keys(st) {
     guard folders.get(key) is Some(held) else { continue }
     let made = key.starts_with("made\u{1}")
     // (the list copied only where a row of it is put anew: one with none of `now` is kept as it is)
@@ -809,7 +876,7 @@ fn ClientCore::arc_folders_carried(self : ClientCore, st : String, rows : Array[
       }
     }
     for id in now.keys() { if !news.contains(id) { again = true } }
-    if again { folders.remove(key); continue }
+    if again { self.chats_windows.drop_arc_key(key); continue }
     if put.length() == 0 { continue }
     let out : Array[store::ArcApartRow] = []
     for r in held {
@@ -825,7 +892,7 @@ fn ClientCore::arc_folders_carried(self : ClientCore, st : String, rows : Array[
     for r in put {
       match live { Some(l) => match l.get(r.id) { Some((rowid, folder)) if rowid == r.rowid && folder == Some(r.folder) => (); _ => holds = false }; None => () }
     }
-    if holds { folders.put(key, out) } else { folders.remove(key) }
+    if holds { folders.put(key, out) } else { self.chats_windows.drop_arc_key(key) }
   }
   true
 }
@@ -891,7 +958,7 @@ fn ClientCore::arc_unread_carried(self : ClientCore, st : String, target : Optio
   let ask = fn(r : store::ArcApartRow) {
     if r.station == st && r.thread == target && !seen.contains(r.id) { seen.set(r.id, true); asked.push(base_codec::json_str(r.id)) }
   }
-  for key in folders.entries.keys() { if folders.get(key) is Some(rows) { for r in rows { ask(r) } } }
+  for key in arc_station_keys(st) { if folders.get(key) is Some(rows) { for r in rows { ask(r) } } }
   for key in tops.entries.keys() { if tops.get(key) is Some(top) { for h in top.hits { ask(h.row) } } }
   if asked.length() == 0 { return }
   let live : Map[String, (Int64, Bool)] = Map::new()
@@ -905,7 +972,7 @@ fn ClientCore::arc_unread_carried(self : ClientCore, st : String, target : Optio
     if !ok { return None }
     match live.get(r.id) { Some((rowid, unread)) if rowid == r.rowid => Some(unread); _ => None }
   }
-  for key in folders.entries.keys() {
+  for key in arc_station_keys(st) {
     guard folders.get(key) is Some(rows) else { continue }
     let out : Array[store::ArcApartRow] = []
     let mut moved = false
@@ -917,7 +984,7 @@ fn ClientCore::arc_unread_carried(self : ClientCore, st : String, target : Optio
       if now != r.unread { moved = true }
       out.push(store::ArcApartRow::{ ..r, unread: now })
     }
-    if again { folders.remove(key) } else if moved { folders.put(key, out) }
+    if again { self.chats_windows.drop_arc_key(key) } else if moved { folders.put(key, out) }
   }
   for key in tops.entries.keys() {
     guard tops.get(key) is Some(top) else { continue }

@@ -5,6 +5,7 @@ import "store"
 import "sql"
 import "i18n"
 
+let row_touched_max : Int = 512
 let told_seen_cap : Int = 1024
 
 struct GroupIndex {
@@ -49,6 +50,8 @@ struct MemoEntry {
 
 struct ListReads {
   mut overlay_shrink : Bool
+  mut arc_threads : Array[String]
+  mut arc_sessions : Array[String]
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
   mut unknown_runtimes : Array[String]
@@ -108,7 +111,7 @@ struct ListReads {
 
 fn ListReads::new() -> ListReads {
   ListReads::{
-    body: None,
+    arc_threads: [], arc_sessions: [], body: None,
     moved: Map::new(),
     moves: base_codec::Json::Null,
     unknown_runtimes: [],
@@ -461,7 +464,13 @@ fn ListReads::drop_window(self : ListReads) -> Unit {
   self.clear_told()
 }
 
+fn ListReads::same_arc_apart(self : ListReads, apart : (Array[String], Array[String])) -> Bool {
+  same_list_args(self.arc_threads, apart.0) && same_list_args(self.arc_sessions, apart.1)
+}
+
 fn ListReads::drop_reads(self : ListReads) -> Unit {
+  self.arc_threads = []
+  self.arc_sessions = []
   self.drop_window()
   self.drop_counts()
   self.arc_grouped = false
@@ -534,7 +543,7 @@ pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], ro
 pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
   if self.row_gen_to >= 0L {
     let key = memo_key(station, id)
-    if self.row_touched.length() >= memo_max_entries && !self.row_touched.contains(key) {
+    if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) {
       self.break_row_span()
     } else {
       self.row_touched.set(key, self.row_gen_to)
@@ -1330,7 +1339,7 @@ fn RowsMemo::advance_live_lists(self : RowsMemo, db : sql::Sql, station : String
     if unread > 0 {
       for id in ids {
         let key = memo_key(station, id)
-        if self.row_touched.length() >= memo_max_entries && !self.row_touched.contains(key) { self.break_row_span(); break }
+        if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) { self.break_row_span(); break }
         self.row_touched.set(key, last)
       }
     }
@@ -1364,6 +1373,37 @@ fn RowsMemo::advance_live_lists(self : RowsMemo, db : sql::Sql, station : String
       let drop_body = archive_changed && list.opener_keys.length() > 0
       advance_list_span(list, db, first, last, advance_made=!drop_body)
       if drop_body { list.body = None }
+    }
+  }
+}
+
+// Only the newest ticket for each row is live. Renumber in queue order, before the clock can wrap.
+fn memo_touch(memo : RowsMemo, key : String) -> Unit {
+  if memo.lru_clock >= 1000000000 || memo.lru_keys.length() >= 4 * (memo.rows.length() + 64) {
+    let kept : Array[(String, Int)] = []
+    for i in memo.lru_head..<memo.lru_keys.length() {
+      let (k, g) = memo.lru_keys[i]
+      if memo.lru_gen.get(k) == Some(g) { kept.push((k, kept.length() + 1)) }
+    }
+    for pair in kept { memo.lru_gen.set(pair.0, pair.1) }
+    memo.lru_keys = kept
+    memo.lru_clock = kept.length()
+    memo.lru_head = 0
+  }
+  memo.lru_clock += 1
+  memo.lru_gen.set(key, memo.lru_clock)
+  memo.lru_keys.push((key, memo.lru_clock))
+}
+
+fn memo_put(memo : RowsMemo, key : String, entry : MemoEntry) -> Unit {
+  memo.rows.set(key, entry)
+  memo_touch(memo, key)
+  while memo.rows.length() > memo_max_entries {
+    let (k, g) = memo.lru_keys[memo.lru_head]
+    memo.lru_head += 1
+    if memo.lru_gen.get(k) == Some(g) {
+      memo.rows.remove(k)
+      memo.lru_gen.remove(k)
     }
   }
 }

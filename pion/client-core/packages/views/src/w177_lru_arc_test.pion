@@ -1,0 +1,72 @@
+import "base_codec"
+import "store"
+
+test "w177 chats lru keeps two lists and evicts the oldest untouched rows after compaction" {
+  let memo = RowsMemo::new()
+  let entry = MemoEntry::{ index_fp: "", meta_fp: "", raw_json: "", db_unread: None, row: base_codec::json_null(),
+    pinned_at: None, created_at: 0L, last_active: 0L, archived: false, client_key: None, db: None, chat_gen: -1L,
+    session: "", thread: None, ov_thread: None, asked: None, answered: false }
+  for i in 0..<600 { memo_put(memo, i.to_string(), entry) }
+  for i in 0..<600 { assert(memo.rows.contains(i.to_string())) }
+  for i in 600..<1024 { memo_put(memo, i.to_string(), entry) }
+  for turn in 0..<20 {
+    if turn == 12 { memo.lru_clock = 1000000000 }
+    for i in 0..<350 { memo_touch(memo, i.to_string()) }
+  }
+  for i in 1024..<1274 { memo_put(memo, i.to_string(), entry) }
+  assert_eq(memo.rows.length(), 1024)
+  assert_eq(memo.lru_gen.length(), 1024)
+  for i in 0..<1274 {
+    let live = i < 350 || i >= 600
+    assert(memo.rows.contains(i.to_string()) == live && memo.lru_gen.contains(i.to_string()) == live)
+  }
+}
+
+test "w177 arc apart additions and folder deletion invalidate body and one count at fixed generation" {
+  let stations : Array[String] = []
+  for i in 0..<30 { stations.push("s" + i.to_string()) }
+  let memo = RowsMemo::new()
+  let list = memo.list_for("arc")
+  let q = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 40 }
+  let f = store::ChatListFilter::{ project_mode: 0, project: "", unread: false, tag: None }
+  list.begin(q, f, None, gen=7L)
+  for st in stations { list.counts.set(st, (1,0)) }
+  for add in [true,false] {
+    let next = if add { store::ChatWindowQuery::{ ..q, apart_threads: ["s3\u{1}1"], apart_sessions: ["s3\u{1}a"] } } else { q }
+    list.window = Some([])
+    list.body = Some(base_codec::json_null())
+    assert(!list.same_arc_apart((next.apart_threads, next.apart_sessions)))
+    list.begin(next, f, Some([]), gen=7L)
+    assert(physical_equal(list, memo.list_for("arc")))
+    assert(list.window.is_none() && list.body.is_none())
+    assert(list.counts.length() == 29 && !list.counts.contains("s3"))
+    list.counts.set("s3", (1,0))
+    list.arc_threads = next.apart_threads.copy()
+    list.arc_sessions = next.apart_sessions.copy()
+  }
+}
+
+test "w177 personal arc collapsed summary matches sorted rows with open pin and deleted folder" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"},\"gone\":{\"name\":\"G\",\"gone\":true}}}")
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":1,\"unread\":true,\"tone\":\"wait\"},{\"id\":\"b\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9,\"state\":\"run\",\"tone\":\"alert\"},{\"id\":\"p\",\"station\":\"s\",\"pinFolder\":\"f\",\"pinned\":true},{\"id\":\"g\",\"station\":\"s\",\"pinFolder\":\"gone\"}]}]}")
+  let rows = j_arr(j_arr(body,"days")[0],"items")
+  let items : Array[DayRow] = []
+  for i in 0..<2 { items.push(DayRow::{ label:"D", row:rows[i], created_at:0L, last_active:j_opt_int64(rows[i],"lastActiveAt").unwrap_or(0L) }) }
+  let sorted = personal_bucket(items,[])
+  let expected = make_group("folder:f","folder","F",None,sorted,Map::new(),"en",shown=GroupBucket::{items:[],breaks:[]},collapsed=true)
+  let pg = group_paging_of("{\"d\":true,\"x\":[]}",Some(("s","a")),Map::new())
+  let memo = PersonalArcMemo::new()
+  let made = personal_arc_kept(memo,body,doc,pg,"en",false,40,Map::new(),None)
+  let again = personal_arc_kept(memo,body,doc,pg,"en",false,40,Map::new(),None)
+  assert_eq(memo.held.length(),1)
+  assert_eq(base_codec::json_stringify(made),base_codec::json_stringify(again))
+  let mut seen = false
+  for group in j_arr(made,"groups") {
+    assert(j_str(group,"key") != "folder:gone")
+    if j_str(group,"key") == "folder:f" {
+      seen = true
+      assert_eq(base_codec::json_stringify(group),base_codec::json_stringify(cl_with(expected,"items",base_codec::json_arr([rows[0]]))))
+    }
+  }
+  assert(seen)
+}

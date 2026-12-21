@@ -43,6 +43,9 @@ struct ChatsWindows {
   turns : Map[String, Int]
   mut turn : Int
   /// The personal Arc list's rows read apart, as `chat` stands (`arc_folder_rows`, `arc_top_named`).
+  arc_folders_prev : Map[String, Array[store::ArcApartRow]]
+  mut arc_folders_prev_db : Int
+  mut arc_folders_snap : Option[(Int, String, Array[Array[store::ArcApartRow]], Array[store::ArcApartRow])]
   arc_folders : store::DbKeyedCache[Array[store::ArcApartRow]]
   arc_tops : store::DbKeyedCache[ArcTopCached]
   /// Each workspace's folders' record parsed, by the text it was parsed of (`folder_doc`).
@@ -58,7 +61,8 @@ struct ChatsWindows {
 fn ChatsWindows::new() -> ChatsWindows {
   ChatsWindows::{
     last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0,
-    arc_folders: store::DbKeyedCache::new(["chat"], max_entries=8), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
+    arc_folders_prev: Map::new(), arc_folders_prev_db: -1, arc_folders_snap: None,
+    arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     folder_docs: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
   }
 }
@@ -76,6 +80,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
 
 /// What the lists were made of and made, let go of: each read again and made anew as it is asked.
 fn ChatsWindows::forget_made(self : ChatsWindows) -> Unit {
+  self.reset_arc_refs(-1)
   self.arc_folders.clear()
   self.arc_tops.clear()
   self.folder_docs.clear()

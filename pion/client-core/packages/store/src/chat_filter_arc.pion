@@ -309,22 +309,45 @@ fn binary_before(a : String, b : String) -> Int {
 fn sort_overlaid(rows : Array[ChatWindowRow], stations : Array[String]) -> Unit {
   let place : Map[String, Int] = Map::new()
   for i in 0..<stations.length() { if !place.contains(stations[i]) { place.set(stations[i], i) } }
-  let before = fn(a : ChatWindowRow, b : ChatWindowRow) -> Bool {
-    let pa = place.get(a.station).unwrap_or(-1)
-    let pb = place.get(b.station).unwrap_or(-1)
-    if pa != pb { return pa < pb }
-    if a.ord != b.ord { return a.ord < b.ord }
-    binary_before(a.id, b.id) < 0
+  let n = rows.length()
+  if n < 2 { return }
+  let items : Array[(Int, ChatWindowRow)] = []
+  for row in rows { items.push((place.get(row.station).unwrap_or(-1), row)) }
+  let before = fn(a : (Int, ChatWindowRow), b : (Int, ChatWindowRow)) -> Bool {
+    if a.0 != b.0 { return a.0 < b.0 }
+    if a.1.ord != b.1.ord { return a.1.ord < b.1.ord }
+    binary_before(a.1.id, b.1.id) < 0
   }
-  for i in 1..<rows.length() {
-    let item = rows[i]
-    let mut at = i
-    while at > 0 && before(item, rows[at - 1]) {
-      rows[at] = rows[at - 1]
-      at -= 1
+  let mut first = 1
+  while first < n && !before(items[first], items[first - 1]) { first += 1 }
+  if first == n { return }
+  let mut src = items
+  let mut dst = items.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let end = if mid + width < n { mid + width } else { n }
+      let mut i = left
+      let mut j = mid
+      for k in left..<end {
+        if j < end && (i == mid || before(src[j], src[i])) {
+          dst[k] = src[j]
+          j += 1
+        } else {
+          dst[k] = src[i]
+          i += 1
+        }
+      }
+      left = end
     }
-    rows[at] = item
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
   }
+  for i in 0..<n { rows[i] = src[i].1 }
 }
 
 /// `query_chat_overlaid` of `q`, the rows `pre` holds taken from it rather than read again (`arc_split`).

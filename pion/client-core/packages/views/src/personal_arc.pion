@@ -76,13 +76,14 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
       let (fid,f) = pair
       if j_bool(f,"gone") || (!empty && !by.contains(fid)) { continue }
       let key = "folder:" + fid
-      let bucket = personal_bucket(by.get(fid).unwrap_or([]),j_arr(manual,fid))
+      let collapsed = pg.collapsed(key)
+      let raw_items = by.get(fid).unwrap_or([])
+      let bucket = if collapsed { GroupBucket::{ items: raw_items, breaks: [] } } else { personal_bucket(raw_items,j_arr(manual,fid)) }
       if pg.has_open() {
         for item in bucket.items {
           if pg.is_open(item.row) { focused = Some((key,item.row)); break }
         }
       }
-      let collapsed = pg.collapsed(key)
       let shown = if collapsed { GroupBucket::{items:[],breaks:[]} } else { bucket }
       let mut group = make_group(key,"folder",j_str(f,"name"),None,bucket,Map::new(),lang,shown=shown,collapsed~)
       if let Some(icon) = b::json_get(f,"icon") { group = cl_with(group,"icon",icon) }
