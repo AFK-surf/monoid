@@ -155,7 +155,7 @@ fn find_workspace_thread_in_tx(
   }
   // Workspace-scoped lookup for zero-membership letter-only threads (e.g. unjoined flat DM notes)
   // so subsequent notes or inbound replies in the same workspace reuse it while other workspaces stay isolated.
-  let has_letters = t.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters' LIMIT 1", [])?.is_some()
+  let has_letters = t.has_schema("table", "letters")?
   if has_letters {
     let kind = connect_surface_kind(base_surface)
     let use_kind = kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember"

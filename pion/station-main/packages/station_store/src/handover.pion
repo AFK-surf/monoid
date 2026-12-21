@@ -917,7 +917,7 @@ fn thread_has_other_ws(
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  let has_letters = db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters' LIMIT 1", [])?.is_some()
+  let has_letters = db.has_schema("table", "letters")?
   if !has_letters { return Ok(false) }
   match db.first(
     "SELECT 1 FROM letters l LEFT JOIN sessions s ON s.key = l.author WHERE l.thread = ?1 AND (s.key IS NULL OR (COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5)) LIMIT 1",
