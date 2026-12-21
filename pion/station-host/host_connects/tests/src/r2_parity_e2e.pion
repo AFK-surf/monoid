@@ -568,10 +568,28 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
       Err(e) => { err_msg = Some("decide ag2 failed: " + e); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return }
     }
     let _ = ev_q.drain()
+    // Wait for the phone-grant wake turn on chat:ag2 to settle atomically in SQLite, then lease at its updated last_active_at.
+    let mut ag2_active_at = 0L
+    for _ in 0..<100 {
+      match db.first("SELECT s.last_active_at FROM sessions s JOIN turns t ON t.session_key = s.key WHERE s.key='chat:ag2' AND COALESCE(s.running,0)=0 AND t.ended_at IS NOT NULL LIMIT 1", []) {
+        Ok(Some(row)) => {
+          let at = match sql_db::row_val(row, "last_active_at") { Num(d, _) => d.to_int64(); _ => 0L }
+          if at > 100L { ag2_active_at = at; break }
+        }
+        _ => ()
+      }
+      let rx : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+      match rx { Ok(r) => { let _ = r.wait(w, 20); r.close(w) }; Err(_) => () }
+    }
+    if ag2_active_at <= 100L {
+      err_msg = Some("decide_phone_grant did not wake chat:ag2 via device notice")
+      db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
+    }
+    let _ = ev_q.drain()
     // Hold an active archive lease on chat:ag2, then send REAL member `DELETE /sessions/chat%3Aag2`:
     // must wait for Release (NEVER return 409), return 200 {"ok":true}, AND deliver original workspace 'ws-orig' to DevicesService!
     let ag2_lease : Channel[Bool] = Channel::new(1)
-    let _ = req_box.try_send(host_sessions::Request::Lease("chat:ag2", 100L, false, ag2_lease))
+    let _ = req_box.try_send(host_sessions::Request::Lease("chat:ag2", ag2_active_at, false, ag2_lease))
     host_sessions::wake()
     if ag2_lease.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("ag2 lease failed")
