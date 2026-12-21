@@ -2,6 +2,7 @@ import "base_codec"
 import "host_upkeep"
 import "parse_claude"
 import "station_common"
+import "station_drivers"
 import "station_ops"
 import "station_store"
 
@@ -97,6 +98,9 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
   }
   let trimmed = msg.trim()
   let cls = parse_claude::classify_result(trimmed)
+  let drv = station_drivers::failure_reason_to_str(station_drivers::failure_of(trimmed, station_drivers::FailureWords::empty()))
+  let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }
+  let inspect_drv = is_other_kind && !trimmed.starts_with("other:") && !trimmed.starts_with("model:") && !trimmed.starts_with("model_unsupported:")
   let as_is = trimmed.starts_with("⚠️")
   let after = fn(prefix : String) -> String { if trimmed.starts_with(prefix) { trimmed.slice(prefix.length(), trimmed.length()).trim() } else { trimmed } }
   let pick = fn(key : String, args : Array[(String, String)], said : String) -> (String, station_store::EntryNotice) {
@@ -110,18 +114,29 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
-  if (match kind { TurnFailKind::RateLimit => true; _ => false }) || trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" {
+  if (match kind { TurnFailKind::RateLimit => true; _ => false }) || trimmed == "rate_limit" || trimmed.starts_with("rate_limit:") || cls == "rate_limit" || (inspect_drv && drv == "rate_limit") {
     let said = if trimmed == "rate_limit" { "" } else { after("rate_limit:") }
     match model_limit_of(said) {
       Some(model) => return pick("station.notice.modelLimit", [("model", model)], said)
       None => return pick("station.notice.rateLimit", [], said)
     }
   }
-  if (match kind { TurnFailKind::Auth => true; _ => false }) || trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
+  if (match kind { TurnFailKind::Auth => true; _ => false }) || trimmed == "auth" || trimmed.starts_with("auth:") || (inspect_drv && drv == "auth") {
     return pick("station.notice.auth", [], if trimmed == "auth" { "" } else { after("auth:") })
   }
   if (match kind { TurnFailKind::Overloaded => true; _ => false }) {
     return pick("station.notice.overloaded", [], trimmed)
+  }
+  if inspect_drv {
+    if trimmed == "refused" || trimmed.starts_with("refused:") || drv == "refused" {
+      return pick("station.notice.refused", [], if trimmed == "refused" { "" } else { after("refused:") })
+    }
+    if trimmed == "blocked" || trimmed.starts_with("blocked:") || drv == "blocked" {
+      return pick("station.notice.blocked", [], if trimmed == "blocked" { "" } else { after("blocked:") })
+    }
+    if trimmed == "denied" || trimmed.starts_with("denied:") || drv == "denied" {
+      return pick("station.notice.denied", [], if trimmed == "denied" { "" } else { after("denied:") })
+    }
   }
   if (match kind { TurnFailKind::Model | TurnFailKind::ModelUnsupported => true; _ => false }) || trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
     let said = if trimmed.starts_with("model_unsupported:") { after("model_unsupported:") } else { after("model:") }

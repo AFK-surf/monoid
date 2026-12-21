@@ -197,6 +197,14 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.equal(classifyFailure("UNKNOWN", 'turn failed: 401: {"message":"Upstream request failed: Invalid credential"}'), "auth");
     assert.equal(classifyFailure("MISSING_CREDENTIAL", "the route's key resolves to nothing"), "auth");
     assert.equal(classifyFailure("QUOTA", "insufficient balance"), "rate_limit");
+    assert.equal(classifyFailure("AUTH", '403: {"code":"policy_violation","message":"The request was blocked by a safety policy.","type":"policy_error","param":"messages","request_id":"req-1"}'), "denied");
+    assert.equal(classifyFailure("AUTH", "403: Workspace is not authorized in this region."), "refused");
+    assert.equal(classifyFailure("AUTH", "403: <html><title>Attention Required! | Cloudflare</title>"), "blocked");
+    assert.equal(classifyFailure("AUTH", "403: OAuth token does not meet scope requirement"), "auth");
+    assert.equal(classifyFailure("AUTH", "403: invalid api key"), "auth");
+    assert.equal(classifyFailure("AUTH", "401: Unauthorized"), "auth");
+    assert.equal(classifyFailure("MISSING_CREDENTIAL", "403 missing key"), "auth");
+    assert.equal(classifyFailure("AUTH", "request_id: 4030"), "auth");
     // FB-17: pi-ai's own words when the provider gave none; a provider's own under the same code.
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", 'pi-ai detected context overflow for model "openai/claude-opus-5-5"'), "context");
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", "400 upstream said no"), "context");

@@ -174,10 +174,17 @@ export async function sessionDir(home: string, sessionId: string): Promise<strin
   return null;
 }
 
+// dsh maps every HTTP 401 and 403 to code "AUTH"; when the error text carries 403, drop the coarse "auth" code so
+// `failureOf` classifies the 403 from its body (auth vs refused vs blocked vs denied).
+const dshAuthCodes = (text: string): string[] =>
+  text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).includes("403")
+    ? ["missing_credential", "invalid_credential"]
+    : ["auth", "missing_credential", "invalid_credential"];
+
 /// What failed a turn, from dsh's error (its code first: AUTH, RATE_LIMIT, QUOTA, UNKNOWN_MODEL, …). What the program
 /// reads a process by does this (stillfail-pion `classify_failure`, `outcome_of`); this is what it is held to.
 export const classifyFailure = (code: string, text: string): FailureReason =>
-  failureOf(`${code} ${text}`, { authCodes: ["auth", "missing_credential", "invalid_credential"], limit: ["insufficient balance"] });
+  failureOf(`${code} ${text}`, { authCodes: dshAuthCodes(text), limit: ["insufficient balance"] });
 
 /// How a turn/end's reason ends the turn.
 export function outcomeOf(reason: Json): TurnOutcome {
