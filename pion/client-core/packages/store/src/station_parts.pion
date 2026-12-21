@@ -844,7 +844,7 @@ pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
   keyed_gen_preserve(db, "station_usage_gen", before_gen, db.table_generation("station"), exact_step=false)
 }
 
-let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing"]
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing", "station_accepts_auto"]
 
 // A new chat needs only this bit from stations it will not run on. Keep just the addresses
 // that said true, alongside the brief rows, without making it part of the public station row.
@@ -853,20 +853,41 @@ let ENFORCING_COLUMN : String = "json_type(s.json,'$.schedulingEnforced')='true'
 /// `ENFORCING_COLUMN` of the brief kept (`station_part.brief`).
 let BRIEF_ENFORCING : String = "json_type(p.brief,'$.schedulingEnforced')='true'"
 
+let AUTO_CHATS_COLUMN : String = "json_type(s.json,'$.autoChats.enabled')='true'"
+let ROW_AUTO_CHATS : String = "json_type(p.row,'$.autoChats.enabled')='true'"
+
+fn accepts_auto(value : base_codec::Json) -> Bool {
+  match base_codec::json_get(value, "autoChats") {
+    Some(a) => base_codec::json_get(a, "enabled") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+pub fn station_accepts_auto(db : sql::Sql, address : String) -> Bool {
+  let stmt = "SELECT s.address FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND " +
+  "CASE WHEN p.row_rev IS NOT NULL THEN " + ROW_AUTO_CHATS + " WHEN json_valid(s.json) THEN " + AUTO_CHATS_COLUMN + " END"
+  station_overview_flag(db, address, "station_accepts_auto", stmt, accepts_auto)
+}
+
 pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
+  let stmt = "SELECT s.address FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND " +
+  "CASE WHEN p.brief_rev IS NOT NULL THEN " + BRIEF_ENFORCING + " WHEN json_valid(s.json) THEN " + ENFORCING_COLUMN + " END"
+  station_overview_flag(db, address, "station_enforcing", stmt, fn(value : base_codec::Json) -> Bool {
+    base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+  })
+}
+
+fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, stmt : String, fallback : (base_codec::Json) -> Bool) -> Bool {
   if !db.is_read_only() && db.verified_tables.contains("station_part") {
     let gen = db.table_generation("station")
-    match db.row_caches.get("station_enforcing") {
+    match db.row_caches.get(cache_key) {
       Some((cached_gen, map)) if cached_gen == gen => return map.contains(address)
       _ => ()
     }
-    // (of the brief kept where it is, the overview read only where none is)
-    let stmt = "SELECT s.address FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND " +
-    "CASE WHEN p.brief_rev IS NOT NULL THEN " + BRIEF_ENFORCING + " WHEN json_valid(s.json) THEN " + ENFORCING_COLUMN + " END"
     let rows : Map[String, (Option[Int64], String)] = Map::new()
     match db.query_each(stmt, [], fn(r : sql::SqlRow) -> Bool { rows.set(r.col_text(0), (None, "")); true }) {
       sql::SqlResult::Ok(_) => {
-        db.row_caches.set("station_enforcing", (gen, rows))
+        db.row_caches.set(cache_key, (gen, rows))
         return rows.contains(address)
       }
       _ => ()
@@ -874,7 +895,7 @@ pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
   }
   // An older or read-only database, or a failed scan, cannot establish a complete cache.
   match get_station_doc(db, address) {
-    sql::SqlResult::Ok(Some(row)) => base_codec::json_get(station_part_parsed(row.json), "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+    sql::SqlResult::Ok(Some(row)) => fallback(station_part_parsed(row.json))
     _ => false
   }
 }
@@ -1167,6 +1188,8 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
       Some((cached_gen, map)) if cached_gen == before_gen => {
         if key == "station_origin" {
           keep_origin(map, address, mesh_origin(value))
+        } else if key == "station_accepts_auto" {
+          if accepts_auto(value) { map.set(address, (None, "")) } else { map.remove(address) }
         } else if key == "station_enforcing" {
           if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
             map.set(address, (None, ""))

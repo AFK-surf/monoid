@@ -117,6 +117,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // record, which a chat made writes again
   let kept = self.choose_kept(scope_ws)
   let picked = self.choose_picked_one(scope_ws)
+  let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),
     match picked { Some((p, at)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
@@ -137,6 +138,41 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let pool : Array[base_codec::Json] = []
       for s in candidates { pool.push(or_null(present::cj_get(s, "station"))) }
       chosen.push(base_codec::json_arr(pool))
+      if candidates.length() > 1 {
+        chosen.push(or_null(self.choose_record(choose_auto_choice_key(scope_ws))))
+        let bound = match picked { Some((p, _)) => present::preset_binds(p).0; None => None }
+        if bound.is_none() {
+          let choice = self.choose_auto_raw_choice(scope_ws, candidates)
+          chosen.push(choice)
+          let hits = self.choose_auto_matches(candidates, choice)
+          if hits.length() == 0 {
+            match self.choose_auto_default_target(scope_ws, candidates, choice, self.choose_station_metas(scope_ws)) {
+              Some((_, r)) => {
+                let effective = auto_clean_choice(present::picked_value(r))
+                auto_choice = Some(effective)
+                chosen.push(effective)
+              }
+              None => {
+                auto_choice = Some(choice)
+                chosen.push(base_codec::Json::Null)
+              }
+            }
+          } else {
+            auto_choice = Some(choice)
+            for row in candidates { chosen.push(base_codec::json_bool(auto_pool_has(hits, row_text(row, "station")))) }
+            let a = self.choose_auto_pool_options(scope_ws, hits, choice)
+            for src in a.sources {
+              let r = present::resolve_choice(src.options, choice, self.lang)
+              chosen.push(base_codec::json_str(src.addr))
+              chosen.push(base_codec::json_bool(present::runtime_installed(src.raw, r.runtime)))
+              chosen.push(present::picked_value(r))
+              chosen.push(base_codec::json_bool(src.ready_for(choice, r)))
+            }
+            let merged = present::resolve_choice(a.options, choice, self.lang)
+            chosen.push(present::ch_str_arr(merged.efforts))
+          }
+        }
+      }
     } else {
       // With no choice and no automatic assignment the first online station wins.
       chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
@@ -187,7 +223,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let options = self.choose_models_of(addr, raw, scope_ws, Some(joined))
       block.push(base_codec::json_bool(options.length() == 0))
       // (what a chat runs there, as the page's control says it whole: `pick.value`)
-      let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true)
+      let choice = match auto_choice { Some(c) => c; None => self.choose_choice(scope_ws, id) }
+      let r = present::resolve_choice(options, choice, self.lang, subsets=true)
       block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
       match picked {

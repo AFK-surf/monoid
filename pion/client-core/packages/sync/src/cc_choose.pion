@@ -52,6 +52,7 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
+  auto_pick_stations : Map[String, Bool]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
   /// `newChat.create` of that key on that station alone.
   placements : Map[String, ChoosePlacement]
@@ -161,6 +162,7 @@ fn ChooseState::new() -> ChooseState {
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    auto_pick_stations: Map::new(),
     placements: Map::new(),
     place_routes: Map::new(),
     checked: Map::new(),
@@ -213,6 +215,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.auto_pick_stations.clear()
   self.placements.clear()
   self.place_routes.clear()
   self.checked.clear()
@@ -293,6 +296,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  maps_drop(choose_keys_where(self.auto_pick_stations, of_ws), fn(k : String) -> Unit { self.auto_pick_stations.remove(k) })
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
   maps_drop(choose_keys_where(self.place_routes, of_ws), fn(k : String) -> Unit { self.place_routes.remove(k) })
   self.touched = true

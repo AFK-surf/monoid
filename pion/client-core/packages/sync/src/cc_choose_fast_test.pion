@@ -316,6 +316,7 @@ test "choose fast: lent models kept by the same object, the same words, and made
 
 test "choose fast: each station's profiled overview read once across panels, again only as it moves" {
   let (core, dbs) = cf_open(3)
+  core.choose_keep_station(OPS_WS, "st1")
   let addr = pcs_address(1)
   let profiled = "SELECT profiled IS NOT NULL, profiled"
   let reads = fn(f : () -> Unit) -> Int {
@@ -326,7 +327,8 @@ test "choose fast: each station's profiled overview read once across panels, aga
   let first = cf_panel(core, addr)
   let again = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
   cfa_must(again == 0, "asked again: no station's profiles read again, read " + again.to_string())
-  // The panel read only default stars for the third station. The page needs its full profiles once.
+  // The panel reads st2 as a lender on first use and after it changes.
+  // The page is the first reader of the fixed station's full profiles.
   let page = reads(fn() -> Unit { let _ = cf_page(core) })
   cfa_must(page == 1, "one station needs full profiles, read " + page.to_string())
   let page_again = reads(fn() -> Unit { let _ = cf_page(core) })

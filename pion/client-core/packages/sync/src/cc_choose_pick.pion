@@ -130,7 +130,7 @@ fn ClientCore::choose_repick_names(self : ClientCore, station : String, key : St
 }
 
 /// `#now`: what control `o` on `station` runs on now; `Ok(None)` while it is not known.
-fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::ChooseOf) -> Result[Option[ChooseNow], protocol::CoreError] {
+fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::ChooseOf, auto_options : Option[AutoOptions] = None, auto_checked : Bool = false) -> Result[Option[ChooseNow], protocol::CoreError] {
   let hub_ws = choose_hub_workspace(station)
   if hub_ws != "" {
     return self.choose_hub_now(station, hub_ws, o)
@@ -139,6 +139,16 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
   let lang = self.lang
   match o {
     present::ChooseOf::New => {
+      let agg = match auto_options {
+        Some(a) => Some(a)
+        None if auto_checked => None
+        None => self.choose_auto_options(choose_scope_of(station), station)
+      }
+      if agg is Some(a) {
+        if a.sources.length() == 0 { return Ok(None) }
+        let r = present::resolve_choice(a.options, a.choice, lang)
+        return Ok(Some(ChooseNow::{ options: a.options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
+      }
       let (options, r) = self.choose_on_station(station)
       if self.choose_model_overview(station).is_none() {
         return Ok(None)
@@ -270,10 +280,10 @@ fn choose_invalid(message : String) -> protocol::CoreError {
 
 /// `#withWorkspace`: a station's own options, said where their accounts are, then the models the workspace's other
 /// stations could lend it (of `runtime` alone where it cannot change).
-fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : Array[base_codec::Json], runtime : Option[String]) -> Array[base_codec::Json] {
-  let stations = self.choose_station_metas(choose_scope_of(station))
+fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : Array[base_codec::Json], runtime : Option[String], agg : Option[AutoOptions] = None) -> Array[base_codec::Json] {
+  let stations = auto_outside(agg, self.choose_station_metas(choose_scope_of(station)), station)
   let overview = self.choose_model_overview_or_null(station)
-  let out = present::sourced_options(own, overview, stations, self.lang)
+  let out = if agg.is_some() { own } else { present::sourced_options(own, overview, stations, self.lang) }
   let more = present::borrowable_options(
     stations,
     station,
