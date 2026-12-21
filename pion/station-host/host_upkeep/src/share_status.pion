@@ -62,6 +62,10 @@ pub enum ShareEvent {
   PoolConfigured(Array[PoolConfigOp])
   // Profiles of config.json made or changed here with no placement to say so (an account handed over): shown again.
   ProfilesChanged
+  // Local pool profile added by an incoming `share.poolTake` move (`share_pool_move.pion`).
+  PoolProfileAdded(String)
+  // Local pool profile removed after an outgoing `share.poolTake` move completed (`share_pool_move.pion`).
+  PoolProfileRemoved(String)
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
@@ -97,6 +101,8 @@ pub struct ShareEventState {
   pool_ops : Array[PoolConfigOp]
   mut pool_said_entries : Array[(String, Int64)]
   pool_applied_ops : Array[String]
+  pool_profiles_added : Map[String, Bool]
+  pool_profiles_removed : Map[String, Bool]
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
@@ -119,8 +125,26 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       pool_ops: [],
       pool_said_entries: [],
       pool_applied_ops: [],
+      pool_profiles_added: Map::new(),
+      pool_profiles_removed: Map::new(),
     }),
   }
+}
+
+pub fn ShareEventQueue::push_pool_profile_added(self : ShareEventQueue, id : String) -> Unit {
+  if id == "" { return }
+  self.inner.with_lock(fn(st) {
+    let _ = st.pool_profiles_removed.remove(id)
+    st.pool_profiles_added.set(id, true)
+  })
+}
+
+pub fn ShareEventQueue::push_pool_profile_removed(self : ShareEventQueue, id : String) -> Unit {
+  if id == "" { return }
+  self.inner.with_lock(fn(st) {
+    let _ = st.pool_profiles_added.remove(id)
+    st.pool_profiles_removed.set(id, true)
+  })
 }
 
 pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String, not_renewed~ : Bool = false) -> Unit {
@@ -178,6 +202,10 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
       out.push(ShareEvent::PoolConfigured(ops))
       st.pool_ops.clear()
     }
+    for id in st.pool_profiles_added.keys() { out.push(ShareEvent::PoolProfileAdded(id)) }
+    st.pool_profiles_added.clear()
+    for id in st.pool_profiles_removed.keys() { out.push(ShareEvent::PoolProfileRemoved(id)) }
+    st.pool_profiles_removed.clear()
   })
   out
 }

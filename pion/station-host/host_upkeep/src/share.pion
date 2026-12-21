@@ -175,6 +175,8 @@ enum Asked {
   PoolGet(String,String,Int)
   // Asking a trusted pool what may be borrowed (`share.list`, share_pool_consumer.pion): station, host_ws, as_ws.
   PoolList(String,String,String)
+  // Outgoing pool account move (`share.poolTake`, share_pool_move.pion).
+  PoolMoveAsked(PoolMoveOp)
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -244,6 +246,9 @@ struct Sharing {
   pool_c : PoolConsumer
   // Lazy single-actor read-only handle to `<data>/stillfail.db` for `profile_status` reads (share_status.pion).
   mut status_db : Option[StatusDb]
+  // In-flight and backoff-scheduled pool account moves (share_pool_move.pion).
+  pool_moves_inflight : Map[String,Bool]
+  pool_move_retries : Map[String,(Int64,Int64)]
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",station_name:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
@@ -298,7 +303,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let ready : Channel[Bool] = Channel::new(1)
   spawn(s, fn() -> Unit { host_mesh::owner_thread("share", fn() -> Unit {
     let (loaded_pool, pool_err) = load_pool_checked(Some(w),data)
-    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:loaded_pool,pool_read_error:pool_err,pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None}
+    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:loaded_pool,pool_read_error:pool_err,pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new()}
     match sharing.pool_read_error {
       Some(reason) => sh_log(Some(w), "share: pool.json is corrupted; failing closed on pool egress until valid pool config is pushed: " + reason)
       None => ()
@@ -451,6 +456,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     self.lends_due(w,now)
     self.pool_keep_due(w,now)
     self.pool_list_due(w,now)
+    self.pool_moves_drive(w,now)
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
@@ -493,6 +499,8 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
   if kd >= 0L && (best < 0L || kd < best) { best = kd }
   let ld = self.pool_c.delay(now)
   if ld >= 0L && (best < 0L || ld < best) { best = ld }
+  let md = self.pool_move_delay(now)
+  if md >= 0L && (best < 0L || md < best) { best = md }
   if self.retry_at >= 0L {
     let left = if self.retry_at > now { self.retry_at - now } else { 0L }
     if best < 0L || left < best { best = left }
@@ -988,6 +996,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       return
     }
     PoolList(st,host_ws,as_ws) => { self.pool_listed_one(w,st,host_ws,as_ws,result,unreached); return }
+    PoolMoveAsked(op) => { self.pool_move_answered(w,op,result,unreached); return }
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
         Some(h) => { let told = told_of(h); match version { Null => remove_key(told,peer); v => base_codec::json_obj_set(told,peer,v) } }
