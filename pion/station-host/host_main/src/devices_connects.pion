@@ -575,6 +575,7 @@ fn handle_member_duplex_open(
     host_mesh::MemberDuplexKind::Screen => serve_member_screen(w,data,app+"/station",connects,open)
     host_mesh::MemberDuplexKind::PreviewSocket => serve_member_preview_socket(w, data, open)
     host_mesh::MemberDuplexKind::PeerHttp => serve_member_peer_http(w, data, open)
+    host_mesh::MemberDuplexKind::PeerRigForward => serve_member_peer_rig_forward(w, data, devices, move open)
     host_mesh::MemberDuplexKind::PeerRig => {
       handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane),data_dir=data,assets_dir=app+"/station")
     }
