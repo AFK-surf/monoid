@@ -77,7 +77,7 @@ pub enum PlaneMessage {
   // Every station of a workspace asked at once through the hub (hub_fanout.pion): the request and how long they have.
   Fanout(String,String,Int64,Reply)
   ConnectorAsk(String,String,String,Reply)
-  ConnectorStream(String,String,String,Option[station_sys::ReadOnlyFile],host_runtime::CancelToken,Reply)
+  ConnectorStream(String,String,String,HubConnectorBody,host_runtime::CancelToken,Reply)
   ConnectorRetry(Int64,String)
   // The mesh directory's asks (mesh_plane.pion): its rosters, an endpoint mesh operation, the front's word on scopes.
   MeshRosters(Reply)

@@ -121,10 +121,103 @@ fn hub_route_slack_write(
   }
 }
 
+let HUB_FEISHU_STREAM_BODY_THRESHOLD : Int = 24576
+let HUB_FEISHU_MAX_STREAM_BODY : Int = 10000000
+
+fn hub_feishu_api_with(
+  workspace_dir : String,
+  uploads_dir_fn : () -> Result[String, String],
+  method_arg : String,
+  params : base_codec::Json,
+  file_path : String,
+  file_field : String,
+  file_name : String,
+  mime : String,
+  stream : (base_codec::Json, host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String],
+) -> Result[String, String] {
+  let (http_method, _) = host_connects::feishu_parse_method_and_path(method_arg)?
+  let (wire_params, body) = if file_path != "" {
+    let spec = host_connects::feishu_validate_multipart_args(http_method, file_path, file_field, file_name, mime, params)?
+    if workspace_dir == "" { return Err("session has no workspace directory") }
+    let file = match station_sys::file_open_ro_under_nofollow(workspace_dir, file_path) {
+      Ok(f) => f
+      Err(_) => return Err("file refused (must be a regular non-symlink file inside workspace): " + file_path)
+    }
+    if file.size < 0L || file.size > host_connects::FEISHU_API_MAX_UPLOAD_BYTES {
+      let _ = file.close()
+      return Err("feishu_api upload file exceeds size limit: " + file_path)
+    }
+    let fields_pairs : Array[(String, base_codec::Json)] = []
+    for kv in spec.fields { fields_pairs.push((kv.0, base_codec::json_str(kv.1))) }
+    let mp = base_codec::json_obj([
+      ("field", base_codec::json_str(spec.field)),
+      ("filename", base_codec::json_str(spec.filename)),
+      ("size", base_codec::json_int64(file.size)),
+      ("mime", base_codec::json_str(spec.mime)),
+      ("fields", base_codec::json_obj(fields_pairs)),
+    ])
+    let wp_pairs : Array[(String, base_codec::Json)] = [("multipart", mp)]
+    match spec.query { Some(q) => wp_pairs.push(("query", q)); None => () }
+    let stream_body = if file.size == 0L {
+      let _ = file.close()
+      host_mesh::HubConnectorBody::EmptyData
+    } else {
+      host_mesh::HubConnectorBody::File(file)
+    }
+    (base_codec::json_obj(wp_pairs), stream_body)
+  } else if http_method != "GET" {
+    let (query_opt, body_obj) = host_connects::feishu_extract_non_get_query_and_body(params)
+    let body_str = base_codec::json_stringify(body_obj)
+    let body_len = body_str.to_bytes().length()
+    if body_len > HUB_FEISHU_MAX_STREAM_BODY {
+      return Err("feishu_api request body exceeds 10 MB")
+    }
+    if body_len > HUB_FEISHU_STREAM_BODY_THRESHOLD {
+      let wp_pairs : Array[(String, base_codec::Json)] = [("streamedBody", base_codec::json_bool(true))]
+      match query_opt { Some(q) => wp_pairs.push(("query", q)); None => () }
+      (base_codec::json_obj(wp_pairs), host_mesh::HubConnectorBody::Raw(body_str))
+    } else {
+      (params, host_mesh::HubConnectorBody::Empty)
+    }
+  } else {
+    (params, host_mesh::HubConnectorBody::Empty)
+  }
+  let args = base_codec::json_arr([base_codec::json_str(method_arg), wire_params])
+  let response = stream(args, body)?
+  let meta = response.json()
+  if prop(meta, "feishuFile") is Obj(_) {
+    let bytes = response.raw.unwrap_or("").to_bytes()
+    let dir = uploads_dir_fn()?
+    let _ = station_sys::mkdir_p(dir)
+    let ct = field(prop(meta, "feishuFile"), "contentType")
+    let disp = field(prop(meta, "feishuFile"), "disposition")
+    let fname = if disp != "" || ct != "" { host_connects::feishu_sanitize_download_name(disp, ct) } else { "feishu-file" }
+    let path = write_unique_upload_excl(dir, fname, bytes)?
+    return Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("size", base_codec::json_int(bytes.length())),
+      ("contentType", prop(prop(meta, "feishuFile"), "contentType")),
+    ])))
+  }
+  if prop(meta, "feishuJson") is Bool(true) {
+    let raw_json = match response.raw {
+      Some(s) => s
+      None => return Err("The Hub connector returned no streamed JSON body")
+    }
+    match base_codec::json_parse(raw_json) {
+      Ok(_) => ()
+      Err(_) => return Err("The Hub connector returned invalid streamed JSON")
+    }
+    return host_connects::feishu_format_json_response(workspace_dir, raw_json)
+  }
+  let inline_json = base_codec::json_stringify(prop(meta, "answer"))
+  host_connects::feishu_format_json_response(workspace_dir, inline_json)
+}
+
 fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : base_codec::Json) -> Result[String,String] {
   let id = remote_hub_wire_id(job.data,job.connect_id)
-  let args = base_codec::json_arr([base_codec::json_str(job.method_arg),params])
   if job.is_slack {
+    let args = base_codec::json_arr([base_codec::json_str(job.method_arg),params])
     let r = hub_surface_call(job.stop,plane,job.want_ws,id,"api",args)?
     let answer = prop(prop(r,"result"),"answer")
     // (a single-session connect has one route for all its threads: never one a thread)
@@ -139,16 +232,23 @@ fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : 
     )
     return Ok(base_codec::json_stringify(answer))
   }
-  let response = plane.connector_stream(job.stop,job.want_ws,id,"api",args,None)?
-  let meta = response.json()
-  if !(prop(meta,"feishuFile") is Obj(_)) { return Ok(base_codec::json_stringify(prop(meta,"answer"))) }
-  let bytes = response.raw.unwrap_or("").to_bytes()
   let root = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = match uploads_of_session(job.data, job.session, root) {
-    Some(u) => u
-    None => return Err("cannot open the chat's uploads")
-  }
-  let _ = station_sys::mkdir_p(dir)
-  let path = write_unique_upload_excl(dir,"feishu-file",bytes)?
-  Ok(base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length())),("contentType",prop(prop(meta,"feishuFile"),"contentType"))])))
+  hub_feishu_api_with(
+    root,
+    fn() -> Result[String, String] {
+      match uploads_of_session(job.data, job.session, root) {
+        Some(u) => Ok(u)
+        None => Err("cannot open the chat's uploads")
+      }
+    },
+    job.method_arg,
+    params,
+    job.file_path,
+    job.file_field,
+    job.file_name,
+    job.mime,
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      plane.connector_stream_body(job.stop, job.want_ws, id, "api", args, body)
+    },
+  )
 }

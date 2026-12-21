@@ -541,16 +541,52 @@ fn execute_connect_call(
       let raw_resp = match (w_opt, entry.kind) {
         (Some(w), "slack") => host_connects::slack_api_call(w, data, local, workspace, home_str, api_method, api_params)?
         (Some(w), "feishu") => {
-          let (resp, head) = host_connects::feishu_api_call_with_head(w, data, local, workspace, home_str, api_method, api_params)?
-          let ct = host_connects::http_header_value(head, "content-type")
-          if ct != "" && !http::ascii_lower(ct).contains("json") {
-            let disp = host_connects::http_header_value(head, "content-disposition")
-            let ff : Array[(String, base_codec::Json)] = [("contentType", base_codec::json_str(ct))]
-            if disp != "" { ff.push(("disposition", base_codec::json_str(disp))) }
-            let result = base_codec::json_obj([("feishuFile", base_codec::json_obj(ff))])
-            return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", result)]), Some(resp.to_bytes())))
+          let mp = prop(api_params, "multipart")
+          if mp is Obj(_) {
+            let staged_path = field(mp, "stagedPath")
+            let fname = field(mp, "filename")
+            let claim_req = base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(staged_path)), ("name", base_codec::json_str(fname))])])
+            let (claimed, dirs) = claim_connect_upload_files(uploads, owner, claim_req)?
+            if claimed.length() != 1 {
+              cleanup_connect_upload_dirs(dirs)
+              return Err("that file did not come here")
+            }
+            let (file_p, _, file_sz) = claimed[0]
+            if file_sz < 0L || file_sz > host_connects::FEISHU_API_MAX_UPLOAD_BYTES {
+              cleanup_connect_upload_dirs(dirs)
+              return Err("feishu_api upload file exceeds size limit")
+            }
+            let file_bytes = match station_sys::read_file_strict(file_p) {
+              Ok(b) => b
+              Err(_) => { cleanup_connect_upload_dirs(dirs); return Err("staged upload file could not be read") }
+            }
+            cleanup_connect_upload_dirs(dirs)
+            let (http_method, _) = host_connects::feishu_parse_method_and_path(api_method)?
+            let mp_fields = prop(mp, "fields")
+            let mp_base = if mp_fields is Obj(_) { mp_fields } else { base_codec::json_obj([]) }
+            let mp_q = prop(api_params, "query")
+            let mp_params = if mp_q is Obj(_) { with_key(mp_base, "query", mp_q) } else { mp_base }
+            let spec = host_connects::feishu_validate_multipart_args(http_method, fname, field(mp, "field"), fname, field(mp, "mime"), mp_params)?
+            let (is_json, body_bytes, ct, disp) = host_connects::feishu_api_call_multipart_raw(w, peer_stop(stop), data, local, workspace, home_str, api_method, spec, file_bytes)?
+            if !is_json {
+              let ff : Array[(String, base_codec::Json)] = [("contentType", base_codec::json_str(ct))]
+              if disp != "" { ff.push(("disposition", base_codec::json_str(disp))) }
+              let result = base_codec::json_obj([("feishuFile", base_codec::json_obj(ff))])
+              return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", result)]), Some(body_bytes)))
+            }
+            body_bytes.to_string()
+          } else {
+            let (resp, head) = host_connects::feishu_api_call_with_head(w, data, local, workspace, home_str, api_method, api_params)?
+            let ct = host_connects::http_header_value(head, "content-type")
+            if ct != "" && !http::ascii_lower(ct).contains("json") {
+              let disp = host_connects::http_header_value(head, "content-disposition")
+              let ff : Array[(String, base_codec::Json)] = [("contentType", base_codec::json_str(ct))]
+              if disp != "" { ff.push(("disposition", base_codec::json_str(disp))) }
+              let result = base_codec::json_obj([("feishuFile", base_codec::json_obj(ff))])
+              return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", result)]), Some(resp.to_bytes())))
+            }
+            resp
           }
-          resp
         }
         (None, "slack") | (None, "feishu") => return Err("world unavailable")
         _ => return Err("that connect has no such call")
