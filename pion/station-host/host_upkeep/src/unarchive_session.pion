@@ -102,7 +102,7 @@ fn profile_homes_from_disk(data : String) -> Array[(String, String)] {
       for e in entries {
         let id = match base_codec::json_get(e, "id") { Some(Str(s)) => s; _ => continue }
         let home = match base_codec::json_get(e, "home") { Some(Str(s)) if s != "" => s; _ => continue }
-        out.push((id, if home.starts_with("/") { home } else { data + "/" + home }))
+        out.push((id, station_sys::resolve_under(data, home)))
       }
     }
     _ => ()

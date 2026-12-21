@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_usage"
@@ -514,7 +515,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     })
     let homes : Array[base_codec::Json] = []
     match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
-      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
+      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(station_sys::resolve_under(data, h))) } } }
       _ => ()
     }; _ => () }
     let use_first = first_sweep

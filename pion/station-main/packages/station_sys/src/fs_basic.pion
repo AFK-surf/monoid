@@ -35,6 +35,28 @@ pub fn normalize_realpath_for_os(is_win : Bool, path : String) -> String {
   path.replace("\\", "/")
 }
 
+pub fn is_abs_path_for(is_win : Bool, path : String) -> Bool {
+  if path.starts_with("/") { return true }
+  if !is_win { return false }
+  if path.starts_with("\\") { return true }
+  if path.length() < 3 || path.code_unit_at(1) != 58 { return false }
+  let c = path.code_unit_at(0)
+  let sep = path.code_unit_at(2)
+  ((65 <= c && c <= 90) || (97 <= c && c <= 122)) && (sep == 47 || sep == 92)
+}
+
+pub fn is_abs_path(path : String) -> Bool { is_abs_path_for(fs::is_windows(), path) }
+
+pub fn resolve_under_for(is_win : Bool, base : String, path : String) -> String {
+  if path == "" { return base }
+  if is_abs_path_for(is_win, path) || base == "" { return path }
+  base + "/" + path
+}
+
+pub fn resolve_under(base : String, path : String) -> String {
+  resolve_under_for(fs::is_windows(), base, path)
+}
+
 pub fn realpath_err(path : String) -> Result[String, Int] {
   match fs::canonicalize_existing(require_world(), path) {
     Err(e) => Err(if e.kind == ioerr::ErrorKind::NotADirectory { -1 } else { fs_code(e) })

@@ -601,7 +601,7 @@ fn splash_recipe(p : ModelServerProbe, app : String) -> ModelServerRecipe {
     let splash_dir = match p.splash_data_dir {
       Some(raw) => {
         let trimmed = raw.trim()
-        if trimmed != "" && (trimmed.starts_with("/") || trimmed == "~" || trimmed.starts_with("~/")) {
+        if trimmed != "" && (station_sys::is_abs_path(trimmed) || trimmed == "~" || trimmed.starts_with("~/")) {
           expand_home_path(trimmed, p.home)
         } else {
           support

@@ -359,7 +359,7 @@ fn agent_homes_list(w : World, data : String) -> Option[Array[String]] {
     Valid(cfg) => match station_common::json_str_field(cfg, "agentHome") {
       Some(ah) if ah.trim() != "" => {
         let trimmed = ah.trim()
-        base = if trimmed.starts_with("/") { trimmed } else { data + "/" + trimmed }
+        base = station_sys::resolve_under(data, trimmed)
       }
       _ => ()
     }

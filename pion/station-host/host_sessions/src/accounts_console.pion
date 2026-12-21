@@ -208,7 +208,7 @@ fn renew_console_profile_core(
             found = true
             prev_key = field(acc, "key")
             let raw_home = field(p, "home")
-            home = if raw_home.starts_with("/") { raw_home } else { data + "/" + raw_home }
+            home = station_sys::resolve_under(data, raw_home)
           }
           break
         }

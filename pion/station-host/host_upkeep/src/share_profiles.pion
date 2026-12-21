@@ -238,7 +238,7 @@ fn allow_of(j : base_codec::Json) -> base_codec::Json { match j { Arr(_) => j; _
 // A profile's home as a path (relative ones under the data directory).
 fn home_of(data : String, p : base_codec::Json) -> String {
   let home = jstr(p,"home")
-  if home.starts_with("/") { home } else if home == "" { data + "/homes/" + jstr(p,"id") } else { data + "/" + home }
+  if home == "" { data + "/homes/" + jstr(p,"id") } else { station_sys::resolve_under(data, home) }
 }
 
 // ── config.json ──

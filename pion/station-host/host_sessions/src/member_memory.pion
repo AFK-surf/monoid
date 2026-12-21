@@ -54,7 +54,7 @@ fn memory_read(owner : TurnOwner, ask : host_mesh::MemberAsk) -> host_http::Repl
 // The station's agent home (config.json `agentHome`, in the data directory where it is not absolute).
 fn skills_agent_home(w : World, data : String) -> String {
   let agent = match disk_json(w, data + "/config.json") { Ok(c) => match base_codec::json_get(c, "agentHome") { Some(Str(a)) if a != "" => a; _ => "agent" }; Err(_) => "agent" }
-  if agent.starts_with("/") { agent } else { data + "/" + agent }
+  station_sys::resolve_under(data, agent)
 }
 
 let SKILL_HEAD_CACHE_MAX : Int = 512
@@ -221,7 +221,7 @@ fn skills_profile(w : World, data : String, ws : String, home : String, runtime 
   }
   let allowed : Array[base_codec::Json] = []
   for p in profiles { if !(base_codec::json_get(p, "enabled") is Some(Bool(false))) && serves(p) { allowed.push(p) } }
-  let home_of = fn(p : base_codec::Json) -> String { let h = field(p, "home"); if h.starts_with("/") { h } else { data + "/" + h } }
+  let home_of = fn(p : base_codec::Json) -> String { let h = field(p, "home"); station_sys::resolve_under(data, h) }
   let agy : Array[String] = []
   if runtime == Some("agy") { for p in allowed { if runtimes_of(p).contains("agy") { agy.push(home_of(p)) } } }
   if profile != "" { for p in profiles { if field(p, "id") == profile && serves(p) { return (Some(p), agy) } } }
@@ -258,7 +258,7 @@ fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : S
   let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
   // (a preset asked for: the skills its folders bring, presets.ts `get` of the workspace's presets.json)
   let (preset_dirs, preset_name) = preset_skill_dirs(w, ws_home, param("preset"))
-  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
+  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(station_sys::resolve_under(data, h)) }; None => None }
   let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
     fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
@@ -305,7 +305,7 @@ fn session_resolved_skills(w : World, data : String, row : Map[String, base_code
       Err(_) => ()
     }
   }
-  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
+  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(station_sys::resolve_under(data, h)) }; None => None }
   let ws_skills_dir = if cwd_col != "" { None } else { Some(ws_home + "/skills") }
   let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },

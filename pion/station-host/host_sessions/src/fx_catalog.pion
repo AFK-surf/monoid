@@ -190,7 +190,7 @@ fn fx_home_abs(home : String) -> String {
 }
 
 fn fx_abs_path(p : String) -> String {
-  if p.starts_with("/") { return p }
+  if station_sys::is_abs_path(p) { return p }
   match station_sys::getcwd() { Some(cwd) => cwd + "/" + p; None => p }
 }
 

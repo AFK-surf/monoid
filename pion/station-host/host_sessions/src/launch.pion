@@ -281,7 +281,7 @@ fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime
   let access = prop(j,"access")
   let home = field(j,"home")
   if home == "" { return Err("session profile has no home") }
-  let dir = if home.starts_with("/") { home } else { data + "/" + home }
+  let dir = station_sys::resolve_under(data, home)
   let base = station_drivers::Profile::default(id,profile_own_runtime(j,runtime),dir)
   let env : Array[(String,String)] = []
   match prop(j,"env") {

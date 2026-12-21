@@ -130,7 +130,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
                 let text = b.to_string().trim()
                 if text.starts_with("gitdir: ") {
                   let given = text.slice(8, text.length()).trim()
-                  let target = if given.starts_with("/") { given } else { dir + "/" + given }
+                  let target = station_sys::resolve_under(dir, given)
                   try_remove_admin(target)
                 }
               }
