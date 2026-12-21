@@ -1200,26 +1200,68 @@ fn chat_said_all(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase:
 }
 
 ///|
-/// What the list reads of chat `r`'s last message (its view `view`'s, else of those `src` keeps by key: the last of its
-/// keys, never read whole), as it changes.
-fn chat_said_last(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Option[sfbase::ChatSaid] {
-  let v = view()
-  guard v.messages.is_empty() else { return collections::opt_map(collections::arr_last(v.messages), sfbase::chat_said_of_message) }
-  match sfbase::chat_messages(src, r) {
-    Some(ms) => collections::opt_bind(collections::arr_last(ms.keys()), fn(k) { ms.said(k) })
-    Option::None => Option::None
-  }
-}
-
-///|
-/// The newest of chat `r`'s messages' seqs (-1: none), as chat_said_last reads them: its last.
+/// The newest of chat `r`'s messages' seqs (-1: none), walking across any trailing joined cards.
 fn chat_said_latest(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Double {
   let v = view()
   guard v.messages.is_empty() else {
     return collections::arr_fold(v.messages, -1.0, fn(m, x) { if x.seq > m { x.seq } else { m } })
   }
-  match chat_said_last(src, r, view) {
-    Some(m) => m.seq
+  match sfbase::chat_messages(src, r) {
+    Some(ms) => {
+      let keys = ms.keys()
+      let mut best = -1.0
+      let mut i = keys.length() - 1
+      while i >= 0 {
+        match ms.said(keys[i]) {
+          Some(m) => {
+            if m.seq > best {
+              best = m.seq
+            }
+            if !m.has_card {
+              break
+            }
+          }
+          Option::None => ()
+        }
+        i = i - 1
+      }
+      best
+    }
+    Option::None => -1.0
+  }
+}
+
+///|
+/// The newest `notice_last_seq` of chat `r`'s messages (-1: none), walking across any trailing joined cards.
+fn chat_said_latest_notice(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Double {
+  let v = view()
+  guard v.messages.is_empty() else {
+    return collections::arr_fold(v.messages, -1.0, fn(best, x) {
+      let q = sfbase::chat_said_of_message(x).notice_last_seq
+      if q > best { q } else { best }
+    })
+  }
+  match sfbase::chat_messages(src, r) {
+    Some(ms) => {
+      let keys = ms.keys()
+      let mut best = -1.0
+      let mut i = keys.length() - 1
+      while i >= 0 {
+        match ms.said(keys[i]) {
+          Some(m) => {
+            if m.notice_last_seq > best {
+              best = m.notice_last_seq
+            }
+            if !m.has_card {
+              break
+            }
+          }
+          Option::None => ()
+        }
+        i = i - 1
+      }
+      best
+    }
     Option::None => -1.0
   }
 }
