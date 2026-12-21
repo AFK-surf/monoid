@@ -71,4 +71,19 @@ test("the console's build carries no core, and its first screen is small in ever
   const headers = readFileSync(join(out, "_headers"), "utf8");
   assert.doesNotMatch(headers, /immutable/, "a missing file answered with the page would be kept for good");
   assert.match(headers, /^\/build\.json\n {2}Cache-Control: no-store$/m);
+
+  // Guard the detail pane against flex shrinking and broken single-line ellipsis truncation.
+  const css = assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(join(out, "assets", f), "utf8")).join("\n");
+  const rulesFor = (pattern: RegExp) => [...css.matchAll(pattern)].map((m) => m[1]!).join(";");
+  const detailChild = rulesFor(/\.console_detail__[\w-]+\s*>\s*\*\{([^}]*)\}/g);
+  const switchRow = rulesFor(/\.parts_switchRow__[\w-]+\{([^}]*)\}/g);
+  const switchRowText = rulesFor(/\.parts_switchRowText__[\w-]+\{([^}]*)\}/g);
+  const grow = rulesFor(/\.console_grow__[\w-]+\{([^}]*)\}/g);
+  const growStack = rulesFor(/\.console_growStack__[\w-]+\{([^}]*)\}/g);
+  assert.match(detailChild, /\bflex-shrink:\s*0\b/, "detail pane children keep their own height while scrolling");
+  assert.match(switchRow, /\bflex-shrink:\s*0\b/, "switch rows never shrink below their wrapped text height");
+  assert.match(switchRowText, /\bmin-width:\s*0\b/, "switch row text may shrink horizontally to wrap cleanly");
+  assert.match(grow, /\btext-overflow:\s*ellipsis\b/, "single-line grow spans truncate with an ellipsis");
+  assert.doesNotMatch(grow, /\bdisplay:\s*grid\b/, "single-line grow spans stay non-grid so ellipsis applies");
+  assert.match(growStack, /\bdisplay:\s*grid\b/, "stacked title/hint rows keep grid layout");
 });

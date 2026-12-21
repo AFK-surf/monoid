@@ -103,6 +103,8 @@ export const detail = style({
   background: vars.sidebar, fontSize: vars.textUi,
   "@media": { [NARROW]: { padding: "24px 18px 60px" } },
 });
+// Children keep their own height while the pane scrolls, rather than shrinking down to a minHeight or 0.
+globalStyle(`${detail} > *`, { flexShrink: 0 });
 export const detailHead = style({ display: "flex", alignItems: "flex-start", gap: "12px", marginBottom: "18px" });
 export const detailTitle = style({ flex: "1", minWidth: "0", display: "grid" });
 globalStyle(`${detailTitle} > b`, { fontSize: vars.textTitle, fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis" });
@@ -127,14 +129,16 @@ export const line = style({
   },
 });
 globalStyle(`${line} > svg`, { flex: "none", color: vars.subtle });
-export const grow = style({ flex: "1", minWidth: "0", display: "grid", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+export const grow = style({ flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+/** A stacked title and hint beside a row's actions, each line truncating or wrapping on its own. */
+export const growStack = style({ flex: "1", minWidth: "0", display: "grid" });
 export const hint = style({ fontSize: vars.textMeta, color: vars.muted, whiteSpace: "normal", overflowWrap: "anywhere" });
 /** A switch or buttons beside a title and its hint: on the title's line, however many lines the hint takes (never centred on them). */
 export const switchLine = style({
   alignItems: "flex-start", paddingTop: "7px", paddingBottom: "7px",
   selectors: { "&[data-tight]": { paddingTop: "7px", paddingBottom: "7px", paddingRight: "4px" } },
 });
-export const switchTitle = style({ lineHeight: "22px" });
+export const switchTitle = style({ lineHeight: "22px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 /** As tall as the title's line, so what it holds (a 32px button too) is centred on that line. */
 export const switchBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
 export const lineAside = style({ flex: "none", fontSize: vars.textMeta, color: vars.muted, whiteSpace: "nowrap" });

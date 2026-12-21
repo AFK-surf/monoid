@@ -86,8 +86,8 @@ export const switchThumbSmall = style({
   selectors: { "&[data-state=\"checked\"]": { transform: "translateX(12px)" } },
 });
 /** Its switch beside the first line of the words, however many lines they take (22px, the switch's height). */
-export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px" });
-export const switchRowText = style({ flex: "1", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
+export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px", flexShrink: 0 });
+export const switchRowText = style({ flex: "1", minWidth: "0", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
 /** Its switch as tall as the title's line, so it is centred on that line however many the description takes. */
 export const switchRowBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
 /** A line among a panel's lines (an admin's detail): on their ground, as tall as one, 8 between. */
