@@ -63,12 +63,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let mut unposted_all_done = false
   let mut unposted_said = ""
   if text_column(row,"declared") == "all_done" && text_column(row,"about_ts") == "" && !run.progress_post && !cmft_host_isolated(db, key) {
-    let from_live = unposted_said_text(owner, key, run.turn)
-    let said = if from_live != "" {
-      from_live
-    } else {
-      match owner.nudging.get(key) { Some(n) => n.answer.trim(); None => "" }
-    }
+    let said = unposted_said_text(owner, key, run.turn)
     if said != "" {
       match is_unreplied_person_turn_in_tx(db, key, row) {
         Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
