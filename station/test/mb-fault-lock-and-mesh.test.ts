@@ -14,10 +14,11 @@
 // a chain) and the other lets in and closes devices by it at once. As
 // src/mesh/serve.ts, src/cloud/state.ts and src/mesh/lock-sync.ts hold them for the TypeScript station (lock-forks,
 // lock-left-out, lock-told-out, door, lock-moved, lock-bodies, lock-moved-pin, device-builds).
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as nodeSign, verify as nodeVerify, type KeyObject } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { type AddressInfo, createServer as tcpServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -89,20 +90,70 @@ function toolsPath(): string {
 }
 const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...readerEnv(), ...more });
 
+// Cleanup can overlap the next test. Keep each wait and each live station in the SIGUSR2 report.
+const waits = new Set<() => string>();
+const live = new Set<Launched>();
+function reportWaits() {
+  const text = [...waits].map((describe) => describe() + "\n").join("");
+  const dir = process.env.STILLFAIL_TEST_HUNG;
+  // setup-env.mjs writes the test and handles first.
+  if (dir) appendFileSync(join(dir, String(process.pid)), text);
+  else process.stderr.write(text);
+}
+process.on("SIGUSR2", reportWaits);
+after(() => { process.off("SIGUSR2", reportWaits); });
+
+async function track<T>(describe: () => string, work: () => Promise<T>): Promise<T> {
+  waits.add(describe);
+  try {
+    return await work();
+  } finally {
+    waits.delete(describe);
+  }
+}
+
+function stationInfo(run: Launched, port = run.meshPort()) {
+  return `pid=${run.child.pid} port=${port} stderr ${run.err().slice(-2000)}`;
+}
+
+// A dial and its hello share one deadline. An operation inside given() also inherits its remaining time.
+const deadline = new AsyncLocalStorage<number>();
+const endTime = (ms = 20_000) => Math.min(deadline.getStore() ?? Infinity, performance.now() + ms);
+class WaitExpired extends Error {}
+async function bounded<T>(describe: () => string, work: (givenUp: Promise<void>) => Promise<T>, end = endTime()): Promise<T> {
+  const cancel = Promise.withResolvers<void>();
+  const expired = Promise.withResolvers<never>();
+  if (end <= performance.now()) throw new WaitExpired(`timed out: ${describe()}`);
+  // timer: cancel the native dial and fail even if the stream never answers.
+  const timer = setTimeout(() => {
+    expired.reject(new WaitExpired(`timed out: ${describe()}`));
+  }, end - performance.now());
+  try {
+    return await track(describe, () => Promise.race([work(cancel.promise), expired.promise]));
+  } finally {
+    clearTimeout(timer);
+    cancel.resolve();
+  }
+}
+
 /// Looked at until `f` gives something (real processes: every 50 ms), failing with `what` after `ms`.
 async function given<T>(what: string, f: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 20_000, detail: () => string = () => ""): Promise<T> {
-  const until = performance.now() + ms;
-  let last: unknown = null;
-  for (;;) {
-    try {
-      const v = await f();
-      if (v !== null && v !== undefined && v !== false) return v as T;
-    } catch (e) {
-      last = e;
+  const describe = () => `given ${what} ${[...live].map((run) => stationInfo(run)).join("\n")}`;
+  const until = endTime(ms);
+  return track(describe, () => deadline.run(until, async () => {
+    let last: unknown = null;
+    for (;;) {
+      try {
+        const v = await f();
+        if (v !== null && v !== undefined && v !== false) return v as T;
+      } catch (e) {
+        if (e instanceof WaitExpired) throw e;
+        last = e;
+      }
+      if (performance.now() > until) throw new Error(`never came (${ms}ms): ${describe()}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
+      await new Promise((r) => setTimeout(r, 50));
     }
-    if (performance.now() > until) throw new Error(`never came (${ms}ms): ${what}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  }));
 }
 
 const readJson = (p: string) => {
@@ -254,24 +305,28 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     return port;
   };
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-  const next = (what: string, ok: (m: any) => boolean) => new Promise<any>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`never said: ${what}; said ${JSON.stringify(said)}; stderr ${err.slice(-3000)}`)), 20_000);
-    const look = () => {
-      const found = said.find(ok);
-      if (found !== undefined) {
-        clearTimeout(timer);
-        resolve(found);
-      } else waiters.push(look);
-    };
-    look();
-  });
+  const next = (what: string, ok: (m: any) => boolean) => bounded(
+    () => `never said: ${what}; said ${JSON.stringify(said)}; ${stationInfo(run)}`,
+    () => new Promise<any>((resolve) => {
+      const look = () => {
+        const found = said.find(ok);
+        if (found !== undefined) resolve(found);
+        else waiters.push(look);
+      };
+      look();
+    }),
+  );
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
       channel.write(`${JSON.stringify({ op: "stop" })}\n`);
-      assert.equal(await ended, 0, err.slice(-3000));
+      const describe = () => `stop ${stationInfo(run)}`;
+      assert.equal(await track(describe, () => ended), 0, err.slice(-3000));
     }
   };
-  return { child, next, err: () => err, meshPort, stop };
+  const run: Launched = { child, next, err: () => err, meshPort, stop };
+  live.add(run);
+  void ended.then(() => live.delete(run));
+  return run;
 }
 
 type Station = { id: string; name: string; data: string; port: number; run: Launched };
@@ -391,29 +446,54 @@ type Device = {
 };
 type Hello = { conn: Connection; line: any; renew: (line: unknown) => Promise<any> };
 
+const targets = new WeakMap<Connection, () => string>();
+
 /// A device's connection to a station: its hello (its credential and its base key's proof of the endpoint, and what
 /// else `lock` brings), the station's line, and its later lines (renewals) on the same stream.
 async function hello(s: Station, d: Device, credential: string, ws: string, more: Record<string, unknown> = {}): Promise<Hello> {
-  const conn = await given(`connected to ${s.name}`, () => d.endpoint.connect({ id: s.id, ips: [`127.0.0.1:${s.port}`] }, ADMIN));
-  const first = await conn.openBi();
-  const lock = { device: d.dev.base.hex, proof: d.dev.base.sign(endpointBytes(ws, d.endpoint.id())), ...more };
-  await write(first, { credential, protocol: 2, lock });
-  const reader = new Reader(first);
-  const line = await reader.line();
-  return { conn, line, renew: async (l) => { await write(first, l); return reader.line(); } };
+  const end = endTime();
+  const { run, port } = s;
+  const target = () => stationInfo(run, port);
+  const conn = await given(`connected to ${s.name}`, () => bounded(
+    () => `connect ${target()}`,
+    (givenUp) => d.endpoint.connect({ id: s.id, ips: [`127.0.0.1:${port}`] }, ADMIN, undefined, givenUp),
+    end,
+  ));
+  targets.set(conn, target);
+  let stage = "open";
+  return bounded(() => `hello ${stage} ${target()}`, async () => {
+    const first = await conn.openBi();
+    const lock = { device: d.dev.base.hex, proof: d.dev.base.sign(endpointBytes(ws, d.endpoint.id())), ...more };
+    stage = "write";
+    await write(first, { credential, protocol: 2, lock });
+    const reader = new Reader(first);
+    stage = "read";
+    const line = await reader.line();
+    const renew = (l: unknown) => bounded(() => `hello renew ${target()}`, async () => {
+      await write(first, l);
+      return reader.line();
+    });
+    return { conn, line, renew };
+  }, end);
 }
 
 async function ask(conn: Connection, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<[number, any]> {
-  const stream = await conn.openBi();
-  await write(stream, { method, path, headers: { "content-type": "application/json", ...headers } });
-  if (body !== undefined) await stream.write(Buffer.from(JSON.stringify(body)));
-  await stream.finish();
-  const reader = new Reader(stream);
-  const head = await reader.line();
-  const rest = (await reader.rest()).toString();
-  let json: any = rest;
-  try { json = JSON.parse(rest || "null"); } catch {}
-  return [head.status, json];
+  let stage = "open";
+  return bounded<[number, any]>(() => `ask ${method} ${path} ${stage} ${targets.get(conn)!()}`, async () => {
+    const stream = await conn.openBi();
+    stage = "write";
+    await write(stream, { method, path, headers: { "content-type": "application/json", ...headers } });
+    if (body !== undefined) await stream.write(Buffer.from(JSON.stringify(body)));
+    await stream.finish();
+    const reader = new Reader(stream);
+    stage = "head";
+    const head = await reader.line();
+    stage = "body";
+    const rest = (await reader.rest()).toString();
+    let json: any = rest;
+    try { json = JSON.parse(rest || "null"); } catch {}
+    return [head.status, json];
+  });
 }
 
 /// Refused at the hello for the lock: not let in, told so, closed as refused (door.mbt: code 1), not as the station
