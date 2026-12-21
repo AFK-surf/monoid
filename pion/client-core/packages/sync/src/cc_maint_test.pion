@@ -710,6 +710,15 @@ test "a step stuck at its least backs off twice as long each time to a minute, t
   s.dispose()
 }
 
+fn mt_queue_prune(core : ClientCore) -> Unit {
+  mt_run(
+    core.db,
+    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
+    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
+  )
+  core.maint_prune()
+}
+
 test "a task backed off holds none behind it: another goes at once, to its end, at the same time" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
@@ -717,12 +726,7 @@ test "a task backed off holds none behind it: another goes at once, to its end, 
   mt_halve_to_one(core)
   // (jobs over past what is kept, let go of a few steps' worth)
   mt_waiting(s, false)
-  mt_run(
-    core.db,
-    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
-    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
-  )
-  core.maint_prune()
+  mt_queue_prune(core)
   // (the stuck one first, as the one picked)
   let prune : Array[MaintTask] = []
   for p in core.maint.pending {
@@ -1088,4 +1092,54 @@ test "room.trim waits again after foreground activity between steps" {
   mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "second step held back")
   let _ = core.maint_turn(now + store::MAINT_IDLE_MS, q, false)
   mt_trim_done(core, s, path, start, 2)
+}
+
+fn mt_closed_jobs(core : ClientCore) -> Int {
+  sql::col_int(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 0")[0], 0)
+}
+
+test "jobs.prune waits for foreground quiet before the first scan and after each new request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  mt_queue_prune(core)
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let wait = fn(since : Int64) {
+    let q = Some(maint_quiet_of(since, false, false))
+    let start = s.ran.length()
+    let before = mt_closed_jobs(core)
+    mt_must(core.maint_turn(since, q, false) == Some(store::MAINT_IDLE_MS), "full wait")
+    mt_must(core.maint_turn(since + 713L, q, false) == Some(store::MAINT_IDLE_MS - 713L), "remaining wait")
+    mt_must(core.maint_turn(since + store::MAINT_IDLE_MS - 1L, q, false) == Some(1L), "last millisecond")
+    mt_must(mt_closed_jobs(core) == before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 0, "no early delete or scan")
+    let _ = core.maint_turn(since + store::MAINT_IDLE_MS, q, false)
+    mt_must(mt_closed_jobs(core) < before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") > 0, "prune at the deadline")
+  }
+  wait(rt.now())
+  mt_must(core.maint_has("jobs.prune") && mt_closed_jobs(core) > store::CLOSED_JOBS_KEPT, "more than one step")
+  let request = rt.now() + store::MAINT_IDLE_MS
+  wait(request)
+  let q = Some(maint_quiet_of(request, false, false))
+  for _ in 0..<50 {
+    if !core.maint_has("jobs.prune") { break }
+    let _ = core.maint_turn(request + store::MAINT_IDLE_MS, q, false)
+  }
+  mt_must(!core.maint_has("jobs.prune") && mt_closed_jobs(core) == store::CLOSED_JOBS_KEPT, "retention limit")
+  s.dispose()
+}
+
+test "jobs.prune runs immediately while hidden or without foreground tracking" {
+  for hidden in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = mt_core(rt, s)
+    mt_queue_prune(core)
+    core.maint_only("jobs.prune")
+    core.maint_begin()
+    let before = mt_closed_jobs(core)
+    let _ = if hidden { core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), false) } else { mt_turn(core) }
+    mt_must(core.maint_last_step_name() == "jobs.prune" && mt_closed_jobs(core) < before, "first turn prunes")
+    s.dispose()
+  }
 }
