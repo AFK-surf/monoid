@@ -25,6 +25,7 @@ test("a station release includes every worker built, including workers in new di
     file("station/dist/stale/old-worker.js");
     file("mock-bin/node", `#!/bin/sh
 set -eu
+if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
@@ -95,6 +96,7 @@ test("a bundle told the station is built reuses station/dist", { skip: process.p
     file("station/dist/main.js", "built before");
     file("mock-bin/node", `#!/bin/sh
 set -eu
+if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;;

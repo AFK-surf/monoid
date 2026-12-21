@@ -12,6 +12,7 @@
 //
 //   node scripts/native.ts path <part> [target]        where it is (a directory), getting or building it first
 //   node scripts/native.ts file <part> [target]        its main file (mesh.node, stillfail-runner, …)
+//   node scripts/native.ts files <target> <part>…      each main file in order, one per line
 //   node scripts/native.ts file-key <part> <target> <key>  a prebuilt part by its already computed key (never builds)
 //   node scripts/native.ts key <part> [target]         its key
 //   node scripts/native.ts fetch <part> [target]       into the cache, never building (fails when not prebuilt)
@@ -2495,7 +2496,7 @@ const mainFile = (part: string, target: Target, dir: string) => join(dir, P(part
 
 async function main(argv: string[]) {
   const [cmd, ...args] = argv;
-  useTree = ["status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
+  useTree = ["files", "status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
   switch (cmd) {
     case "key": { const [p, t] = pair(args); console.log(key(p, t)); return; }
     // A Windows release's programs (scripts/station-bundle.sh): check-win DIR TARGET [--redist NAME]…
@@ -2508,6 +2509,19 @@ async function main(argv: string[]) {
     }
     case "path": { const [p, t] = pair(args); console.log(await get(p, t)); return; }
     case "file": { const [p, t] = pair(args); console.log(mainFile(p, t, await get(p, t))); return; }
+    case "files": {
+      const [target, ...parts] = args;
+      if (!target || !parts.length) throw new Error("usage: native.ts files <target> <part>…");
+      const files: string[] = [];
+      for (const part of parts) {
+        const [p, t] = pair([part, target]);
+        const file = mainFile(p, t, await get(p, t));
+        if (/[\r\n]/.test(file)) throw new Error("newline in native path");
+        files.push(file);
+      }
+      console.log(files.join("\n"));
+      return;
+    }
     case "file-key": {
       const [p, target, k] = args;
       if (!p || !target || !k || args.length !== 3 || !/^[0-9a-f]{24}$/.test(k) || !P(p).targets.includes(target as Target)) {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { key } from "../scripts/native.ts";
+import { filesOf, key } from "../scripts/native.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -58,6 +58,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "mock-bin/node",
     `#!/bin/sh
 set -eu
+if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts)
     [ "$2" != check-win ] || exit 0
@@ -400,4 +401,32 @@ test("a change to scripts/native.ts alone runs the key check, the root's tests o
   assert.ok(gate, "its step is gated by touches '<paths>' on the line before");
   for (const f of ["scripts/native.ts", "test/station-pion-bundle.test.ts"]) assert.match(f, new RegExp(gate!), `${f} selects it`);
   assert.doesNotMatch("scripts/plan.sh", new RegExp(gate!));
+});
+
+test("files returns file's exact paths in order, or no paths on failure", t => {
+  const cache = mkdtempSync(join(tmpdir(), "native files "));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const target = "win32-arm64";
+  const parts = ["launcher", "mesh", "runner", "rescue", "cli", "updater", "mar", "station-pion", "screen", "agent-desktop"];
+  const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/native.ts", ...args], {
+    cwd: repoRoot, encoding: "utf8", env: { ...process.env, STILLFAIL_NATIVE: "offline", STILLFAIL_NATIVE_CACHE: cache },
+  });
+  let expected = "";
+  for (const part of parts) {
+    const dir = join(cache, part, target + "-" + key(part, target));
+    for (const name of ["manifest.json", ...filesOf(part, target)]) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), "{}");
+    }
+    const single = run("file", part, target);
+    assert.equal(single.status, 0, single.stderr);
+    expected += single.stdout;
+  }
+  const batch = run("files", target, ...parts);
+  assert.equal(batch.status, 0, batch.stderr);
+  assert.equal(batch.stdout, expected);
+  const bad = run("files", target, "launcher", "helper");
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, "");
+  assert.match(bad.stderr, /helper has no target/);
 });
