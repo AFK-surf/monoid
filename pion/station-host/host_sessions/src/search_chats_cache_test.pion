@@ -681,3 +681,60 @@ test "search_chats_cache: sparse edits shorten oversized text before direct fill
   }
   db.close()
 }
+
+test "search_chats_cache: checkpointed fill, refresh and overflow read text before timestamps" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-checkpoint")
+  debug_assert(db.set_journal_wal().is_ok(), "WAL")
+  scc_ok(db.run("UPDATE entries SET text=hex(zeroblob(17000)) || ' checkpointword' WHERE thread=101 AND n=2", []), "overflow pages")
+  scc_ok(db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(102,2,'edit','102.2','person','sam@example.com','checkpointword edited',2100,1)",
+    [], 102L,
+  ), "sparse edit")
+  // No message joins for 107. Its stamp ties 101 at 1200, but its said is 0.
+  scc_ok(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(107,'chat','CHAT','t-107','checkpointword',1200,'s-1')", []), "empty chat")
+  let args = scc_args([("query", base_codec::json_str("checkpointword"))])
+  // A PRAGMA through sql_db invalidates the touch rings. Checkpoint on a separate
+  // connection so the named thread write still drives an incremental refresh.
+  let writer = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("open checkpoint connection")
+  }
+  debug_assert(writer.exec("PRAGMA schema_version").is_ok(), "open WAL")
+  for phase in 0..<3 {
+    if phase == 1 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title='changed' WHERE id=101", [], 101L), "refresh")
+    }
+    if phase == 2 {
+      scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) WHERE id=104", [], 104L), "overflow cache")
+    }
+    let checkpoint = writer.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+    debug_assert(checkpoint.rc == 0 && checkpoint.log_frames == 0 && checkpoint.checkpointed_frames == 0, "checkpoint")
+    let mut observed = false
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+      if sql.contains("LEFT JOIN thread_state") && sql.contains("AS first_text") && sql.contains("COALESCE(e.at") {
+        let text_at = sql.index_of("e.text")
+        debug_assert(text_at >= 0 && text_at < sql.index_of("COALESCE(e.at"), "read text before at: " + sql)
+        let corpus = sql.contains("typeof(t.project)")
+        let refresh = sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)")
+        if phase == (if !corpus { 2 } else if refresh { 1 } else { 0 }) { observed = true }
+      }
+    }))
+    let got = readops_chats::search_chat_list_at(db, args, SCC_NOW)
+    db.set_query_observer(None)
+    debug_assert(observed, "direct scan phase " + phase.to_string())
+    let threads = match got {
+      Ok(v) => prop(v, "threads")
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    debug_assert(cl_extract_ids(threads) == [102L, 101L, 107L], "stamp and said order")
+    let rows = values(threads)
+    debug_assert(field(rows[0], "firstText") == "checkpointword edited", "edited first")
+    debug_assert(field(prop(rows[0], "lastMessage"), "text") == "checkpointword edited", "edited last")
+    debug_assert(field(rows[1], "firstText") == "deploy alpha step", "distinct first")
+    debug_assert(field(prop(rows[1], "lastMessage"), "text").ends_with(" checkpointword"), "large last")
+    debug_assert(prop(rows[2], "lastMessage") is base_codec::Json::Null, "no last message")
+  }
+  writer.close()
+  db.close()
+}

@@ -90,6 +90,10 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
             VALUES ('sample','s1','sample','findthis','/work','token','exited',1,2,'log');
           INSERT INTO job_notices(job_id,at,text) VALUES ('sample',1,'finished');
           COMMIT`);
+        // Checkpoint seeded rows into the main DB so both cold and overflow exercise
+        // SQLite's checkpointed direct-overflow-read path deterministically instead
+        // of racing against the station's background checkpoint.
+        await given("wal checkpointed", () => (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number }).busy === 0, station.err);
       } finally { store.close(); }
 
       let seq = 0;

@@ -229,19 +229,19 @@ fn build_cached_session(
   }
 }
 
-let SEARCH_CORPUS_THREADS_COLS : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at, t.home, t.hidden_at, t.project, typeof(t.project) = 'text',\n" +
-"    COALESCE(e.at, t.created_at), COALESCE(e.at, 0)"
+let SEARCH_CORPUS_THREADS_HEAD : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at, t.home, t.hidden_at, t.project, typeof(t.project) = 'text'"
+let SEARCH_CORPUS_THREADS_STAMPS : String = ",\n    COALESCE(e.at, t.created_at), COALESCE(e.at, 0)"
 
-let SEARCH_CORPUS_THREADS_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS +
+let SEARCH_CORPUS_THREADS_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM threads t\n  " + CHAT_SAID
 
-let SEARCH_CORPUS_THREADS_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS_DIRECT +
+let SEARCH_CORPUS_THREADS_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM threads t\n  " + CHAT_SAID
 
-let SEARCH_CORPUS_REFRESH_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS +
+let SEARCH_CORPUS_REFRESH_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
 
-let SEARCH_CORPUS_REFRESH_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS_DIRECT +
+let SEARCH_CORPUS_REFRESH_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
 
 let SEARCH_CORPUS_SESSIONS_ALL_SQL : String = "SELECT key, ws, title, model, created_by, archived_at FROM sessions"
@@ -374,8 +374,9 @@ fn scan_corpus_threads(
       id: cur.json(0), id_i64: tid, title: cur.json(1), auto_title: cur.json(2),
       created_by: cur.json(3), created_at: cur.json(4), home: cur.json(5),
       hidden_at: cur.json(6), project: cur.json(7), project_is_text: cur.is_one(8),
-      stamp: cur.json(9), said: cur.json(10), said_text: match said { Some(v) => v; None => cur.json(11) },
-      first_text: match first { Some(v) => v; None => cur.json(12) },
+      said_text: match said { Some(v) => v; None => cur.json(9) },
+      first_text: match first { Some(v) => v; None => cur.json(10) },
+      stamp: cur.json(11), said: cur.json(12),
     }
     let row = build_cached_thread(r, r.first_text, r.said_text)
     if row.bytes > SEARCH_CORPUS_MAX_BYTES - bytes {
