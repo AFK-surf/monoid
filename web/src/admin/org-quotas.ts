@@ -98,3 +98,35 @@ export function saveInput(org: Partial<Guardrails> & { name: string; status: "ac
   }
   return Object.keys(input).length > 0 ? input : null;
 }
+
+export type PopupWindow = {
+  readonly closed: boolean;
+  opener: unknown;
+  location: { replace(url: string): void };
+  close(): void;
+};
+
+type SupportSession = { url: string; code: string; org: string };
+
+export function supportSessionUrl(res: SupportSession): string {
+  return `${res.url.replace(/\/$/, "")}/#support_code=${encodeURIComponent(res.code)}&org=${encodeURIComponent(res.org)}`;
+}
+
+// Reserve a tab during the click. A blocked popup must not consume a single-use code.
+export async function openSupportSession(
+  open: (url: string, target: string) => PopupWindow | null,
+  start: () => Promise<SupportSession>,
+  blockedError: () => Error,
+): Promise<void> {
+  const w = open("about:blank", "_blank");
+  if (!w) throw blockedError();
+  try {
+    const res = await start();
+    if (w.closed) return;
+    try { w.opener = null; } catch { /* The browser may restrict opener access. */ }
+    w.location.replace(supportSessionUrl(res));
+  } catch (error) {
+    try { w.close(); } catch { /* Keep the original error. */ }
+    throw error;
+  }
+}

@@ -177,6 +177,70 @@ test("support cannot change settings, assign ownership or admit the operator dir
   } finally { await h.close(); }
 });
 
+test("support cannot reactivate the operator or another account with the same email", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, operator, sub } = await orgSetUp(h, { platform_access_days: 7 });
+    const members = "/v1/orgs/" + org + "/members";
+    await rows(h, "INSERT INTO users (sub, email, email_lower, created_at) VALUES ('alice-alt', 'alice@example.test', 'alice@example.test', 1)");
+    await json(olga("POST", members, { emails: ["alice@example.test"] }));
+    const { call } = await enter(h, operator, org);
+    const accounts = await rows(h, "SELECT sub FROM users WHERE email_lower = 'alice@example.test'");
+    assert.equal(accounts.length, 2);
+    for (const { sub: target } of accounts) {
+      const path = members + "/" + target;
+      await json(olga("PATCH", path, { status: "suspended" }));
+      assert.deepEqual(await refused(call("PATCH", path, { status: "active" })), [403, "platform_admin_self_grant_forbidden"]);
+      assert.deepEqual(await rows(h, "SELECT status FROM org_members WHERE org = ? AND sub = ?", org, target), [{ status: "suspended" }]);
+    }
+    const other = members + "/" + sub.mia;
+    await json(olga("PATCH", other, { status: "suspended" }));
+    assert.equal((await json(call("PATCH", other, { status: "active" }))).status, "active");
+  } finally { await h.close(); }
+});
+
+test("suspension invalidates support sessions and codes but keeps the agreed end time", async () => {
+  const h = await harness();
+  try {
+    const { org, operator, olga } = await orgSetUp(h, { platform_access_days: 7 });
+    const admin = "/v1/admin/orgs/" + org;
+    const { call, token } = await enter(h, operator, org);
+    const pending = await issue(operator, org);
+    await json(operator("PATCH", admin, { status: "suspended" }));
+    await json(operator("PATCH", admin, { status: "active" }));
+    assert.deepEqual(await refused(call("GET", "/v1/me")), [401, "platform_access_ended"]);
+    assert.deepEqual(await refused(exchange(h, pending.code)), [401, "invalid_support_code"]);
+    assert.equal((await json(olga("GET", "/v1/orgs/" + org))).platform_access_until, token.platform_access_until);
+    const fresh = await enter(h, operator, org);
+    assert.equal((await json(fresh.call("GET", "/v1/me"))).support.platform_access_until, token.platform_access_until);
+  } finally { await h.close(); }
+});
+
+test("the org records entry only when a support code is successfully exchanged", async () => {
+  const h = await harness();
+  try {
+    const { org, operator, olga } = await orgSetUp(h, { platform_access_days: 7 });
+    const entries = async () => {
+      await h.settled();
+      return (await json(olga("GET", "/v1/orgs/" + org + "/audit?action=org.platform_access.enter"))).events;
+    };
+    const expired = await issue(operator, org);
+    assert.deepEqual(await entries(), []);
+    await later(h, 60);
+    assert.deepEqual(await refused(exchange(h, expired.code)), [401, "invalid_support_code"]);
+    assert.deepEqual(await entries(), []);
+    const pending = await issue(operator, org);
+    const now = await later(h, 5);
+    const session = await json(exchange(h, pending.code));
+    assert.equal(session.expires_at, now + 1800);
+    assert.deepEqual(await refused(exchange(h, pending.code)), [401, "invalid_support_code"]);
+    const events = await entries();
+    assert.equal(events.length, 1);
+    assert.deepEqual([events[0].actor_sub, events[0].actor_email], ["operator", ""]);
+    assert.deepEqual(JSON.parse(events[0].detail), { expires_at: session.expires_at });
+  } finally { await h.close(); }
+});
+
 test("revocation can retire only operator keys even while suspended, with separate audit identities", async () => {
   const h = await harness();
   try {
@@ -200,7 +264,6 @@ test("revocation can retire only operator keys even while suspended, with separa
     const pending = await issue(operator, org);
     await json(operator("PATCH", admin, { status: "suspended" }));
     assert.deepEqual(await refused(fresh.call("GET", "/v1/me")), [401, "platform_access_ended"]);
-    assert.deepEqual(await refused(exchange(h, pending.code)), [401, "platform_access_ended"]);
     assert.deepEqual(await refused(exchange(h, pending.code)), [401, "invalid_support_code"]);
     assert.deepEqual(await json(olga("POST", revoke, { revoke_keys: true })), { ok: true, revoked_keys: 1 });
     await json(operator("PATCH", admin, { status: "active" }));

@@ -665,6 +665,8 @@ export class DirectoryOrgs {
       for (const [column, value] of Object.entries(max)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
       if (policies.guests_policy !== undefined) moved = this.#dropGuests(id, null);
       if (suspending) {
+        this.#db.run("UPDATE orgs SET platform_access_gen = platform_access_gen + 1 WHERE id = ?", id);
+        this.#db.run("DELETE FROM org_support_codes WHERE org = ?", id);
         const wsMembers = this.#db.rows(
           "SELECT m.workspace, m.sub FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?",
           id,
@@ -756,11 +758,8 @@ export class DirectoryOrgs {
       this.#db.run("DELETE FROM org_support_codes WHERE expires_at <= ?", now);
       this.#db.run(`INSERT INTO org_support_codes (code_hash, org, operator_sub, operator_email, expires_at, created_at, audit_by, gen)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, hash, id, sub, email, expires, now, by, gen);
-      this.#audit(id, "operator", "org.platform_access.enter", { kind: "org", id, label: row.name as string },
-        { expires_at: Math.min(now + 1800, until) });
       return expires;
     });
-    this.#told(id, "audit");
     return { code, org: id, expires_at };
   }
 
@@ -772,14 +771,18 @@ export class DirectoryOrgs {
       const now = nowSeconds();
       if (!code || (code.expires_at as number) <= now) return "invalid_support_code";
       const org = code.org as string;
-      const row = this.#db.one("SELECT status, platform_access_until, platform_access_gen FROM orgs WHERE id = ?", org);
+      const row = this.#db.one("SELECT name, status, platform_access_until, platform_access_gen FROM orgs WHERE id = ?", org);
       const until = row?.status === "active" ? platformAccessUntil(row, now) : undefined;
       const gen = Number(code.gen ?? 0);
       if (!row || until === undefined || Number(row.platform_access_gen ?? 0) !== gen) return "platform_access_ended";
+      const expires_at = Math.min(now + 1800, until);
+      this.#audit(org, "operator", "org.platform_access.enter", { kind: "org", id: org, label: row.name as string }, { expires_at });
       return { org, gen, operator_sub: code.operator_sub as string, operator_email: code.operator_email as string,
-        audit_by: (code.audit_by ?? code.operator_email) as string, expires_at: Math.min(now + 1800, until), platform_access_until: until };
+        audit_by: (code.audit_by ?? code.operator_email) as string, expires_at, platform_access_until: until };
     });
-    return typeof result === "string" ? fail(401, result) : result;
+    if (typeof result === "string") return fail(401, result);
+    this.#told(result.org, "audit");
+    return result;
   }
 
   orgProvisionTargets(sub: string): OrgProvisionTarget[] {
@@ -1357,10 +1360,11 @@ export class DirectoryOrgs {
     const row = this.#org(id);
     const current = this.#db.one("SELECT status FROM org_members WHERE org = ? AND sub = ?", id, target) ?? fail(404, "member_not_found");
     const status = input.status === "active" || input.status === "suspended" ? (input.status as OrgStatus) : fail(400, "invalid_status");
+    const mine = this.#mine(sub);
+    if (status === "active" && c.support && mine.has(target)) fail(403, "platform_admin_self_grant_forbidden");
     this.#mayHandle(c, target, status === "active");
     let moved: Moved[] = [];
     let entered: Intervention[] = [];
-    const mine = this.#mine(sub);
     const member = this.#db.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
       const touched = workspacesOfSub(this.#db, id, target);

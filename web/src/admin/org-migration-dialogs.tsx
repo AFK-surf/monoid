@@ -99,6 +99,10 @@ export function ClaimStationsDialog({ account, org, workspace, stations, onClose
   org: Target; workspace: Target; stations: readonly (Target & { managed?: "org" })[];
 }) {
   const toast = useToast();
+  const { value, error: loadError } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
+  const enabled = usePlatformAccess(value?.orgs);
+  const targetOrg = value?.orgs.find((o) => o.id === org.id);
+  const canAssist = !!targetOrg && targetOrg.status === "active" && enabled(targetOrg);
   const available = unclaimedStationsOf(stations);
   const [checked, setChecked] = useState(() => available.map((s) => s.id));
   const selected = available.filter((s) => checked.includes(s.id)).map((s) => s.id);
@@ -108,11 +112,13 @@ export function ClaimStationsDialog({ account, org, workspace, stations, onClose
     onClose();
   });
   return <Dialog open onClose={onClose} title={t("web-pages.admin.ws.claim")}
-    footer={<DialogFooter error={claim.error}>
+    footer={<DialogFooter error={loadError ?? claim.error}>
       <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-      <Button variant="primary" busy={claim.busy} disabled={!selected.length} onClick={() => claim.run()}>{t("web-pages.admin.orgs.confirmClaim")}</Button>
+      <Button variant="primary" busy={claim.busy} disabled={!selected.length || !canAssist} onClick={() => claim.run()}>{t("web-pages.admin.orgs.confirmClaim")}</Button>
     </DialogFooter>}>
     <TargetLine target={org} label={t("web-pages.admin.ws.org")} />
+    {targetOrg?.status === "active" && !canAssist && <span className={css.hint}>{t("web-pages.admin.orgs.platformAccessHint")}</span>}
+    {targetOrg?.status === "suspended" && <span className={css.warning}>{t("core-misc.cloud.org_suspended")}</span>}
     <TargetLine target={workspace} label={t("web-pages.admin.orgs.workspace")} />
     <div className={css.choices}>
       {available.map((s) => <label key={s.id} className={css.choice}>

@@ -9,7 +9,7 @@ import { admin } from "./api.ts";
 import type { Account } from "./auth.ts";
 import * as css from "./console.css.ts";
 import { AdoptWorkspaceDialog, DialogFooter, ImportMembersDialog, usePlatformAccess, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
-import { POLICY_MODES, guardrailsOf, type OrgPolicyMode, DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
+import { POLICY_MODES, guardrailsOf, type OrgPolicyMode, DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, openSupportSession, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
 import { stamp } from "./time.ts";
 import { Failed, useKept } from "./shared.tsx";
 
@@ -21,10 +21,11 @@ const labels = () => ({
 });
 
 function SupportButton({ account, org, disabled }: { account: Account; org: Org; disabled: boolean }) {
-  const start = useAction(() => admin.startOrgSupportSession(account.sub, org.id), (res) => {
-    const url = `${res.url.replace(/\/$/, "")}/#support_code=${encodeURIComponent(res.code)}&org=${encodeURIComponent(res.org)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
-  });
+  const start = useAction(() => openSupportSession(
+    (url, target) => window.open(url, target),
+    () => admin.startOrgSupportSession(account.sub, org.id),
+    () => new Error(t("web-pages.admin.orgs.popupBlocked")),
+  ));
   return <Button disabled={disabled} busy={start.busy} onClick={() => start.run()}>{t("web-pages.admin.orgs.enter")}</Button>;
 }
 
