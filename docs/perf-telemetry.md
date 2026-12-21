@@ -103,7 +103,7 @@ Post-release Cloud Trace queries:
 Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not forwarding), `stillfail-cloud`'s `reportClassicAdoption` scheduled task aggregates Classic mode enablement across `Directory` `users` and emits non-PII counts only (no account IDs, emails, or chat content; nothing exposed in the Admin Console):
 
 - Cloud Logging (`service.name = "stillfail-cloud"`, `log.target = "classic"`, body `"classic adoption"`, severity `INFO`):
-  - `log.origin` (`PUBLIC_ORIGIN` host, separating `app.still.fail` and `app.monoid.build`)
+  - `log.origin` (`PUBLIC_ORIGIN` host; separates `app.still.fail` and `app.monoid.build` while both run independently — once `CLOUD_MOVED == 'on'` sets `FORWARD_TO` on `app.still.fail`, its cron exits early and `app.monoid.build` reports combined totals under `app.monoid.build`)
   - `log.users_total`, `log.users_enabled`, `log.users_active_7d`, `log.users_enabled_active_7d`
   - `log.switch_autoScroll`, `log.switch_composerOpen`, `log.switch_escStop`, `log.switch_instantReply`, `log.switch_stopOnEmpty`, `log.switch_workingStop`
 - Cloud Trace root span (`root:cloud.classic.adoption`):

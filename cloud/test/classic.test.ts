@@ -1,4 +1,4 @@
-// Account-level Classic mode switches (GET/PATCH /v1/me/classic, /v1/me user_classic, /v1/events classic, moveExport/moveImport, DELETE /v1/me).
+// Account-level Classic mode switches (GET/PATCH /v1/me/classic, /v1/me user_classic, /v1/events classic, moveExport/moveImport, DELETE /v1/me) and hourly adoption telemetry.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
@@ -431,7 +431,12 @@ test("classic mode adoption reports hourly aggregate counts to Cloud Logging and
 
     // Toggling Classic mode does not emit admin console reload events.
     const adminMsgs = await adminSock.take();
-    assert.ok(!adminMsgs.includes(JSON.stringify({ type: "admin", lists: ["users"] })), JSON.stringify(adminMsgs));
+    for (const raw of adminMsgs) {
+      const parsed = JSON.parse(raw) as { type?: string; lists?: unknown };
+      if (parsed.type === "admin" && Array.isArray(parsed.lists)) {
+        assert.ok(!parsed.lists.includes("users"), raw);
+      }
+    }
 
     const r1 = await runClassicCron(from, fromGoogle, 17, 2);
     assert.deepEqual(r1.line.at, {
@@ -600,5 +605,129 @@ test("classic mode persists counts and pushes events when DIRECTORY_SOCKETS=prim
       body: JSON.stringify({ where: "objects" }),
     });
     await h.close();
+  }
+});
+
+test("classic mode adoption telemetry handles empty users, FORWARD_TO, last_seen boundaries, workingStop, malformed JSON, and no-op PATCH self-heal", async () => {
+  const google = fakeGoogle();
+  const fwdGoogle = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  const fwd = await harness({
+    forwardTo: "https://app.monoid.build",
+    forwardSecret: "test-forward-secret",
+    telemetry: fwdGoogle.answer,
+  });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+
+    // Empty users table (0 rows) reports zeroes cleanly.
+    assert.deepEqual(plain(await dir.classicAdoptionStats()), {
+      users_total: 0,
+      users_enabled: 0,
+      users_active_7d: 0,
+      users_enabled_active_7d: 0,
+      switches: ZERO_SWITCHES,
+    });
+    const emptyCron = await runClassicCron(h, google, 17, 1);
+    assert.deepEqual(emptyCron.line.at, {
+      "log.target": "classic",
+      "log.origin": "relay.example",
+      "log.users_total": 0,
+      "log.users_enabled": 0,
+      "log.users_active_7d": 0,
+      "log.users_enabled_active_7d": 0,
+      ...ZERO_LOG_SWITCHES,
+    });
+    assert.deepEqual(emptyCron.span.at, {
+      "stillfail.origin": "relay.example",
+      "stillfail.classic.users_total": 0,
+      "stillfail.classic.users_enabled": 0,
+      "stillfail.classic.users_active_7d": 0,
+      "stillfail.classic.users_enabled_active_7d": 0,
+      ...ZERO_SPAN_SWITCHES,
+    });
+
+    // FORWARD_TO clouds exit scheduled() early and emit no adoption telemetry.
+    const fwdApi = (await fwd.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    assert.equal((await fwdApi.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, 17)) })).outcome, "ok");
+    await fwd.waited();
+    assert.equal(fwdGoogle.got.length, 0);
+
+    // Enable workingStop on Alice and verify active-7d boundary semantics.
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("PATCH", "/v1/me/classic", { classic: { workingStop: true } })).status, 200);
+    const now = h.now();
+
+    // Inactive last_seen values: NULL, 0, -1, and exact 7d cutoff (now - 7 * 86_400).
+    for (const seen of [null, 0, -1, now - 7 * 86_400]) {
+      await dir.sqlRun("UPDATE users SET last_seen = ? WHERE sub = ?", seen, aliceTokens.subject);
+      assert.deepEqual(plain(await dir.classicAdoptionStats()), {
+        users_total: 1,
+        users_enabled: 1,
+        users_active_7d: 0,
+        users_enabled_active_7d: 0,
+        switches: { ...ZERO_SWITCHES, workingStop: 1 },
+      }, `inactive last_seen=${seen}`);
+    }
+
+    // Active last_seen values: 1s inside window and future timestamp (negative clock skew).
+    for (const seen of [now - 7 * 86_400 + 1, now + 60]) {
+      await dir.sqlRun("UPDATE users SET last_seen = ? WHERE sub = ?", seen, aliceTokens.subject);
+      assert.deepEqual(plain(await dir.classicAdoptionStats()), {
+        users_total: 1,
+        users_enabled: 1,
+        users_active_7d: 1,
+        users_enabled_active_7d: 1,
+        switches: { ...ZERO_SWITCHES, workingStop: 1 },
+      }, `active last_seen=${seen}`);
+    }
+
+    const withWorkingStop = await runClassicCron(h, google, 17, 2);
+    assert.equal(withWorkingStop.line.at["log.switch_workingStop"], 1);
+    assert.equal(withWorkingStop.span.at["stillfail.classic.switch.workingStop"], 1);
+
+    // Additional malformed / non-boolean JSON strings and a BLOB neither crash nor inflate counts.
+    const zeroEnabledActive = {
+      users_total: 1,
+      users_enabled: 0,
+      users_active_7d: 1,
+      users_enabled_active_7d: 0,
+      switches: ZERO_SWITCHES,
+    };
+    for (const badJson of [
+      "",
+      "null",
+      "true",
+      "123",
+      '"str"',
+      '{"autoScroll":"true"}',
+      '{"autoScroll":false}',
+      '{"autoScroll":null}',
+      '{"autoScroll":{}}',
+      '{"autoScroll":[]}',
+    ]) {
+      await dir.sqlRun("UPDATE users SET classic = ? WHERE sub = ?", badJson, aliceTokens.subject);
+      assert.deepEqual(plain(await dir.classicAdoptionStats()), zeroEnabledActive, `badJson=${badJson}`);
+    }
+    await dir.sqlRun("UPDATE users SET classic = X'7b7d' WHERE sub = ?", aliceTokens.subject);
+    assert.deepEqual(plain(await dir.classicAdoptionStats()), zeroEnabledActive, "blob classic");
+
+    // No-op PATCH self-heals a cleared Directory copy (res.changed === false, res.rev > 0).
+    await dir.sqlRun("UPDATE users SET classic = NULL, classic_rev = NULL WHERE sub = ?", aliceTokens.subject);
+    assert.deepEqual(plain(await dir.classicAdoptionStats()), zeroEnabledActive);
+    const noop = await alice("PATCH", "/v1/me/classic", { classic: { workingStop: true } });
+    assert.equal(noop.status, 200);
+    assert.deepEqual(await noop.json(), { classic: { workingStop: true }, rev: 1 });
+    assert.deepEqual(plain(await dir.classicAdoptionStats()), {
+      users_total: 1,
+      users_enabled: 1,
+      users_active_7d: 1,
+      users_enabled_active_7d: 1,
+      switches: { ...ZERO_SWITCHES, workingStop: 1 },
+    });
+  } finally {
+    await h.close();
+    await fwd.close();
   }
 });
