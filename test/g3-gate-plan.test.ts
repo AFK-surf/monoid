@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { planMatrix } from "./plan-matrix.ts";
 import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 // The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts) as a merge
@@ -38,35 +39,6 @@ const plan = (path: string) => {
   assert.equal(run.status, 0, run.stderr);
   return Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
 };
-const planAsync = (paths: string[], extraEnv: Record<string, string> = {}) =>
-  new Promise<Record<string, string>>((resolve, reject) => {
-    const child = execFile("bash", [join(root, "scripts/plan.sh")], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push", ...extraEnv },
-    }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(stderr || err.message));
-      resolve(Object.fromEntries(
-        stdout.trim().split("\n").map((l) => {
-          const i = l.indexOf("=");
-          return [l.slice(0, i), l.slice(i + 1)] as [string, string];
-        }),
-      ));
-    });
-    child.stdin!.end(`${paths.join("\n")}\n`);
-  });
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]!);
-    }
-  }));
-  return out;
-}
-
 // [changed path, runs G3, plan's station (station-pion:linux-x64 and pion-reader:linux-x64 built when missing)]
 const cases: [string, boolean, boolean][] = [
   ["pion/station-main/packages/station_cli/src/cli.pion", true, true],
@@ -113,12 +85,14 @@ const cases: [string, boolean, boolean][] = [
   ["pion/client-core/packages/sync/src/sync.pion", false, false],
 ];
 
-test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", async () => {
+test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", () => {
   const matched = g3Batch(cases.map(([path]) => path));
-  const plans = await mapLimit(cases, 4, ([path]) => planAsync([path]));
+  const plans = planMatrix(cases.map(([changed]) => ({
+    changed, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/branch", range: "x..y",
+  })));
   cases.forEach(([path, runs, station], i) => {
     assert.equal(matched.has(path), runs, `G3 for ${path}`);
-    assert.equal(plans[i]!.station, String(station), `plan's station for ${path}`);
+    assert.equal(plans[i]!.flags.station, String(station), `plan's station for ${path}`);
   });
 });
 
@@ -1181,17 +1155,16 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.equal(out.check_mac, "false");
 });
 
-test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", async () => {
+test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", () => {
   const planCache = new Map<string, Record<string, string>>();
   const planKey = (paths: string[], extraEnv: Record<string, string> = {}) =>
     JSON.stringify([paths, Object.entries(extraEnv).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
-  const warmPlans = async (items: Array<[string[], Record<string, string>?]>) => {
+  const warmPlans = (items: Array<[string[], Record<string, string>?]>) => {
     const missing = items.filter(([paths, extraEnv]) => !planCache.has(planKey(paths, extraEnv)));
-    await mapLimit(missing, 4, async ([paths, extraEnv]) => {
-      const k = planKey(paths, extraEnv);
-      if (planCache.has(k)) return;
-      planCache.set(k, await planAsync(paths, { GITHUB_EVENT_NAME: "merge_group", ...extraEnv }));
-    });
+    const plans = planMatrix(missing.map(([paths, extraEnv]) => ({
+      changed: paths.join("\n"), range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group", ...extraEnv,
+    })));
+    missing.forEach(([paths, extraEnv], i) => planCache.set(planKey(paths, extraEnv), plans[i]!.flags));
   };
   const runPlan = (paths: string[], extraEnv: Record<string, string> = {}) => {
     const k = planKey(paths, extraEnv);
@@ -1334,7 +1307,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "docs/releases/0.1.0.md",
     "README.md",
   ];
-  await warmPlans(safeSkipPaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
+  warmPlans(safeSkipPaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
     [[p], { GITHUB_EVENT_NAME: "pull_request" }],
     [[p]],
   ]));
@@ -1361,7 +1334,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     ".github/workflows/preview.yml",
     ".github/workflows/beta-station.yml",
   ];
-  await warmPlans(conservativePaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
+  warmPlans(conservativePaths.flatMap((p): Array<[string[], Record<string, string>?]> => [
     [[p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }],
     [[p], { GITHUB_EVENT_NAME: "workflow_dispatch" }],
     [[p], { range: "all", GITHUB_EVENT_NAME: "pull_request" }],

@@ -5,27 +5,54 @@
 # deployed part is built from deploys it (sourced with PLAN_SOURCE=1: `decide` for `changed`, one path).
 set -eu
 
-# Whether a changed path matches $1 (and, has_but, not $2). One path (plan-covers.ts asks of thousands one at a time)
-# is matched in the shell, many with grep.
+# Bash compiles each ERE per match. For a few paths that costs less than
+# starting grep for each question. For a large change grep compiles it once.
 has() {
-  if [[ $changed != *$'\n'* ]]; then [[ $changed =~ $1 ]]; else printf '%s\n' "$changed" | grep -qE "$1"; fi
+  if [ "$many" = true ]; then printf '%s\n' "$changed" | grep -qE "$1"; return; fi
+  local path
+  for path in "${paths[@]}"; do
+    if [[ $path =~ $1 ]]; then return 0; fi
+  done
+  return 1
 }
 has_but() {
-  if [[ $changed != *$'\n'* ]]; then [[ $changed =~ $1 ]] && ! [[ $changed =~ $2 ]]; else printf '%s\n' "$changed" | grep -E "$1" | grep -qvE "$2"; fi
+  if [ "$many" = true ]; then printf '%s\n' "$changed" | grep -E "$1" | grep -qvE "$2"; return; fi
+  local path
+  for path in "${paths[@]}"; do
+    if [[ $path =~ $1 ]] && ! [[ $path =~ $2 ]]; then return 0; fi
+  done
+  return 1
 }
 
-# Static path patterns read once from scripts/check.sh (plan-covers.ts calls decide() for ~1,000 paths in a loop).
-_plan_check_sh="$(dirname "${BASH_SOURCE[0]}")/check.sh"
-check_pattern() {
-  local pattern
-  pattern=$(sed -n "s/^ *$1='\(.*\)'\$/\1/p" "$_plan_check_sh")
-  [ -n "$pattern" ] || { echo "scripts/plan.sh: no $1 in scripts/check.sh" >&2; return 1; }
-  printf '%s\n' "$pattern"
+# Every nonempty path is allowed and none is excluded.
+only_safe() {
+  if [ "$many" = true ]; then
+    ! printf '%s\n' "$changed" | grep . | grep -vE "$1" | grep -q . && ! has "$2"
+    return
+  fi
+  local path
+  for path in "${paths[@]}"; do
+    if [[ -n $path ]] && ! [[ $path =~ $1 ]]; then return 1; fi
+    if [[ $path =~ $2 ]]; then return 1; fi
+  done
+  return 0
 }
-_plan_station_paths=$(check_pattern station_paths)
-_plan_station_paths_but=$(check_pattern station_paths_but)
-_plan_g3_paths=$(check_pattern g3_paths)
-_plan_g3_paths_but=$(check_pattern g3_paths_but)
+
+# Read all four patterns in one pass. Treat the values as data, not shell code.
+_plan_check_sh="${BASH_SOURCE[0]%/*}/check.sh"
+if [[ ${BASH_SOURCE[0]} != */* ]]; then _plan_check_sh=./check.sh; fi
+read_patterns() {
+  local name pattern lines
+  unset _plan_station_paths _plan_station_paths_but _plan_g3_paths _plan_g3_paths_but
+  lines=$(sed -nE "s/^ *((station|g3)_paths(_but)?)='(.*)'$/\\1=\\4/p" "$_plan_check_sh")
+  while IFS='=' read -r name pattern; do
+    if [ -n "$name" ]; then printf -v "_plan_$name" '%s' "$pattern"; fi
+  done <<< "$lines"
+  for name in _plan_station_paths _plan_station_paths_but _plan_g3_paths _plan_g3_paths_but; do
+    [ -n "${!name:-}" ] || { echo "scripts/plan.sh: no ${name#_plan_} in scripts/check.sh" >&2; return 1; }
+  done
+}
+read_patterns
 
 # Limit the shortcut to known trees. A workflow outside standalone_wf widens the
 # check to all files. Use the original paths, before decide drops rules files.
@@ -51,6 +78,16 @@ decide() {
     if [[ $changed =~ (^|/)(AGENTS|CLAUDE)\.md$ ]]; then changed=""; fi
   else
     changed="$(printf '%s\n' "$changed" | grep -vE '(^|/)(AGENTS|CLAUDE)\.md$' || true)"
+  fi
+  local many=false path
+  local -a paths=()
+  if [[ $changed != *$'\n'* ]]; then
+    paths=("$changed")
+  else
+    while IFS= read -r path; do
+      paths+=("$path")
+      if (( ${#paths[@]} > 16 )); then many=true; break; fi
+    done <<< "$changed"
   fi
   # Part by part.
   static=()
@@ -228,18 +265,8 @@ decide() {
       # station/src/, station/native/, station/test/, and pion/(.../)?tests/ must run check-linux.
       local linux_safe="${pure_safe}|^pion/base/pion\.toml$|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/(.+/)?tests/"
-      if [ "$station_tests" = false ]; then
-        if [[ $changed != *$'\n'* ]]; then
-          if [[ $changed =~ $base_safe ]] && ! [[ $changed =~ $pure_excl ]]; then check_base=false; fi
-        elif ! printf '%s\n' "$changed" | grep . | grep -vE "$base_safe" | grep -q . && ! printf '%s\n' "$changed" | grep -qE "$pure_excl"; then
-          check_base=false
-        fi
-      fi
-      if [[ $changed != *$'\n'* ]]; then
-        if [[ $changed =~ $linux_safe ]] && ! [[ $changed =~ $linux_excl ]]; then check_linux=false; fi
-      elif ! printf '%s\n' "$changed" | grep . | grep -vE "$linux_safe" | grep -q . && ! printf '%s\n' "$changed" | grep -qE "$linux_excl"; then
-        check_linux=false
-      fi
+      if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
+      if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
     fi
   fi
   # With no base steps, plan already runs stable selection, undone and changelog.
@@ -341,7 +368,7 @@ print() {
   {
     echo "range=$range"
     echo "parts=${static[*]-}"
-    echo "static=$([ ${#static[@]} -gt 0 ] && echo true || echo false)"
+    if (( ${#static[@]} )); then echo static=true; else echo static=false; fi
     echo "web_beta=${web_beta:-false}"
     echo "api=$api"
     echo "bundle=$bundle"
