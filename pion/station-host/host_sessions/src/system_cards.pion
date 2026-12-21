@@ -60,7 +60,7 @@ fn card_request(card : base_codec::Json) -> Option[CardRequest] {
       _ => None
     }
   }
-  for kind in ["vault", "password", "rig", "adb", "plugin", "enroll"] {
+  for kind in ["vault", "password", "rig", "adb", "plugin", "enroll", "folderOrganize"] {
     match base_codec::json_get(card, kind) {
       Some(of) => match of { Obj(_) => return Some(CardRequest::{ kind: kind, id: field(of, "request"), station: "" }); _ => () }
       None => ()
@@ -167,6 +167,13 @@ fn card_standing(
   }
   if kind == "enroll" {
     return match enroll_standing(db, id) {
+      Ok(Some((status, at_secs))) if status == "pending" => pending_standing(at_secs, now_ms, false)
+      Ok(_) => Gone
+      Err(_) => Unknown
+    }
+  }
+  if kind == "folderOrganize" {
+    return match folder_proposal_standing(db, id) {
       Ok(Some((status, at_secs))) if status == "pending" => pending_standing(at_secs, now_ms, false)
       Ok(_) => Gone
       Err(_) => Unknown

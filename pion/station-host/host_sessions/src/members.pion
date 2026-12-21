@@ -160,6 +160,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   if path.starts_with("/enroll/") { return enroll_route(w, db, owner, ask, path) }
+  if path.starts_with("/folders/proposals/") { return folder_proposals_route(w, db, owner, ask, path) }
   match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
   if path == "/folders" && ask.method == "GET" {
     if ask.body.to_bytes().length() > 1048576 { return Some(generic(413,"request too large")) }

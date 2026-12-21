@@ -2718,6 +2718,21 @@ let words_keys : String =
 "web-pages.experimental.winTextPolish.description\u{1e}" +
 "web-pages.experimental.winTextPolish.title\u{1e}" +
 "web-pages.files.stopKeeping\u{1e}" +
+"web-pages.folders.organizeAsk.allow\u{1e}" +
+"web-pages.folders.organizeAsk.approved\u{1e}" +
+"web-pages.folders.organizeAsk.approvedBy\u{1e}" +
+"web-pages.folders.organizeAsk.createCount\u{1e}" +
+"web-pages.folders.organizeAsk.deleteCount\u{1e}" +
+"web-pages.folders.organizeAsk.denied\u{1e}" +
+"web-pages.folders.organizeAsk.deniedBy\u{1e}" +
+"web-pages.folders.organizeAsk.expired\u{1e}" +
+"web-pages.folders.organizeAsk.more\u{1e}" +
+"web-pages.folders.organizeAsk.moveCount\u{1e}" +
+"web-pages.folders.organizeAsk.note\u{1e}" +
+"web-pages.folders.organizeAsk.title\u{1e}" +
+"web-pages.folders.organizeAsk.updateCount\u{1e}" +
+"web-pages.folders.organizeAsk.viewersCannot\u{1e}" +
+"web-pages.folders.organizeAsk.withdrawn\u{1e}" +
 "web-pages.localStation.at\u{1e}" +
 "web-pages.localStation.away\u{1e}" +
 "web-pages.localStation.awayLine\u{1e}" +
@@ -4790,6 +4805,21 @@ let en_packed : String =
 "Draw text on Windows with 4x unhinted grayscale and polarity-aware gamma (including glass overlays), and default the UI CJK font to Noto Sans SC Variable when unset. Turn off to restore the default immediately\u{1e}" +
 "Enhanced Windows text rendering\u{1e}" +
 "Stop caching\u{1e}" +
+"Apply organization\u{1e}" +
+"Applied folder organization\u{1e}" +
+"Applied folder organization · {by}\u{1e}" +
+"+{n} new\u{1e}" +
+"Delete {n}\u{1e}" +
+"Declined folder organization\u{1e}" +
+"Declined folder organization · {by}\u{1e}" +
+"Folder organization proposal expired\u{1e}" +
+"+{n} more\u{1e}" +
+"Move {n} chats\u{1e}" +
+"Applying updates only your personal folders and pins across stations in this workspace.\u{1e}" +
+"Organize personal folders?\u{1e}" +
+"Update {n}\u{1e}" +
+"Viewers cannot apply folder organization proposals\u{1e}" +
+"Folder organization proposal was withdrawn\u{1e}" +
 "Data in {path}\u{1e}" +
 "Disk not connected\u{1e}" +
 "Starts once the disk with {path} is connected\u{1e}" +
@@ -6850,6 +6880,21 @@ let ja_packed : String =
 "Windows で 4 倍のグレースケール アンチエイリアスと極性に応じたガンマ補正で文字を描画し（ガラスのパネルを含む）、画面の中国語フォントを選んでいない場合は Noto Sans SC 可変フォントを自動で使います。オフにするとすぐにシステムの既定に戻ります\u{1e}" +
 "Windows の文字描画を強化\u{1e}" +
 "キャッシュを停止\u{1e}" +
+"整理を適用\u{1e}" +
+"フォルダ整理を適用しました\u{1e}" +
+"フォルダ整理を適用しました · {by}\u{1e}" +
+"新規 {n} 件\u{1e}" +
+"削除 {n} 件\u{1e}" +
+"フォルダ整理の提案を拒否しました\u{1e}" +
+"フォルダ整理の提案を拒否しました · {by}\u{1e}" +
+"フォルダ整理の提案は期限切れになりました\u{1e}" +
+"ほか {n} 件\u{1e}" +
+"チャット {n} 件を移動\u{1e}" +
+"適用すると、このワークスペース内のあなた自身の個人フォルダとピン留めのみが更新されます。\u{1e}" +
+"個人フォルダを提案どおり整理しますか？\u{1e}" +
+"更新 {n} 件\u{1e}" +
+"閲覧者はフォルダ整理の提案を適用できません\u{1e}" +
+"フォルダ整理の提案は取り下げられました\u{1e}" +
 "データ保存先：{path}\u{1e}" +
 "ディスク未接続\u{1e}" +
 "{path} があるディスクを接続すると自動的に起動します\u{1e}" +
@@ -8910,6 +8955,21 @@ let ko_packed : String =
 "Windows에서 4배 그레이스케일 안티앨리어싱과 극성별 감마 보정으로 글자를 그리고(유리 패널 포함), 화면 중국어 글꼴을 직접 고르지 않았으면 Noto Sans SC 가변 글꼴을 자동으로 씁니다. 끄면 바로 시스템 기본값으로 돌아갑니다\u{1e}" +
 "Windows 글자 렌더링 향상\u{1e}" +
 "캐시 중지\u{1e}" +
+"정리 적용\u{1e}" +
+"폴더 정리를 적용했습니다\u{1e}" +
+"폴더 정리를 적용했습니다 · {by}\u{1e}" +
+"새 폴더 {n}개\u{1e}" +
+"삭제 {n}개\u{1e}" +
+"폴더 정리 제안을 거부했습니다\u{1e}" +
+"폴더 정리 제안을 거부했습니다 · {by}\u{1e}" +
+"폴더 정리 제안이 만료되었습니다\u{1e}" +
+"외 {n}건\u{1e}" +
+"대화 {n}개 이동\u{1e}" +
+"적용하면 이 워크스페이스에서 내 개인 폴더와 고정 상태만 업데이트됩니다.\u{1e}" +
+"제안대로 개인 폴더를 정리할까요?\u{1e}" +
+"수정 {n}개\u{1e}" +
+"뷰어는 폴더 정리 제안을 적용할 수 없습니다\u{1e}" +
+"폴더 정리 제안이 철회되었습니다\u{1e}" +
 "데이터 위치: {path}\u{1e}" +
 "디스크가 연결되지 않음\u{1e}" +
 "{path} 경로가 있는 디스크를 연결하면 자동으로 시작됩니다\u{1e}" +
@@ -10970,6 +11030,21 @@ let zh_packed : String =
 "在 Windows 上以 4 倍灰度抗锯齿与极性 Gamma 校准绘制文字（含玻璃浮层），并在未手选界面中文字体时自动启用思源黑体可变字体；关闭后立即恢复系统默认\u{1e}" +
 "Windows 文字渲染增强\u{1e}" +
 "停止缓存\u{1e}" +
+"应用整理\u{1e}" +
+"已应用文件夹整理\u{1e}" +
+"已应用文件夹整理 · {by}\u{1e}" +
+"新建 {n} 个\u{1e}" +
+"删除 {n} 个\u{1e}" +
+"已拒绝文件夹整理提案\u{1e}" +
+"已拒绝文件夹整理提案 · {by}\u{1e}" +
+"文件夹整理提案已过期\u{1e}" +
+"另有 {n} 项\u{1e}" +
+"归位 {n} 个对话\u{1e}" +
+"应用后仅更新你在本工作区的个人文件夹与置顶归属，不影响其他成员。\u{1e}" +
+"按提案整理个人文件夹？\u{1e}" +
+"更新 {n} 个\u{1e}" +
+"只读成员无法应用文件夹整理提案\u{1e}" +
+"文件夹整理提案已撤回\u{1e}" +
 "数据在 {path}\u{1e}" +
 "磁盘未连接\u{1e}" +
 "接上 {path} 所在的磁盘后会自动启动\u{1e}" +
@@ -13030,6 +13105,21 @@ let zh_tw_packed : String =
 "在 Windows 上以 4 倍灰階抗鋸齒與極性 Gamma 校準繪製文字（含玻璃浮層），並在未手選介面中文字體時自動啟用思源黑體可變字體；關閉後立即恢復系統預設\u{1e}" +
 "Windows 文字渲染增強\u{1e}" +
 "停止快取\u{1e}" +
+"套用整理\u{1e}" +
+"已套用資料夾整理\u{1e}" +
+"已套用資料夾整理 · {by}\u{1e}" +
+"新增 {n} 個\u{1e}" +
+"刪除 {n} 個\u{1e}" +
+"已拒絕資料夾整理提案\u{1e}" +
+"已拒絕資料夾整理提案 · {by}\u{1e}" +
+"資料夾整理提案已過期\u{1e}" +
+"另有 {n} 項\u{1e}" +
+"歸位 {n} 個對話\u{1e}" +
+"套用後僅更新你在本工作區的個人資料夾與置頂歸屬，不影響其他成員。\u{1e}" +
+"依提案整理個人資料夾？\u{1e}" +
+"更新 {n} 個\u{1e}" +
+"唯讀成員無法套用資料夾整理提案\u{1e}" +
+"資料夾整理提案已撤回\u{1e}" +
 "資料在 {path}\u{1e}" +
 "磁碟未連接\u{1e}" +
 "接上 {path} 所在的磁碟後會自動啟動\u{1e}" +

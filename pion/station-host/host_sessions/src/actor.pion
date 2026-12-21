@@ -173,6 +173,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
   match host_plugins::ensure_asks_schema(db) { Ok(_) => host_plugins::sweep_asks(db,data,clock_now_ms(w)); Err(e) => io_eprintln(w,"plugins: " + e) }
   match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"enroll: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"folder_proposals: " + e) }
   match station_store::ensure_plugin_identity_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e.message) }
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events

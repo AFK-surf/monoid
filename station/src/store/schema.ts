@@ -1648,7 +1648,7 @@ export function addPendingSystemCards(db: DatabaseSync): void {
     const sql = (name: string) => (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name) as { sql: string } | undefined)?.sql ?? "";
     const a = sql("pending_system_cards_post");
     const b = sql("pending_cards_post");
-    return a.includes("'$.plugin'") && b.includes("'$.plugin'") && a.includes("'$.enroll'") && b.includes("'$.enroll'");
+    return a.includes("'$.plugin'") && b.includes("'$.plugin'") && a.includes("'$.enroll'") && b.includes("'$.enroll'") && a.includes("'$.folderOrganize'") && b.includes("'$.folderOrganize'");
   };
   if (made() && current()) return;
   db.exec("BEGIN IMMEDIATE");

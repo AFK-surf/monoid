@@ -925,6 +925,79 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "folders_organize",
+      "List starter's personal folders/pins (action: list) or post an approval card proposing folder creates/updates/deletes and chat pin moves (action: propose). Applied only if owner approves in app; pass cancel to withdraw.",
+      s_obj(
+        [
+          ("action", s_str_enum(["list", "propose"], "list or propose.")),
+          ("reason", s_str("Why proposed (card text, max 400 chars).")),
+          (
+            "create",
+            base_codec::json_obj([
+              ("type", base_codec::json_str("array")),
+              ("description", base_codec::json_str("Folders to create (max 20).")),
+              (
+                "items",
+                s_obj(
+                  [
+                    ("name", s_str("Folder name.")),
+                    ("prompt", s_str("Instructions (max 4000 chars).")),
+                    ("icon", s_str("Emoji or glyph:<name>[:<colour>].")),
+                  ],
+                  ["name"],
+                ),
+              ),
+            ]),
+          ),
+          (
+            "update",
+            base_codec::json_obj([
+              ("type", base_codec::json_str("array")),
+              ("description", base_codec::json_str("Folders to update (max 50).")),
+              (
+                "items",
+                s_obj(
+                  [
+                    ("id", s_str("Folder id.")),
+                    ("name", s_str("New name.")),
+                    ("prompt", s_str("New prompt (empty clears).")),
+                    ("icon", s_str("New icon (empty clears).")),
+                  ],
+                  ["id"],
+                ),
+              ),
+            ]),
+          ),
+          ("delete", s_str_arr("Folder ids to delete (max 50).")),
+          (
+            "moves",
+            base_codec::json_obj([
+              ("type", base_codec::json_str("array")),
+              ("description", base_codec::json_str("Chats to pin/move/unpin (max 200).")),
+              (
+                "items",
+                s_obj(
+                  [
+                    ("station", s_str("ws/sid or sid (default: here).")),
+                    ("session", s_str("Chat session key.")),
+                    ("title", s_str("Chat title for preview.")),
+                    ("folder", s_str("Target folder id/name; omit for top pin.")),
+                    ("pinned", s_bool("true (default) or false to unpin.")),
+                  ],
+                  ["session"],
+                ),
+              ),
+            ]),
+          ),
+          ("person", s_str("Owner email (default: starter).")),
+          ("cancel", s_str("Proposal id (fo_...) to withdraw.")),
+        ],
+        [],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "station_enroll",
       "Enroll a new station into this workspace via an approval card, or run an install command with an approved grant (skill stillfail-jobs). mode: full (owner/admin) or tasks. Tokens stay in station memory only and are injected as STILLFAIL_ENROLL_* env vars (redacted from output); pass cancel to withdraw/revoke.",
       s_obj(

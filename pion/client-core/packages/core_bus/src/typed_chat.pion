@@ -724,6 +724,7 @@ fn msg_card(j : base_codec::Json) -> (Bool, Bool, Option[(String, String)]) {
   let mut rig = false
   let mut password = false
   let mut enroll = false
+  let mut folder_organize = false
   let mut plugin = false
   let mut tag = ""
   let mut login = ""
@@ -737,6 +738,7 @@ fn msg_card(j : base_codec::Json) -> (Bool, Bool, Option[(String, String)]) {
         "rigAsk" => rig = f.1 is base_codec::Json::Obj(_)
         "passwordAsk" => password = f.1 is base_codec::Json::Obj(_)
         "enrollAsk" => enroll = f.1 is base_codec::Json::Obj(_)
+        "folderOrganizeAsk" => folder_organize = f.1 is base_codec::Json::Obj(_)
         "pluginAsk" => plugin = f.1 is base_codec::Json::Obj(_)
         "type" => tag = msg_text(f.1)
         "login" => login = msg_text(f.1)
@@ -746,7 +748,7 @@ fn msg_card(j : base_codec::Json) -> (Bool, Bool, Option[(String, String)]) {
     } }
     _ => ()
   }
-  (vault || phone || signin || rig || password || enroll, plugin, if tag == "login" && login != "" { Some((station, login)) } else { None })
+  (vault || phone || signin || rig || password || enroll || folder_organize, plugin, if tag == "login" && login != "" { Some((station, login)) } else { None })
 }
 
 fn msg_by(j : base_codec::Json) -> (String, String) {

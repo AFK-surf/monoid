@@ -175,7 +175,8 @@ fn is_system_card(card : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(card, "signin")) ||
   j_is_obj(base_codec::json_get(card, "password")) ||
   j_is_obj(base_codec::json_get(card, "plugin")) ||
-  j_is_obj(base_codec::json_get(card, "enroll"))
+  j_is_obj(base_codec::json_get(card, "enroll")) ||
+  j_is_obj(base_codec::json_get(card, "folderOrganize"))
 }
 
 fn is_dismissed_card(card : base_codec::Json) -> Bool {

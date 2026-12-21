@@ -55,3 +55,9 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.
+
+## Personal folders (`folders_organize`)
+
+- Personal folders belong to each person; never modify them directly.
+- `folders_organize {action: "list"}` reads only this chat starter's synced personal folders and local pins on this station.
+- `folders_organize {action: "propose", reason, create?, update?, delete?, moves?, person?}` posts an in-chat approval card assigned to the owner (`person`, defaulting to this chat's starter). When approved in the app, the client applies the folder changes and cross-station pins with the owner's own credential and notifies this chat; pass `cancel: "fo_..."` to withdraw a pending proposal.
