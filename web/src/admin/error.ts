@@ -12,3 +12,8 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
+
+/** The last part of each catalog key is the cloud's error code. */
+export function errorWords(keys: string[]): Record<string, string> {
+  return Object.fromEntries(keys.map((key) => [key.slice(key.lastIndexOf(".") + 1), key]));
+}

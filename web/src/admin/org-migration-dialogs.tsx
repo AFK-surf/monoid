@@ -11,7 +11,7 @@ import * as css from "./console.css.ts";
 import { BYOD_RESOURCES, buildAdoptPayload, canConfirmAdopt, importableGuestEmails, parseEmails, pastedWorkspaceId, shortStationId, unclaimedStationsOf } from "./org-migration.ts";
 import type { Guardrails } from "./org-quotas.ts";
 import { PATH, useKept } from "./shared.tsx";
-import type { PlatformAccess } from "./types.ts";
+import type { PlatformAccess, WorkspacePage } from "./types.ts";
 
 // Re-render at the next deadline, even if no organization changes on the server.
 export function usePlatformAccess(orgs: PlatformAccess[] | undefined) {
@@ -288,4 +288,29 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
       </div>}
     </>}
   </Dialog>;
+}
+
+function ClaimStationsButton({ account, orgId, onClick }: { account: Account; orgId: string; onClick(): void }) {
+  const { value } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
+  const enabled = usePlatformAccess(value?.orgs);
+  const org = value?.orgs.find((o) => o.id === orgId);
+  const disabled = !org || org.status !== "active" || !enabled(org);
+  return <Button disabled={disabled} title={disabled ? (org?.status === "suspended" ? t("core-misc.cloud.org_suspended") : t("web-pages.admin.orgs.platformAccessHint")) : undefined}
+    onClick={onClick}>{t("web-pages.admin.ws.claim")}</Button>;
+}
+
+export function WorkspaceOrgActions({ account, id, workspace: w, bones }: {
+  account: Account; id: string; workspace: WorkspacePage; bones: boolean;
+}) {
+  const [migration, setMigration] = useState<"adopt" | "claim" | null>(null);
+  const unclaimed = unclaimedStationsOf(w.stations);
+  return (
+    <>
+      {!bones && !w.org && <Button onClick={() => setMigration("adopt")}>{t("web-pages.admin.ws.adopt")}</Button>}
+      {!bones && w.org && unclaimed.length > 0 && <ClaimStationsButton account={account} orgId={w.org.id} onClick={() => setMigration("claim")} />}
+      {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
+      {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
+        stations={unclaimed} onClose={() => setMigration(null)} />}
+    </>
+  );
 }

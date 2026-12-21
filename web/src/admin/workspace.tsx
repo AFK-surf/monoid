@@ -1,8 +1,7 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
-import { AdoptWorkspaceDialog, ClaimStationsDialog, usePlatformAccess, type AdminOrgSummary } from "./org-migration-dialogs.tsx";
-import { unclaimedStationsOf } from "./org-migration.ts";
+import { useAdminEnterprise } from "./enterprise.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
 import { ChevronRight, Close, Plus, UserPlus } from "@stillfail/ui/icons.tsx";
@@ -19,15 +18,6 @@ import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limi
 import * as css from "./console.css.ts";
 import { Detail, Failed, PATH, SAMPLE_WORKSPACE, useKept } from "./shared.tsx";
 import type { Machine, WorkspacePage } from "./types.ts";
-
-function ClaimStationsButton({ account, orgId, onClick }: { account: Account; orgId: string; onClick(): void }) {
-  const { value } = useKept<{ orgs: AdminOrgSummary[] }>({ topic: "admin", account: account.sub, list: "orgs" });
-  const enabled = usePlatformAccess(value?.orgs);
-  const org = value?.orgs.find((o) => o.id === orgId);
-  const disabled = !org || org.status !== "active" || !enabled(org);
-  return <Button disabled={disabled} title={disabled ? (org?.status === "suspended" ? t("core-misc.cloud.org_suspended") : t("web-pages.admin.orgs.platformAccessHint")) : undefined}
-    onClick={onClick}>{t("web-pages.admin.ws.claim")}</Button>;
-}
 
 export function WorkspaceDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: w, error } = useKept<WorkspacePage>({ topic: "adminItem", account: account.sub, list: "workspaces", id });
@@ -55,8 +45,7 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
 function WorkspaceShown({ account, id, close, w, bones = false }: { account: Account; id: string; close: string; w: WorkspacePage; bones?: boolean }) {
   const toast = useToast();
   const [, navigate] = useLocation();
-  const [migration, setMigration] = useState<"adopt" | "claim" | null>(null);
-  const unclaimed = unclaimedStationsOf(w.stations);
+  const enterprise = useAdminEnterprise();
   const [deleting, setDeleting] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [limiting, setLimiting] = useState(false);
@@ -75,7 +64,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
     </>}>
       <dl className={css.kv}>
         <dt>{t("web-pages.chat.info.created")}</dt><dd className={css.metadata}>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")}<Time stamp={stamp(w, "created_at")} /></dd>
-        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd><Link className={css.link} to={PATH.orgs}>{w.org.name || w.org.id}</Link></dd></>}
+        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd>{enterprise.route ? <Link className={css.link} to={enterprise.route.path}>{w.org.name || w.org.id}</Link> : w.org.name || w.org.id}</dd></>}
         {w.plan && <><dt>{t("web-pages.admin.ws.plan")}</dt><dd>{w.plan}</dd></>}
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
@@ -131,17 +120,13 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         ))}
       </>}
       <div className={css.actions}>
-        {!bones && !w.org && <Button onClick={() => setMigration("adopt")}>{t("web-pages.admin.ws.adopt")}</Button>}
-        {!bones && w.org && unclaimed.length > 0 && <ClaimStationsButton account={account} orgId={w.org.id} onClick={() => setMigration("claim")} />}
+        {enterprise.WorkspaceOrgActions && <enterprise.WorkspaceOrgActions account={account} id={id} workspace={w} bones={bones} />}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
         {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
         {w.limits && <Button onClick={() => setLimiting(true)}>{t("web-pages.admin.ws.limits")}</Button>}
         <Button variant="danger" onClick={() => setDeleting(true)}>{t("web-pages.settings.workspace.delete")}</Button>
       </div>
-      {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
-      {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
-        stations={unclaimed} onClose={() => setMigration(null)} />}
       {enrolling && <EnrollDialog account={account} workspace={id} onClose={() => setEnrolling(false)} />}
       {owning && <AddOwnersDialog account={account} workspace={id} onClose={() => setOwning(false)} />}
       {limiting && w.limits && <LimitsDialog account={account} workspace={id} limits={w.limits} custom={w.customLimits === true} onClose={() => setLimiting(false)} />}

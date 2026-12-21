@@ -1,7 +1,10 @@
 // What the console's pages read (views/admin.ts, admin-relays.ts), as they draw it.
 import type { Stamp } from "../core/shapes.ts";
-import type { Presence, Tone } from "../ui.tsx";
 import type { FeedbackStatus } from "../../../cloud/src/types.ts";
+
+// The view data also travels through the plugin contract in Node, without a JSX loader.
+type Tone = "neutral" | "green" | "blue" | "amber" | "red" | "accent";
+type Presence = "online" | "offline" | "busy" | "error";
 
 export type List = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
 export type Timed = { time?: Record<string, Stamp> };

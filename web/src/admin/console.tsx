@@ -4,7 +4,9 @@
 // views put each page together (views/admin.ts: found, filtered, sorted, counted, run here: store.ts); this draws it. Where the page is (a list's
 // words, filter and sort, the item open) is in its URL, so a link shows the same. A page's own parts are beside it:
 // feedback.tsx, workspace.tsx, relays.tsx; what they share, shared.tsx; what the core gives, types.ts.
-import { Boxes, Building, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
+import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
+import type { ComponentType } from "preact";
+import { useAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
 import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useSearchParams } from "wouter-preact";
 import { detailId, useDetailId } from "./route.ts";
@@ -37,9 +39,9 @@ const fetchPages = () => import("./more-pages.ts");
 /** (one fetch at a time; one that failed fetched again next time) */
 const morePages = () => (fetched ??= fetchPages().catch((e: unknown) => { fetched = null; throw e; }));
 /** The pages, made anew for each try (a page that failed to come is tried again only as asked: `round`). */
-const pagesOf = (_round: number) => ({
+const pagesOf = (_round: number, route: AdminEnterprisePlugin["route"]) => ({
   RelaysPage: lazy(() => morePages().then((m) => ({ default: m.RelaysPage }))),
-  OrgsPage: lazy(() => morePages().then((m) => ({ default: m.OrgsPage }))),
+  EnterprisePage: route && lazy(route.load),
   HubPage: lazy(() => morePages().then((m) => ({ default: m.HubPage }))),
   MetricsPage: lazy(() => morePages().then((m) => ({ default: m.MetricsPage }))),
 });
@@ -72,7 +74,8 @@ export function Console({ account }: { account: Account }) {
   const atIndex = location === "/";
   useEffect(() => { void morePages().catch(() => undefined); }, []);
   const [round, setRound] = useState(0);
-  const { OrgsPage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round), [round]);
+  const { navItem: item, route } = useAdminEnterprise();
+  const { EnterprisePage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round, route), [round, route]);
   const signOut = useSignOut();
   // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
   const active = useMemo(() => ({ current: true }), []);
@@ -91,7 +94,7 @@ export function Console({ account }: { account: Account }) {
           {navHeading(t("web-pages.admin.nav.tenants"))}
           {navItem("/users", Users, TITLE.users)}
           {navItem("/workspaces", Boxes, TITLE.workspaces)}
-          {navItem("/orgs", Building, t("web-pages.admin.orgs"))}
+          {item && navItem(item.to, item.icon, item.label())}
           {navItem("/codes", Ticket, TITLE["invite-codes"])}
           {navItem("/feedback", Said, TITLE.feedback)}
           {navHeading(t("web-pages.admin.nav.infrastructure"))}
@@ -116,7 +119,7 @@ export function Console({ account }: { account: Account }) {
           <Route path="/codes"><ListPage account={account} list="invite-codes" /></Route>
           <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
-          <Route path="/orgs"><OrgsPage account={account} /></Route>
+          {route && EnterprisePage && <Route path={route.path}><EnterprisePage account={account} /></Route>}
           <Route path="/hub"><HubPage account={account} /></Route>
           <Route path="/metrics"><MetricsPage account={account} /></Route>
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>
@@ -133,7 +136,7 @@ function navHeading(label: string) {
   return <h2 className={`${nav.navHeading} ${css.groupTitle}`}>{label}</h2>;
 }
 
-function navItem(to: string, Icon: typeof Users, label: string) {
+function navItem(to: string, Icon: ComponentType<any>, label: string) {
   return <NavRow to={to}><Icon {...ICON} />{label}</NavRow>;
 }
 

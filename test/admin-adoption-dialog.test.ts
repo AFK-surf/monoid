@@ -35,11 +35,13 @@ test("organization navigation, quotas and adoption follow the selected organizat
           import { Tooltip } from "radix-ui";
           import { ToastProvider } from "@stillfail/ui/toast.tsx";
           import { loadWords } from "./words.ts";
+          import { AdminEnterpriseContext } from "./enterprise.ts";
+          import { LOCAL_ADMIN_ENTERPRISE } from "./local-enterprise.tsx";
           import { Console } from "./console.tsx";
           import { AdoptWorkspaceDialog } from "./org-migration-dialogs.tsx";
           await loadWords("zh");
           const account = { sub: "lin", email: "lin@example.com" };
-          render(<ToastProvider><Tooltip.Provider><Console account={account} />
+          render(<ToastProvider><Tooltip.Provider><AdminEnterpriseContext.Provider value={LOCAL_ADMIN_ENTERPRISE}><Console account={account} /></AdminEnterpriseContext.Provider>
             {location.search && <AdoptWorkspaceDialog account={account}
             fixedWorkspace={{id: "design", name: "Design"}} onClose={() => {}} />}</Tooltip.Provider></ToastProvider>, document.getElementById("app"));`;
       },
