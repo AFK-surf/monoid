@@ -299,16 +299,16 @@ fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
         .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         |> ignore
         sf::style_node(top_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         sf::words_node(top_row, source_name, fn() { ui::text_style(size=.Body, weight=.Medium, wrap=true) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        sf::pill_node(top_row, fn() { sf::t("web-main.station.batchChats.countTotal", args=[("count", st.items.get().length().to_string())]) }, tone=.Neutral, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        sf::words_node(top_row, fn() { sf::t("web-main.station.batchChats.countTotal", args=[("count", st.items.get().length().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
         top_row.show(fn() { st.locked_count.get() > 0 }, at_once=true, fn(p) {
-          sf::pill_node(p, fn() { sf::t("web-main.station.batchChats.countLocked", args=[("count", st.locked_count.get().to_string())]) }, tone=.Amber, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countLocked", args=[("count", st.locked_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         top_row.show(fn() { st.stuck_count.get() > 0 }, at_once=true, fn(p) {
-          sf::pill_node(p, fn() { sf::t("web-main.station.batchChats.countStuck", args=[("count", st.stuck_count.get().to_string())]) }, tone=.Red, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countStuck", args=[("count", st.stuck_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
       }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
       card.box(fn(target_row) {
@@ -336,10 +336,10 @@ fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
       .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
       |> ignore
       sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Plain, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Plain, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Plain, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectClear") }, fn() { st.selected.set([]) }, tone=.Ghost, disabled=fn() { actions_running() || st.selected.get().length() == 0 }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectClear") }, fn() { st.selected.set([]) }, tone=.Ghost, compact=true, disabled=fn() { actions_running() || st.selected.get().length() == 0 }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
     // Error / loading / empty / checklist
     root.show(fn() { st.error.get() != "" }, at_once=true, fn(e) {
@@ -465,6 +465,6 @@ fn station_chats_batch_foot(f : view::View, st : BatchChatsState) -> Unit {
   .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
   |> ignore
   sf::style_node(f, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-  sf::button_node(f, fn() { sf::t("web-main.station.batchChats.switchAction", args=[("count", count_str())]) }, run_switch, tone=.Primary, busy=fn() { st.switching.get() }, disabled=fn() { st.selected.get().length() == 0 || target_id() == "" || st.unlocking.get() }, wrap=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+  sf::button_node(f, fn() { sf::t("web-main.station.batchChats.switchAction", args=[("count", count_str())]) }, run_switch, tone=.Ink, busy=fn() { st.switching.get() }, disabled=fn() { st.selected.get().length() == 0 || target_id() == "" || st.unlocking.get() }, wrap=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
   sf::button_node(f, fn() { sf::t("web-main.station.batchChats.unlockAction", args=[("count", count_str())]) }, run_unlock, tone=.Plain, busy=fn() { st.unlocking.get() }, disabled=fn() { st.selected.get().length() == 0 || st.switching.get() }, wrap=true, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
 }
