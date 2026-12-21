@@ -93,7 +93,7 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
 - `column` / `widget`: vertical stack (`gap` in px, default 10; `children` / `body`).
 - `row` / `controls`: horizontal row (`gap` in px, default 8; `wrap`: `true` by default; `align`: `"center"` or `"top"`; `children`).
 - `grid`: responsive multi-column grid (`cols`: 1–4, default 2; stacks automatically on narrow screens < 460 px; `gap`; `children`).
-- `card`: surface container (`title`, `subtitle`, `badge`, `tone`, `children`). Use for stats, bounded controls or grouped fields; never wrap a chart or table in a card.
+- `card`: surface container (`title`, `subtitle`, `badge`, `tone`, optional `source`, `observedAt`/`observed_at`, `children`). Use for stats, bounded controls or grouped fields; never wrap a chart or table in a card. Top-level `.mbui` also accepts `source` and `observedAt`/`observed_at` (ISO-8601 formatted in viewer local timezone).
 - `divider` / `sep`: thin horizontal rule.
 
 #### Text, status & badges
@@ -104,32 +104,39 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
 - `code`: monospace code block (`text` / `code`, `lang`).
 
 #### Metrics, tables & flows
-- `stat`: metric card (`label`, `value`, `unit`, `delta`, `tone`, optional inline `spark`: `[numbers]`). Show 2–4 in a `grid` near the top when key numbers answer the question.
+- `stat`: metric card (`label`, `value`, `unit`, `delta` string or `{ "value", "direction": "up"|"down"|"flat", "good": true|false }`, `tone`, optional inline `spark`: `[numbers]`). Show 2–4 in a `grid` near the top when key numbers answer the question.
 - `kv`: key-value list (`items`: `[{"label", "value", "mono", "tone", "badge"}]`).
-- `table`: framed data table (`columns` / `headers`: `[strings]`, `align`: `["left"|"right"|"center"]`, `rows`: `[[cells]]`, `sm`: bool). Each cell can be a string/number or an object `{"text", "tone", "mono", "bold", "badge", "spark": [...]}`.
+- `table`: framed data table (`columns` / `headers`: strings or `[{"label", "align"}]`, `align`: `["left"|"right"|"center"]`, `rows`: `[[cells]]`, `sm`: bool). Numeric columns auto right-align with tabular numerals when `align` is omitted. Each cell can be a string/number or an object `{"text", "tone", "mono", "bold", "badge", "spark": [...]}`.
 - `flow`: step pipeline (`nodes`: `[{"title", "body", "active": bool, "tone"}]`) with arrows between steps, wrapping cleanly on narrow screens.
-- `progress`: progress bar (`label`, `value`, `max` default 100, `value_text`, `tone`).
+- `progress`: progress bar (`label`, `value`, `max` default 100, `value_text`, `tone`; `value`/`max` accept expressions).
+- `diff`: inline text comparison (`label`/`title`, `segments`: `[{"kind": "same"|"add"|"del", "text"}]` or `before` + `after` auto word-level diff, `legend` default `true`).
+- `range_bar` / `timeline`: shared-scale horizontal interval lanes (`title`/`label`, `min`, `max`, `unit`, optional `ticks`, `lanes`: `[{"label", "start", "end", "value_text", "tone"}]`, `overlap`: `{"start", "end", "label"}` or `highlight_overlap` default `true`).
+- `link`: clickable external link (`url`/`href` strictly `https://`, `label`/`title`, `detail`/`subtitle`). Non-HTTPS URLs degrade safely to non-clickable text.
 
 #### Native charts & vector graphics
-- `chart`: native Skia chart with hover/tap crosshair inspection and automatic series legend:
-  - `"chart"`: `"bar"` (`"stacked": true` optional), `"line"`, `"area"`, `"hbar"` (`"max"` optional), `"donut"`, `"pie"` (`"center"` text optional), `"scatter"` (`"x_unit"` optional).
-  - `"title"`, `"subtitle"`, `"unit"`, `"height"` (default 180).
+- `chart`: native vector chart with smart Y-axis baseline tightening (when positive & `lo/hi > 0.65`), `K`/`M` compact Y ticks, horizontal dashed gridlines, display-width X-axis anti-overlap striding (CJK 2×), and live expression reactivity:
+  - `"chart"`: `"bar"` / `"column"` (single-series highlights peak bar; `"stacked": true` optional), `"line"` (Fritsch-Carlson monotone cubic spline + end-point ring), `"area"` (spline + soft gradient wash), `"hbar"` (`"max"` optional), `"donut"` / `"pie"` (true vector arcs; `"center"` / `"center_value"` optional), `"scatter"` (coordinate circles).
+  - `"title"`, `"subtitle"`, `"unit"`, `"height"` (default 180), `"min"`, `"max"`, `"reference"`, `"reference_label"`, `"legend"`, `"grid"`.
   - Data formats:
-    - Single series: `"labels": ["A", "B"], "values": [10, 20]`
+    - Single series: `"labels": ["A", "B"], "values": [10, 20]` (values may be `{expr}` strings)
     - Multi-series (`bar`, `line`, `area`): `"labels": […], "series": [{"name": "S1", "values": […], "tone": "blue"}]`
     - Ranked / proportional items (`hbar`, `donut`, `pie`): `"items": [{"label": "A", "value": 42, "tone": "green", "note": "42%"}]`
-    - Scatter (`scatter`): `"series": [{"name": "S1", "tone": "blue", "points": [[x, y, "label"]]}]`
+    - Scatter (`scatter`): `"series": [{"name": "S1", "tone": "blue", "points": [[x, y]]}]`
 - `spark`: compact sparkline (`"values": [1, 4, 2, 8]`, `"tone"`, `"width"`, `"height"`).
-- `svg`: native vector canvas (`"svg"`: SVG markup with `<path>`, `<rect>`, `<circle>`, `<line>`, `<polyline>`, `<polygon>`, `<g>`, `"viewBox": "0 0 W H"` or `"width"`/`"height"`).
+- `svg`: structured vector canvas (`"viewBox"`, `"width"`, `"height"`, `"shapes"` max 64: `rect`/`circle`/`ellipse`/`line`/`polyline`/`polygon`/`path` using theme tokens `accent`/`ink`/`muted`/`surface`/`ok`/`warn`/`danger` or `#hex`/`rgba`, plus `"texts"`: `[{"x", "y", "text", "anchor", "size", "tone", "weight"}]` drawn with crisp native fonts), or raw `"svg"` / `"xml"` markup.
 
-#### Interactive controls & state (`@signals.Signal[Json]`)
+#### Interactive controls, expressions & guardrails
 - `tabs`: interactive pill tabs (`"id"`, optional `"state_key"`, `"active"`, `"items": [{"id", "label", "badge", "body": […]}]`).
+- `segmented`: pure state switcher (`"key"`, optional `"label"`, `"options"`/`"items"` strings or `[{"id", "label"}]`, `"value"`) without tab panels.
+- `slider`: continuous/stepped numeric slider (`"key"`, `"label"`, `"min"` default 0, `"max"` default 100, `"step"` > 0 default 1, `"value"`, `"unit"`, `"disabled"`). Instant local reactivity, 160 ms debounced persistence, immediate flush on release.
+- `stepper`: compact `-` / value / `+` numeric control (`"key"`, `"label"`, `"min"`, `"max"`, `"step"` default 1, `"value"`, `"unit"`, `"disabled"`).
 - `details` / `collapse`: expandable section (`"id"`, `"title"`, `"subtitle"`, `"open": bool`, `"body": […]`).
-- `switch`: boolean toggle row (`"key"`, `"label"`, `"note"`, `"value"`). Toggling updates `state[key]` and persists widget state.
-- `check`: interactive checkbox row (`"key"`, `"label"`, `"note"`, `"value"`). Toggling updates `state[key]` and persists widget state.
-- `button` / `action`: interactive button (`"label"`, `"variant"`: `"primary"` | `"secondary"` | `"ghost"`, `"set"`: `{"key": value}`, `"inc"`: `"key"`, `"toggle"`: `"key"`, `"wasm_call"`: `"export_fn"`, `"follow_up"`: `"prompt text"`).
-- Conditional visibility on any node: `"when": "key"` (truthy in `state`), `"when": "!key"` (falsy), or `"when": "key=val"`.
-- State interpolation in text & `follow_up`: `{key}` or `${key}` in text, badges, progress bars, or a button's `follow_up` prompt is replaced with the live value of `state[key]`, and the prompt is placed in the chat composer for the user to review and send. State changes are saved automatically to the station (`modelContent` is sent to you alongside the user's next message).
+- `switch` / `toggle`: boolean toggle row (`"key"`, `"label"`, `"note"`, `"value"`, `"disabled"`).
+- `check` / `checkbox`: real checkbox row (`"key"`, `"label"`, `"note"`, `"value"`, `"disabled"`).
+- `button` / `action`: interactive button (`"label"`, `"variant"`: `"primary"` | `"secondary"` | `"ghost"`, `"set"`: `{"key": value}`, `"inc"`: `"key"`, `"by"`, `"min"`, `"max"`, `"toggle"`, `"openUrl"` strictly `https://`, `"wasm_call"`, `"follow_up"`).
+- Conditional visibility on any node: `"when": "key"`, `"when": "!key"`, `"when": "key==val"`, `"when": "key!=val"`, or `{"key": "k", "eq": "v"}`.
+- Safe expressions & interpolation: `{expr}` / `${expr}` checks exact `state` key match first (preserving `-`/`.` keys), supports `{{`/`}}` literal brace escapes, and evaluates `+ - * / ()`, unary `+/-`, `round(x[,d])`, `floor`, `ceil`, `abs`, `min`, `max` with clean float formatting (`0.1 + 0.2 -> 0.3`) and safe div-by-zero fallback. Works in text, `stat.value`, `progress`, `chart`, and `follow_up`.
+- Guardrails (checked by `chat_post` and client): tree depth <= 24, nodes <= 500, `state` <= 128 keys & <= 32 KiB, `link.url`/`button.openUrl` must be `https://`, `slider` requires `min < max` and `step > 0`, `svg.shapes` <= 64.
 
 ## Sandboxed Wasm 1.0 Mini-Programs (`.wasm` & `"wasm"`)
 

@@ -45,14 +45,15 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
   let text = ["bold", "color", "label", "mono", "muted", "size", "small", "text", "tone", "value", "weight"]
   let action = [
     "action", "args", "bind", "by", "call", "event", "followUp", "follow_up", "icon", "id", "inc", "into", "key", "label",
-    "prompt", "result_key", "set", "state_key", "text", "toggle", "tone", "value", "variant", "wasmCall", "wasm_call",
+    "max", "min", "openUrl", "open_url", "prompt", "result_key", "set", "state_key", "text", "toggle", "tone", "value",
+    "variant", "wasmCall", "wasm_call",
   ]
   [
     ("show", ["cond", "gap"]),
     ("col|column|widget|stack|vstack", ["align", "gap"]),
     ("row|controls|hstack", ["align", "gap", "justify", "wrap"]),
     ("grid", ["cols", "gap"]),
-    ("card", ["badge", "badge_tone", "subtitle", "title", "tone"]),
+    ("card", ["badge", "badge_tone", "observedAt", "observed_at", "source", "subtitle", "title", "tone"]),
     ("stat|metric|kpi", ["delta", "label", "note", "spark", "title", "tone", "unit", "value"]),
     ("text|p|h1|h2|h3|label", text),
     ("badge|pill", ["color", "label", "text", "tone"]),
@@ -63,8 +64,9 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     (
       "table",
       [
-        "columns", "headers", "rows", "rows[][].badge", "rows[][].kind", "rows[][].label", "rows[][].spark", "rows[][].text",
-        "rows[][].tone", "rows[][].type", "rows[][].value",
+        "align", "columns", "columns[].align", "columns[].label", "columns[].title", "headers", "rows", "rows[][].badge",
+        "rows[][].kind", "rows[][].label", "rows[][].spark", "rows[][].text", "rows[][].tone", "rows[][].type", "rows[][].value",
+        "sm",
       ],
     ),
     (
@@ -77,7 +79,7 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
       ["active", "bind", "height", "id", "items", "items[].id", "items[].label", "items[].title", "key", "min_height", "options", "state_key"],
     ),
     ("details|collapse|accordion", ["bind", "id", "key", "label", "note", "open", "state_key", "subtitle", "title"]),
-    ("switch|toggle|check|checkbox", ["bind", "checked", "key", "label", "note", "state_key", "subtitle", "title", "value"]),
+    ("switch|toggle|check|checkbox", ["bind", "checked", "disabled", "key", "label", "note", "state_key", "subtitle", "title", "value"]),
     ("button|action|btn", action),
     (
       "chart",
@@ -89,8 +91,32 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
       ],
     ),
     ("spark|sparkline", ["color", "height", "tone", "values", "width"]),
-    ("svg", ["height", "svg", "viewBox", "width", "xml"]),
+    ("svg", ["height", "shapes", "svg", "texts", "viewBox", "width", "xml"]),
     ("divider|sep|hr", []),
+    ("slider", ["bind", "disabled", "key", "label", "max", "min", "state_key", "step", "unit", "value"]),
+    ("stepper", ["bind", "disabled", "key", "label", "max", "min", "state_key", "step", "unit", "value"]),
+    (
+      "segmented",
+      [
+        "bind", "items", "items[].id", "items[].label", "items[].value", "key", "label", "options", "options[].id",
+        "options[].label", "options[].value", "state_key", "value",
+      ],
+    ),
+    (
+      "diff",
+      [
+        "after", "before", "items", "items[].kind", "items[].text", "items[].type", "label", "legend", "segments",
+        "segments[].kind", "segments[].text", "segments[].type", "title",
+      ],
+    ),
+    (
+      "range_bar|timeline",
+      [
+        "highlight_overlap", "items", "label", "lanes", "lanes[].color", "lanes[].detail", "lanes[].end", "lanes[].label",
+        "lanes[].start", "lanes[].tone", "lanes[].value_text", "max", "min", "overlap", "rows", "ticks", "title", "unit",
+      ],
+    ),
+    ("link", ["detail", "href", "label", "subtitle", "title", "url"]),
   ]
 }
 

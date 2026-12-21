@@ -1,0 +1,63 @@
+fn mbui_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mbui_validate_test failed: " + msg)
+  }
+}
+
+test "mbui validate: accepts valid generative UI primitives and rejects malformed payloads" {
+  mbui_must(mbui_is_safe_https_url("https://example.com/a?b=1"), "valid https")
+  mbui_must(mbui_is_safe_https_url("  HTTPS://EXAMPLE.COM/path  "), "case-insensitive https")
+  mbui_must(!mbui_is_safe_https_url("http://example.com"), "reject http")
+  mbui_must(!mbui_is_safe_https_url("javascript:alert(1)"), "reject js")
+  mbui_must(!mbui_is_safe_https_url("https:///no-host"), "reject empty host")
+  mbui_must(!mbui_is_safe_https_url("https://user@example.com"), "reject userinfo")
+  mbui_must(!mbui_is_safe_https_url("https://example.com/a b"), "reject whitespace")
+
+  let valid = "{\"title\":\"Calc\",\"state\":{\"n\":2},\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"slider\",\"key\":\"n\",\"min\":0,\"max\":10,\"step\":1}," +
+  "{\"type\":\"stepper\",\"key\":\"n\",\"min\":0,\"max\":10}," +
+  "{\"type\":\"segmented\",\"key\":\"m\",\"options\":[\"a\",\"b\"]}," +
+  "{\"type\":\"diff\",\"before\":\"a\",\"after\":\"b\"}," +
+  "{\"type\":\"range_bar\",\"lanes\":[{\"label\":\"L\",\"start\":1,\"end\":5}]}," +
+  "{\"type\":\"link\",\"url\":\"https://still.fail\",\"label\":\"Docs\"}," +
+  "{\"type\":\"button\",\"label\":\"Go\",\"openUrl\":\"https://still.fail\"}," +
+  "{\"type\":\"svg\",\"shapes\":[{\"kind\":\"rect\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}]}" +
+  "]}}"
+  mbui_must(validate_mbui_json("ok.mbui", valid) is Ok(_), "valid widget")
+
+  mbui_must(validate_mbui_json("bad.mbui", "{broken") is Err(_), "invalid json")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"title\":\"only\"}") is Err(_), "missing root")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"root\":{\"type\":\"unknown_xyz\"}}") is Err(_), "unknown type")
+  mbui_must(validate_mbui_json("fb.mbui", "{\"root\":{\"type\":\"unknown_xyz\",\"fallback\":{\"type\":\"text\",\"text\":\"ok\"}}}") is Ok(_), "unknown with fallback")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"http://insecure.test\"}}") is Err(_), "non-https link")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"root\":{\"type\":\"button\",\"openUrl\":\"javascript:void(0)\"}}") is Err(_), "non-https openUrl")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"root\":{\"type\":\"slider\",\"min\":10,\"max\":5}}") is Err(_), "slider min>=max")
+  mbui_must(validate_mbui_json("bad.mbui", "{\"root\":{\"type\":\"slider\",\"min\":0,\"max\":10,\"step\":0}}") is Err(_), "slider step<=0")
+
+  let sb = StringBuilder::new()
+  sb.write_string("{\"root\":{\"type\":\"svg\",\"shapes\":[")
+  for i in 0..<65 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"kind\":\"rect\"}")
+  }
+  sb.write_string("]}}")
+  mbui_must(validate_mbui_json("shapes.mbui", sb.to_string()) is Err(_), "shapes > 64")
+
+  let nb = StringBuilder::new()
+  nb.write_string("{\"root\":{\"type\":\"col\",\"children\":[")
+  for i in 0..<505 {
+    if i > 0 { nb.write_string(",") }
+    nb.write_string("{\"type\":\"text\",\"text\":\"x\"}")
+  }
+  nb.write_string("]}}")
+  mbui_must(validate_mbui_json("nodes.mbui", nb.to_string()) is Err(_), "nodes > 500")
+
+  let kb = StringBuilder::new()
+  kb.write_string("{\"state\":{")
+  for i in 0..<129 {
+    if i > 0 { kb.write_string(",") }
+    kb.write_string("\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  kb.write_string("},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}")
+  mbui_must(validate_mbui_json("keys.mbui", kb.to_string()) is Err(_), "state keys > 128")
+}

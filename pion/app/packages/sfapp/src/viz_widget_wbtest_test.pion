@@ -428,3 +428,62 @@ test "short of memory, the app lets go of the mini-programs no page shows and of
   if !(t.find("乙 计数 3") is Some(_)) { panic("counted on from 2") }
   if !(widget_held(true) == [65536L, 65536L]) { panic("both running") }
 }
+
+///|
+test "viz_widget generative UI primitives, expressions, charts, structured svg, metadata, and narrow grid stacking" {
+  let raw = "{\"title\":\"GenUI Suite\",\"source\":\"Benchmarks\",\"observedAt\":\"2026-12-21T08:00:00Z\",\"state\":{\"price\":10,\"qty\":2,\"mode\":\"chart\",\"ok\":false},\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"grid\",\"cols\":2,\"children\":[" +
+  "{\"type\":\"stat\",\"label\":\"Total\",\"value\":\"{price * qty}\",\"unit\":\"USD\",\"delta\":{\"value\":\"12%\",\"direction\":\"up\",\"good\":true}}," +
+  "{\"type\":\"card\",\"title\":\"Meta Card\",\"source\":\"Sensor\",\"observedAt\":\"2026-12-21T09:00:00Z\",\"children\":[{\"type\":\"progress\",\"label\":\"Cap\",\"value\":\"{qty * 25}\",\"max\":100}]}" +
+  "]}," +
+  "{\"type\":\"slider\",\"key\":\"price\",\"label\":\"Unit Price\",\"min\":0,\"max\":50,\"step\":5,\"value\":10,\"unit\":\"USD\"}," +
+  "{\"type\":\"stepper\",\"key\":\"qty\",\"label\":\"Quantity\",\"min\":1,\"max\":3,\"step\":1,\"value\":2,\"unit\":\"pcs\"}," +
+  "{\"type\":\"segmented\",\"key\":\"mode\",\"label\":\"View\",\"options\":[{\"id\":\"chart\",\"label\":\"Chart\"},{\"id\":\"diff\",\"label\":\"Diff\"}],\"value\":\"chart\"}," +
+  "{\"type\":\"check\",\"key\":\"ok\",\"label\":\"Confirmed\",\"value\":false}," +
+  "{\"type\":\"button\",\"label\":\"Bump Qty\",\"inc\":\"qty\",\"by\":5,\"max\":3}," +
+  "{\"type\":\"link\",\"url\":\"https://still.fail/docs\",\"label\":\"Official Docs\",\"detail\":\"HTTPS link\"}," +
+  "{\"type\":\"link\",\"url\":\"javascript:alert(1)\",\"label\":\"Unsafe Link\"}," +
+  "{\"type\":\"table\",\"sm\":true,\"columns\":[{\"label\":\"Item\",\"align\":\"left\"},{\"label\":\"Latency\"}],\"rows\":[[\"API\",\"12.5ms\"],[\"DB\",\"4.2ms\"]]}," +
+  "{\"type\":\"chart\",\"when\":\"mode == chart\",\"chart\":\"area\",\"title\":\"Trend\",\"labels\":[\"Jan\",\"Feb\",\"Mar\"],\"values\":[\"{price}\",\"{price * qty}\",30]}," +
+  "{\"type\":\"chart\",\"chart\":\"donut\",\"center\":\"85%\",\"items\":[{\"label\":\"Pass\",\"value\":85,\"tone\":\"green\"},{\"label\":\"Fail\",\"value\":15,\"tone\":\"red\"}]}," +
+  "{\"type\":\"diff\",\"when\":\"mode == diff\",\"label\":\"Patch\",\"before\":\"alpha old gamma\",\"after\":\"alpha new gamma\"}," +
+  "{\"type\":\"range_bar\",\"title\":\"Window\",\"min\":0,\"max\":24,\"unit\":\"h\",\"lanes\":[{\"label\":\"US\",\"start\":8,\"end\":18},{\"label\":\"EU\",\"start\":12,\"end\":20}]}," +
+  "{\"type\":\"svg\",\"viewBox\":\"0 0 200 60\",\"shapes\":[{\"kind\":\"rect\",\"x\":4,\"y\":4,\"width\":192,\"height\":52,\"rx\":8,\"fill\":\"surface\",\"stroke\":\"accent\"}],\"texts\":[{\"x\":100,\"y\":30,\"text\":\"Native Label {qty}\",\"anchor\":\"middle\"}]}" +
+  "]}}"
+  let persisted : Array[codec::Json] = []
+  let hears = sfbase::VizHears::{ keep: Some(fn(j) { persisted.push(j) }), failed: Option::None, follow_up: Option::None }
+  new_run()
+  // Narrow width (< 460pt) tests grid single-column stacking
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    let widget = collections::opt_unwrap(sfbase::viz_widget_parse("genui.mbui", raw))
+    sfbase::viz_widget_node(root, "test:genui:suite", widget, fn() { codec::Json::Null }, hears)
+  }, w=380.0, h=1400.0, loc="src/sfapp/viz_widget_wbtest_test.pion:435@stillfail")
+  t.frame()
+  // Expressions evaluated: 10 * 2 = 20, progress 2 * 25 = 50 / 100
+  if !(t.find("20") is Some(_)) { panic("stat expression 10 * 2 = 20 missing") }
+  if !(t.find("50 / 100") is Some(_)) { panic("progress expression 50 / 100 missing") }
+  if !(t.find("↑ 12%") is Some(_)) { panic("stat object delta pill missing") }
+  if !(t.find("Official Docs") is Some(_)) { panic("https link missing") }
+  if !(t.find("Unsafe Link") is Some(_)) { panic("degraded link text missing") }
+  if !(t.find("Native Label 2") is Some(_)) { panic("structured svg native text overlay missing") }
+  if !(t.find("Benchmarks") is Some(_)) { panic("top-level source metadata missing") }
+  if !(t.find("Sensor") is Some(_)) { panic("card source metadata missing") }
+  if !(t.find("85%") is Some(_)) { panic("donut center missing") }
+  // Narrow grid (< 460pt): "Total" and "Meta Card" stack vertically (Meta Card y > Total y)
+  let r_total = collections::opt_unwrap(t.find("Total"))
+  let r_meta = collections::opt_unwrap(t.find("Meta Card"))
+  if !(r_meta.1 > r_total.1 + 10.0) { panic("narrow grid did not stack vertically") }
+  // Button inc clamped by max=3 -> qty becomes 3, Total becomes 30, Native Label becomes 3
+  t.tap_text("Bump Qty")
+  t.frame()
+  if !(t.find("30") is Some(_)) { panic("clamped inc did not update Total to 30") }
+  if !(t.find("Native Label 3") is Some(_)) { panic("structured svg text did not react to qty=3") }
+  // Segmented switcher toggles `mode` to "diff" and reveals `diff` node
+  t.tap_text("Diff")
+  t.frame()
+  if !(t.find("Patch") is Some(_)) { panic("segmented switcher did not reveal diff") }
+  // Check row toggles `ok`
+  t.tap_text("Confirmed")
+  t.frame()
+  if !(persisted.length() >= 3) { panic("expected persisted state updates") }
+}

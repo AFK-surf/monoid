@@ -869,11 +869,12 @@ test("inline preview travels with the web post in the thread event and the entri
     const to = `CHAT/${thread.threadTs}`;
     const workspace = r.session(key).workspace;
     const first = "\uFEFF<p>原文</p>\r\n";
-    const last = "🦊".repeat(4091) + "ok"; // 16366 bytes, exactly 16384 with first
+    const last = `{"type":"text","text":"${"🦊".repeat(4085)}a"}`; // 16366 bytes, exactly 16384 with first
     assert.equal(Buffer.byteLength(first + last), 16384);
+    const bigMbui = `{"type":"text","text":"${"x".repeat(16360)}"}`; // 16385 bytes, valid .mbui over 16384 cap
     const files = {
       "bad.html": Buffer.from([0xc3, 0x28]), "zero.htm": "", "nul.html": "a\0b", "demo.wasm": "module",
-      "shot.png": "png", "big.mbui": "x".repeat(16385), "page.HTmL": first, "skip.htm": last + "!", "last.MBUI": last, "extra.html": "x",
+      "shot.png": "png", "big.mbui": bigMbui, "page.HTmL": first, "skip.htm": last + "!", "last.MBUI": last, "extra.html": "x",
     };
     for (const [name, data] of Object.entries(files)) writeFileSync(join(workspace, name), data);
     const live: Json[] = [];

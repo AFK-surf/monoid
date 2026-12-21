@@ -120,7 +120,12 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
     let size = file.size
     let _ = file.close()
     if size > MAX_UPLOAD.to_int64() { cleanup_staged_dirs(staged); return Err("too large (over 50 MB): " + given) }
-    sources.push((given,real,nodepath::basename(sep,orig_path),size))
+    let base_name = nodepath::basename(sep,orig_path)
+    match validate_mbui_file(real, base_name) {
+      Ok(_) => ()
+      Err(e) => { cleanup_staged_dirs(staged); return Err(e) }
+    }
+    sources.push((given,real,base_name,size))
   }
   let out : Array[base_codec::Json] = []
   let made : Array[String] = []
