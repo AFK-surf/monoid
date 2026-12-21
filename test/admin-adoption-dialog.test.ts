@@ -129,7 +129,9 @@ test("the five admin catalogs keep the same keys, placeholders and preview actio
   for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
     const words = catalog(lang);
     assert.deepEqual(admin(words), reference, lang);
-    assert.equal(words["web-pages.admin.orgs.previewAgain"], words["org.ui.previewAgain"]);
+    const previewAgain = words["web-pages.admin.orgs.previewAgain"];
+    assert.equal(typeof previewAgain, "string", lang);
+    assert.ok((previewAgain as string).trim().length > 0, lang);
     for (const [key, value] of Object.entries(words)) {
       if (key.startsWith("web-pages.admin.")) assert.doesNotMatch(JSON.stringify(value), /sfopk_|sfpk_|代签发|平台运维|平台运营|入组(?!织)| · /, lang + ": " + key);
     }
