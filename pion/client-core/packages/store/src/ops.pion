@@ -423,7 +423,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
 
 /// List all workspace preferences for `workspace`, ordered by `key`.
 pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written(db) {
+  match prefs_held_written_matching(db, heard_pending_has_workspace(db, workspace), pref_pending_has_workspace(db, workspace)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -439,7 +439,7 @@ pub fn list_workspace_prefs_prefix(
   prefix : String,
   end_exclusive : String,
 ) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written(db) {
+  match prefs_held_written_matching(db, heard_pending_has_in_range(db, workspace, prefix, end_exclusive), pref_pending_has_in_range(db, workspace, prefix, end_exclusive)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -450,11 +450,18 @@ pub fn list_workspace_prefs_prefix(
 
 // Positions held for the open batch's commit (`heard_stage_in_soon`) written first, so a read of the table sees them.
 fn prefs_held_written(db : sql::Sql) -> sql::SqlResult[Unit] {
+  prefs_held_written_matching(db, true, true)
+}
+
+fn prefs_held_written_matching(db : sql::Sql, flush_heard : Bool, flush_pref : Bool) -> sql::SqlResult[Unit] {
   let b = sql::Burst::in_step(db)
-  match heard_flush_pending(b, keep=db.in_savepoint()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => pref_flush_pending(b, keep=db.in_savepoint())
+  if flush_heard {
+    match heard_flush_pending(b, keep=db.in_savepoint()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
+  if flush_pref { pref_flush_pending(b, keep=db.in_savepoint()) } else { sql::SqlResult::Ok(()) }
 }
 
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
@@ -793,12 +800,6 @@ pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : Str
 
 fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : Option[String]) -> sql::SqlResult[Unit] {
   let db = b.db
-  if !db.in_savepoint() && db.has_soon_open() && pref_pending_has(db, workspace, key) {
-    match pref_flush_pending(sql::Burst::in_step(db)) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
   let old = pref_pending_take(db, workspace, key)
   let mark = db.soon_batch()
   let heard = heard_pending_forget(db, workspace, key)
@@ -823,8 +824,10 @@ fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : 
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(_) => {
-      if let Some(raw) = old {
-        db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
+      if db.in_savepoint() {
+        if let Some(raw) = old {
+          db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
+        }
       }
       pref_written_keep(db, before_gen, workspace, key, json)
       sql::SqlResult::Ok(())

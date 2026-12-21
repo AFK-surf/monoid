@@ -100,7 +100,7 @@ fn ClientCore::inbox_auto_keep_batch(self : ClientCore, ws : String, entries : A
     return
   }
   cur.kept_ctx.set(actor, counter)
-  let _ = self.inbox_take(ws, sub, cur, None, held=held)
+  let _ = self.inbox_take(ws, sub, cur, None, held=held, staged=true)
 }
 
 /// The notices just heard (`added`) of chats kept in the inbox at once (`inbox_auto_keep_batch`), a workspace's in one
@@ -284,7 +284,7 @@ fn ClientCore::inbox_auto_keep_chat_id(
       None => None
     }
   }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), defer_marks_push=defer_marks_push)
+  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), defer_marks_push=defer_marks_push, staged=true)
   known_id
 }
 
