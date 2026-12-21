@@ -622,23 +622,13 @@ fn copy_kept_part(root : String, src : String, part : String, size : Int64) -> R
   Ok(())
 }
 
-// Match upkeep_real's spelling of the path that station_sys::realpath gives the mesh.
-fn normalize_win_spool_path(p : String) -> String {
-  let path = if p.starts_with("\\\\?\\UNC\\") {
-    "//" + p.slice(8,p.length())
-  } else if p.starts_with("\\\\?\\") && p.length() >= 6 && p.code_unit_at(5) == 58 {
-    p.slice(4,p.length())
-  } else { p }
-  path.replace("\\","/")
-}
-
 fn spool_part_name(root : String, path : String, win : Bool) -> Option[String] {
-  let prefix = (if win { normalize_win_spool_path(root) } else { root }) + "/.spool/"
-  let part = if win { normalize_win_spool_path(path) } else { path }
+  let prefix = station_sys::normalize_realpath_for_os(win, root) + "/.spool/"
+  let part = station_sys::normalize_realpath_for_os(win, path)
   if win {
     if !station_common::ascii_lower(part).starts_with(station_common::ascii_lower(prefix)) { return None }
   } else if !part.starts_with(prefix) { return None }
-  let file = part.slice(prefix.length(),part.length())
+  let file = part.slice(prefix.length(), part.length())
   if file.contains("/") || file.contains("\\") || !file.ends_with(".part") || file == ".part" { return None }
   Some(file)
 }

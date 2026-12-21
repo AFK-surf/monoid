@@ -16,9 +16,21 @@ test "replica spool paths match Windows drive and UNC roots only on Windows" {
     debug_assert(spool_part_name(root,path,true) == Some("1-2.part"),path)
     debug_assert(spool_part_name(root,path,false) is None,path)
   }
-  let unc = "\\\\?\\UNC\\srv\\share\\data/replicas/.spool/1-2.part"
-  debug_assert(spool_part_name("//srv/share/data/replicas",unc,true) == Some("1-2.part"),unc)
-  debug_assert(spool_part_name("//srv/share/data/replicas",unc,false) is None,unc)
+  for unc in [
+    "\\\\?\\UNC\\srv\\share\\data/replicas/.spool/1-2.part",
+    "\\\\?\\unc\\srv\\share\\data\\replicas\\.spool\\1-2.part",
+    "\\\\?\\Unc\\srv\\share\\data\\replicas\\.spool\\1-2.part"
+  ] {
+    debug_assert(spool_part_name("//srv/share/data/replicas",unc,true) == Some("1-2.part"),unc)
+    debug_assert(spool_part_name("//srv/share/data/replicas",unc,false) is None,unc)
+  }
+  for path in [
+    "\\\\.\\C:\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "\\\\?\\Volume{abc}\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "\\\\?\\C:Users\\u\\.stillfail\\replicas\\.spool\\1-2.part"
+  ] {
+    debug_assert(spool_part_name(root,path,true) is None,path)
+  }
   let path = "c:/users/u/.stillfail/replicas/.spool/Ab.part"
   debug_assert(spool_part_name(root,path,true) == Some("Ab.part"),"keep filename case")
   debug_assert(spool_part_name(root,path,false) is None,"POSIX root case")
