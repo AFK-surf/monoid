@@ -6,6 +6,9 @@
 import "base_codec"
 import "sql_db"
 
+let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+
 /// Retires connect session `key` of workspace `ws` in one transaction: every thread binding of it left, the
 /// conversation's anchor passed to its oldest live sibling, the session hidden as `handed:<ws>` and its pending
 /// messages and letters marked taken. Answers the siblings whose `conv` changed.
@@ -48,12 +51,12 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    match t.run("UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL", [now, k]) {
+    match t.run(HANDOFF_CONNECT_MARK_MESSAGES, [now, k]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
     // (a store made without letters, as a bare core schema is, has none pending)
-    match t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL", [now, k]) {
+    match t.run(HANDOFF_CONNECT_MARK_LETTERS, [now, k]) {
       Ok(_) => ()
       Err(e) if e.message.contains("no such table") => ()
       Err(e) => return Err(e.message)

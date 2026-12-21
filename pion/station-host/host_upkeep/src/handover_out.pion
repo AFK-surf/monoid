@@ -747,11 +747,20 @@ fn count_handed(db : sql_db::Db, keys : Array[String], to : String) -> Result[In
   }
 }
 
+let HANDOVER_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL"
+
+// Recovery attaches the existing store without installing indexes.
+fn handover_mark_messages_sql(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
+  if db.has_schema("index", "deliveries_pending")? { return Ok(HANDOVER_MARK_MESSAGES) }
+  Ok("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL")
+}
+
 // Its input given there, here marked so, the letters that went alone (handover.ts `deliveredThere`).
 fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let mark_messages = handover_mark_messages_sql(t)?
     for k in o.keys {
-      let _ = t.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])?
+      let _ = t.run(mark_messages,[base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))])?
     }
     // (only the letters that went: one said meanwhile and not sent stays to be taken here)
     for g in sent.given { match g { Arr(p) if p.length() == 3 => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }

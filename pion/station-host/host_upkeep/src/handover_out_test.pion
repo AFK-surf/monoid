@@ -125,3 +125,24 @@ test "a hand-over whose chat's rows cannot be read fails, never sends no account
   db.close()
   ch_upkeep_cleanup(data)
 }
+
+test "handover marks pending messages before and after ANALYZE and without the index" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  ho_check(db.exec("WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<2001) INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1,n,'s',CASE WHEN n<=2000 THEN 1 END FROM history").is_ok(), "history")
+  let params = [base_codec::json_str("s"), base_codec::json_int(2)]
+  for analyzed in [false, true] {
+    if analyzed { ho_check(db.exec("ANALYZE").is_ok(), "analyze") }
+    let sql = match handover_mark_messages_sql(db) { Ok(s) => s; Err(e) => panic(e.message) }
+    ho_check(sql == HANDOVER_MARK_MESSAGES, sql)
+    let plan = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(r) => r; Err(e) => panic(e.message) }
+    ho_check(plan.length() == 1, "one delivery step")
+    let detail = row_text(plan[0], "detail")
+    ho_check(detail.contains("SEARCH deliveries USING INDEX deliveries_pending (session=?)"), detail)
+  }
+  ho_check(db.exec("DROP INDEX deliveries_pending").is_ok(), "drop index")
+  let fallback = match handover_mark_messages_sql(db) { Ok(s) => s; Err(e) => panic(e.message) }
+  let changed = match db.run(fallback, params) { Ok(n) => n; Err(e) => panic(e.message) }
+  ho_check(changed == 1, "only the pending message")
+  db.close()
+}
