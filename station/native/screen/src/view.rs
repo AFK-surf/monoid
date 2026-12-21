@@ -164,6 +164,7 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
     mic.end();
     pads.release();
     lock.stop();
+    drop(keys);
     drop(tx);
     drop(worker);
     std::process::exit(0);
