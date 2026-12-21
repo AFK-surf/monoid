@@ -1672,6 +1672,10 @@ pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::N
 // monoid-process-global: what the host says of this machine's station is the process's, the same in every window
 let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
+// model.pion parse_local_station_id: the host's words last parsed, and the bare station id they said ("" none)
+// monoid-process-global: what the host says of this machine's station is the process's, the same in every window
+let machine_id_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
+
 // origin: notices.mbt:58:5:41:53
 pub let notice_host : signals::Ref[NoticeHost] = signals::ref_new(host_notices())
 
@@ -2954,7 +2958,11 @@ let init_app_frame : Unit = {
   ui::on_message("core_stalled", fn(text, _) { core_stalled.set(text == "true") })
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
-  ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  ui::on_message("local_station", fn(_, _) {
+    machine_said.v = Option::None
+    machine_id_said.v = Option::None
+    settings::local_station_posted()
+  })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
   ui::on_message("speech", speech_heard)
 }

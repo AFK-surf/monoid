@@ -353,7 +353,6 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
 /// a new tab (`open_in`). `go`: a folder shown in its place; `front_it`: what is pressed in a side puts it in front
 /// first.
 fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, at : sfbase::DriveAt, st : () -> sfbase::DvStation, go : (sfbase::DriveAt) -> Unit, open_in : Option[(sfbase::DriveAt, Bool) -> Unit], front_it : () -> Unit) -> Unit {
-  let here = sfbase::this_machine()
   let switching = signals::signal(0)
   // picked: the same folder there when it has one, else its home (said so); ⌥ held as it is picked, in a new tab
   let picked = fn(station : String) {
@@ -402,9 +401,10 @@ fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, a
     // the stations with a drive (this machine, the one shown, one away said beside each), the one shown chosen: the
     // library's pick under it
     let stations = drive_stations(src, ws).0.unwrap_or([])
+    let here_id = sfbase::this_machine_id()
     let choices = collections::arr_map(stations, fn(s) {
       let meta : Array[String] = []
-      if s.station == here {
+      if sfbase::is_this_machine_of(s.station, here_id) {
         meta.push(sf::t("web-pages.files.thisMachine"))
       }
       if s.station == at.station {

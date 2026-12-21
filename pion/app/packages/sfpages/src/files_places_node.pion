@@ -44,7 +44,7 @@ enum PlaceLine {
   PFavoriteHint
   PFavorite(Favorite, sfbase::DvStation, Bool)
   PHeading
-  PStation(sfbase::DvStation, Bool)
+  PStation(sfbase::DvStation, Bool, Bool)
 }
 
 ///|
@@ -58,7 +58,7 @@ fn place_line_key(l : PlaceLine) -> String {
     .PFavoriteHint => "favorite-hint"
     .PFavorite(f, _, _) => "favorite/" + f.station + "\u{1}" + favorite_path(f.root, f.path)
     .PHeading => "heading"
-    .PStation(s, _) => "station/" + s.station
+    .PStation(s, _, here) => if here { "station/h/" + s.station } else { "station/" + s.station }
   }
 }
 
@@ -100,8 +100,9 @@ fn files_place_lines(src : sfbase::Source, ws : String) -> Array[PlaceLine] {
   if stations.length() > 0 {
     rows.push(.PHeading)
   }
+  let here_id = sfbase::this_machine_id()
   for i, s in stations {
-    rows.push(.PStation(s, i + 1 < stations.length()))
+    rows.push(.PStation(s, i + 1 < stations.length(), sfbase::is_this_machine_of(s.station, here_id)))
   }
   rows
 }
@@ -129,7 +130,6 @@ fn place_lit(station : String, root : String, path : String) -> Bool {
 /// stands (`at`: the theme's; touch's a finger's list's, a size up). `top`, `foot`: room kept at its ends for what is
 /// over it; `go`: a folder opened.
 pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, top~ : () -> Double, foot~ : () -> Double, go~ : (sfbase::DriveAt) -> Unit, tips? : sf::TipLayer) -> Unit {
-  let here = sfbase::this_machine()
   parent.box(fn(l) {
     l.grow(.Is(1.0), loc="src/sfpages/files_places_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/files_places_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/files_places_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
     let keyed = l.keyed_by(fn() { files_place_lines(src, ws) }, place_line_key)
@@ -183,18 +183,18 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
             }
           }, go, tips?=tips)
           PHeading => sf::list_heading_node(line, fn() { "Station" }, at, loc="src/sfpages/files_places_node.pion@stillfail")
-          PStation(s, _) =>
+          PStation(s, _, is_here) =>
           station_row_node(line, src, ws, at, fn() {
             match now() {
-              PStation(s, _) => s
+              PStation(s, _, _) => s
               _ => s
             }
           }, fn() {
             match now() {
-              PStation(_, more) => more
+              PStation(_, more, _) => more
               _ => false
             }
-          }, s.station == here, go)
+          }, is_here, go)
         }
       }, loc="src/sfpages/files_places_node.pion@stillfail")
       |> ignore

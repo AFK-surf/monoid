@@ -503,7 +503,7 @@ fn files_home_body(v : view::View, src : sfbase::Source, ws : String, frame : ()
     let tabs = sfbase::files_tabs(src, ws).unwrap_or(Option::None)
     let (known, _) = drive_stations(src, ws)
     let stations = known.unwrap_or([])
-    let here = sfbase::this_machine()
+    let here_id = sfbase::this_machine_id()
     match tabs {
       Some(t) if t.tabs.length() > 0 => Some(t.front)
       _ =>
@@ -515,7 +515,7 @@ fn files_home_body(v : view::View, src : sfbase::Source, ws : String, frame : ()
           let mut home : Option[sfbase::DvStation] = Option::None
           for let mut i = 0; i < stations.length(); i = i + 1 {
             let s = stations[i]
-            if mine is Option::None && s.station == here && s.anywhere && s.home != "" {
+            if mine is Option::None && sfbase::is_this_machine_of(s.station, here_id) && s.anywhere && s.home != "" {
               mine = Some(s)
             }
             if pinned is Option::None && s.roots.length() > 0 {

@@ -171,12 +171,14 @@ pub fn dv_stations(src : Source, ws : String) -> (Option[Array[DvStation]], Opti
 pub fn dv_drive_stations(src : Source, ws : String, here? : String) -> (Option[Array[DvStation]], Option[String]) {
   let here = match here { Some(v) => v, None => "" }
 
+  let here_id = if here == "" { "" } else { settings::station_name(here) }
+
   let (all, error) = dv_stations(src, ws)
   match all {
     Some(a) => {
       let drives = collections::arr_filter(a, fn(s) { s.drive })
-      let out = collections::arr_filter(drives, fn(s) { here != "" && s.station == here })
-      out.extend(collections::arr_filter(drives, fn(s) { !(here != "" && s.station == here) }))
+      let out = collections::arr_filter(drives, fn(s) { is_this_machine_of(s.station, here_id) })
+      out.extend(collections::arr_filter(drives, fn(s) { !is_this_machine_of(s.station, here_id) }))
 
       (Some(out), error)
     }

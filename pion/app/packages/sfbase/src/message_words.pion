@@ -79,7 +79,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let member = !station && words::is_member_link(link)
   let led = match station_addr {
     Some(address) => {
-      let (emoji, icon, is_this) = station_mark.unwrap_or(("", "", address != "" && address == this_machine()))
+      let (emoji, icon, is_this) = station_mark.unwrap_or(("", "", is_this_machine(address)))
       sf::station_lead_runs(out, link, accent, emoji, icon, is_this, bold=bold && !on_primary, italic=italic, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
     }
     Option::None =>

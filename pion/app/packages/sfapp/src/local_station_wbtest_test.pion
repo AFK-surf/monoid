@@ -99,6 +99,51 @@ test "添加这台 Mac names the station after this machine, its .local cut" {
 }
 
 ///|
+test "添加这台 Mac prefers STILLFAIL_DEVICE_NAME and skips IP or placeholder hostnames" {
+  let enroll_name = fn(dev : String, invar : String, comp : String, platform : Int) -> String {
+    let calls : Array[Made] = []
+    new_run()
+    let base = sffixture::fixture("home")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=platform, loc="src/sfapp/local_station_wbtest_test.pion:108@stillfail")
+    t.set_env("STILLFAIL_DEVICE_NAME", dev)
+    t.set_env("INVAR_MACHINE", invar)
+    t.set_env("COMPUTERNAME", comp)
+    t.set_app_said("local_station", "")
+    sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
+    t.run_for(ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find(if platform == 0 { "添加这台 Mac" } else { "添加这台电脑" }))
+    t.tap(x, y)
+    t.frame()
+    let made = collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
+    let got = settings::text(Some(made[0].params), "name")
+    t.dispose()
+    got
+  }
+  if enroll_name("Lin's MacBook Pro", "192.168.1.107", "", 0) != "Lin's MacBook Pro" {
+    panic("expected STILLFAIL_DEVICE_NAME to beat IP INVAR_MACHINE")
+  }
+  if enroll_name("192.168.1.107", "Studio.local", "", 0) != "Studio" {
+    panic("expected bare IPv4 to be skipped for next valid hostname")
+  }
+  if enroll_name("192-168-1-107.local", "fe80::1", "", 0) != "Mac" {
+    panic("expected dashed IPv4 and IPv6 to fall back to Mac")
+  }
+  if enroll_name("::1", "localhost", "bogon", 0) != "Mac" {
+    panic("expected IPv6, localhost, and bogon to fall back to Mac")
+  }
+  if enroll_name("192.168.1.107", "localhost.localdomain", "", 3) != "PC" {
+    panic("expected Windows/Linux fallback to be PC")
+  }
+  if enroll_name("Work: Studio", "192.168.1.107", "", 0) != "Work: Studio" {
+    panic("expected descriptive name with colon to be preserved")
+  }
+}
+
+///|
 test "添加这台 Mac refused by the cloud: said why, nothing installed" {
   let calls : Array[Made] = []
   new_run()

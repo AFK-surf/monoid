@@ -171,3 +171,45 @@ test "files page stations loading shows no red readingStations pill while waitin
   if !(t.find(sf::t("common.readingStations")) is Option::None) { panic("assertion failed at files_places_test.mbt:172: loading stations must not render readingStations as an error pill") }
   if !(t.query(.Status, label=sf::t("common.readingStations")) is Some(_)) { panic("assertion failed at files_places_test.mbt:173: loading stations announces readingStations as Status") }
 }
+
+///|
+test "files page tags joined workspace station as 本机 reactively and in switcher" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/files_places_test.pion:181@stillfail")
+  let station_row_pos = fn(name : String) -> (Double, Double) {
+    let sy = collections::opt_unwrap(t.find("Station")).1
+    let under = collections::arr_filter(t.locate(name), fn(p) { p.1 > sy })
+    if under.is_empty() { panic("missing station row under Station: " + name) }
+    collections::arr_fold(under, (1.0e9, 0.0), fn(a, p) { if p.0 < a.0 { p } else { a } })
+  }
+  t.set_app_said("local_station", "")
+  sfbase::app.nav.replace(.Files)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("本机") is Option::None) { panic("expected no 本机 chip before host reports local_station") }
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws-home\",\"station\":\"st2\"}}")
+  t.post("local_station", "{}")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("本机") is Some(_)) { panic("expected 本机 chip after joined-workspace local_station st2 arrives") }
+  let (_, wy_m) = station_row_pos("Willow")
+  let (_, my_m) = station_row_pos("Maple")
+  if !(my_m < wy_m) { panic("expected local station Maple promoted before Willow") }
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws-home\",\"station\":\"st1\"}}")
+  t.post("local_station", "{}")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("本机") is Some(_)) { panic("expected 本机 chip after joined-workspace local_station st1 arrives") }
+  let (wx, wy) = station_row_pos("Willow")
+  let (_, my) = station_row_pos("Maple")
+  if !(wy < my) { panic("expected local station Willow sorted before Maple") }
+  if !(t.first_line_faults() == []) { panic("expected no first_line_faults") }
+  if !(t.line_start_faults() == []) { panic("expected no line_start_faults") }
+  let audit = collections::arr_filter(t.audit(), fn(f) { !(f.starts_with("apart:") && f.contains("edge_node.mbt:") && f.contains("pane_view.pion")) })
+  if !(audit == []) { panic("expected clean audit after 本机 chip appears: " + audit.join("; ")) }
+  if !(t.corner_faults() == []) { panic("expected no corner_faults") }
+  t.tap(wx, wy)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label=sf::t("web-pages.files.switchStation")) is Some(_)) { panic("expected station switcher button in files pane") }
+  t.click(.Button, label=sf::t("web-pages.files.switchStation"))
+  t.run_for(ui::move_most_ms)
+  if !(t.locate("本机").length() >= 2) { panic("expected 本机 in station switcher dropdown") }
+}

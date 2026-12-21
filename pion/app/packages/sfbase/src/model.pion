@@ -879,9 +879,6 @@ pub fn this_machine() -> String {
       } else {
         ""
       }
-      if h != "" {
-        machine_here.v = Some(h)
-      }
       machine_said.v = Some((raw, h))
       h
     }
@@ -889,11 +886,53 @@ pub fn this_machine() -> String {
 }
 
 ///|
+/// The bare station id inside the host's `local_station` JSON (`raw`), cached for identical words.
+fn parse_local_station_id(raw : String) -> String {
+  match machine_id_said.v {
+    Some((said, id)) if said == raw => return id
+    _ => ()
+  }
+  let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
+  let ws = settings::field(Some(v), "workspace")
+  let gone = settings::flag(Some(v), "uninstalled") || settings::flag(ws, "removed") || settings::flag(ws, "rig")
+  let id = if !gone { settings::text(ws, "station") } else { "" }
+  machine_id_said.v = Some((raw, id))
+  id
+}
+
+///|
+/// The bare id of the station this machine is, the same in every workspace it joined ("" where none). Subscribes
+/// reactive callers to `settings::local_station_said()` so views update when the host posts `local_station`.
+pub fn this_machine_id() -> String {
+  match machine_here.v {
+    Some(h) => if h == "" { "" } else { settings::station_name(h) }
+    Option::None => {
+      let said = settings::local_station_said()
+      let live = hostapi::app_said("local_station")
+      let raw = if said != "" { said } else { live }
+      parse_local_station_id(raw)
+    }
+  }
+}
+
+///|
+/// Whether station `address` matches this machine's bare station id (`here_id`, read once by the caller).
+pub fn is_this_machine_of(address : String, here_id : String) -> Bool {
+  address != "" && here_id != "" && settings::station_name(address) == here_id
+}
+
+///|
+/// Whether station `address` is this machine in any workspace it joined.
+pub fn is_this_machine(address : String) -> Bool {
+  address != "" && is_this_machine_of(address, this_machine_id())
+}
+
+///|
 /// Whether `screen` of `station` is this machine's own display (its `desktop` screen): seen
 /// from here it would only show itself, a window inside a window inside a window, and driven from here it would drive
 /// the very pointer driving it. A browser's tab or a simulator of this machine is a screen of its own, and is not this.
 pub fn own_screen(station : String, screen : String) -> Bool {
-  (screen == "desktop" || screen.starts_with("desktop:")) && station != "" && station == this_machine()
+  (screen == "desktop" || screen.starts_with("desktop:")) && is_this_machine(station)
 }
 
 ///|

@@ -83,14 +83,88 @@ fn account_of(src : Source, workspace : String) -> String {
 }
 
 ///|
+/// Whether `s` consists of four decimal octets (`0..255`) separated by ASCII code unit `sep` (`.` for bare IPv4, `-`
+/// for DHCP hostnames like `192-168-1-107`).
+fn is_ipv4_quad(s : String, sep : Int) -> Bool {
+  let n = utf16::len(s)
+  let mut parts = 0
+  let mut digits = 0
+  let mut octet = 0
+  for let mut i = 0; i < n; i = i + 1 {
+    let ch = utf16::code_unit_at(s, i).to_int()
+    if ch == sep {
+      if digits == 0 || octet > 255 {
+        return false
+      }
+      parts += 1
+      digits = 0
+      octet = 0
+    } else if ch >= 48 && ch <= 57 {
+      if digits >= 3 {
+        return false
+      }
+      octet = octet * 10 + (ch - 48)
+      digits += 1
+    } else {
+      return false
+    }
+  }
+  parts == 3 && digits > 0 && octet <= 255
+}
+
+///|
+/// Whether `s` is an IPv6 literal (with optional surrounding `[` `]` and optional `%zone`), never rejecting human
+/// names that happen to include a colon (such as `Work: Studio`).
+fn is_ipv6_literal(s : String) -> Bool {
+  let n = utf16::len(s)
+  let mut start = 0
+  let mut end = n
+  if n >= 2 && utf16::code_unit_at(s, 0).to_int() == 91 && utf16::code_unit_at(s, n - 1).to_int() == 93 {
+    start = 1
+    end = n - 1
+  }
+  let mut has_colon = false
+  for let mut i = start; i < end; i = i + 1 {
+    let ch = utf16::code_unit_at(s, i).to_int()
+    if ch == 58 {
+      has_colon = true
+    } else if (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 102) || (ch >= 65 && ch <= 70) || ch == 46 || ch == 37 {
+      ()
+    } else {
+      return false
+    }
+  }
+  has_colon && end - start >= 2
+}
+
+///|
+/// Whether a hostname candidate is empty or a network placeholder rather than a descriptive computer name.
+fn is_non_descriptive_host_name(v : String) -> Bool {
+  let low = utf16::to_lower(v)
+  low == "" || low == "localhost" || low == "localhost.localdomain" || low == "bogon" || is_ipv4_quad(v, 46) || is_ipv4_quad(v, 45) || is_ipv6_literal(v)
+}
+
+///|
 /// What a station added from here is called in its workspace (still.fail's desktop app: the computer's name): the
-/// host's name for this machine (INVAR_MACHINE: mac_app.m, linux_app.c; Windows' own COMPUTERNAME), its `.local` cut;
-/// none said, the machine as the person would call it.
+/// host's device name first (`STILLFAIL_DEVICE_NAME`: macOS `SCDynamicStoreCopyComputerName`, Windows DNS hostname,
+/// Linux `gethostname`), then `INVAR_MACHINE` and Windows' `COMPUTERNAME`, with trailing `.local` cut and IP or
+/// placeholder hostnames skipped; capped to 80 UTF-16 code units (cloud `cleanName`); none usable, Mac or PC.
 pub fn local_machine_name() -> String {
-  for name in ["INVAR_MACHINE", "COMPUTERNAME"] {
-    let v = utf16::trim(ui::env(name), chars=" \t\n")
+  for name in ["STILLFAIL_DEVICE_NAME", "INVAR_MACHINE", "COMPUTERNAME"] {
+    let mut v = utf16::trim(ui::env(name), chars=" \t\r\n")
+    if utf16::to_lower(v).ends_with(".local") {
+      v = utf16::trim(utf16::exact_view(v, end=utf16::len(v) - 6), chars=" \t\r\n")
+    }
+    if is_non_descriptive_host_name(v) {
+      continue
+    }
+    if utf16::len(v) > 80 {
+      let cu = utf16::code_unit_at(v, 79).to_int()
+      let cut = if cu >= 0xD800 && cu <= 0xDBFF { 79 } else { 80 }
+      v = utf16::trim(utf16::exact_view(v, end=cut), chars=" \t\r\n")
+    }
     if v != "" {
-      return if v.ends_with(".local") { utf16::exact_view(v, end=utf16::len(v) - 6) } else { v }
+      return v
     }
   }
   if settings::local_machine_pc() { "PC" } else { "Mac" }

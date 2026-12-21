@@ -162,6 +162,14 @@ fn main() -> Unit {
         _ => ""
       }
     }
+    // (STILLFAIL_FILM_LOCAL_STATION=<json>: what `hostapi::app_said("local_station")` returns for deterministic shots)
+    let film_local = native_env("STILLFAIL_FILM_LOCAL_STATION")
+    if film_local != "" {
+      let prev_app_said = h.app_said
+      h.app_said = fn(name : String) -> String {
+        if name == "local_station" { film_local } else { prev_app_said(name) }
+      }
+    }
     // (STILLFAIL_FILM_SPEECH=ok|denied|none: a made-up microphone and dictation, hearing STILLFAIL_FILM_SPEECH_WORDS)
     let speech = native_env("STILLFAIL_FILM_SPEECH")
     if speech != "" {

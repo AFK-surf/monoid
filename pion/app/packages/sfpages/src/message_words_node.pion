@@ -46,7 +46,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   }
   let station_mark = match src {
     Some(s) => fn(st : String) { sfbase::station_mark_for(s, st) }
-    Option::None => fn(st : String) { ("", "", st != "" && st == sfbase::this_machine()) }
+    Option::None => fn(st : String) { ("", "", sfbase::is_this_machine(st)) }
   }
   // (worked out once as what they are worked out of changes, what reads them many times over reading that)
   let runs_now = signals::computed(fn(_) {

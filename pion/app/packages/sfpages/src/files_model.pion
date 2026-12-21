@@ -182,7 +182,7 @@ pub fn keep_files_page(ws : String, at : sfbase::DriveAt) -> Unit {
 /// The workspace's stations with a drive as the files' page lists them everywhere (the sidebar, ⌘⇧G, a station's
 /// button): this machine's first (`stations {scope, drive: true, here}`, the one topic each of them reads).
 pub fn drive_stations(src : sfbase::Source, ws : String) -> (Option[Array[sfbase::DvStation]], Option[String]) {
-  sfbase::dv_drive_stations(src, ws, here=sfbase::this_machine())
+  sfbase::dv_drive_stations(src, ws, here=sfbase::this_machine_id())
 }
 
 ///|

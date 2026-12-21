@@ -56,3 +56,31 @@ test "the host's local_station message: what it says now heard by the settings' 
   }
   t.dispose()
 }
+
+///|
+test "is_this_machine matches joined workspaces by bare station id and clears on uninstall" {
+  reset()
+  settings::reset()
+  let t = ui::Tester::new(fn(_) { }, loc="src/sfbase/local_station_said_wbtest_test.pion:62@stillfail")
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws-home\",\"station\":\"st1\"}}")
+  if this_machine_id() != "st1" {
+    panic("expected bare station id st1: " + this_machine_id())
+  }
+  if !is_this_machine("ws-other/st1") || !is_this_machine("ws-home/st1") {
+    panic("expected joined workspace station id to match this machine")
+  }
+  if is_this_machine("ws-other/st2") || is_this_machine("") {
+    panic("expected other station or empty address not to match")
+  }
+  t.set_app_said("local_station", "{\"runner\":\"none\",\"uninstalled\":true,\"workspace\":{\"id\":\"ws-home\",\"station\":\"st1\"}}")
+  t.post("local_station", "{}")
+  t.draw()
+  if this_machine_id() != "" || is_this_machine("ws-other/st1") {
+    panic("expected uninstalled station to clear is_this_machine")
+  }
+  reset()
+  if !(machine_id_said.v is Option::None) {
+    panic("expected reset to clear machine_id_said")
+  }
+  t.dispose()
+}
