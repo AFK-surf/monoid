@@ -24,6 +24,9 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     targets.push(("ws/a", session))
   }
   for i in 0..<400 { cor_chat(db, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  // Finish the derived columns before reopening. Otherwise both index
+  // hints can be absent while the open defers the remaining rows.
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 1000)), "all rows derived")
   cor_ok(db.exec("COMMIT"))
   db.close()
   let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
@@ -42,13 +45,49 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
     cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
   }
+  cor_ok(reader.exec("BEGIN IMMEDIATE"))
+  for i in 400..<1195 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  for i in 0..<500 { cor_chat(reader, "ws/b", "foreign-" + i.to_string(), "s-" + i.to_string(), 0, i.to_double(), "foreign", 7000 + i) }
+  cor_ok(reader.exec("COMMIT"))
+  for n in [80, 500] {
+    let group : Array[(String, String)] = []
+    for i in 0..<n { group.push(if i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
+    let start = sh.ran.length()
+    let rows = cor_ok(store::chat_opened_summary_active(reader, group))
+    let mut filtered = false
+    for i in start..<sh.ran.length() {
+      cor_must(!sh.ran[i].contains("INDEXED BY chat_session"), "heavy station stays on listed index")
+      if sh.ran[i].contains("INDEXED BY chat_listed") && sh.ran[i].contains("c.session IN") { filtered = true }
+    }
+    cor_must(filtered, "SQLite filters the active names")
+    let expected = cor_ok(store::chat_named_many(reader, group, false))
+    cor_must(rows.length() == 5, "only requested station pairs")
+    for t in group {
+      let key = t.0 + "\u{1}" + t.1
+      if expected.get(key) is Some(chat) && !chat.archived {
+        cor_must(rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
+      } else {
+        cor_must(!rows.contains(key), "archived or missing")
+      }
+    }
+  }
+  let odd = "quote\"\\\n\u{2}key"
+  cor_chat(reader, "ws/b", odd, odd, 0, 0.0, "escaped", 8000)
+  cor_chat(reader, "ws/b", "null-session", "unused", 0, 0.0, "no session", 8001)
+  cor_ok(reader.exec("UPDATE chat SET session=NULL WHERE station='ws/b' AND id='null-session'"))
+  cor_chat(reader, "ws/a", "shared-k", "local", 0, 0.0, "local", 8002)
+  let special = [("ws/b", odd), ("ws/b", odd), ("ws/b", "null-session"), ("ws/b", "shared-k"), ("ws/b", ""), targets[0], targets[5], targets[6], targets[7], targets[8]]
+  for i in 10..<20 { special.push(targets[i]) }
+  let hits = cor_ok(store::chat_listed_active_matches(reader, special))
+  cor_must(hits.length() == 3 && hits.contains(special[0]) && hits.contains(special[2]) && hits.contains(targets[0]), "escaped equal names, null session and duplicate targets")
   let few : Array[(String, String)] = []
   for i in 0..<8 { few.push(targets[i]) }
   cor_ok(reader.exec("BEGIN IMMEDIATE"))
-  for i in 400..<4100 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  for i in 1195..<4100 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
   cor_ok(reader.exec("COMMIT"))
-  cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "bounded scan fallback")
+  cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "dense station point reads")
   cor_chat(reader, "ws/a", "earlier", "s-1", 0, -1.0, "earlier", 6000)
+  for i in 8..<16 { few.push(targets[i]) }
   let alias = cor_ok(store::chat_opened_summary_active(reader, few))
   cor_must(alias.get("ws/a\u{1}s-1") is Some(a) && a.id == "earlier", "session uses lowest ord")
   cor_chat(reader, "ws/a", "s-1", "elsewhere", 0, 9.0, "direct", 6001)
