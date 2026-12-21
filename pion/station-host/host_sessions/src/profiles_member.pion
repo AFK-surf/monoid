@@ -312,8 +312,11 @@ fn config_profile(w : World, data : String, id : String) -> Option[base_codec::J
 }
 
 fn home_of_profile(data : String, p : base_codec::Json) -> String {
-  let home = field(p,"home")
-  if home.starts_with("/") { home } else { data + "/" + home }
+  resolve_profile_home_for(station_sys::os_name() == "win32", data, field(p,"home"))
+}
+
+fn resolve_profile_home_for(is_win : Bool, data : String, home : String) -> String {
+  station_sys::resolve_under_for(is_win, data, home)
 }
 
 fn is_borrowed(p : base_codec::Json) -> Bool { prop(prop(p,"share"),"borrowed") is Bool(true) }

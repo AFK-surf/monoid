@@ -21,43 +21,65 @@ fn v12_bytes_to_line(buf : Array[Byte]) -> String {
 }
 
 fn v12_resolve_path_strict(path : String, depth : Int) -> Result[Option[String], String] {
+  v12_resolve_path_strict_for(station_sys::os_name() == "win32", path, depth, station_sys::lstat_raw_err, station_sys::readlink)
+}
+
+fn v12_append(parent : String, child : String) -> String {
+  if parent.ends_with("/") { parent + child } else { parent + "/" + child }
+}
+
+fn v12_resolve_path_strict_for(
+  is_win : Bool,
+  path : String,
+  depth : Int,
+  lstat : (String) -> Result[String, Int],
+  read_link : (String) -> Option[String],
+) -> Result[Option[String], String] {
   if depth > 40 {
     return Err("ELOOP: " + path)
   }
-  let raw_parts = path.split("/")
+  let normalized = if is_win { path.replace("\\", "/") } else { path }
+  let raw_parts = normalized.split("/")
   let comps : Array[String] = []
   for p in raw_parts {
     if p != "" && p != "." {
       comps.push(p)
     }
   }
-  if comps.length() == 0 {
-    return Err("archive path is not a regular file: " + path)
+  // Never stat a drive or UNC share as an ordinary directory component.
+  let mut start = 0
+  let mut root = if normalized.starts_with("/") { "/" } else { "." }
+  if is_win && normalized.starts_with("//") && comps.length() >= 2 {
+    root = "//" + comps[0] + "/" + comps[1]
+    start = 2
+  } else if is_win && root == "." && station_sys::is_abs_path_for(true, normalized) {
+    root = normalized.slice(0, 3)
+    start = 1
   }
-  let mut cur = if path.starts_with("/") { "/" } else { "." }
-  for i in 0..<comps.length() {
+  let mut cur = root
+  for i in start..<comps.length() {
     let comp = comps[i]
     let is_last = i == comps.length() - 1
     if comp == ".." {
-      cur = nodepath::dirname("/", cur)
+      if cur != root {
+        let parent = nodepath::dirname("/", cur)
+        cur = if parent.length() < root.length() { root } else { parent }
+      }
       continue
     }
-    let next = if cur == "/" { "/" + comp } else { cur + "/" + comp }
-    match station_sys::lstat_raw_err(next) {
+    let next = v12_append(cur, comp)
+    match lstat(next) {
       Ok(raw) => match parse_stat_meta(raw) {
         Ok(m) if m.is_link => {
-          let target = match station_sys::readlink(next) {
-            Some(t) => if t.starts_with("/") { t } else if cur == "/" { "/" + t } else { cur + "/" + t }
+          let target = match read_link(next) {
+            Some(t) => if station_sys::is_abs_path_for(is_win, t) { t } else { v12_append(cur, t) }
             None => return Err("readlink failed: " + next)
-          }
-          if is_last {
-            return v12_resolve_path_strict(target, depth + 1)
           }
           let mut rest = target
           for j in (i + 1)..<comps.length() {
-            rest = if rest == "/" { "/" + comps[j] } else { rest + "/" + comps[j] }
+            rest = v12_append(rest, comps[j])
           }
-          return v12_resolve_path_strict(rest, depth + 1)
+          return v12_resolve_path_strict_for(is_win, rest, depth + 1, lstat, read_link)
         }
         Ok(m) if !is_last => {
           if m.is_dir {
