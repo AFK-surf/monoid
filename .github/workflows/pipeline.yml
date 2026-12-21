@@ -4255,9 +4255,9 @@ jobs:
             ) > "$pack_log" 2>&1 & p_pack=$!
           fi
           # Phase 2: run all 6 contract/integration suites with zero compilers competing, host_connects/tests
-          # (--terminal-hub-core and --terminal-hub-tail, each once) in four processes with isolated TMPDIRs so
-          # none tail-drags past hub_rig/upkeep: the 3 short suites, then the tail's read lane and Linux media (none on
-          # macOS); the tail's other cases; the core but for -b's; and -b's three, mostly waiting on timers and sockets.
+          # (--terminal-hub-core and --terminal-hub-tail, each once) in four lanes with isolated TMPDIRs so
+          # none tail-drags past hub_rig/upkeep: the short suites, read lane and Linux media leave time
+          # for Feishu WS, group and R2. Run the rest of the tail, core A and core B in the other three lanes.
           hc_a_tmp=$(mktemp -d "$job_tmp/hc-core-a-XXXXXX")
           hc_b_tmp=$(mktemp -d "$job_tmp/hc-core-b-XXXXXX")
           hc_lane_tmp=$(mktemp -d "$job_tmp/hc-lane-XXXXXX")
@@ -4269,10 +4269,12 @@ jobs:
             "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
             TMPDIR="$hc_lane_tmp" "$hc_bin" --read-lane || { echo "FAILED: host_connects/tests (--read-lane)"; rc_fast=1; }
             TMPDIR="$hc_lane_tmp" "$hc_bin" --linux-desktop-media || { echo "FAILED: host_connects/tests (--linux-desktop-media)"; rc_fast=1; }
+            TMPDIR="$hc_lane_tmp" "$hc_bin" --feishu-wsr || { echo "FAILED: host_connects/tests (--feishu-wsr)"; rc_fast=1; }
+            TMPDIR="$hc_lane_tmp" "$hc_bin" --r2-parity || { echo "FAILED: host_connects/tests (--r2-parity)"; rc_fast=1; }
             exit "$rc_fast"
           ) & p_fast=$!
           TMPDIR="$hc_tail_tmp" "$hc_bin" --tail-only & p_hc_tail=$!
-          TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a & p_hc_a=$!
+          TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 & p_hc_a=$!
           TMPDIR="$hc_b_tmp" "$hc_bin" --terminal-hub-core-b & p_hc_b=$!
           (
             set -o pipefail
