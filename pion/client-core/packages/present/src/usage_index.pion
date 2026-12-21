@@ -620,6 +620,18 @@ fn uv_person_shown(p : base_codec::Json, me : base_codec::Json, members : views:
   base_codec::json_obj(out)
 }
 
+fn uv_person_key(person : base_codec::Json, reference : Option[String], me : base_codec::Json) -> String {
+  let fallback_key = match reference {
+    Some(r) => usage_person_ref(r)
+    None => cj_text(person, "id").unwrap_or("")
+  }
+  let key = match cj_text(person, "email") {
+    Some(em) => em
+    None => if cj_true(cj_at(person, "shown"), "mine") { cj_text(me, "email").unwrap_or(fallback_key) } else { fallback_key }
+  }
+  mn_lower(key)
+}
+
 fn uv_most_in(m : Map[String, Double], keys : Array[String]) -> Option[String] {
   let mut best_k : Option[String] = None
   let mut best_v = 0.0

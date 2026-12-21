@@ -3326,10 +3326,28 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
 
   // (the one alone: a part of everything)
   let part = if only == "" { 1.0 } else { 0.42 }
+  let is_lin_only = only == "lin@example.com"
+  let lin_daily_costs : Array[Double] = [
+    1.10, 1.40, 1.80, 0.90, 1.50, 2.20, 1.60, 1.20, 2.40, 1.70,
+    1.30, 1.90, 0.80, 1.40, 2.10, 1.50, 1.10, 2.60, 1.80, 1.40,
+    1.20, 2.00, 1.70, 0.90, 1.50, 2.30, 1.90, 1.60, 4.20, 1.00,
+  ]
   let daily : Array[codec::Json] = []
   for i in 0..<days {
-    let cost = (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    let cost = if is_lin_only {
+      lin_daily_costs[i % lin_daily_costs.length()]
+    } else {
+      (((i * 37 + 11) % 23).to_double() + 4.0) * part
+    }
     let cost_i = cost.to_int()
+    let cost_text = if is_lin_only {
+      let cents = dmath::round_half_up(cost * 100.0).to_int()
+      let whole = cents / 100
+      let rem = cents % 100
+      "$" + whole.to_string() + "." + (if rem < 10 { "0" } else { "" }) + rem.to_string()
+    } else {
+      "$" + cost_i.to_string()
+    }
     let parts_text : Array[codec::Json] = if split == "profiles" {
       let p0 = dmath::round_half_up((cost * 0.7)).to_int()
       let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
@@ -3340,11 +3358,11 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
       let p2 = if cost_i > p0 + p1 { cost_i - p0 - p1 } else { 0 }
       [str("$" + p0.to_string()), str("$" + p1.to_string()), str("$" + p2.to_string())]
     }
-    daily.push(obj([("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())), ("label", str("10/" + (i + 1).to_string())), ("cost", codec::Json::Number(cost, Option::None)), ("costText", str("$" + cost_i.to_string())), // (what the core says of it: views/usage.ts)
+    daily.push(obj([("day", str("2026-10-" + (if i + 1 < 10 { "0" } else { "" }) + (i + 1).to_string())), ("label", str("10/" + (i + 1).to_string())), ("cost", codec::Json::Number(cost, Option::None)), ("costText", str(cost_text)), // (what the core says of it: views/usage.ts)
       ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })), ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })), ("shares", codec::Json::Array([codec::Json::Number(0.6, Option::None), codec::Json::Number(0.3, Option::None), codec::Json::Number(0.1, Option::None)])), ("partsText", codec::Json::Array(parts_text))]))
   }
-  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String, billing : String) {
-    let fields : Array[(String, codec::Json)] = [("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(""))]
+  let item = fn(key : String, title : String, sub : String, cost : String, share : Double, shareText : String, billing : String, tokensText : String) {
+    let fields : Array[(String, codec::Json)] = [("key", str(key)), ("title", str(title)), ("sub", str(sub)), ("costText", str(cost)), ("share", codec::Json::Number(share, Option::None)), ("shareText", str(shareText)), ("tokensText", str(tokensText))]
     if billing != "" {
       fields.push(("billing", str(billing)))
     }
@@ -3367,48 +3385,86 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
     }
   }
   let series = if has_only { collections::arr_filter(series, fn(s) { s.0 == only }) } else { series }
-  let lists = [
-    (
-      "people",
-      "按人",
-      [
-        ("lin@example.com", "林", "18 个对话 · 812 次调用 · 最多 Opus 5.5", "$80", 0.68),
-        ("ana@example.com", "Ana", "9 个对话 · 410 次调用 · 最多 GPT-6", "$31", 0.26),
-        ("wu@example.com", "吴", "4 个对话 · 118 次调用 · 最多 Sonnet 5", "$4.50", 0.04),
-        ("chen@example.com", "陈", "2 个对话 · 52 次调用 · 最多 Haiku 5", "$1.80", 0.015),
-        ("zhao@example.com", "赵", "1 个对话 · 24 次调用 · 最多 Haiku 5", "$0.90", 0.008),
-      ],
-    ),
-    (
-      "chats",
-      "按对话",
-      [
-        ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$31", 0.26),
-        ("Willow/4", "给设置页加一个深色模式开关", "Ana · GPT-6 · Willow", "$22", 0.19),
-        ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$15", 0.13),
-        ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$12", 0.10),
-        ("Maple/6", "补充支付回调单元测试", "Ana · Sonnet 5 · Maple", "$9.40", 0.08),
-        ("deleted/all", "已删除的对话（14 个）", "共 312 次调用 · Opus 5.5、GPT-6", "$28.60", 0.24),
-      ],
-    ),
-    (
-      "profiles",
-      "按账号",
-      [
-        ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$84", 0.71),
-        ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$34", 0.29),
-      ],
-    ),
-    (
-      "models",
-      "按模型",
-      [
-        ("claude-opus-5-5", "Opus 5.5", "1,620 万 token · 842 次调用", "$84", 0.71),
-        ("gpt-6", "GPT-6", "510 万 token · 390 次调用", "$28", 0.24),
-        ("claude-haiku-5", "Haiku 5", "223 万 token · 184 次调用", "$6.10", 0.05),
-      ],
-    ),
-  ]
+  let lists = if is_lin_only {
+    [
+      (
+        "people",
+        "按人",
+        [
+          ("lin@example.com", "林", "18 个对话 · 595 次调用 · 最多 Opus 5.5", "$50", 1.0),
+        ],
+      ),
+      (
+        "chats",
+        "按对话",
+        [
+          ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$22", 0.44),
+          ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$14", 0.28),
+          ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$8.50", 0.17),
+        ],
+      ),
+      (
+        "profiles",
+        "按账号",
+        [
+          ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$39", 0.78),
+          ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$11", 0.22),
+        ],
+      ),
+      (
+        "models",
+        "按模型",
+        [
+          ("claude-opus-5-5", "Opus 5.5", "710 万 token · 412 次调用", "$36", 0.72),
+          ("gpt-6", "GPT-6", "218 万 token · 131 次调用", "$11", 0.22),
+          ("claude-haiku-5", "Haiku 5", "60 万 token · 52 次调用", "$3.00", 0.06),
+        ],
+      ),
+    ]
+  } else {
+    [
+      (
+        "people",
+        "按人",
+        [
+          ("lin@example.com", "林", "18 个对话 · 812 次调用 · 最多 Opus 5.5", "$80", 0.68),
+          ("ana@example.com", "Ana", "9 个对话 · 410 次调用 · 最多 GPT-6", "$31", 0.26),
+          ("wu@example.com", "吴", "4 个对话 · 118 次调用 · 最多 Sonnet 5", "$4.50", 0.04),
+          ("chen@example.com", "陈", "2 个对话 · 52 次调用 · 最多 Haiku 5", "$1.80", 0.015),
+          ("zhao@example.com", "赵", "1 个对话 · 24 次调用 · 最多 Haiku 5", "$0.90", 0.008),
+        ],
+      ),
+      (
+        "chats",
+        "按对话",
+        [
+          ("Willow/1", "整理发布清单", "林 · Opus 5.5 · Willow", "$31", 0.26),
+          ("Willow/4", "给设置页加一个深色模式开关", "Ana · GPT-6 · Willow", "$22", 0.19),
+          ("Maple/3", "夜里的构建又失败了", "林 · Opus 5.5 · Maple", "$15", 0.13),
+          ("Willow/8", "排查列表滚动卡顿", "林 · Opus 5.5 · Willow", "$12", 0.10),
+          ("Maple/6", "补充支付回调单元测试", "Ana · Sonnet 5 · Maple", "$9.40", 0.08),
+          ("deleted/all", "已删除的对话（14 个）", "共 312 次调用 · Opus 5.5、GPT-6", "$28.60", 0.24),
+        ],
+      ),
+      (
+        "profiles",
+        "按账号",
+        [
+          ("Willow/cc", "公司 Claude", "Willow · 订阅 (Max) · 最多 Opus 5.5", "$84", 0.71),
+          ("Willow/codex", "Codex 团队", if with_split { "Willow · API Key · 最多 GPT-6" } else { "Willow · 订阅 (Pro) · 最多 GPT-6" }, "$34", 0.29),
+        ],
+      ),
+      (
+        "models",
+        "按模型",
+        [
+          ("claude-opus-5-5", "Opus 5.5", "1,620 万 token · 842 次调用", "$84", 0.71),
+          ("gpt-6", "GPT-6", "510 万 token · 390 次调用", "$28", 0.24),
+          ("claude-haiku-5", "Haiku 5", "223 万 token · 184 次调用", "$6.10", 0.05),
+        ],
+      ),
+    ]
+  }
   // (the day's name as the core says it: 10/5 for 2026-10-05)
   let dd = if utf16::len(day) >= 10 { utf16::slice(day, 8, utf16::len(day)) } else { "" }
   // (its cost, as its bar says it)
@@ -3471,14 +3527,32 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
   out_fields.push(("ticks", codec::Json::Array([obj([("value", codec::Json::Number(15.0, Option::None)), ("label", str("$15"))]), obj([("value", codec::Json::Number(30.0, Option::None)), ("label", str("$30"))])])))
   out_fields.push(("lists", codec::Json::Array(collections::arr_map(lists, fn(l) {
     let (key, title, its) = l
-    let shown = if only == "" { its } else { collections::arr_filter(its, fn(it) { it.0 == only || key != only_shown_list(lists, only) }) }
+    let shown = if only == "" {
+      its
+    } else if key == "chats" && only == "lin@example.com" {
+      collections::arr_filter(its, fn(it) { it.2.starts_with("林") })
+    } else {
+      collections::arr_filter(its, fn(it) { it.0 == only || key != only_shown_list(lists, only) })
+    }
     let listed = collections::arr_map(shown, fn(it) {
       let billing = if with_split && key == "profiles" {
         if it.0 == "Willow/codex" { "api" } else { "subscription" }
       } else {
         ""
       }
-      item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%", billing)
+      let tok = if key == "people" {
+        match it.0 {
+          "lin@example.com" => "988 万"
+          "ana@example.com" => "380 万"
+          "wu@example.com" => "95 万"
+          "chen@example.com" => "42 万"
+          "zhao@example.com" => "18 万"
+          _ => ""
+        }
+      } else {
+        ""
+      }
+      item(it.0, it.1, it.2, it.3, it.4, (it.4 * 100.0).to_int().to_string() + "%", billing, tok)
     })
     obj([("key", str(key)), ("title", str(title)), ("items", codec::Json::Array(listed)),
       ("parts", codec::Json::Array(collections::arr_map(shown, fn(it) { obj([("key", str(it.0))]) })))])

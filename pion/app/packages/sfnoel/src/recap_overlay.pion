@@ -27,6 +27,8 @@ struct RecapSession {
   mut summary : RecapSummary
   ///| The `json` of `summary` as it is now: what the native year view is drawn of, so it follows data come late.
   summary_json : signals::Signal[String]
+  ///| Full visual signature of `summary` so both 3D year view and fallback card refresh on any displayed field change.
+  summary_sig : signals::Signal[String]
   ready : signals::Signal[Bool]
   ///| Why the recap's scene is not drawn: `""` (it is), `export3x` (the poster alone), else the summary card in its
   ///| place: `webgl` (the scene failed), `native` (no player, or it could not start).
@@ -135,6 +137,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
       stack: stack,
       summary: summary,
       summary_json: signals::signal(summary.json, same=fn(a, b) { a == b }),
+      summary_sig: signals::signal(summary.render_sig, same=fn(a, b) { a == b }),
       ready: signals::signal(false, same=fn(a, b) { a == b }),
       fallback_reason: signals::signal(initial_fallback, same=fn(a, b) { a == b }),
       exporting: signals::signal(false, same=fn(a, b) { a == b }),
@@ -296,20 +299,7 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         |> ignore
         if state == 5 {
           match sess.native {
-            Some(nat) => {
-              recap_native_node(slot, src, sess, nat, sides)
-              // (`me`, `stations` or the 30 days' `usage` come after the recap opened: the year view follows them)
-              slot.reacts(fn() {
-                let next = recap_data_of(src)
-                (next.is_example, next.json)
-              }, fn(st) {
-                let (is_ex, js) = st
-                if !sess.disposed && !is_ex && js != "" && js != sess.summary.json {
-                  sess.summary = signals::untracked(fn() { recap_data_of(src) })
-                  sess.summary_json.set(js)
-                }
-              })
-            }
+            Some(nat) => recap_native_node(slot, src, sess, nat, sides)
             Option::None => ()
           }
         } else if state == 4 {
@@ -317,6 +307,22 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           recap_poster_canvas_node(slot, sess.summary, true)
         } else {
           recap_fallback_card_node(slot, src, sess, sides)
+        }
+        if state == 5 || state == 3 {
+          // (`workspaces`/`accounts` or personal 30d `usage` come after the recap opened:
+          // both 3D year view and fallback card follow every snapshot change, including
+          // same-account reload or confirmed empty, without keeping stale cached values)
+          slot.reacts(fn() {
+            let next = recap_data_of(src)
+            (next.json, next.render_sig)
+          }, fn(st) {
+            let (next_json, rsig) = st
+            if !sess.disposed && rsig != sess.summary.render_sig {
+              sess.summary = signals::untracked(fn() { recap_data_of(src) })
+              sess.summary_json.set(next_json)
+              sess.summary_sig.set(rsig)
+            }
+          })
         }
       }, loc="src/sfnoel/recap_overlay.pion@stillfail")
 
