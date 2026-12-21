@@ -230,6 +230,9 @@ fn ClientCore::switch_station_view(
   let chat_connect = cj_string(out, "connect").unwrap_or("")
   let thread_surface = cj_string(present::cj_at(out, "thread"), "surface").unwrap_or("")
   let out_agents = present::cj_arr(out, "agents")
+  if out_agents.length() > 1 || (out_agents.length() == 0 && row_agents.length() > 1) {
+    return None
+  }
   let mut sess_key = ""
   let mut runtime = ""
   let mut model = ""

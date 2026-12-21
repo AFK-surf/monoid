@@ -9,6 +9,8 @@ import "sql_db"
 import "station_common"
 
 let HANDOFF_BATCH_MAX_IN_FLIGHT : Int = 2
+let HANDOFF_BATCH_POOL_RETRY_MS : Int64 = 1000L
+let HANDOFF_BATCH_POOL_RETRY_MAX : Int = 8
 
 pub struct BatchHandoffItem {
   pub key : String
@@ -291,25 +293,54 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
       resume_unanswered=item.resume_unanswered,
       allow_pinned_manual=true,
     ) {
-      Ok(token) => owner.failover.handoff_batch_active.set(item.key, token)
+      Ok(token) => {
+        owner.failover.handoff_batch_active.set(item.key, token)
+        owner.failover.handoff_batch_retry_next_mono = 0L
+        owner.failover.handoff_batch_retry_count = 0
+      }
       Err(err) => {
         if err.contains("connect pool is full") && owner.failover.handoff_batch_active.length() > 0 {
           owner.failover.handoff_batch_queue.insert(0, item)
+          owner.failover.handoff_batch_retry_next_mono = 0L
           break
         }
         match sync_failed {
-          Some(sf) => sf.push((item.key, err))
-          None => ()
-        }
-        if err.contains("connect pool is full") {
-          while owner.failover.handoff_batch_queue.length() > 0 {
-            let rest = owner.failover.handoff_batch_queue.remove(0)
-            match sync_failed {
-              Some(sf) => sf.push((rest.key, err))
-              None => ()
+          Some(sf) => {
+            sf.push((item.key, err))
+            if err.contains("connect pool is full") {
+              while owner.failover.handoff_batch_queue.length() > 0 {
+                let rest = owner.failover.handoff_batch_queue.remove(0)
+                sf.push((rest.key, err))
+              }
+              break
             }
           }
-          break
+          None => {
+            if err.contains("connect pool is full") && owner.failover.handoff_batch_retry_count < HANDOFF_BATCH_POOL_RETRY_MAX {
+              owner.failover.handoff_batch_queue.insert(0, item)
+              owner.failover.handoff_batch_retry_count = owner.failover.handoff_batch_retry_count + 1
+              owner.failover.handoff_batch_retry_next_mono = owner.mono_ms() + HANDOFF_BATCH_POOL_RETRY_MS
+              break
+            }
+            match w_opt {
+              Some(w) => io_eprintln(w, "batch handoff failed for " + item.key + ": " + err)
+              None => ()
+            }
+            told_rows(owner, [comma_session_row(item.key)])
+            if err.contains("connect pool is full") {
+              while owner.failover.handoff_batch_queue.length() > 0 {
+                let rest = owner.failover.handoff_batch_queue.remove(0)
+                match w_opt {
+                  Some(w) => io_eprintln(w, "batch handoff failed for " + rest.key + ": " + err)
+                  None => ()
+                }
+                told_rows(owner, [comma_session_row(rest.key)])
+              }
+              owner.failover.handoff_batch_retry_next_mono = 0L
+              owner.failover.handoff_batch_retry_count = 0
+              break
+            }
+          }
         }
       }
     }

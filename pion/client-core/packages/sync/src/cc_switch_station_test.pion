@@ -242,7 +242,7 @@ test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted pe
   sws_must(i_cedar > i_beta && shown.contains("\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"other\""), "unloaded-profiles peer st4 kept as other behind st3: " + shown)
 }
 
-test "switch_station: multi-agent chat skips healthy locked agent and surfaces stuck agent" {
+test "switch_station: multi-agent chat suppresses single-session switchStation" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let sim_db = SimAccountDb::new(rt)
@@ -251,5 +251,5 @@ test "switch_station: multi-agent chat skips healthy locked agent and surfaces s
   let agents = "{\"key\":\"k-ok\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"completed\",\"detail\":\"\",\"startedAt\":1000,\"endedAt\":2000}},{\"key\":\"k-bad\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
   sws_seed_chat(core, DL_ST, "k-multi", agents)
   let shown = lt_page(core, 30, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-multi\"}")
-  sws_must(shown.contains("\"switchStation\":{") && shown.contains("\"session\":\"k-bad\"") && shown.contains("\"reason\":\"rate_limit\""), "picks stuck agent k-bad after healthy k-ok: " + shown)
+  sws_must(!shown.contains("\"switchStation\""), "multi-agent linked chat suppresses switchStation: " + shown)
 }

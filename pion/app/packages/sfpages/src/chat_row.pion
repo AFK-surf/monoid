@@ -937,15 +937,11 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
         Option::None => item.thread
       }
       let station_auto : Option[Bool] = match view_now {
-        Some(v) => {
-          let mut found : Option[Bool] = Option::None
-          for a in v.agents {
-            if (item.session != "" && a.key == item.session) || (r.session != "" && a.key == r.session) || v.agents.length() == 1 {
-              found = a.station_auto
-              break
-            }
-          }
-          found
+        Some(v) =>
+        if v.agents.length() == 1 {
+          v.agents[0].station_auto
+        } else {
+          Option::None
         }
         Option::None => Option::None
       }

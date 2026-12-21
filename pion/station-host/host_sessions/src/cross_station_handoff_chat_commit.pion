@@ -160,7 +160,9 @@ fn handle_native_chat_handoff_prepared(
   outcome : NativeChatHandoffOutcome,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
-    let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    if owner.failover.handoff_in_flight.get(outcome.key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
     return
@@ -373,6 +375,14 @@ fn handle_native_chat_activate_done(
   pending_reply : Option[HandoffWaiter],
   token : Int64,
 ) -> Unit {
+  if owner.failover.handoff_in_flight.get(key) != Some(token) {
+    if owner.failover.handoff_in_flight.get(key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(key)
+    }
+    handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
+    match pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
+    return
+  }
   let _ = owner.failover.handoff_active_jobs.remove(key)
   let handoff_id = match handoff_read_json(handoff_out_path(data, key)) {
     Some(rec) => field(rec, "handoffId")
