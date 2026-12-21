@@ -7,8 +7,10 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import textwrap
 import tomllib
@@ -421,6 +423,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
             grep_args.extend(["--", *station_specs])
             res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stderr or res.stdout)
             self.assertEqual(
                 res.stdout.strip(),
                 "",
@@ -1728,14 +1731,122 @@ class TestListedTree(unittest.TestCase):
                 self.assertEqual(lookup.call_count, 1)
 
 
+class TestJobReads(unittest.TestCase):
+    def test_probe_and_ordered_failure(self):
+        for failure in (OSError, TimeoutError):
+            for stop in (1, 3):
+                calls = []
+
+                def fetch(rid):
+                    calls.append(rid)
+                    if rid == stop:
+                        raise failure("not available")
+                    return [rid]
+
+                with self.subTest(stop=stop, failure=failure), planner.ThreadPoolExecutor(6) as pool:
+                    read = planner._JobReads(pool, fetch, float("inf"))
+                    read.hints = range(2, 20)
+                    with self.assertRaises(failure):
+                        for rid in range(1, 20):
+                            self.assertEqual(read(rid), [rid])
+                            if rid == 1:
+                                self.assertEqual(calls, [1])
+                self.assertEqual(sorted(calls), [1] if stop == 1 else list(range(1, 8)))
+
+    def test_cache_stops_at_first_writer_or_bad_plan(self):
+        from unittest.mock import patch
+
+        for stop in (1, 3):
+            for failed in (False, True):
+                calls = []
+
+                def fetch(rid):
+                    calls.append(rid)
+                    if rid == stop:
+                        return [] if failed else _station_api_jobs()
+                    return _station_api_jobs("main_unit")
+
+                runs = [dict(id=i, run_number=100 - i, event="push", head_branch="main", path=planner.WORKFLOW,
+                             status="completed", conclusion="success", run_attempt=1, head_sha="a" * 40,
+                             head_repository={"full_name": "o/r"}, updated_at="2027-01-15T07:00:00Z")
+                        for i in range(1, 20)]
+                with planner.ThreadPoolExecutor(6) as pool, patch.object(planner, "_git", return_value=b""):
+                    read = planner._JobReads(pool, fetch, float("inf"))
+                    result = planner._fresh_main_cache_groups(
+                        runs, "o/r", 100, 100, read, {"main_unit"}, 1800000000, float("inf"), self.fail, {})
+                self.assertEqual(result, set() if failed else {"main_unit"})
+                self.assertEqual(sorted(calls), [1] if stop == 1 else list(range(1, 8)))
+
+    def test_unused_exception_does_not_poison_next_scan(self):
+        calls = []
+
+        def fetch(rid):
+            calls.append(rid)
+            if rid == 3 and calls.count(3) == 1:
+                raise TimeoutError()
+            return [rid]
+
+        with planner.ThreadPoolExecutor(6) as pool:
+            read = planner._JobReads(pool, fetch, float("inf"))
+            read(1)
+            read.hints = [3]
+            self.assertEqual(read(2), [2])
+            self.assertIsInstance(read.pending[3].exception(), TimeoutError)
+            read.begin()
+            self.assertEqual(read(3), [3])
+        self.assertEqual(calls.count(3), 2)
+
+    def test_expired_lookahead_starts_no_extra_reads(self):
+        calls = []
+        with planner.ThreadPoolExecutor(6) as pool:
+            read = planner._JobReads(pool, calls.append, 0)
+            read(1)
+            read.hints = range(3, 20)
+            read(2)
+        self.assertEqual(calls, [1, 2])
+
+
 class TestStationMainPushAndSchedule(unittest.TestCase):
+    seed = None
+
+    def test_concurrent_listings_use_separate_connections(self):
+        import threading
+        from unittest.mock import patch, Mock
+
+        barrier = threading.Barrier(3, timeout=5)
+        seen = {}
+
+        def get(api, path, token, deadline):
+            seen[threading.get_ident()] = planner._connection.get()
+            barrier.wait()
+            return {"workflow_runs": []}
+
+        with patch("urllib.request.getproxies", return_value={}), \
+                patch("http.client.HTTPSConnection", side_effect=lambda host: Mock()), \
+                patch.object(planner, "_gh", side_effect=get), \
+                patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="o/r", GITHUB_TOKEN="t",
+                           GITHUB_RUN_ID="100", GITHUB_RUN_NUMBER="100", GITHUB_SHA="a" * 40), \
+                patch.object(planner, "_git", return_value=b"a" * 40):
+            planner.main_push(lambda _: None)
+        self.assertEqual(len(set(seen.values())), 3)
+        for conn in seen.values():
+            conn.close.assert_called_once()
+
     def setUp(self) -> None:
         self._old_git_env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
         os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
         os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-        self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-")
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
         self.addCleanup(self._restore_git_env)
+        try:
+            self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-", dir="/dev/shm")
+        except OSError:
+            self.tmp = tempfile.mkdtemp(prefix="pion-station-main-plan-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        if self.seed:
+            root, shas = self.seed
+            shutil.copytree(root, self.tmp, dirs_exist_ok=True)
+            self.shas = list(shas)
+            return
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
@@ -2642,5 +2753,50 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertEqual(self.run_main(runs, jobs=jobs)[0], {"c_shims"})
 
 
+def _run_case(case, seed):
+    import io
+
+    TestStationMainPushAndSchedule.seed = seed
+    stream = io.StringIO()
+    result = unittest.TextTestRunner(stream=stream).run(case)
+    return result.testsRun, "" if result.wasSuccessful() and not result.skipped else stream.getvalue()
+
+
+def _parallel():
+    from concurrent.futures import ProcessPoolExecutor
+
+    started = time.monotonic()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    cases = [case for group in suite for case in group]
+    if not cases:
+        sys.exit("No planner tests discovered")
+    # Start the tests that build real Git histories first. Each process takes
+    # the next available case and owns its environment and writable checkout.
+    cases.sort(key=lambda case: not isinstance(case, TestStationMainPushAndSchedule))
+    fixture = TestStationMainPushAndSchedule()
+    try:
+        from unittest.mock import patch
+        with patch.dict(os.environ):
+            fixture.setUp()
+        seed = (fixture.tmp, tuple(fixture.shas))
+        with ProcessPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_run_case, cases, [seed] * len(cases)))
+    finally:
+        if not fixture.doCleanups():
+            sys.exit("Failed to remove the planner test fixture")
+    count = sum(n for n, _ in results)
+    errors = [message for _, message in results if message]
+    for message in errors:
+        print(message, file=sys.stderr)
+    if count != suite.countTestCases() or errors:
+        sys.exit(f"Failed: ran {count} of {suite.countTestCases()} tests, {len(errors)} unsuccessful")
+    print(f"Ran {count} tests in {time.monotonic() - started:.3f}s\n\nOK", file=sys.stderr)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 1:
+        _parallel()
+    else:
+        if "--serial" in sys.argv:
+            sys.argv.remove("--serial")
+        unittest.main()

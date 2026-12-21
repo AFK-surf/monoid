@@ -2506,11 +2506,15 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             plan_out=""
+            history_start=$SECONDS
             if ! timeout 60 bash scripts/git-history.sh main >/dev/null 2>&1; then
               echo "::warning::git-history.sh failed; failing open to full pion-station-main run"
-            elif ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --main)"; then
-              echo "::warning::main plan failed; failing open to full pion-station-main run"
-              plan_out=""
+            else
+              echo "git-history took $((SECONDS - history_start))s"
+              if ! plan_out="$(timeout 60 python3 pion/station-main/scripts/ci_plan_pion_station_main.py --main)"; then
+                echo "::warning::main plan failed; failing open to full pion-station-main run"
+                plan_out=""
+              fi
             fi
             if ! validate_plan "$plan_out" 2>/dev/null; then
               plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
@@ -2584,13 +2588,15 @@ jobs:
         if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         run: |
           set -euo pipefail
-          # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
-          # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
-          # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
-          # Only station_ops and station_store read a station/test fixture here. Both use notice-bodies.json.
-          bash scripts/git-sparse-expand.sh add \
-            /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
-            /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
+          # Only the anti-drift grep needs source files on a host-only plan.
+          # native.ts reads the tracked input hashes from the Git index.
+          if [[ "${{ steps.plan.outputs.main_unit }}" == false && "${{ steps.plan.outputs.c_shims }}" == false ]]; then
+            bash scripts/git-sparse-expand.sh add /station/src/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ /.node-version
+          else
+            bash scripts/git-sparse-expand.sh add \
+              /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
+              /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
+          fi
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
 
       - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
