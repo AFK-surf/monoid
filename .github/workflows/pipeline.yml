@@ -3183,6 +3183,7 @@ jobs:
       - run: |
           echo "$RUNNER_TEMP/.setup-beam/otp/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/.setup-beam/gleam/bin" >> "$GITHUB_PATH"
+      # Only cache tools independent of the server beams. Rebuild dual_beamc from this checkout.
       - if: github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -3192,9 +3193,8 @@ jobs:
             server/_build/pion_helper
             server/_build/pion_helper.stamp
             server/_build/crypto_nif
-            server/_build/dual_beamc
             server/_build/nif_poc
-          key: server-tools-full-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
+          key: server-tools-full-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh', 'pion/station/packages/js_json/**', 'pion/station/packages/host_shim/**', 'pion/station/packages/sql_db/**', 'pion/station/packages/sqlite_ffi/**', 'pion/station/packages/station_fs_ops/**', 'server/check.sh', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
       - if: github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
@@ -3204,9 +3204,8 @@ jobs:
             server/_build/pion_helper
             server/_build/pion_helper.stamp
             server/_build/crypto_nif
-            server/_build/dual_beamc
             server/_build/nif_poc
-          key: server-tools-full-v3-${{ runner.os }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'server/src/**', 'server/test/dual_runtime_test.erl', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
+          key: server-tools-full-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ hashFiles('server/fetch-beamc.sh', 'server/pion_helper/**', 'pion/rules/**', 'pion/sched/packages/sched_core/**', 'pion/base/packages/base_codec/**', 'pion/station-main/packages/station_common/**', 'pion/station-main/packages/station_rules_bridge/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh', 'pion/station/packages/js_json/**', 'pion/station/packages/host_shim/**', 'pion/station/packages/sql_db/**', 'pion/station/packages/sqlite_ffi/**', 'pion/station/packages/station_fs_ops/**', 'server/check.sh', 'server/native/crypto_nif/**', 'server/native/pion_nif/**') }}
       - run: |
           if ! command -v gcc >/dev/null 2>&1 \
             || [ ! -f "$(gcc -print-file-name=libcrypto.a 2>/dev/null)" ] \

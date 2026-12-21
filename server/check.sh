@@ -74,7 +74,27 @@ PG_NAME=""
 CONTAINER_CLI=""
 SRV_PID=""
 TMP_DIR="$(mktemp -d)"
+# Each subshell owns its output directory and log. Join only these children,
+# never the long-lived HTTP server. Drain siblings before removing fixtures.
+declare -A checks=()
+join_checks() {
+  local pid status
+  while (( ${#checks[@]} )); do
+    status=0
+    wait -n -p pid "${!checks[@]}" || status=$?
+    cat "$TMP_DIR/${checks[$pid]}.log"
+    unset 'checks[$pid]'
+    if (( status )); then return "$status"; fi
+  done
+}
 cleanup() {
+  local pid
+  for pid in "${!checks[@]}"; do
+    wait "$pid" || true
+    if [[ -f "$TMP_DIR/${checks[$pid]}.log" ]]; then
+      cat "$TMP_DIR/${checks[$pid]}.log" >&2
+    fi
+  done
   if [[ -n "$SRV_PID" ]]; then
     kill "$SRV_PID" 2>/dev/null || true
     wait "$SRV_PID" 2>/dev/null || true
@@ -88,12 +108,17 @@ trap cleanup EXIT
 
 TOTAL_T0="$(date +%s%3N)"
 
-# 1. Build pion_helper if missing or content/toolchain stamp changed
-step_start "pion_helper build"
 HELPER_BIN="$SERVER_DIR/_build/pion_helper"
+BEAMC_VER="$("$BEAMC" --version 2>&1 | head -n 1 || true)"
+EBIN_GLB="$SERVER_DIR/build/dev/erlang/monoid_server/ebin"
+EBIN_STD="$SERVER_DIR/build/dev/erlang/gleam_stdlib/ebin"
+mkdir -p "$SERVER_DIR/_build"
+
+# 1. Build pion_helper if missing or content/toolchain stamp changed
+(
+step_start "pion_helper build"
 HELPER_STAMP_FILE="$SERVER_DIR/_build/pion_helper.stamp"
 GCC_VER="$(gcc --version | head -n 1)"
-BEAMC_VER="$("$BEAMC" --version 2>&1 | head -n 1 || true)"
 PIONC="$(sh "$REPO_DIR/pion/station/scripts/ensure-pionc.sh" --print-path)"
 WANT_HELPER_STAMP="$(
   {
@@ -106,6 +131,7 @@ WANT_HELPER_STAMP="$(
       pion/base/packages/base_codec \
       pion/station-main/packages/station_common \
       pion/station-main/packages/station_rules_bridge \
+      pion/station/packages/{js_json,host_shim,sql_db,sqlite_ffi,station_fs_ops} \
       pion/station/TOOLCHAIN \
       pion/station/scripts/ensure-pionc.sh \
       -type f ! -path '*/target/*' ! -path '*/_build/*' ! -path '*/.pion/*' ! -path '*/build/*' \
@@ -118,7 +144,6 @@ if [[ ! -x "$HELPER_BIN" || ! -f "$HELPER_STAMP_FILE" ]] || [[ "$(cat "$HELPER_S
   NEED_HELPER=1
 fi
 if [[ "$NEED_HELPER" -eq 1 ]]; then
-  mkdir -p "$SERVER_DIR/_build"
   gcc -O2 -c "$SERVER_DIR/pion_helper/packages/pion_helper/native/port_io.c" -o "$SERVER_DIR/_build/port_io.o"
   ar rcs "$SERVER_DIR/_build/libport_io.a" "$SERVER_DIR/_build/port_io.o"
   (
@@ -131,8 +156,11 @@ else
 fi
 test -x "$HELPER_BIN"
 step_done
+) >"$TMP_DIR/helper.log" 2>&1 &
+checks[$!]=helper
 
 # 2. PBT gate verifier self-test (runs in both quick and full) + Gleam build/test
+(
 step_start "verify_pbt_gate_test.sh"
 bash "$SERVER_DIR/test/verify_pbt_gate_test.sh"
 step_done
@@ -145,8 +173,11 @@ step_start "gleam build & test"
   "$GLEAM_BIN" test
 )
 step_done
+) >"$TMP_DIR/gleam.log" 2>&1 &
+checks[$!]=gleam
 
 # 3. Negative compile red checks: external packages MUST NOT construct opaque OrgScope or pass raw String to org_repo
+(
 step_start "negative_compile opacity checks (OrgScope & org_repo)"
 NEG_OUT="$TMP_DIR/neg.out"
 if (cd "$SERVER_DIR/fixtures/negative_compile" && "$GLEAM_BIN" build >"$NEG_OUT" 2>&1); then
@@ -166,17 +197,22 @@ fi
 grep -q "OrgScope" "$NEG_REPO_OUT" || { echo "ERROR: negative_compile_repo failed for unexpected reason:" >&2; cat "$NEG_REPO_OUT" >&2; exit 1; }
 echo "    NEGATIVE_COMPILE_REPO_RED_OK (raw String rejected by org_repo)"
 step_done
+) >"$TMP_DIR/opacity.log" 2>&1 &
+checks[$!]=opacity
 
 # 4. Compile Erlang test suites + static OpenSSL NIF for standalone beamc SCRAM-SHA-256
+(
 step_start "compile erlang test suites & static crypto NIF"
-EBIN_GLB="$SERVER_DIR/build/dev/erlang/monoid_server/ebin"
-EBIN_STD="$SERVER_DIR/build/dev/erlang/gleam_stdlib/ebin"
 erlc -o "$SERVER_DIR/_build" \
   "$SERVER_DIR/test/pg_race_test.erl" \
   "$SERVER_DIR/test/port_fault_test.erl" \
   "$SERVER_DIR/test/dual_runtime_test.erl"
 bash "$SERVER_DIR/native/crypto_nif/build.sh"
 step_done
+) >"$TMP_DIR/erlang.log" 2>&1 &
+checks[$!]=erlang
+
+join_checks
 
 # 5. Connect to external PG 17 (if PGHOST is set) or start isolated ephemeral SCRAM-SHA-256 container
 PG_SQL_EXEC() {
@@ -320,6 +356,7 @@ erl -noshell -pa "$EBIN_GLB" "$EBIN_STD" "$SERVER_DIR/_build" \
 step_done
 
 # 8. Dual-runtime parity vector: OTP 29 vs beamc (same .beam inputs, static OpenSSL NIF, clean env for beamc)
+(
 step_start "dual_runtime parity (OTP 29 vs beamc)"
 DUAL_DIR="$SERVER_DIR/_build/dual_beamc"
 CRYPTO_DIR="$SERVER_DIR/_build/crypto_nif"
@@ -394,9 +431,12 @@ echo "    OTP:   $OTP_VEC"
 echo "    BEAMC: $BEAMC_VEC"
 echo "    DUAL_RUNTIME_PARITY_OK"
 step_done
+) >"$TMP_DIR/dual.log" 2>&1 &
+checks[$!]=dual
 
 if [[ "$MODE" == "full" ]]; then
   # 9. Clean standalone beamc executable (no erl, no external helper) with live PG 17 SCRAM + Pion routes
+  (
   step_start "clean_beamc_test.sh"
   PG_SQL_CMD "INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u_beamc_owner', 'beamc-owner@example.com', 'beamc-owner@example.com', 'BeamcOwner', 1) ON CONFLICT DO NOTHING;
      INSERT INTO orgs (id, name, status, max_seats, max_workspaces, max_stations, max_rigs, created_by, created_at) VALUES ('org_beamc_1', 'BeamcOrg', 'active', 5, 5, 5, 5, 'system', 1) ON CONFLICT DO NOTHING;
@@ -407,8 +447,11 @@ if [[ "$MODE" == "full" ]]; then
     CLEAN_BEAMC_PORT="$((18800 + ($$ % 1000)))" \
     bash "$SERVER_DIR/test/clean_beamc_test.sh"
   step_done
+  ) >"$TMP_DIR/clean.log" 2>&1 &
+  checks[$!]=clean
 
   # 10. Clean-checkout isolated NIF PoC build + concurrent fuzz (OTP 29 .so, beamc .so, beamc static .a)
+  (
   step_start "pion_nif isolated PoC build & fuzz"
   bash "$SERVER_DIR/native/pion_nif/build.sh"
   NIF_DIR="$SERVER_DIR/_build/nif_poc"
@@ -422,7 +465,13 @@ if [[ "$MODE" == "full" ]]; then
     ./pion_nif_fuzz_beamc_static
   )
   step_done
+  ) >"$TMP_DIR/nif.log" 2>&1 &
+  checks[$!]=nif
 
+fi
+join_checks
+
+if [[ "$MODE" == "full" ]]; then
   # 11. 6-seed 3-engine PBT: TS real Directory + Miniflare HTTP + live Gleam+PG17 (REQUIRE_GLEAM=1)
   step_start "6-seed 3-engine PBT (TS Directory + Miniflare HTTP + Gleam+PG17)"
   PG_SQL_CMD "INSERT INTO users (sub, email, email_lower, name, created_at) VALUES
