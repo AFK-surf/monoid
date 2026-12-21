@@ -351,6 +351,22 @@ pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[Str
   if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
 }
 
+fn Sharing::login_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let _ = self.lending.keep_refused.remove(profile)
+  self.pre_renew_login_updated(w,profile)
+  match profile_by_id_disk(self.data,profile) {
+    Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
+      let sid = self.share_id_of(p)
+      if sid != "" {
+        self.copilot_leases.forget(profile)
+        if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
+        self.status_updated(w,profile)
+      }
+    }
+    _ => self.pass(w)
+  }
+}
+
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
   while true {
@@ -387,21 +403,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
       Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
-      Ok(Some(LoginUpdated(profile))) => {
-        let _ = self.lending.keep_refused.remove(profile)
-        self.pre_renew_login_updated(w,profile)
-        match profile_by_id_disk(self.data,profile) {
-          Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
-            let sid = jstr(jget(p,"share"),"id")
-            if sid != "" {
-              self.copilot_leases.forget(profile)
-              if jstr(p,"runtime") == "copilot" { self.notify_copilot_invalidate(sid) }
-              self.status_updated(w,profile)
-            }
-          }
-          _ => self.pass(w)
-        }
-      }
+      Ok(Some(LoginUpdated(profile))) => self.login_updated(w,profile)
       Ok(Some(StateJson(reply))) => { let _ = reply.send(base_codec::json_stringify(self.state.to_json())) }
       Ok(Some(StatusDirect(peer,ws,id,reply))) => {
         let res = match self.lendable(w,id,peer,ws) {

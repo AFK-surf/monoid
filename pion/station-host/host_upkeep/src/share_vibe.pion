@@ -124,7 +124,7 @@ fn Sharing::lend_vibe(self : Sharing, w : Option[World], req : host_mesh::PeerRe
   let bounded = expires - now >= th.min_ms
   self.lending.waiting.push(PendingLend::{
     req: req,
-    share: jstr(jget(p, "share"), "id"),
+    share: self.share_id_of(p),
     id: id,
     runtime: "vibe",
     rejected: "",
