@@ -374,7 +374,7 @@ export type IdleUnarchivedSession = { key: string; workspace: string; lastActive
 /// of memory (2026-11-02).
 export const STATS_OF = `SELECT
     ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +
-         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
+         (SELECT COUNT(*) FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
     l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at
   FROM sessions s
   LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)
@@ -4961,7 +4961,7 @@ export class Store {
     const said = this.#all(
       `SELECT m.*, t.surface, t.channel, t.thread_ts,
         EXISTS (SELECT 1 FROM deferred_files df WHERE df.thread = t.id AND df.resolved_at IS NULL) AS has_deferred,
-        ts.connect FROM deliveries d
+        ts.connect FROM deliveries d INDEXED BY deliveries_pending
        JOIN merged m ON m.thread = d.thread AND m.n = d.n JOIN threads t ON t.id = d.thread
        JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session
        WHERE d.session = ? AND d.delivered_at IS NULL ORDER BY d.rowid`,
@@ -4974,7 +4974,7 @@ export class Store {
       return item;
     });
     const letters = this.#all(
-      `SELECT l.*, t.surface, t.channel, t.thread_ts, ts.connect FROM letter_deliveries d
+      `SELECT l.*, t.surface, t.channel, t.thread_ts, ts.connect FROM letter_deliveries d INDEXED BY letter_deliveries_pending
        JOIN letters l ON l.thread = d.thread AND l.n = d.n JOIN threads t ON t.id = d.thread
        JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session
        WHERE d.session = ? AND d.delivered_at IS NULL ORDER BY d.rowid`,
@@ -5055,7 +5055,7 @@ export class Store {
       }
       if (messages.length > 0) {
         const pending = Number(this.#one(
-          "SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + (SELECT COUNT(*) FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL) AS n",
+          "SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + (SELECT COUNT(*) FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) AS n",
           session,
         )?.n ?? 0);
         changes.push({ type: "session", key: session, pending });
@@ -6477,8 +6477,8 @@ export class Store {
     const sql = `SELECT s.key,
          (SELECT COUNT(*) FROM turns t WHERE t.session_key = s.key) AS turns,
          (SELECT COALESCE(SUM(t.ended_at - t.started_at), 0) FROM turns t WHERE t.session_key = s.key AND t.ended_at > t.started_at) AS work_ms,
-         ((SELECT COUNT(*) FROM deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL) +
-         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
+         ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +
+         (SELECT COUNT(*) FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,
          (SELECT substr(m.text, 1, 300) FROM session_first f JOIN merged m ON m.thread = f.thread AND m.n = f.n WHERE f.session = s.key) AS first_text,
          l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at
        FROM sessions s

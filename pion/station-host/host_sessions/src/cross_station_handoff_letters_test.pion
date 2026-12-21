@@ -16,7 +16,7 @@ fn csl_dir(tag : String) -> String {
 fn csl_db(dir : String) -> sql_db::Db {
   let db = csh_chat_db(dir)
   debug_assert(
-    db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));").is_ok(),
+    db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;").is_ok(),
     "create letter_deliveries",
   )
   db

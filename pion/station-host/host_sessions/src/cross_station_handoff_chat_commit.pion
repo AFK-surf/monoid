@@ -6,6 +6,9 @@ import "host_http"
 import "sql_db"
 import "station_sys"
 
+let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
+let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
+
 /// Fence 2 atomic DB commit on A: verifies not abandoned & S_A still live, writes `handed_over`, and grabs delta entries/deliveries.
 fn handoff_chat_commit_source_db(
   db : sql_db::Db,
@@ -70,7 +73,7 @@ fn handoff_chat_commit_source_db_deltas(
       Err(e) => return Err(e.message)
     }
     match t.all(
-      "SELECT thread, n, session, delivered_at FROM deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500",
+      HANDOFF_PENDING_MESSAGES,
       [base_codec::json_str(key), sql_db::int64_to_json(thread_a)],
     ) {
       Ok(rs) => { for r in rs { delta_deliveries.push(handoff_row_to_json(r)) } }
@@ -84,7 +87,7 @@ fn handoff_chat_commit_source_db_deltas(
       Err(e) => if !e.message.contains("no such table") { return Err(e.message) }
     }
     match t.all(
-      "SELECT thread, n, session, delivered_at FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500",
+      HANDOFF_PENDING_LETTERS,
       [base_codec::json_str(key), sql_db::int64_to_json(thread_a)],
     ) {
       Ok(rs) => { for r in rs { delta_letter_deliveries.push(handoff_row_to_json(r)) } }
@@ -446,7 +449,7 @@ fn handoff_chat_recompute_deltas_ro(data : String, key : String, thread_a : Int6
     Ok(rs) => { for r in rs { de.push(handoff_row_to_json(r)) } }
     Err(_) => ()
   }
-  match db.all("SELECT thread, n, session, delivered_at FROM deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500", [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
+  match db.all(HANDOFF_PENDING_MESSAGES, [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
     Ok(rs) => { for r in rs { dd.push(handoff_row_to_json(r)) } }
     Err(_) => ()
   }
@@ -454,7 +457,7 @@ fn handoff_chat_recompute_deltas_ro(data : String, key : String, thread_a : Int6
     Ok(rs) => { for r in rs { dl.push(handoff_row_to_json(r)) } }
     Err(_) => ()
   }
-  match db.all("SELECT thread, n, session, delivered_at FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500", [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
+  match db.all(HANDOFF_PENDING_LETTERS, [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
     Ok(rs) => { for r in rs { dld.push(handoff_row_to_json(r)) } }
     Err(_) => ()
   }

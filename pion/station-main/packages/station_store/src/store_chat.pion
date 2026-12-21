@@ -345,7 +345,7 @@ pub fn Store::waiting_for_people(
   since : Int64,
   limit : Int,
 ) -> Result[Array[WaitingPersonRow], sql_db::SqlError] {
-  match self.db.all(WAITING_FOR_PEOPLE_SQL, [sql_db::int64_to_json(since), base_codec::json_int(limit)]) {
+  match self.db.all(pending_read_sql(self.db, WAITING_FOR_PEOPLE_SQL)?, [sql_db::int64_to_json(since), base_codec::json_int(limit)]) {
     Ok(rows) => {
       let out : Array[WaitingPersonRow] = []
       for i in 0..<rows.length() {
@@ -369,7 +369,7 @@ pub fn Store::waiting_for_person_of(
   key : String,
   since : Int64,
 ) -> Result[Option[WaitingPersonRow], sql_db::SqlError] {
-  match self.db.first(WAITING_FOR_PERSON_OF_SQL, [base_codec::json_str(key), sql_db::int64_to_json(since)]) {
+  match self.db.first(pending_read_sql(self.db, WAITING_FOR_PERSON_OF_SQL)?, [base_codec::json_str(key), sql_db::int64_to_json(since)]) {
     Ok(Some(r)) => Ok(Some(WaitingPersonRow::{
       key: row_str(r, "key", ""),
       title: row_str_opt(r, "title"),
@@ -481,22 +481,29 @@ pub let PENDING_HANDED_LETTERS_SQL : String =
 
 pub let PENDING_SESSIONS_SQL : String =
 "SELECT session FROM (" +
-"SELECT session FROM (SELECT session FROM deliveries WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1) " +
+"SELECT session FROM (SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1) " +
 "UNION ALL " +
-"SELECT session FROM (SELECT session FROM letter_deliveries WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
+"SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
 ") ORDER BY session LIMIT 1"
 
+// Older stores can lack either partial index. Check both with one schema cookie read.
+fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
+  let found = db.has_schemas([("index", "deliveries_pending"), ("index", "letter_deliveries_pending")])?
+  let messages = if found[0] { sql } else { sql.replace(" INDEXED BY deliveries_pending", "") }
+  Ok(if found[1] { messages } else { messages.replace(" INDEXED BY letter_deliveries_pending", "") })
+}
+
 pub fn has_any_pending_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  Ok(db.first(PENDING_SESSIONS_SQL, [base_codec::json_str("")])?.is_some())
+  Ok(db.first(pending_read_sql(db, PENDING_SESSIONS_SQL)?, [base_codec::json_str("")])?.is_some())
 }
 
 pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first(HAS_PENDING_MESSAGE_SQL, [base_codec::json_str(session)]) {
+  match db.first(pending_read_sql(db, HAS_PENDING_MESSAGE_SQL)?, [base_codec::json_str(session)]) {
     Ok(Some(_)) => return Ok(true)
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  match db.first(HAS_PENDING_LETTER_SQL, [base_codec::json_str(session)]) {
+  match db.first(pending_read_sql(db, HAS_PENDING_LETTER_SQL)?, [base_codec::json_str(session)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -537,9 +544,9 @@ pub fn pending_handed_db(
   if limit <= 0 { return Ok([]) }
   let params = [base_codec::json_str(session), base_codec::json_int(limit)]
   let said : Array[Map[String, base_codec::Json]] = []
-  for r in db.all(PENDING_HANDED_MESSAGES_SQL, params)? { if handed_within(r, upto) { said.push(r) } }
+  for r in db.all(pending_read_sql(db, PENDING_HANDED_MESSAGES_SQL)?, params)? { if handed_within(r, upto) { said.push(r) } }
   let letters : Array[Map[String, base_codec::Json]] = []
-  for r in db.all(PENDING_HANDED_LETTERS_SQL, params)? { if handed_within(r, upto) { letters.push(r) } }
+  for r in db.all(pending_read_sql(db, PENDING_HANDED_LETTERS_SQL)?, params)? { if handed_within(r, upto) { letters.push(r) } }
   let out : Array[HandedToken] = []
   let mut i = 0
   let mut j = 0
@@ -610,16 +617,16 @@ fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken
 
 pub let PENDING_COUNT_SQL : String =
 "SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + " +
-"(SELECT COUNT(*) FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL) AS n"
+"(SELECT COUNT(*) FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) AS n"
 
 /// How many messages and letters `session` has yet to take (store.ts `markDelivered`'s `pending`, the same SQL), read
 /// on `t`, the transaction that marked what it took, so what is told is what that transaction left.
 /// A store made by `core_schema_ddl` alone (no `letter_deliveries`, no store.ts migration) counts its deliveries.
 pub fn count_pending_in_tx(t : sql_db::Db, session : String) -> Result[Int64, sql_db::SqlError] {
   let s = [base_codec::json_str(session)]
-  let row = match t.first(PENDING_COUNT_SQL, s) {
+  let row = match t.first(pending_read_sql(t, PENDING_COUNT_SQL)?, s) {
     Ok(r) => r
-    Err(e) if e.message.contains("no such table: letter_deliveries") => t.first("SELECT COUNT(*) AS n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL", s)?
+    Err(e) if e.message.contains("no such table: letter_deliveries") => t.first(pending_read_sql(t, "SELECT COUNT(*) AS n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL")?, s)?
     Err(e) => return Err(e)
   }
   match row {

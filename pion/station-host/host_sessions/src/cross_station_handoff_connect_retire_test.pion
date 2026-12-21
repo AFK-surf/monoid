@@ -180,7 +180,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
 
   // 5) Letters pending for a retired session are taken too, and a handed session is never offered to go on.
   let tid_l = chr_seed_live(db, owner, "s-letter", "om_letter")
-  chr_must(db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session))").is_ok(), "letters table as the store makes it")
+  chr_must(db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;").is_ok(), "letters table as the store makes it")
   chr_must(db.run("INSERT INTO letter_deliveries(session, thread, n, delivered_at) VALUES('s-letter', ?1, 1, NULL)", [sql_db::int64_to_json(tid_l)]).is_ok(), "pending letter")
   chr_must(interrupted_row(db, "s-letter").is_some(), "a live idle session may go on")
   handoff_connect_retire_in_actor(db, owner, "s-letter", "ws-1", now)

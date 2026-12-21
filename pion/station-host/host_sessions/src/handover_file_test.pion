@@ -254,6 +254,8 @@ test "a session told a notice it has not taken has input pending: its wait is no
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
   let _ = db.run("CREATE TABLE letter_deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
+  debug_assert(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "pending index")
+  debug_assert(db.exec("CREATE INDEX letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL").is_ok(), "pending index")
   let _ = db.run("CREATE TABLE threads (id INTEGER PRIMARY KEY, hidden_by TEXT)", [])
   let _ = db.run("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, left_at INTEGER)", [])
   let n = InboxNotices::new()
