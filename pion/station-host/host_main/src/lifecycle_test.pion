@@ -273,3 +273,27 @@ test "owner: on this machine: its own mark holds, another start or another user'
   debug_assert(owner(path) == 0, "this process is no previous one")
   let _ = station_sys::unlink(path)
 }
+
+test "launcher receives startup progress only before readiness" (w : World) {
+  let sv = ptr_alloc(8L)
+  debug_assert(socketpair(1, 1, 0, sv) == 0, "launcher socket pair")
+  let reader = ptr_read_i32(sv, 0L)
+  let writer = ptr_read_i32(sv, 4L)
+  ptr_free(sv)
+  let control = lch_launcher(writer, false, false)
+  control.starting(w, "schema")
+  control.ready = true
+  control.starting(w, "doors")
+  let standalone = lch_launcher(-1, false, false)
+  standalone.starting(w, "lock")
+  debug_assert(!standalone.ready, "standalone remains unannounced")
+  let _ = close(writer)
+  let mut received = ""
+  while true {
+    let chunk = tcp_read(w, reader, 1024)
+    if chunk == "" { break }
+    received = received + chunk
+  }
+  let _ = close(reader)
+  debug_assert(received == "{\"starting\":\"schema\"}\n", "only the cold start line")
+}

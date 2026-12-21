@@ -594,6 +594,12 @@ fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::P
   })
 }
 
+fn Launcher::starting(self : Launcher, w : World, phase : String) -> Unit {
+  if self.fd >= 0 && !self.ready {
+    let _ = self.say(w, "{\"starting\":\"" + phase + "\"}")
+  }
+}
+
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
   if self.ready { return Ok(()) }
   self.say(w,"{\"ready\":true,\"version\":\"" + ver + "\"}")?
