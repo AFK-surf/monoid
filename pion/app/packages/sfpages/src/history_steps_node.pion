@@ -887,7 +887,7 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
       let line = settings::text(content, "line")
       let sub = settings::flag(content, "subagent")
       let single = words == line && !words.contains("\n")
-      let text_label = if sub { sf::t("web-main.history.subagent") } else { sfbase::first_line(line) }
+      let text_label = if sub { sf::t("web-main.history.subagent") } else { "" }
       if sub {
         let sub_label = sf::t("web-main.history.subagent")
         one_line_ev_node(v, "said", "", ik + "/text", rail, single=single, lead_text=sub_label, lead_pt=11.0, lead_pad=16.0, fn(l) {
@@ -1224,7 +1224,9 @@ fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Opt
   if is_long_block(words) {
     steps_box_node(v, tool_field_stack(), fn(stack) {
       steps_box_node(stack, tool_block_bar(), fn(bar) {
-        steps_words(bar, fn() { title }, tool_key_words)
+        if title != "" {
+          steps_words(bar, fn() { title }, tool_key_words_cut)
+        }
         steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
         tool_copy_btn_node(bar, words)
         tool_expand_btn_node(bar, title, words, render_full, source=render_source)
@@ -1265,7 +1267,9 @@ fn card_plain_or_clip_node(v : view::View, title : String, words : String, style
   if is_long_block(words) {
     steps_box_node(v, tool_field_stack(), fn(stack) {
       steps_box_node(stack, tool_block_bar(), fn(bar) {
-        steps_words(bar, fn() { title }, tool_key_words)
+        if title != "" {
+          steps_words(bar, fn() { title }, tool_key_words_cut)
+        }
         steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
         tool_copy_btn_node(bar, words)
         tool_expand_btn_node(bar, title, words, draw_reader)
@@ -1739,11 +1743,12 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
   let first_title = sfbase::first_line(title)
   let has = answer != ""
   let agent = settings::flag(task, "agent")
+  let task_label = signals::untracked(fn() { sf::t(if agent { "web-main.history.subagent" } else { "web-main.history.tool.job" }) })
   let icon = if failed { "exclamation-triangle" } else if agent { "agent" } else { "command" }
   let tone = if failed { "failed-task" } else { "" }
   if !has {
     one_line_ev_node(v, icon, tone, key, rail || rail_last, single=cut != Some(true) && title == first_title && !title.contains("\n"), fn(_) { }, first_title, fn(w) {
-      card_plain_or_clip_node(w, first_title, title, h_note_plain)
+      card_plain_or_clip_node(w, task_label, title, h_note_plain)
     })
     return
   }
@@ -1779,11 +1784,11 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
     }) |> ignore
     steps_box_node(b, h_post_body(), fn(pb) {
       if reader {
-        tool_expand_btn_node(pb, first_title, title, fn(rb) { steps_words(rb, fn() { title }, h_state_words) })
+        tool_expand_btn_node(pb, task_label, title, fn(rb) { steps_words(rb, fn() { title }, h_state_words) })
       }
       if agent {
         steps_box_node(pb, h_one_card(), fn(w) {
-          card_md_or_clip_node(w, first_title, answer, settings::field(task, "md"), small=true, on_link=on_link)
+          card_md_or_clip_node(w, task_label, answer, settings::field(task, "md"), small=true, on_link=on_link)
         })
       } else {
         steps_box_node(pb, tool_box(), fn(bx) {
@@ -2012,7 +2017,7 @@ fn ended_node(v : view::View, key : String, ends : String, words : String, rail 
       steps_box_node(b, h_post_body(), fn(pb) {
         steps_box_node(pb, h_one_card(), fn(w) {
           if is_long_block(words) {
-            card_plain_or_clip_node(w, first, words, h_note_plain)
+            card_plain_or_clip_node(w, "", words, h_note_plain)
           } else {
             ended_words_node(w, state, fn() { words }, cut=false, fn() { false })
           }
@@ -3637,7 +3642,9 @@ fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Un
   let source = match source { Some(x) => x, None => Option::None }
   let copied = signals::signal(false)
   let view_mode = signals::signal(0)
-  sf::panel_nodes(if title != "" { title } else { signals::untracked(fn() { sf::t("web-main.history.viewContent") }) }, fn(p, _) {
+  let clean_title = utf16::trim(sfbase::first_line(title), chars=" \t\r")
+  let shown_title = if clean_title != "" { clean_title } else { signals::untracked(fn() { sf::t("web-main.history.viewContent") }) }
+  sf::panel_nodes(shown_title, fn(p, _) {
     let scroll = view::Scroll::new()
     match source {
       Some(_) => {
@@ -3697,7 +3704,7 @@ fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Un
       |> ignore
     }, loc="src/sfpages/history_steps_node.mbt:3795:7-3810:9@stillfail")
     |> ignore
-  }, from=.Unanchored, wide=true, tall=0.82, grows=true, hugs=true, foot=fn(fv, close) {
+  }, from=.Unanchored, wide=true, tall=0.82, grows=true, hugs=true, title_one_line=true, foot=fn(fv, close) {
     if raw_copy != "" {
       sf::button_node(fv, fn() { sf::t(if copied.get() { "common.copied" } else { "common.copy" }) }, fn() {
         sfbase::copy_then(raw_copy, fn() { copied.set(true) })
@@ -3997,7 +4004,7 @@ fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Sou
   let render_fallback = fn(msg : () -> String) {
     render_wrap(fn(bx) {
       steps_box_node(bx, tool_block_bar(), fn(bar) {
-        steps_words(bar, msg, tool_key_words)
+        steps_words(bar, msg, tool_key_words_cut)
         steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
         if path != "" {
           sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
@@ -4094,7 +4101,7 @@ fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Sou
               sfbase::peek_file_picture_node(btn, drawn)
             })
             steps_box_node(stack, tool_block_bar(), fn(bar) {
-              steps_words(bar, meta, tool_key_words)
+              steps_words(bar, meta, tool_key_words_cut)
               steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
               sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
             })
@@ -4110,13 +4117,13 @@ fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Sou
             }
           }
           steps_box_node(slot, tool_block_bar(), fn(bar) {
-            steps_words(bar, err_msg, tool_key_words)
+            steps_words(bar, err_msg, tool_key_words_cut)
             steps_box_node(bar, h_grow(), fn(_) { }, in_row=true)
             sfbase::peek_copy_node(bar, fn() { path }, "web-main.preview.copyPath", path_copied_at)
           })
         }
         _ => steps_box_node(slot, tool_block_bar(), fn(bar) {
-          steps_words(bar, fn() { sf::t("web-main.preview.loadingLabel") + " · " + label }, tool_key_words)
+          steps_words(bar, fn() { sf::t("web-main.preview.loadingLabel") + " · " + label }, tool_key_words_cut)
         })
       }
     })
@@ -4258,9 +4265,8 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
       let target = settings::text(part, "target")
       let target_id = settings::text(part, "targetId")
       let nav_target = if target_id != "" { target_id } else { target }
-      let summary = settings::text(part, "summary")
       let long = is_long_block(words)
-      let reader_title = if summary != "" { summary } else if target != "" { "→ " + target } else { signals::untracked(fn() { sf::t("web-main.history.viewContent") }) }
+      let reader_title = if target != "" { "→ " + target } else { signals::untracked(fn() { sf::t("web-main.history.viewContent") }) }
       let render_full = fn(rb : view::View) { render_md_or_words(rb, words, md, small=false, on_link=on_link) }
       let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, words, "md") })
       let open_full = fn() {
@@ -4367,7 +4373,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
             }
             steps_box_node(fs, tool_field_stack(), fn(f) {
               steps_box_node(f, tool_field_head(), fn(head) {
-                steps_words(head, fn() { k }, tool_key_words)
+                steps_words(head, fn() { k }, tool_key_words_cut)
                 steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
                 tool_copy_btn_node(head, val_)
                 if long {
@@ -4397,7 +4403,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
             }
             steps_box_node(fs, tool_field_stack(), fn(f) {
               steps_box_node(f, tool_field_head(), fn(head) {
-                steps_words(head, fn() { k }, tool_key_words)
+                steps_words(head, fn() { k }, tool_key_words_cut)
                 steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
                 tool_copy_btn_node(head, val_)
                 if long {

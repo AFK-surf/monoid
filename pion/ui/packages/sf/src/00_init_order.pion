@@ -5618,6 +5618,8 @@ let dialog_close_key_icon : Double = 16.0
 // origin: sheet_node.mbt:1979:1:40:40
 let sheet_head_words : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, center=true)
 
+let sheet_head_words_one_line : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, center=true, wrap=false, max_lines=1, w=.Cut)
+
 // origin: sheet_node.mbt:1982:1:43:43
 fn sheet_title_room_center() -> ui::Style {
   css_kept(311, "w=Full align=ACenter")
@@ -5817,6 +5819,8 @@ let pg_row_title_in : ui::TextStyle = body.then(row_title_weight).then(one_line)
 
 // origin: parts.mbt:1102:1:40:40
 let dialog_title_one : ui::TextStyle = dialog_title.then(one_line)
+
+let dialog_title_cut : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=.Semibold, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
 // origin: settings_rows_node.mbt:188:1:47:47
 let note_link_inline_narrow : ui::TextStyle = secondary.then(one_line)

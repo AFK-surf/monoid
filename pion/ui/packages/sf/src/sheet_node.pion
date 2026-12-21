@@ -1575,7 +1575,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // it is now (`live`), there while it has one)
                 // (its title's words, and its step's count beside them where it says one (step_head's: 1 / 4))
                 let title_words = fn(at : view::View, centered : Bool) {
-                  let base_style = if centered { sheet_head_words } else if x.nodes.title_one_line { sheet_title_words_one_line } else { sheet_title_words }
+                  let base_style = if centered {
+                    if x.nodes.title_one_line { sheet_head_words_one_line } else { sheet_head_words }
+                  } else if x.nodes.title_one_line {
+                    sheet_title_words_one_line
+                  } else {
+                    sheet_title_words
+                  }
                   let style = fn() { if now().1 != "" { base_style.then(one_line) } else { base_style } }
                   let line_style = if centered { sheet_title_line_center() } else { dialog_title_line() }
                   at.box(fn(l) {
@@ -1592,6 +1598,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         .shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui")
                         .min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
                         |> ignore
+                        if x.nodes.title_one_line {
+                          w.cuts(.Is(true), loc="src/controls/sheet_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/sheet_node.pion@ui") |> ignore
+                        }
                       }, loc="src/controls/sheet_node.pion@ui")
                       |> ignore
                     } else {
