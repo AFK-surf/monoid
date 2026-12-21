@@ -85,6 +85,7 @@ struct CachedOpenedRow {
   led : Bool
   active : Bool
   asks : Bool
+  archived : Bool
   created_at : CachedAtom
   rowid : Int64
 }
@@ -546,7 +547,7 @@ fn openers_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, Cac
   }
 }
 
-/// The links of `keys` (each once) as OPENED_VIEW_OF_SQL reads them, by parent in `(created_at, rowid)` order.
+/// The links of `keys` (each once) as `opened_view_sql(db, true)` reads them, by parent in `(created_at, rowid)` order.
 fn opened_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, Array[CachedOpenedRow]], sql_db::SqlError] {
   let out : Map[String, Array[(base_codec::Json, Int64, CachedOpenedRow)]] = Map::new()
   let js : Array[base_codec::Json] = []
@@ -554,10 +555,11 @@ fn opened_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, Arra
     js.push(base_codec::json_str(k))
   }
   let _ = OPENED_VIEW_FILLS.fetch_add(1)
-  match db.each_row(readops_core::OPENED_VIEW_OF_SQL, [readops_core::ids_json(js)], fn(cur : sql_db::RowCursor) -> Unit {
+  match db.each_row(opened_view_sql(db, true), [readops_core::ids_json(js)], fn(cur : sql_db::RowCursor) -> Unit {
     let led = cur.is_one(5)
     let state = cur.json(6)
-    let active = led && cur.is_null(7) &&
+    let archived = !cur.is_null(7)
+    let active = led && !archived &&
     !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
     !base_codec::json_eq(state, base_codec::json_str("stopped"))
     let asks = active &&
@@ -572,6 +574,7 @@ fn opened_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, Arra
       led: led,
       active: active,
       asks: asks,
+      archived: archived,
       created_at: cached_atom(created_at),
       rowid: rowid,
     }
@@ -606,7 +609,7 @@ fn opener_json(r : CachedOpenerRow) -> base_codec::Json {
 }
 
 fn opened_json(r : CachedOpenedRow) -> base_codec::Json {
-  opened_named(r.station.to_json(), r.child.to_json(), r.title.to_json(), led=r.led, active=r.active, asks=r.asks)
+  opened_named(r.station.to_json(), r.child.to_json(), r.title.to_json(), led=r.led, active=r.active, asks=r.asks, archived=r.archived)
 }
 
 /// Each of `arr` once, in SQLite BINARY order (`readops_core::key_set_json`'s).
