@@ -379,9 +379,22 @@ fn open_schema_db_detail(
       let _ = station_store::install_widget_sources(db)
     }
   }
+  // Idempotently merge any historical split Feishu threads (fast read-only check when no splits exist).
+  let merge_warn : Option[String] = match check {
+    Ok(_) if !fresh_schema => match station_store::merge_split_feishu_threads(db) {
+      Ok(_) => None
+      Err(e) => Some("feishu merge: " + e.message)
+    }
+    _ => None
+  }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db, fresh_schema=fresh_schema); Err(e) => Err(e.message) }
   db.close()
-  let warn = match indexed { Err(e) => Some(e); Ok(_) => None }
+  let warn = match (indexed, merge_warn) {
+    (Err(e), Some(m)) => Some(e + "; " + m)
+    (Err(e), None) => Some(e)
+    (Ok(_), Some(m)) => Some(m)
+    (Ok(_), None) => None
+  }
   match check { Ok(_) => Ok((warn, fresh_schema)); Err(e) => Err("open schema: " + e.message) }
 }
 
