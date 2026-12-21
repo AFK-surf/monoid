@@ -1,8 +1,10 @@
 """Adversarial tests of the hosted Mac build handoff."""
 import io
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -34,6 +36,94 @@ def archive(entries):
         for name, data in entries:
             z.writestr(name, data)
     return stream.getvalue()
+
+
+class MacCheckout(unittest.TestCase):
+    def test_sparse_checkout(self):
+        root = Path(mac.__file__).resolve().parents[3]
+        job = (root / mac.WORKFLOW).read_text().split("\n  desktop-build:\n")[1].split("\n  desktop:\n")[0]
+
+        def block(marker, indent, source=job):
+            lines = source.split(marker + " |\n")[1].splitlines()
+            return "\n".join(line[indent:] for line in takewhile(lambda s: s.startswith(" " * indent), lines))
+
+        reuse = block("&pipeline-desktop-build-reuse-paths", 12)
+        build = block("&pipeline-desktop-build-paths", 12)
+        expand = block("        run:", 10, job.split("name: Expand sparse checkout for Mac build")[1])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        seed = Path(tmp.name) / "seed"
+
+        def git(cwd, *args, data=None):
+            return subprocess.check_output(["git", *args], cwd=cwd, input=data, text=True).strip()
+
+        # A partial clone may lack blobs that upload-pack needs even for a shared clone.
+        # Read paths from the index and copy only the files this test runs or parses.
+        seed.mkdir()
+        git(seed, "init", "-q")
+        inputs = {mac.WORKFLOW, "pion/app/scripts/ci_mac_reuse.py", "pion/app/scripts/ci_mq_artifact.py",
+                  "scripts/git-sparse-expand.sh", "scripts/with-timeout.sh"}
+        empty = git(seed, "hash-object", "-w", "--stdin", data="")
+        target = git(seed, "hash-object", "-w", "--stdin", data="target")
+        entries = []
+        for row in git(root, "ls-files", "-sz").split("\0"):
+            if not row:
+                continue
+            meta, path = row.split("\t", 1)
+            mode = meta.split(" ", 1)[0]
+            if mode == "160000":
+                continue
+            oid = target if mode == "120000" else empty
+            if path in inputs:
+                oid = git(seed, "hash-object", "-w", str(root / path))
+            entries.append(f"{mode} {oid}\t{path}\0")
+        git(seed, "update-index", "-z", "--index-info", data="".join(entries))
+        commit = git(seed, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                     "commit-tree", git(seed, "write-tree"), "-m", "checkout inputs")
+        git(seed, "update-ref", "HEAD", commit)
+
+        def checkout(name, rules):
+            dest = seed.parent / name
+            git(seed, "clone", "-q", "--shared", "--no-checkout", ".", str(dest))
+            patterns = [line for line in rules.splitlines() if line and not line.startswith("#")]
+            git(dest, "sparse-checkout", "set", "--no-cone", *patterns)
+            git(dest, "checkout", "-q", "--detach", commit)
+            return dest
+
+        def files(tree):
+            return {p.relative_to(tree).as_posix() for p in tree.rglob("*")
+                    if ".git" not in p.relative_to(tree).parts and (p.is_symlink() or p.is_file())}
+
+        tree = checkout("reuse", reuse)
+        first = files(tree)
+        self.assertLess(len(first), 120)
+        for path in ["TOOLCHAIN", "variants.json", "macos/shipit.c", "scripts/mac-app.sh", "scripts/env.sh",
+                     "scripts/mac-icon.swift", "scripts/mac-info-plist.py", "scripts/check-zero-hermes.sh"]:
+            self.assertIn("pion/app/" + path, first)
+        for path in ["pion/station/scripts/ensure-pionc.sh", "pion/updater/scripts/build.sh",
+                     "scripts/with-timeout.sh", "scripts/git-sparse-expand.sh"]:
+            self.assertIn(path, first)
+        for step in job.split("\n      - "):
+            if "steps.mac-reuse.outputs.hit != 'true'" in step:
+                continue
+            for args in re.findall(r"hashFiles\(([^)]*)\)", step):
+                for pattern in re.findall(r"'([^']+)'", args):
+                    matches = git(root, "ls-files", "--", ":(glob)" + pattern).splitlines()
+                    self.assertTrue(matches, pattern)
+                    self.assertFalse(set(matches) - first, pattern)
+        subprocess.check_call([sys.executable, "-B", "-c",
+                               "import sys; sys.path.insert(0, 'pion/app/scripts'); import ci_mac_reuse as m; "
+                               "assert m.compatible(['README.md']) and not m.compatible(['client/shell/src/lib.rs'])"],
+                              cwd=tree, env=dict(os.environ, SHELL_KEY="shell", GHOSTTY_VT_KEY="vt"))
+        subprocess.check_call(["bash", "-eo", "pipefail", "-c", expand], cwd=tree,
+                              env=dict(os.environ, SPARSE_PATHS=build))
+        full = files(tree)
+        self.assertTrue(first < full)
+        self.assertGreater(len(full), 3000)
+        self.assertIn("pion/app/packages/core/src/no_engine_native_test.pion", full)
+        self.assertNotIn("pion/app/scripts/test_ci_mac_reuse.py", full)
+        self.assertEqual(full, files(checkout("direct", build)))
+        print(f"Mac checkout: {len(first)} reuse, {len(full)} build, {1 - len(first)/len(full):.2%} fewer files")
 
 
 class MacReuse(unittest.TestCase):
@@ -85,6 +175,7 @@ class MacReuse(unittest.TestCase):
 
     def api(self, api, path, token, deadline):
         if "/workflows/" in path:
+            self.assertTrue(path.endswith("&per_page=30"), path)
             return {"workflow_runs": [self.run_info]}
         self.assertIn("/runs/12/artifacts?", path)
         return {"artifacts": [self.artifact]}
@@ -131,7 +222,7 @@ class MacReuse(unittest.TestCase):
         workflow = Path(mac.WORKFLOW)
         workflow.unlink()
         self.assertFalse(mac.compatible([]))
-        anchor = "          sparse-checkout: &pipeline-desktop-build-paths |\n"
+        anchor = "          SPARSE_PATHS: &pipeline-desktop-build-paths |\n"
         for value in ["other: true", anchor, anchor + "            # empty\n"]:
             workflow.write_text(value)
             self.assertFalse(mac.compatible(["server/a"]))
@@ -140,6 +231,8 @@ class MacReuse(unittest.TestCase):
         self.assertTrue(mac.compatible(["other/app/a", "app/drop.py"]))
         self.assertFalse(mac.compatible(["app/src/sub/keep1.py"]))
         self.assertFalse(mac.compatible(["app/a\nb"]))
+        workflow.write_text(workflow.read_text() * 2)
+        self.assertFalse(mac.compatible(["other/app/a"]))
 
     def test_missing_keys(self):
         for key in ("SHELL_KEY", "GHOSTTY_VT_KEY"):

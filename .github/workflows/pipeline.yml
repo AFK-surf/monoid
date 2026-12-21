@@ -5495,7 +5495,64 @@ jobs:
         id: checkout
         uses: actions/checkout@v7
         with:
-          sparse-checkout: &pipeline-desktop-build-paths |
+          sparse-checkout: &pipeline-desktop-build-reuse-paths |
+            /.github/workflows/pipeline.yml
+            # The workflow gate follows setup-mac on the self-hosted path too.
+            /.github/actions/setup-mac/
+            /.github/actions/disk-mark/
+            /.github/action-archives.sh
+            /.node-version
+            /scripts/node-here.sh
+            /scripts/git-sparse-expand.sh
+            /scripts/with-timeout.sh
+            /scripts/release-put.sh
+            /pion/app/TOOLCHAIN
+            /pion/app/variants.json
+            /pion/app/macos/shipit.c
+            /pion/app/scripts/ci_mac_reuse.py
+            /pion/app/scripts/ci_mq_artifact.py
+            /pion/app/scripts/ci_plan_pion_ui.py
+            /pion/app/scripts/mac-app.sh
+            /pion/app/scripts/env.sh
+            /pion/app/scripts/mac-icon.swift
+            /pion/app/scripts/mac-info-plist.py
+            /pion/app/scripts/check-zero-hermes.sh
+            /pion/app/scripts/check-toolchain.sh
+            /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
+            /pion/updater/
+            /pion/base/packages/base_codec/
+          sparse-checkout-cone-mode: false
+          fetch-depth: '20'
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pipeline-desktop-build-reuse-paths
+          sparse-checkout-cone-mode: false
+          fetch-depth: '20'
+        timeout-minutes: 1
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      # mac-app.sh clears out/pion-ui/macos if the deployment target changes.
+      - run: mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
+      - id: mac-reuse
+        if: runner.environment != 'self-hosted'
+        timeout-minutes: 1
+        env:
+          SHELL_KEY: ${{ needs.plan.outputs.mac_shell_key }}
+          GHOSTTY_VT_KEY: ${{ needs.plan.outputs.mac_ghostty_vt_key }}
+          STILLFAIL_NO_MAC_REUSE: ${{ vars.STILLFAIL_NO_MAC_REUSE }}
+        run: python3 pion/app/scripts/ci_mac_reuse.py fetch
+      - name: Expand sparse checkout for Mac build
+        if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        timeout-minutes: 1
+        env:
+          SPARSE_PATHS: &pipeline-desktop-build-paths |
             /.github/workflows/pipeline.yml
             /.github/actions/node/
             /.github/actions/natives/
@@ -5504,6 +5561,7 @@ jobs:
             /.github/actions/setup-mac/
             /.github/actions/disk-mark/
             /.github/action-archives.sh
+            /scripts/git-sparse-expand.sh
             /scripts/node-here.sh
             /scripts/release-put.sh
             /.node-version
@@ -5557,32 +5615,15 @@ jobs:
             # Re-include directories hashed verbatim by app-mac-updater-v2 (shared with desktop-updater-mac)
             /pion/updater/packages/**
             /pion/base/packages/base_codec/**
-          sparse-checkout-cone-mode: false
-          fetch-depth: '20'
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
-      - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
-        uses: actions/checkout@v7
-        with:
-          sparse-checkout: *pipeline-desktop-build-paths
-          sparse-checkout-cone-mode: false
-          fetch-depth: '20'
-        timeout-minutes: 1
-      - if: runner.environment == 'self-hosted'
-        uses: ./.github/actions/setup-mac
-      # mac-app.sh clears out/pion-ui/macos if the deployment target changes.
-      - run: mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
-      - id: mac-reuse
-        if: runner.environment != 'self-hosted'
-        timeout-minutes: 1
-        env:
-          SHELL_KEY: ${{ needs.plan.outputs.mac_shell_key }}
-          GHOSTTY_VT_KEY: ${{ needs.plan.outputs.mac_ghostty_vt_key }}
-          STILLFAIL_NO_MAC_REUSE: ${{ vars.STILLFAIL_NO_MAC_REUSE }}
-        run: python3 pion/app/scripts/ci_mac_reuse.py fetch
+        run: |
+          # Keep the arguments for all attempts if the lazy fetch needs a retry.
+          patterns=()
+          while IFS= read -r pattern; do
+            case "$pattern" in ''|'#'*) continue ;; esac
+            patterns+=("$pattern")
+          done <<< "$SPARSE_PATHS"
+          bash scripts/git-sparse-expand.sh set --no-cone "${patterns[@]}"
       - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
         uses: ./.github/actions/node
       - if: steps.mac-reuse.outputs.hit != 'true'
@@ -5716,7 +5757,7 @@ jobs:
         run: |
           set -eu
           case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
-          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
+          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
