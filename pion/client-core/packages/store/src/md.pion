@@ -486,6 +486,7 @@ pub struct MdStore {
   uses : Map[String, LogUsePending]
   mut use_order : Array[String]
   mut kept_there : Bool
+  mut losses : Int64
   budget : MdBudget
   pub on_stale : Option[(String, Int, String, String, String) -> Unit]
   later_fn : () -> Unit
@@ -525,7 +526,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.budget.evicted.contains(self.station) { return false }
+  if self.losses != self.db.soon_rollback_count() || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
     None => false
@@ -576,6 +577,7 @@ pub fn MdStore::new(
     uses: Map::new(),
     use_order: [],
     kept_there: true,
+    losses: db.soon_rollback_count(),
     budget: b,
     on_stale,
     later_fn: later,
@@ -631,7 +633,7 @@ pub fn MdStores::for_station(self : MdStores, station : String) -> MdStore {
 
 /// Whether `md_kept` still has hysteresis eviction pages left to run in subsequent turns.
 pub fn MdStores::evicting(self : MdStores) -> Bool {
-  self.budget.evicting
+  self.default_store.evicting()
 }
 
 fn MdStores::own_flush_known_all(self : MdStores, gen_before : Int64) -> Unit {
@@ -646,7 +648,7 @@ fn MdStores::own_flush_known_all(self : MdStores, gen_before : Int64) -> Unit {
 
 /// Flush pending `md_kept` / `log_use` writes for the given station list in one `Burst` transaction,
 /// performing at most one bounded eviction page when `allow_evict` is true.
-pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow_evict : Bool = true) -> sql::SqlResult[Bool] {
+pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow_evict : Bool = true, in_soon : Option[((sql::Burst) -> sql::SqlResult[Bool]) -> sql::SqlResult[Bool]] = None) -> sql::SqlResult[Bool] {
   let pending_stores : Array[MdStore] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<stations.length() {
@@ -671,7 +673,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
   }
   let gen_before = self.db.table_generation("md_kept")
   if pending_stores.length() == 1 {
-    let res = pending_stores[0].flush_turn(allow_evict=allow_evict)
+    let res = pending_stores[0].flush_turn(allow_evict=allow_evict, in_soon~)
     match res {
       sql::SqlResult::Err(_) => {
         self.budget.size = None
@@ -687,7 +689,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
   }
   let burst = sql::Burst::new(self.db)
   let last_idx = pending_stores.length() - 1
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
       match pending_stores[i].flush_owned(b, true, allow_evict=allow_evict && i == last_idx) {
@@ -696,7 +698,11 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
       }
     }
     sql::SqlResult::Ok(wrote)
-  })
+  }
+  let res = match in_soon {
+    Some(defer_write) if !kept_before.contains(false) => defer_write(write)
+    _ => burst.in_tx(write)
+  }
   match res {
     sql::SqlResult::Err(_) => {
       self.budget.size = None
@@ -712,7 +718,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
 }
 
 /// Flush pending `md_kept` / `log_use` writes across every registered station `MdStore` in one transaction.
-pub fn MdStores::flush_all(self : MdStores, allow_evict : Bool = true) -> Unit {
+pub fn MdStores::flush_all(self : MdStores, allow_evict : Bool = true, in_soon : Option[((sql::Burst) -> sql::SqlResult[Bool]) -> sql::SqlResult[Bool]] = None) -> Unit {
   let stations : Array[String] = [self.default_store.station]
   let ks = self.stores.keys()
   for i in 0..<ks.length() {
@@ -721,7 +727,7 @@ pub fn MdStores::flush_all(self : MdStores, allow_evict : Bool = true) -> Unit {
       stations.push(st)
     }
   }
-  let _ = self.flush_stations(stations, allow_evict=allow_evict)
+  let _ = self.flush_stations(stations, allow_evict=allow_evict, in_soon~)
 }
 
 /// Clear all in-memory caches and drop non-default station stores (account switch / sign-out).
@@ -824,14 +830,21 @@ pub fn MdStore::pending(self : MdStore) -> Bool {
 }
 
 pub fn MdStore::evicting(self : MdStore) -> Bool {
+  self.drain_evicted()
   self.budget.evicting
 }
 
 /// Apply any cross-station LRU evictions recorded for `self.station` on the shared `MdBudget`.
 fn MdStore::drain_evicted(self : MdStore) -> Unit {
-  if self.budget.evicted.length() == 0 {
-    return
+  let losses = self.db.soon_rollback_count()
+  if self.losses != losses {
+    self.losses = losses
+    self.read.clear()
+    self.older_readings = None
+    self.budget.size = None
+    self.budget.evicting = false
   }
+  if self.budget.evicted.length() == 0 { return }
   match self.budget.evicted.get(self.station) {
     Some(keys) => {
       for i in 0..<keys.length() {
@@ -867,6 +880,7 @@ pub fn MdStore::switch_db(self : MdStore, new_db : sql::Sql) -> Unit {
   self.clear()
   self.kept_there = true
   self.db = new_db
+  self.losses = new_db.soon_rollback_count()
 }
 
 /// Rebind the default station key, discarding any cached markdown entries from the previous station.
@@ -1053,6 +1067,7 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
 /// read again only as `md_kept` is written by another than this store's own puts (its table generation). Known only of
 /// a real `md_kept` whose key is `(station, key)` (`verified_tables`); a failed or cut-short scan says `None`.
 pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
+  self.drain_evicted()
   let verified = match self.db.verified_tables.get("md_kept") {
     Some(v) => v
     None => false
@@ -1442,7 +1457,7 @@ fn MdStore::flush_owned(self : MdStore, b : sql::Burst, cache_reads : Bool, allo
 }
 
 /// Flush all pending `log_use`, touch, and `md_kept` writes in a single `Burst` transaction.
-pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, allow_evict : Bool = true) -> sql::SqlResult[Bool] {
+pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, allow_evict : Bool = true, in_soon : Option[((sql::Burst) -> sql::SqlResult[Bool]) -> sql::SqlResult[Bool]] = None) -> sql::SqlResult[Bool] {
   self.drain_evicted()
   self.asked_later = false
   if !self.pending() && !(allow_evict && self.budget.evicting) {
@@ -1454,9 +1469,13 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, al
     Some(b) => b
     None => sql::Burst::new(self.db)
   }
-  let res = b_inst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     self.flush_owned(b, true, allow_evict=allow_evict)
-  })
+  }
+  let res = match in_soon {
+    Some(defer_write) if burst.is_none() && kept_before => defer_write(write)
+    _ => b_inst.in_tx(write)
+  }
   match res {
     sql::SqlResult::Err(_) => {
       self.kept_there = kept_before

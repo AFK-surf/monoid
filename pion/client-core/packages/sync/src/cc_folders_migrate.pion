@@ -77,7 +77,7 @@ fn ClientCore::folder_upgrade(self : ClientCore,ws : String,doc : b::Json) -> Op
   if !j_has(doc,"order") {
     fields.push(("order",b::json_obj([("top",b::json_arr(top)),("byFolder",b::json_obj(by)),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(now))])))
   }
-  self.folder_take(ws,b::json_obj(fields))
+  self.folder_take(ws,b::json_obj(fields), defer_commit=true)
 }
 
 fn ClientCore::migrate_station_folders(self : ClientCore,ws : String,st : String,stands : () -> Bool,finish : () -> Unit) -> Unit {
@@ -102,7 +102,7 @@ fn ClientCore::migrate_station_folders(self : ClientCore,ws : String,st : String
       if !j_has(current,id) { add.push((id,legacy_folder(name,b::json_obj([]),now))) }
     }
     let patch = b::json_obj([("folders",b::json_obj(add)),("migratedStations",b::json_obj([(sid,b::json_int64(now))]))])
-    if let Some(next) = self.folder_take(ws,patch) {
+    if let Some(next) = self.folder_take(ws,patch, defer_commit=true) {
       self.migrate_presets(ws,shared_field(next,"folders"))
       self.folders_carry_all(ws,None)
     }

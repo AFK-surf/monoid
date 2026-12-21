@@ -504,6 +504,8 @@ fn cold_arriving(total : Int, back : Int, th : Int) -> Array[Int] {
     cold_connect(run,200,th,compact=true)
     run.send("wake")
     for i in 0..<back { run.send(cold_call(220+i,th,"older")); run.send("wake") }
+    // Paging older messages can leave a batch open. Start every arrival sample with it settled.
+    cold_check((match current_session() { Some(s) => s; None => panic("session") }).core.db.flush_soon() is sql::SqlResult::Ok(_), "settle setup")
     let from = run.reads.length()
     let writes = run.writes.length()
     let rows = run.entry_rows

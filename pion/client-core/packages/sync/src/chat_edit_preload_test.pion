@@ -159,6 +159,7 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   co_must(!core.md_ahead_has_work() && base_codec::json_eq(present::cj_at(co_messages(refreshed)[0], "md"), views::parse_md_ast(link)), "refreshed tree")
   co_must(batches.length() == 2, "no extra reads before range")
   batches.clear()
+  co_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit ahead")
   probe.phase = "range open"
   let range = ep_core(rt, s, probe).md_store_for(CO_ST)
   co_must(batches.length() == 0, "no preload in range open")

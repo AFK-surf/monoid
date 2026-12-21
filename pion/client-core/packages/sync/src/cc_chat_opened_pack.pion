@@ -132,11 +132,11 @@ fn OpenedPackPending::advance_over_chat_writes(
 fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Unit { let _ = self.flush_limit(db, 0, ws_ok~) }
 
 // One list written at most (those that no longer stand let go of without counting): whether any are still held.
-fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool { self.flush_limit(db, 1, ws_ok~) }
+fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Bool { self.flush_limit(db, 1, ws_ok~, in_soon~) }
 
 // A list kept whose edges are all written (`pack_edges_len` of those asked) writes only the edges that moved: those
 // repaired (`pack_dirty`) and those asked since. Asked ones are only ever added to an entry, never taken out.
-fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None) -> Bool {
+fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int, ws_ok : Option[(OpenedKeptEntry) -> Bool] = None, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> Bool {
   let mut left = limit
   for k in self.pending.keys() {
     if limit > 0 && left <= 0 { break }
@@ -199,7 +199,7 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let fields = [p.key[0], p.key[1], p.key[2], p.key[3]]
     fields.push(base_codec::json_str(p.signature))
     for a in [[base_codec::json_arr(short), base_codec::json_arr(prefix)], [base_codec::json_arr(addresses), base_codec::json_arr(asked)], targets, items, ranks] { fields.push(base_codec::json_str(pack_array(a))) }
-    match store::opened_pack_put(db, fields, pack_array(edges), full_edges=!delta) {
+    match store::opened_pack_put(db, fields, pack_array(edges), full_edges=!delta, in_soon~) {
       sql::SqlResult::Ok(_) => {
         entry.pack_persisted = true
         entry.pack_edges_len = entry.asked.length()
