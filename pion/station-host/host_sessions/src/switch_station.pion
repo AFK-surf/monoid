@@ -317,6 +317,7 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
           if owner.failover.handoff_batch_active.length() > 0 {
             owner.failover.handoff_batch_queue.insert(0, item)
             owner.failover.handoff_batch_retry_next_mono = 0L
+            owner.failover.handoff_batch_retry_count = 0
             break
           }
           if owner.failover.handoff_batch_retry_count < HANDOFF_BATCH_POOL_RETRY_MAX {
@@ -337,6 +338,10 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
         batch_drop_notify(w_opt, owner, item.key, err)
       }
     }
+  }
+  if owner.failover.handoff_batch_queue.length() == 0 {
+    owner.failover.handoff_batch_retry_next_mono = 0L
+    owner.failover.handoff_batch_retry_count = 0
   }
 }
 
