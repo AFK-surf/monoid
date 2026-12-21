@@ -36,7 +36,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -55,7 +55,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }

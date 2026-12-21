@@ -309,6 +309,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #saidLast = "";
   /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
   #silentSince: number | null = null;
+  /// Takeover prompts queued while a previous `promptTakeover` awaits the superseded prompt's answer (`agy`).
+  #queuedTakeovers: string[] = [];
 
   /// Open: session/new's or session/load's answer (`result`) says what it runs on besides. What it says of its past
   /// before is no turn's (the program is told).
@@ -403,12 +405,15 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#resendFrom = null;
       this.resendPrompt(prev);
     }
+    const after = () => {
+      this.#flushQueuedTakeovers();
+      if (meaningful) this.#armStall();
+    };
     // (something heard: its deadline starts again, once what it said is taken; an empty offset-ack batch from an
     // ignored frame like `user_message_chunk` carries no turn progress and must not reset the stall watchdog based on
     // whether the previous batch's ack arrived first)
-    if (!meaningful) return out;
-    this.#armStall();
-    if (out instanceof Promise) return out.then(() => this.#armStall());
+    if (out instanceof Promise) return out.then(after);
+    after();
     return out;
   }
 
@@ -418,6 +423,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#stalledMs = null;
       this.#saidLast = "";
       this.#silentSince = null;
+      this.#queuedTakeovers.length = 0;
       this.#calls.clear();
       this.#background = 0;
       return;
@@ -425,6 +431,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     if (e?.type === "turnEnded") {
       this.#saidLast = "";
       this.#silentSince = null;
+      this.#queuedTakeovers.length = 0;
       this.#calls.clear();
       this.#background = 0;
       this.#stopStall();
@@ -535,16 +542,19 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   protected override exited(said: string, stderr: string): void | Promise<void> {
+    this.#queuedTakeovers.length = 0;
     this.#stopStall();
     return super.exited(said, stderr);
   }
 
   async dispose() {
+    this.#queuedTakeovers.length = 0;
     this.#stopStall();
     await super.dispose();
   }
 
   detach() {
+    this.#queuedTakeovers.length = 0;
     this.#stopStall();
     super.detach();
   }
@@ -580,6 +590,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// Its process went away during a turn: what was being said is written by the program (its steps end there), its end
   /// here.
   protected cutShort(_said: string, outcome: TurnOutcome) {
+    this.#queuedTakeovers.length = 0;
     this.#pendingPrompt = null;
     this.transcript?.ended(this.sessionId, outcome);
   }
@@ -633,14 +644,27 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     return this.injectPrompt(text, false);
   }
 
+  #flushQueuedTakeovers() {
+    if (this.#queuedTakeovers.length === 0 || this.turn.closed || !this.turn.busy || this.turn.aborting || this.turn.steering.length > 0) return;
+    const merged = this.#queuedTakeovers.splice(0).join("\n\n");
+    this.injectPrompt(merged, true);
+  }
+
   /// Into the running turn as a prompt that takes ownership of it from the current prompt (the runtime answers the
-  /// superseded prompt immediately and answers this one when the turn finishes). Not when nothing runs.
+  /// superseded prompt immediately and answers this one when the turn finishes). Serialized while a prior takeover
+  /// awaits its superseded prompt's answer so rapid steers cannot race concurrently in `agy`. Not when nothing runs.
   protected promptTakeover(text: string): boolean {
+    if (this.turn.closed || !this.turn.busy || this.turn.aborting) return false;
+    if (this.turn.steering.length > 0) {
+      this.#queuedTakeovers.push(text);
+      return true;
+    }
     return this.injectPrompt(text, true);
   }
 
   /// Asked to stop its running turn (own-process.ts `abort`): its deadline for hearing something is the stop's now.
   protected cancel() {
+    this.#queuedTakeovers.length = 0;
     this.#stopStall();
     this.proc.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } }));
   }

@@ -209,7 +209,7 @@ fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : Stri
     lease:d::external_credential_lease(profile),settings:field(saved,"settings"),
     background: fn() -> Bool { !(prop(profile_entry_json(w,first.data,profile),"backgroundOnMessage") is Bool(false)) }}
   let expired = fn() -> Bool { d::credential_lease_expired(link.lease,clock_now_ms(w),0L) }
-  Ok(WarmAgent::{ idle: None,
+  Ok(WarmAgent::{ idle: None, bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { link.exchange(t,stop,fk) },
     leavable: fn() -> Bool { p.opened && !p.opening && !parser.closed },
     close: fn(left : Bool) -> String {

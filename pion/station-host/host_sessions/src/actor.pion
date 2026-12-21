@@ -1707,7 +1707,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ChatCreateFiled(filed)) => { if chat_create_filed(w,db,owner,filed) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
               Some(TranscriptLengthRead(session, ver, n)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w)) }
               Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => runtime_session_opened(db, engine, owner, key, id, r.profile, owner.wall_ms(w)); _ => () }
-              Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,owner=Some(owner)) }; _ => () }
+              Some(WarmBackground(key,stamp,holding)) => match owner.warm.get(key) {
+                Some(r) if r.stamp == stamp => {
+                  let was = r.holding_background
+                  r.holding_background = holding
+                  if was && !holding && r.idle_at >= 0L {
+                    r.idle_at = owner.mono_ms()
+                  }
+                }
+                _ => ()
+              }
               Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true

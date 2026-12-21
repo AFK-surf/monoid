@@ -30,7 +30,7 @@ test "session fanout tracks independent warm and active keys" {
   let runner = WarmRunner::{
     id: "r", stamp: "t", signature: "sig", box,
     stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(),
-    joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None,
+    joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None,
   }
   tc_must(!procs.sync(active, warm), "cold")
   active.set("a", dpe_run(1L, []))

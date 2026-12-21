@@ -126,7 +126,7 @@ test "a compaction under way is handed over as compacting with no turn, and take
   // (its runner kept across the stop: its thread never joined)
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
-  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "cmp-4", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "cmp-4", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   let (handed, told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 600L }, wait_ms=20L)

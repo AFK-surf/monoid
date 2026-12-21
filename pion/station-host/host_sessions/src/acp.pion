@@ -221,6 +221,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
+  let agy_queued_steers : Array[String] = []
+  let agy_pending_read : Array[Bool] = [false]
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
@@ -251,47 +253,39 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       (p.io.write)(cancel_frame)?
     }
     if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok || spec.runtime is Vibe) {
-      match input.inbox.receive() {
-        Some(raw_steer) => {
-          let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
-          if spec.runtime is Vibe {
-            vibe_send_steer(p, o.session, steer_text, pending_vibe_steers)?
-          } else if spec.runtime is Grok {
-            let sid = acp_new_id("steer")
-            acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
-            pending_interjects.set(sid,true)
-          } else {
-            let sid = acp_new_id("steer")
-            let take_over = spec.runtime is Agy
-            if take_over {
-              match eff_skills {
-                Some(sd) => refresh_agy_skill_links(spec.cwd, Some(sd))
-                None => ()
-              }
-            }
-            kept.write_events(
-              kept.session.injected(js_json::utf16_units(sid),take_over,js_json::utf16_units(steer_text)),
-              on_live=acp_emit_live(input,run.secrets),
-            )
-            acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
-            if take_over {
-              o.waiting = acp_ask(sid,"session/prompt",base_codec::json_null())
-              o.prompt_id = sid
-              p.owner = sid
-            }
-            p.last_said = ""
-            acp_sync_terminal_notice(spec, p, stall)
-            let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-            p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
-              Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+      if spec.runtime is Agy {
+        agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read)?
+      } else {
+        match input.inbox.receive() {
+          Some(raw_steer) => {
+            let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
+            if spec.runtime is Vibe {
+              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers)?
+            } else if spec.runtime is Grok {
+              let sid = acp_new_id("steer")
+              acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
+              pending_interjects.set(sid,true)
             } else {
-              None
+              let sid = acp_new_id("steer")
+              kept.write_events(
+                kept.session.injected(js_json::utf16_units(sid),false,js_json::utf16_units(steer_text)),
+                on_live=acp_emit_live(input,run.secrets),
+              )
+              acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
+              p.last_said = ""
+              acp_sync_terminal_notice(spec, p, stall)
+              let _ = stall.arm_stall(clock_monotonic_us()/1000L)
+              p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
+                Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+              } else {
+                None
+              }
+              if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+              let _ = input.report(Request::Read(input.key,input.turn))
             }
-            if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-            let _ = input.report(Request::Read(input.key,input.turn))
           }
+          None => ()
         }
-        None => ()
       }
     }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
@@ -414,6 +408,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let pid = o.prompt_id
       let sid = o.session
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
+      if spec.runtime is Agy && agy_pending_read[0] && kept.session.turn.steering.length() == 0 {
+        agy_pending_read[0] = false
+        let _ = input.report(Request::Read(input.key,input.turn))
+      }
       acp_sync_terminal_notice(spec, p, stall)
       acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
       p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
@@ -454,7 +452,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           continue
         }
         Str(id) if o.expects(id) => ()
-        _ => continue
+        _ => {
+          if spec.runtime is Agy && asked_stop < 0L && o.stage == 4 && agy_queued_steers.length() > 0 && kept.session.turn.steering.length() == 0 && idx + 1 < lines.length() {
+            finish_chunk(idx,acked)
+            acked = 0L
+            break
+          }
+          continue
+        }
       }
       let res = prop(frame,"result")
       if !matches_null(prop(frame,"error")) {
@@ -580,6 +585,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           p.warm.devin_usage = None
           continue
         }
+        if spec.runtime is Agy && asked_stop < 0L && agy_sync_promoted_owner(p, o) {
+          if agy_queued_steers.length() > 0 && kept.session.turn.steering.length() == 0 && idx + 1 < lines.length() {
+            finish_chunk(idx,acked)
+            acked = 0L
+            break
+          }
+          continue
+        }
         p.owner = ""
         p.warm.aborting = false
         p.warm.asked_stop_wall_ms = 0L
@@ -595,7 +608,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
                 None => ()
               }
             }
-            return match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
+            return match w { Some(world) => { state.sync(clock_now_ms(world)); Ok(()) }; None => Ok(()) }
           }
           "cancelled" => return if asked_stop >= 0L { Ok(()) } else { Err("agent interrupted the ACP turn") }
           "refusal" => {
