@@ -293,3 +293,31 @@ test("the browser's iroh deploys the web for its vendored crates and native.ts, 
   assert.equal(adb.bundle, "false");
   for (const flag of ["android_beta", "mac_beta", "win_beta", "station"]) assert.equal(adb[flag], "true", flag);
 });
+
+test("a branch runs only the inline base guards when Linux runs and check-base selects no steps", () => {
+  const file = "test/pipeline-gates.test.ts";
+  for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+    const env = { GITHUB_EVENT_NAME, range: "base..head" };
+    for (const path of [file, "web/src/admin/console.ts", "pion/app/android/app/src/main/AndroidManifest.xml",
+      ".github/workflows/rules.yml\npion/rules/protocol/check.sh"]) {
+      const out = plan(path, env);
+      assert.equal(out.check_linux, "true", path);
+      assert.equal(out.check_base, "false", path);
+    }
+    for (const path of [
+      "cloud/src/index.ts", "test/admin-words.ts", "web/src/admin/views/new.ts", "station/src/main.ts",
+      "station/test/example.test.ts", "scripts/reader-skips.ts", "test/reader-skips.test.ts",
+      "pion/rules/packages/lock/src/lock.pion", "pion/cli/scripts/test.sh", "scripts/check.sh",
+      "cloud/AGENTS.md", "station/CLAUDE.md", ".github/AGENTS.md", ".github/workflows/pipeline.yml",
+      "unknown/file.ts",
+    ]) {
+      const out = plan(file + "\n" + path, env);
+      assert.equal(out.check_linux, "true", path);
+      assert.equal(out.check_base, "true", path);
+    }
+    assert.equal(plan(file, { ...env, range: "all" }).check_base, "true");
+    assert.equal(plan(file, { ...env, range: "" }).check_base, "true");
+    assert.equal(plan(file, { ...env, GITHUB_REF: "refs/heads/main" }).check_base, "true");
+    assert.equal(plan(file, { ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }).check_base, "true");
+  }
+});

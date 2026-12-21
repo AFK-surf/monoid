@@ -122,15 +122,12 @@ test("G3 runs for every change to what it runs, and plan builds the binaries a c
   });
 });
 
-test("plan.sh check_base_g3 matches scripts/check.sh g3_paths/g3_paths_but verbatim and scopes non-G3 check_base", () => {
-  const planSh = readFileSync(join(root, "scripts/plan.sh"), "utf8");
-  const planQuoted = (name: string) => {
-    const m = new RegExp(`^ *local ${name}='(.*)'$`, "m").exec(planSh);
-    assert.ok(m, `scripts/plan.sh says local ${name}`);
-    return m[1]!;
-  };
-  assert.equal(planQuoted("g3_paths"), g3Paths, "plan.sh g3_paths matches check.sh verbatim");
-  assert.equal(planQuoted("g3_paths_but"), g3But, "plan.sh g3_paths_but matches check.sh verbatim");
+test("plan.sh reads the G3 paths from check.sh and scopes non-G3 check_base", () => {
+  const patterns = spawnSync("bash", ["-ec", 'PLAN_SOURCE=1; . scripts/plan.sh; echo "$_plan_g3_paths"; echo "$_plan_g3_paths_but"'], {
+    cwd: root, encoding: "utf8",
+  });
+  assert.equal(patterns.status, 0, patterns.stderr);
+  assert.deepEqual(patterns.stdout.trim().split("\n"), [g3Paths, g3But]);
 
   const runPlanWith = (path: string, extraEnv: Record<string, string> = {}) => {
     const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {

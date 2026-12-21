@@ -16,17 +16,37 @@ has_but() {
 
 # Static path patterns read once from scripts/check.sh (plan-covers.ts calls decide() for ~1,000 paths in a loop).
 _plan_check_sh="$(dirname "${BASH_SOURCE[0]}")/check.sh"
-_plan_station_paths=$(sed -n "s/^ *station_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
-[ -n "$_plan_station_paths" ] || { echo "scripts/plan.sh: no station_paths in scripts/check.sh" >&2; exit 1; }
-_plan_station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$_plan_check_sh")
-[ -n "$_plan_station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
+check_pattern() {
+  local pattern
+  pattern=$(sed -n "s/^ *$1='\(.*\)'\$/\1/p" "$_plan_check_sh")
+  [ -n "$pattern" ] || { echo "scripts/plan.sh: no $1 in scripts/check.sh" >&2; return 1; }
+  printf '%s\n' "$pattern"
+}
+_plan_station_paths=$(check_pattern station_paths)
+_plan_station_paths_but=$(check_pattern station_paths_but)
+_plan_g3_paths=$(check_pattern g3_paths)
+_plan_g3_paths_but=$(check_pattern g3_paths_but)
+
+# Limit the shortcut to known trees. A workflow outside standalone_wf widens the
+# check to all files. Use the original paths, before decide drops rules files.
+base_empty() {
+  local path selection
+  while IFS= read -r path; do
+    case "$path" in
+      .github/*) [[ $path =~ $standalone_wf ]] || return 1 ;;
+      scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/org-console/*|pion/tui/*|pion/rules/*) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$1"
+  selection=$(sh "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
+}
 
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
   # deploys and releases nothing (the TypeScript core's AGENTS.md alone once put out the web, the admin and three apps'
   # betas, by its directory). scripts/plan-covers.ts holds it.
   # (the right side reads the caller's `changed`: it is expanded before the local one is made)
-  local changed="$changed"
+  local raw_changed="$changed" changed="$changed"
   if [[ $changed != *$'\n'* ]]; then
     if [[ $changed =~ (^|/)(AGENTS|CLAUDE)\.md$ ]]; then changed=""; fi
   else
@@ -222,9 +242,14 @@ decide() {
       fi
     fi
   fi
+  # With no base steps, plan already runs stable selection, undone and changelog.
+  if [ "$check_base" = true ] && [ "$check_linux" = true ] &&
+     [ "${GITHUB_REF:-}" != refs/heads/main ] && [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
+     [[ ${range:-} = ?*..?* ]] && base_empty "$raw_changed"; then
+    check_base=false
+  fi
   # Keep G3 native binary planning scoped to changes that actually run check.sh's G3 step.
-  local g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
-  local g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
+  local g3_paths=$_plan_g3_paths g3_paths_but=$_plan_g3_paths_but
   check_base_g3=false
   if [ "$check_base" = true ] && { [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || has_but "$g3_paths" "$g3_paths_but"; }; then
     check_base_g3=true
