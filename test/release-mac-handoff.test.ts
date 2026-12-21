@@ -325,6 +325,9 @@ test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-
   assert.doesNotMatch(release, /SF_MAC_DMG_LOCK|sf-mac-dmg-hdiutil\.lock|dmg_lock/);
   assert.match(release, /\[ -n "\$verified" \] \|\| .*failed hdiutil verify: not released.*exit 1/);
   assert.match(dmg, /\$\{SF_MAC_DMG_LOCK:-\$\{RUNNER_TEMP:-\$\{TMPDIR:-\/tmp\}\}\/sf-mac-dmg-hdiutil\.lock\}/);
+  assert.doesNotMatch(dmg, /-srcfolder/);
+  assert.match(dmg, /^retry_hdiutil create .* -type UDIF "\$RW_DMG"$/m);
+  assert.match(dmg, /hdiutil attach -readwrite[^]*^: > "\$MOUNT_POINT\/\.metadata_never_index"[^]*^ditto "\$APP_PATH" "\$MOUNT_POINT\/\$APP_BASENAME"[^]*^python3 "\$D\/mac-dmg-layout\.py"/m);
   assert.match(dmg, /^lock_hdiutil$[\s\S]*^detach_image \|\| .*exit 1; \}$[\s\S]*^unlock_hdiutil$[\s\S]*^retry_hdiutil convert "\$RW_DMG" -format ULMO/m);
   assert.equal(/^\s*hdiutil verify "\$app_dmg" >\/dev\/null \|\|/m.test(release), false, "no bare one-try hdiutil verify");
   // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or STILLFAIL_MAC_FROM's renaming)

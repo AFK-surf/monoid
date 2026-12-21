@@ -77,8 +77,7 @@ entry_of() {  # image path, device or mount point -> entry file
 }
 case "$cmd" in
   create)
-    src=$(while [ "$#" -gt 0 ]; do [ "$1" != -srcfolder ] || { echo "$2"; break; }; shift; done)
-    [ -f "$src/.metadata_never_index" ] && echo "${ROLE:-x} create unindexed" >> "$STATE/events"
+    [ "${ROLE:-}" != a ] || echo locked > "$SYNC/a-locked"
     : > "$(last "$@")" ;;
   attach)
     img=$(last "$@")
@@ -90,7 +89,6 @@ case "$cmd" in
     if [ "${ATTACH_PARTIAL:-0}" = 1 ] && [ ! -e "$STATE/attach-partial" ]; then
       : > "$STATE/attach-partial"; echo "hdiutil: attach failed - Resource temporarily unavailable" >&2; exit 35
     fi
-    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/a-attached"
     [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     printf '/dev/disk%s          \tGUID_partition_scheme          \t\n/dev/disk%ss1        \tApple_HFS                      \t%s\n' "$n" "$n" "$mnt" ;;
   info)
@@ -140,11 +138,13 @@ esac
 EOF
 cat > "$T/bin/ditto" <<'EOF'
 #!/bin/sh
+[ -f "$(dirname "$2")/.metadata_never_index" ] && echo "${ROLE:-x} ditto unindexed" >> "$STATE/events"
 cp -R "$1" "$2"
-[ "${ROLE:-}" != b ] || echo arrived > "$SYNC/a-attached"
 EOF
 cat > "$T/bin/swift" <<'EOF'
 #!/bin/sh
+# Let b approach the lock only after a holds it.
+[ "${ROLE:-}" != b ] || read -r _ < "$SYNC/a-locked"
 echo swift >> "$STATE/events"
 printf 'png\n' > "$2"; printf 'png2\n' > "$3"
 EOF
@@ -210,8 +210,10 @@ grep -q "hdiutil detach /dev/disk7 failed (attempt 1/6): hdiutil: couldn't eject
 grep -q 'No such file or directory' "$T/flaky/err" && fail "flaky: detached by a mount point gone: $(cat "$T/flaky/err")"
 [ "$(grep -c ' detach ' "$T/flaky/state/events")" = 2 ] || fail "flaky: not detached twice: $(cat "$T/flaky/state/events")"
 
-# Spotlight kept off the volume: .metadata_never_index staged before the image is made of it.
-grep -q '^x create unindexed' "$T/flaky/state/events" || fail "flaky: created without .metadata_never_index: $(cat "$T/flaky/state/events")"
+# Create an empty image and keep Spotlight off the volume before copying the app.
+grep -q '^x create .* -type UDIF ' "$T/flaky/state/events" || fail "flaky: expected a UDIF image"
+grep -q '^x create .* -srcfolder ' "$T/flaky/state/events" && fail "flaky: created from a folder"
+grep -q '^x ditto unindexed' "$T/flaky/state/events" || fail "flaky: copied without .metadata_never_index: $(cat "$T/flaky/state/events")"
 
 # diskimagesiod answering EAGAIN to four converts (three tries gave up): made at the fifth, each try after a detach.
 run eagain CONVERT_EAGAIN=4 CHECK_LOCK=1
@@ -246,7 +248,7 @@ python3 "$T/bin/lockcheck.py" free "$T/broken/hdiutil.lock" > /dev/null || fail 
 
 # Two at once on one lock and one hdiutil: a holds it from create to detach while b waits on it; a signs only once b
 # has verified (so a let it go before signing).
-mkfifo "$T/sync/a-attached" "$T/sync/b-waiting" "$T/sync/b-verified"
+mkfifo "$T/sync/a-locked" "$T/sync/b-waiting" "$T/sync/b-verified"
 mkdir -p "$T/pair/state/images" "$T/pair/Volumes"
 export SHARED_STATE="$T/pair/state" SHARED_VOLUMES="$T/pair/Volumes" LOCKFILE="$T/pair/hdiutil.lock"
 mkdir -p "$T/a" "$T/b"
