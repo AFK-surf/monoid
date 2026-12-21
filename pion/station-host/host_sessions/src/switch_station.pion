@@ -258,23 +258,37 @@ fn handoff_batch_contains(owner : TurnOwner, key : String) -> Bool {
   false
 }
 
+fn batch_drop_notify(w_opt : Option[World], owner : TurnOwner, key : String, reason : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, "batch handoff failed for " + key + ": " + reason)
+    None => ()
+  }
+  told_rows(owner, [comma_session_row(key)])
+}
+
 /// Drains queued batch native chat handoffs up to `HANDOFF_BATCH_MAX_IN_FLIGHT` concurrent jobs.
-fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, sync_failed~ : Option[Array[(String, String)]] = None) -> Unit {
+fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> Unit {
   let now_ms = match w_opt { Some(w) => clock_now_ms(w); None => host_shim::wall_ms() }
   while owner.failover.handoff_batch_active.length() < HANDOFF_BATCH_MAX_IN_FLIGHT && owner.failover.handoff_batch_queue.length() > 0 {
     let item = owner.failover.handoff_batch_queue.remove(0)
     if owner.failover.handoff_in_flight.contains(item.key) || owner.active.contains(item.key) {
+      batch_drop_notify(w_opt, owner, item.key, "handoff already in progress or turn active")
       continue
     }
     let row = match db.first("SELECT key, ws, archived_at, running FROM sessions WHERE key=?1", [base_codec::json_str(item.key)]) {
       Ok(Some(r)) => r
-      _ => continue
+      _ => {
+        batch_drop_notify(w_opt, owner, item.key, "unknown session")
+        continue
+      }
     }
     let ws_raw = text_column(row, "ws")
     if handoff_ws_is_inactive(ws_raw) || !(ws_raw == item.ws || (ws_raw == "" && item.home)) {
+      batch_drop_notify(w_opt, owner, item.key, "session not in workspace")
       continue
     }
     if !(sql_db::row_val(row, "archived_at") is Null) || int_column(row, "running") != 0L {
+      batch_drop_notify(w_opt, owner, item.key, "session is archived or currently running a turn")
       continue
     }
     match try_submit_cross_station_handoff(
@@ -299,68 +313,50 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
         owner.failover.handoff_batch_retry_count = 0
       }
       Err(err) => {
-        if err.contains("connect pool is full") && owner.failover.handoff_batch_active.length() > 0 {
-          owner.failover.handoff_batch_queue.insert(0, item)
+        if err.contains("connect pool is full") {
+          if owner.failover.handoff_batch_active.length() > 0 {
+            owner.failover.handoff_batch_queue.insert(0, item)
+            owner.failover.handoff_batch_retry_next_mono = 0L
+            break
+          }
+          if owner.failover.handoff_batch_retry_count < HANDOFF_BATCH_POOL_RETRY_MAX {
+            owner.failover.handoff_batch_queue.insert(0, item)
+            owner.failover.handoff_batch_retry_count = owner.failover.handoff_batch_retry_count + 1
+            owner.failover.handoff_batch_retry_next_mono = owner.mono_ms() + HANDOFF_BATCH_POOL_RETRY_MS
+            break
+          }
+          batch_drop_notify(w_opt, owner, item.key, err)
+          while owner.failover.handoff_batch_queue.length() > 0 {
+            let rest = owner.failover.handoff_batch_queue.remove(0)
+            batch_drop_notify(w_opt, owner, rest.key, err)
+          }
           owner.failover.handoff_batch_retry_next_mono = 0L
+          owner.failover.handoff_batch_retry_count = 0
           break
         }
-        match sync_failed {
-          Some(sf) => {
-            sf.push((item.key, err))
-            if err.contains("connect pool is full") {
-              while owner.failover.handoff_batch_queue.length() > 0 {
-                let rest = owner.failover.handoff_batch_queue.remove(0)
-                sf.push((rest.key, err))
-              }
-              break
-            }
-          }
-          None => {
-            if err.contains("connect pool is full") && owner.failover.handoff_batch_retry_count < HANDOFF_BATCH_POOL_RETRY_MAX {
-              owner.failover.handoff_batch_queue.insert(0, item)
-              owner.failover.handoff_batch_retry_count = owner.failover.handoff_batch_retry_count + 1
-              owner.failover.handoff_batch_retry_next_mono = owner.mono_ms() + HANDOFF_BATCH_POOL_RETRY_MS
-              break
-            }
-            match w_opt {
-              Some(w) => io_eprintln(w, "batch handoff failed for " + item.key + ": " + err)
-              None => ()
-            }
-            told_rows(owner, [comma_session_row(item.key)])
-            if err.contains("connect pool is full") {
-              while owner.failover.handoff_batch_queue.length() > 0 {
-                let rest = owner.failover.handoff_batch_queue.remove(0)
-                match w_opt {
-                  Some(w) => io_eprintln(w, "batch handoff failed for " + rest.key + ": " + err)
-                  None => ()
-                }
-                told_rows(owner, [comma_session_row(rest.key)])
-              }
-              owner.failover.handoff_batch_retry_next_mono = 0L
-              owner.failover.handoff_batch_retry_count = 0
-              break
-            }
-          }
-        }
+        batch_drop_notify(w_opt, owner, item.key, err)
       }
     }
   }
 }
 
 fn handoff_batch_finished(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, token~ : Option[Int64] = None) -> Unit {
+  let mut released = false
   match token {
     Some(tok) => {
       if owner.failover.handoff_batch_active.get(key) == Some(tok) {
         let _ = owner.failover.handoff_batch_active.remove(key)
+        released = true
       }
     }
     None => {
       if owner.failover.handoff_batch_active.contains(key) {
         let _ = owner.failover.handoff_batch_active.remove(key)
+        released = true
       }
     }
   }
-  if owner.failover.handoff_batch_queue.length() > 0 {
+  if released && owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono == 0L {
     drain_handoff_batch(w_opt, db, owner)
   }
 }
@@ -385,6 +381,9 @@ fn handle_member_handoff_batch(
   let home_ws = field(cloud, "workspace")
   if to != "" && here != "" && to == here {
     return said(400, "target station must be different from current station")
+  }
+  if owner.failover.handoff_pool.is_none() || owner.failover.handoff_plane.is_none() {
+    return said(503, "cross-station handoff unavailable on this station")
   }
   let v = ask.viewer
   let queued : Array[String] = []
@@ -427,27 +426,14 @@ fn handle_member_handoff_batch(
       Err(err) => skip(k, err)
     }
   }
-  let sync_failed : Array[(String, String)] = []
-  drain_handoff_batch(Some(w), db, owner, sync_failed=Some(sync_failed))
-  let final_queued : Array[String] = if sync_failed.length() == 0 {
-    queued
-  } else {
-    let failed_map : Map[String, Bool] = Map::new()
-    for pair in sync_failed {
-      failed_map.set(pair.0, true)
-      skip(pair.0, pair.1)
-    }
-    let kept : Array[String] = []
-    for k in queued {
-      if !failed_map.contains(k) { kept.push(k) }
-    }
-    kept
+  if owner.failover.handoff_batch_retry_next_mono == 0L {
+    drain_handoff_batch(Some(w), db, owner)
   }
   reply(
     202,
     base_codec::json_stringify(base_codec::json_obj([
       ("ok", base_codec::json_bool(true)),
-      ("queued", station_common::json_str_arr(final_queued)),
+      ("queued", station_common::json_str_arr(queued)),
       ("skipped", base_codec::json_arr(skipped)),
     ])),
   )

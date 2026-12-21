@@ -463,7 +463,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
   db.close()
 }
 
-test "switch_station: batch handoff reports pool-full items in skipped when active is 0" (w : World) {
+test "switch_station: batch handoff admits pool-full items into async retry backoff" (w : World) {
   station_sys::set_world(w)
   let dir = sw_dir("pool-full")
   csh_write_config(dir, true)
@@ -481,9 +481,63 @@ test "switch_station: batch handoff reports pool-full items in skipped when acti
   )
   debug_assert(rep.status == 202, "pool-full returns 202")
   let j = sw_parse(rep)
-  debug_assert(values(prop(j, "queued")).length() == 0, "no false queued entries when pool full")
-  debug_assert(values(prop(j, "skipped")).length() == 2, "both items reported in skipped")
-  debug_assert(owner.failover.handoff_batch_queue.length() == 0, "queue emptied")
+  debug_assert(values(prop(j, "queued")).length() == 2, "both items admitted to async queue")
+  debug_assert(values(prop(j, "skipped")).length() == 0, "no items skipped when retrying asynchronously")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 2, "both items remain queued")
+  debug_assert(owner.failover.handoff_batch_retry_next_mono > 0L, "retry deadline scheduled")
+  debug_assert(owner.failover.handoff_batch_retry_count == 1, "retry count is 1")
+  db.close()
+}
+
+test "switch_station: dual-batch isolation during pool-full backoff and stale finish" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("dual-batch")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = csh_chat_seed_native(db, dir, "chat:da1", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:da2", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:db1", "ws-2", 2)
+  let full_pool = WaitPool::new(1, 0)
+  let roomy_pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, full_pool, plane)
+  // Batch A (ws-1) arrives while pool is full -> admitted into backoff.
+  let rep_a = handle_member_handoff_batch(
+    w, db, owner,
+    sw_member_ask(plane, 101L, "ws-1", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:da1\",\"chat:da2\"],\"to\":\"maple\",\"unlockAuto\":true}"),
+  )
+  debug_assert(rep_a.status == 202, "batch A 202")
+  let ja = sw_parse(rep_a)
+  let qa = values(prop(ja, "queued"))
+  debug_assert(qa.length() == 2 && qa[0] is Str("chat:da1") && qa[1] is Str("chat:da2"), "batch A queued da1, da2")
+  debug_assert(values(prop(ja, "skipped")).length() == 0, "batch A skipped empty")
+  let t1 = owner.failover.handoff_batch_retry_next_mono
+  debug_assert(t1 > 0L && owner.failover.handoff_batch_retry_count == 1, "batch A scheduled backoff")
+  // Batch B (ws-2) arrives while Batch A is waiting in backoff and pool is still full.
+  let rep_b = handle_member_handoff_batch(
+    w, db, owner,
+    sw_member_ask(plane, 102L, "ws-2", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:db1\"],\"to\":\"maple\",\"unlockAuto\":true}"),
+  )
+  debug_assert(rep_b.status == 202, "batch B 202")
+  let jb = sw_parse(rep_b)
+  let qb = values(prop(jb, "queued"))
+  debug_assert(qb.length() == 1 && qb[0] is Str("chat:db1"), "batch B queued only db1")
+  debug_assert(values(prop(jb, "skipped")).length() == 0, "batch B skipped empty (no ws-1 leak)")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 3, "queue holds [da1, da2, db1]")
+  debug_assert(owner.failover.handoff_batch_queue[0].key == "chat:da1" && owner.failover.handoff_batch_queue[1].key == "chat:da2" && owner.failover.handoff_batch_queue[2].key == "chat:db1", "FIFO order preserved")
+  debug_assert(owner.failover.handoff_batch_retry_count == 1 && owner.failover.handoff_batch_retry_next_mono == t1, "batch B did not disturb backoff")
+  // Stale handoff_batch_finished MUST NOT invoke drain or burn retry attempts.
+  handoff_batch_finished(Some(w), db, owner, "chat:da1", token=Some(999999L))
+  debug_assert(owner.failover.handoff_batch_retry_count == 1 && owner.failover.handoff_batch_retry_next_mono == t1, "stale finish did not disturb backoff")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 3, "queue unchanged after stale finish")
+  // Pool frees up and timer fires -> Batch A starts, Batch B waits behind it.
+  owner.failover.handoff_pool = Some(roomy_pool)
+  owner.failover.handoff_batch_retry_next_mono = 0L
+  drain_handoff_batch(Some(w), db, owner)
+  debug_assert(owner.failover.handoff_batch_active.contains("chat:da1") && owner.failover.handoff_batch_active.contains("chat:da2"), "batch A started")
+  debug_assert(owner.failover.handoff_batch_queue.length() == 1 && owner.failover.handoff_batch_queue[0].key == "chat:db1", "batch B waits behind batch A")
   db.close()
 }
 
