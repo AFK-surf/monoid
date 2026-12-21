@@ -1249,7 +1249,7 @@ fn group_call_begin(
   }
   let tts = if opened { topic } else { space }
   let ts = group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt)?
-  Ok((space, tts, ts, false))
+  Ok((space, tts, ts, true))
 }
 
 fn group_call_edit(

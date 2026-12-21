@@ -39,10 +39,25 @@ fn connect_post_dest_still_open(cdb : sql_db::Db, job : ConnectPostJob) -> Resul
     }
   }
   match cdb.first(
-    "SELECT COALESCE(NULLIF(m.connect, ''), s.connect) AS eff_connect FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.thread=?1 AND m.session=?2 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?3 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    "SELECT m.connect AS m_connect, s.connect AS s_connect, s.profile AS s_profile, s.runtime AS s_runtime, s.model AS s_model, t.surface AS t_surface FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.thread=?1 AND m.session=?2 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?3 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
     [sql_db::int64_to_json(job.existing_tid), base_codec::json_str(job.session), base_codec::json_str(job.to)],
   ) {
-    Ok(Some(r)) => Ok(text_column(r, "eff_connect") == job.connect_id)
+    Ok(Some(r)) => match effective_existing_post_connect_id(
+      cdb,
+      job.data,
+      job.session,
+      text_column(r, "m_connect"),
+      text_column(r, "s_connect"),
+      text_column(r, "s_profile"),
+      text_column(r, "s_runtime"),
+      text_column(r, "s_model"),
+      text_column(r, "t_surface"),
+      job.want_ws,
+      job.home_ws,
+    ) {
+      Ok(eff_connect) => Ok(eff_connect == job.connect_id)
+      Err(_) => Ok(false)
+    }
     Ok(None) => Ok(false)
     Err(e) => Err(e.message)
   }
@@ -434,18 +449,116 @@ fn connect_post_commit_in_tx(
   posted_attachments : Option[String],
   now : Int64,
   require_pending_card : Bool = false,
+  begun : Option[BegunThread] = None,
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   let mut tid = job.existing_tid
   let mut created_new = false
+  let mut target_label = job.to
   if tid == 0L {
-    created_new = true
-    let creator = session_thread_creator_in_tx(t, job.session)?
-    // (conversations.ts `openThread`)
-    tid = station_store::open_thread(t, "feishu", job.channel, posted_ts, match creator { Str(c) => Some(c); _ => None }, now)?
-    // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
-    let titled = clean_title(field(parsed_args, "title"))
-    if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
-    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    let (real_channel, real_thread_ts, joined) = match begun {
+      Some(b) => (b.channel, b.thread_ts, b.joined)
+      None => (job.channel, posted_ts, true)
+    }
+    let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
+    let base_surface = match remote_connect_of(job.data, job.connect_id) {
+      Some((_, desc)) => {
+        let team = field(desc, "team")
+        if team != "" { "feishu:" + team } else { "feishu" }
+      }
+      None => "feishu"
+    }
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, real_channel, real_thread_ts, eff_ws, job.home_ws, job.connect_id)?
+    if joined {
+      created_new = true
+      let titled = clean_title(field(parsed_args, "title"))
+      match existing_opt {
+        Some((etid, _)) => {
+          tid = etid
+          if titled != "" {
+            let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND COALESCE(title,'')=''", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)?
+          }
+        }
+        None => {
+          let creator = session_thread_creator_in_tx(t, job.session)?
+          // (conversations.ts `openThread`)
+          tid = station_store::open_thread(t, create_surf, real_channel, real_thread_ts, match creator { Str(c) => Some(c); _ => None }, now)?
+          // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
+          if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+        }
+      }
+      let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+      target_label = real_channel + "/" + real_thread_ts + " (now one of your conversations)"
+    } else {
+      let mut existing_tid_opt : Option[Int64] = None
+      let mut existing_home = ""
+      let members : Array[String] = []
+      let mut is_member = false
+      match existing_opt {
+        Some((etid, _)) => {
+          existing_tid_opt = Some(etid)
+          match t.first("SELECT home FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(etid)])? {
+            Some(hr) => existing_home = text_column(hr, "home")
+            None => ()
+          }
+          let mrows = t.all(
+            "SELECT session FROM thread_sessions WHERE thread=?1 AND connect=?2 AND left_at IS NULL ORDER BY joined_at ASC",
+            [sql_db::int64_to_json(etid), base_codec::json_str(job.connect_id)],
+          )?
+          for mr in mrows {
+            let ms = text_column(mr, "session")
+            if ms != "" {
+              members.push(ms)
+              if ms == job.session { is_member = true }
+            }
+          }
+        }
+        None => ()
+      }
+      if is_member {
+        tid = existing_tid_opt.unwrap_or(0L)
+        created_new = false
+        target_label = real_channel + "/" + real_thread_ts
+      } else {
+        let letter_tid = match existing_tid_opt {
+          Some(etid) => etid
+          None => station_store::open_thread(t, create_surf, real_channel, real_thread_ts, None, now)?
+        }
+        let sender_home = t.first("SELECT id, title FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
+        let from_title = match sender_home {
+          Some(sr) if text_column(sr, "title") != "" => text_column(sr, "title")
+          _ => job.session
+        }
+        let letter_atts = match posted_attachments { Some(a) => base_codec::json_str(a); None => base_codec::json_null() }
+        let _ = append_letter(
+          t,
+          sql_db::int64_to_json(letter_tid),
+          job.session,
+          "From " + from_title + " (" + job.session + ")\n\n" + job.text,
+          "in",
+          from_title,
+          now,
+          attachments=letter_atts,
+          ts=posted_ts,
+        )?
+        match sender_home {
+          Some(sr) => {
+            let their_title = if members.length() > 0 {
+              if existing_home != "" { existing_home } else { members[0] }
+            } else {
+              job.channel
+            }
+            let _ = append_letter(t, sql_db::row_val(sr, "id"), job.session, job.text, "out", their_title, now, attachments=letter_atts, ts=posted_ts)?
+          }
+          None => ()
+        }
+        let cross_label = if members.length() > 0 {
+          "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note in " + members.join(", ") + ", replies come via session_send)"
+        } else {
+          "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note, replies start their own DM session and come via session_send)"
+        }
+        return connect_post_record_turn_state_in_tx(t, job, parsed_args, 0L, 0L, posted_ts, cross_label, false, require_pending_card=require_pending_card)
+      }
+    }
   }
   let n = if job.is_group {
     persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
@@ -469,7 +582,6 @@ fn connect_post_commit_in_tx(
     let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
     inserted_n
   }
-  let target_label = if created_new { job.channel + "/" + posted_ts + " (now one of your conversations)" } else { job.to }
   let ts_final = if posted_ts != "" { posted_ts } else { station_store::format_message_ts(now, n) }
   connect_post_record_turn_state_in_tx(t, job, parsed_args, tid, n, ts_final, target_label, created_new, require_pending_card=require_pending_card)
 }

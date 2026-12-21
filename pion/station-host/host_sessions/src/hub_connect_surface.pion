@@ -14,7 +14,18 @@ fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   plane.connector_ask(stop, ws, "connect.call", hub_surface_request(connect, method, args))
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String) -> Result[String, String] {
+struct BegunThread {
+  channel : String
+  thread_ts : String
+  joined : Bool
+}
+
+struct RemotePostOut {
+  ts : String
+  begun : Option[BegunThread]
+}
+
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "") -> Result[RemotePostOut, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -36,7 +47,8 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   if thread_ts != "" {
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
-    return decode_remote_post_ts(hub_surface_call(stop, plane, ws, connect, "post", args)?)
+    let ts = decode_remote_post_ts(hub_surface_call(stop, plane, ws, connect, "post", args)?)?
+    return Ok(RemotePostOut::{ ts, begun: None })
   }
   hub_connect_begin_and_route(
     fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) },
@@ -46,6 +58,7 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     text,
     refs,
     card,
+    title=title,
   )
 }
 
@@ -57,15 +70,27 @@ fn hub_connect_begin_and_route(
   text : String,
   refs : Array[base_codec::Json],
   card : base_codec::Json,
-) -> Result[String, String] {
-  let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(""), base_codec::json_arr(refs), card])
+  title : String = "",
+) -> Result[RemotePostOut, String] {
+  let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(refs), card])
   let call_req = base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str("begin")), ("params", args)])
   let begun = prop(ask("connect.call", call_req)?, "result")
   let thread = prop(begun, "thread")
+  let begun_ch = field(thread, "channel")
+  let begun_tts = field(thread, "threadTs")
   let ts = field(begun, "ts")
-  if ts == "" || owner == "" { return Err("The Hub connector returned no thread after posting") }
-  hub_thread_set_with(ask, connect, field(thread, "channel"), field(thread, "threadTs"), owner, base_codec::json_int(0))?
-  Ok(ts)
+  if ts == "" || begun_ch == "" || begun_tts == "" || owner == "" {
+    return Err("The Hub connector returned no thread after posting")
+  }
+  let joined = if channel.starts_with("oc_") {
+    true
+  } else {
+    match prop(begun, "joined") { Bool(false) => false; _ => true }
+  }
+  if joined {
+    hub_thread_set_with(ask, connect, begun_ch, begun_tts, owner, base_codec::json_int(0))?
+  }
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: begun_ch, thread_ts: begun_tts, joined }) })
 }
 
 fn hub_thread_set_with(
