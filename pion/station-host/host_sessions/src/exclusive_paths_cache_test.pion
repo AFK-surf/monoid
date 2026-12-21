@@ -404,3 +404,82 @@ test "exclusive_paths follows committed key changes, close and whole store backu
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+// Start the lock deadline only when the writer is waiting. For cancellation,
+// keep the lock until the caller has returned so a commit cannot end the wait.
+fn with_paths_writer(
+  w : World, tag : String, conflict : Bool, stop : Option[host_runtime::CancelToken],
+  check : (sql_db::Db, String) -> Unit,
+) -> Unit {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture(tag)
+  other.close()
+  let file = dir + "/test.db"
+  let cwd = if conflict { ws } else { dir + "/other" }
+  let ready : Channel[Bool] = Channel::new(1)
+  let start : Channel[Bool] = Channel::new(1)
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let blocker = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+      let result = blocker.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = ready.send(true)
+        ds_must(start.recv_timeout(5000L) == Ok(Some(true)), "scan started")
+        match stop {
+          Some(t) => {
+            ds_must(done.recv_timeout(10L) is Err(_), "still waiting before cancel")
+            host_runtime::cancel(t)
+            ds_must(done.recv_timeout(5000L) == Ok(Some(true)), "cancelled scan returned")
+          }
+          None => ds_must(done.recv_timeout(18L) is Err(_), "scan waited for writer")
+        }
+        Ok(())
+      })
+      ds_must(result.is_ok(), "release lock")
+      blocker.close()
+    })
+    ds_must(ready.recv_timeout(5000L) == Ok(Some(true)), "write lock")
+    spawn(s, fn() -> Unit {
+      let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      ds_must(wr.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(cwd)]).is_ok(), "writer")
+      wr.close()
+    })
+    let end = clock_monotonic_us() + 5000000L
+    while !sql_db::session_paths_committing() && clock_monotonic_us() < end { () }
+    ds_must(sql_db::session_paths_committing(), "pending path change")
+    let _ = start.send(true)
+    check(db, cwd)
+    let _ = done.send(true)
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths caches the new unrelated cwd after a pending write" (w : World) {
+  with_paths_writer(w, "paths-wait-safe", false, None, fn(db : sql_db::Db, cwd : String) -> Unit {
+    let c = SessionPathsCache::new()
+    ds_must(exclusive_paths_cached(db, "self", cache=Some(c)), "exclusive after commit")
+    ds_must(c.rows.length() == 2 && c.rows[1].0 == "1" && c.rows[1].2 == cwd, "committed cwd")
+  })
+}
+
+test "exclusive_paths sees a conflicting cwd after a pending write" (w : World) {
+  with_paths_writer(w, "paths-wait-conflict", true, None, fn(db : sql_db::Db, _cwd : String) -> Unit {
+    ds_must(!exclusive_paths(db, "self") && !sql_db::session_paths_committing(), "committed conflict")
+  })
+}
+
+test "exclusive_paths stops before and during the wait for a pending write" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  with_paths_writer(w, "paths-wait-stop", false, Some(stop), fn(db : sql_db::Db, _cwd : String) -> Unit {
+    let c = SessionPathsCache::new()
+    let stopped = host_runtime::CancelToken::new()
+    host_runtime::cancel(stopped)
+    let before = clock_monotonic_us()
+    ds_must(!exclusive_paths_cached(db, "self", stop=Some(stopped), cache=Some(c)), "already cancelled")
+    ds_must(clock_monotonic_us() - before < 50000L && c.rows.is_empty(), "no wait or fill")
+    let during = clock_monotonic_us()
+    ds_must(!exclusive_paths_cached(db, "self", stop=Some(stop), cache=Some(c)), "cancel during wait")
+    ds_must(clock_monotonic_us() - during < 150000L && host_runtime::cancelled(stop) && c.rows.is_empty(), "stopped without fill")
+  })
+}

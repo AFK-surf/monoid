@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_sys"
 
@@ -112,6 +113,7 @@ enum ExclusivePathsScan {
   Exclusive
   Shared
   Torn
+  Committing
 }
 
 // If the paths keep changing, refuse to remove the room.
@@ -129,12 +131,22 @@ fn exclusive_paths_cached(
   db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
   archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
 ) -> Bool {
+  let mut commit_waits = 0
   let mut attempt = 0
   while attempt < EXCLUSIVE_PATHS_TORN_RETRIES {
     match exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room, cache=cache) {
       ExclusivePathsScan::Exclusive => return true
       ExclusivePathsScan::Shared => return false
       ExclusivePathsScan::Torn => attempt += 1
+      ExclusivePathsScan::Committing => {
+        // Give the writer up to 255 ms in total. Never use a pre-commit snapshot.
+        if commit_waits >= 8 { return false }
+        let delay_ms = 1 << commit_waits
+        commit_waits += 1
+        match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
+        match host_shim::world() { Some(w) => sleep_ms(w, delay_ms); None => () }
+        match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
+      }
     }
   }
   false
@@ -150,7 +162,7 @@ fn exclusive_paths_scan(
   let auto = db.autocommit()
   let keep = if auto { cache } else { None }
   let gen = if auto {
-    match sql_db::session_paths_cache_gen() { Some(g) => g; None => return ExclusivePathsScan::Torn }
+    match sql_db::session_paths_cache_gen() { Some(g) => g; None => return ExclusivePathsScan::Committing }
   } else { -1 }
   // external_unchanged checks the file identity as well as the live stamp.
   let local = match keep {
@@ -208,7 +220,11 @@ fn exclusive_paths_scan(
         if !db.autocommit() { return ExclusivePathsScan::Torn }
         match token {
           Some((fk, eg)) => {
-            if sql_db::session_paths_cache_gen() != Some(gen) || !db.external_unchanged(fk, eg) { return ExclusivePathsScan::Torn }
+            if sql_db::session_paths_cache_gen() != Some(gen) {
+              if sql_db::session_paths_committing() { return ExclusivePathsScan::Committing }
+              return ExclusivePathsScan::Torn
+            }
+            if !db.external_unchanged(fk, eg) { return ExclusivePathsScan::Torn }
           }
           None => {
             if db.total_changes() != tc { return ExclusivePathsScan::Torn }
