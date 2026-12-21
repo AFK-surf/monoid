@@ -321,17 +321,24 @@ test "sse omissions: a proposal resolved is told once as changed, on the actor a
   let owner = wt_test_owner(tmp)
   later.hand(owner.box)
   let mut tells = 0
+  let mut shares_changed = 0
   let mut rows = ""
   for _ in 0..<4 {
     match owner.box.try_recv() {
       Ok(Some(Request::Told(_, _, _, _))) => tells = tells + 1
-      Ok(Some(Request::SharesChanged(raw))) => rows = raw
+      Ok(Some(Request::SharesChanged(raw))) => {
+        shares_changed = shares_changed + 1
+        rows = raw
+      }
       _ => ()
     }
   }
   tc_must(tells == 0, "no event kept beside the change: " + tells.to_string())
+  tc_must(shares_changed == 1, "one change request: " + shares_changed.to_string())
   tc_must(rows == "[{\"type\":\"thread\",\"id\":7}]", rows)
-  ev.changed([comma_thread_row(tid)])
+  let forwarded = match base_codec::json_parse(rows) { Ok(Arr(xs)) => xs; _ => panic(rows) }
+  tc_must(forwarded.length() == 1, "one forwarded row")
+  ev.changed(forwarded)
   let told2 = ev.log.after(at2)
   tc_must(soe_count(told2, "chat-changed") == 1 && soe_count(told2, "thread") == 0, "the actor tells it once")
   db.close()

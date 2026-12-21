@@ -54,8 +54,8 @@ fn release_live() -> (Int64,Int64) {
 // Opens a catalog, reads the item (keeping its pack in `opened`) and lets the catalog go.
 fn release_read_once(client : station_replica::S3Client, id : String) -> Unit {
   let cat = release_open(client,fn() { Ok(()) })
-  match cat.read_small(id) { Ok(v) => debug_assert(v.to_string() == "kept","the item reads back"); Err(e) => panic(e) }
-  debug_assert(cat.opened.length() == 1,"the pack is kept for the next read")
+  match cat.read_small(id) { Ok(v) => ca_round_must(v.to_string() == "kept","the item reads back"); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 1,"the pack is kept for the next read")
 }
 
 test "an opened bundle lets its catalog go" (w : World) {
@@ -68,8 +68,8 @@ test "an opened bundle lets its catalog go" (w : World) {
   for _ in 0..<rounds { release_read_once(client,id) }
   let (objects1,bytes1) = release_live()
   // (a catalog kept by its own pack holds well over a hundred objects and tens of KiB: none may stay a round)
-  debug_assert(objects1 - objects0 < rounds.to_int64(),"live objects grew by " + (objects1 - objects0).to_string())
-  debug_assert(bytes1 - bytes0 < (rounds * 256).to_int64(),"live bytes grew by " + (bytes1 - bytes0).to_string())
+  ca_round_must(objects1 - objects0 < rounds.to_int64(),"live objects grew by " + (objects1 - objects0).to_string())
+  ca_round_must(bytes1 - bytes0 < (rounds * 256).to_int64(),"live bytes grew by " + (bytes1 - bytes0).to_string())
 }
 
 test "an eviction open reads through the proof and keeps nothing" (w : World) {
@@ -78,13 +78,13 @@ test "an eviction open reads through the proof and keeps nothing" (w : World) {
   let id = release_seed(client)
   let cat = release_open(client,fn() { Ok(()) })
   let locator = match cat.get(id) { Ok(Some(v)) => v; _ => panic("no locator") }
-  match cat.open_pack(locator,eviction=true) { Ok(p) => debug_assert(p.dir.entries.length() == 1,"one entry"); Err(e) => panic(e) }
-  debug_assert(cat.opened.length() == 0,"an eviction open is not kept")
+  match cat.open_pack(locator,eviction=true) { Ok(p) => ca_round_must(p.dir.entries.length() == 1,"one entry"); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 0,"an eviction open is not kept")
   // (without the object's proof the eviction open fails while the plain one reads the object by its ETag)
   let path = cat.base + "/objects/bundle/" + locator.split(" ")[0] + ".enc"
   match cat.set("p:" + path,None) { Ok(_) => (); Err(e) => panic(e) }
-  debug_assert(cat.open_pack(locator,eviction=true).is_err(),"the eviction open goes through verified_tail")
-  debug_assert(cat.open_pack(locator).is_ok() && cat.opened.length() == 1,"the plain open reads by range and is kept")
+  ca_round_must(cat.open_pack(locator,eviction=true).is_err(),"the eviction open goes through verified_tail")
+  ca_round_must(cat.open_pack(locator).is_ok() && cat.opened.length() == 1,"the plain open reads by range and is kept")
 }
 
 test "a commit lets go of what it read and keeps what is read after it" (w : World) {
@@ -92,16 +92,16 @@ test "a commit lets go of what it read and keeps what is read after it" (w : Wor
   let client = release_client(CaBucket::new())
   let id = release_seed_raw(client)
   let cat = release_open(client,fn() { Ok(()) })
-  match cat.read_small(id) { Ok(v) => debug_assert(v.to_string() == "raw","the raw item reads back"); Err(e) => panic(e) }
-  debug_assert(cat.frame != "" && cat.plain.length() > 0,"a raw read keeps its frame")
+  match cat.read_small(id) { Ok(v) => ca_round_must(v.to_string() == "raw","the raw item reads back"); Err(e) => panic(e) }
+  ca_round_must(cat.frame != "" && cat.plain.length() > 0,"a raw read keeps its frame")
   let b = "more".to_bytes()
   match cat.stage_small(crypto::sha256_hex(b),b.length(),"",fn() { Ok(b) }) { Ok(_) => (); Err(e) => panic(e) }
-  debug_assert(cat.opened.length() == 1 && cat.loaded.length() > 0 && cat.pending.length() == 1,"read and staged")
+  ca_round_must(cat.opened.length() == 1 && cat.loaded.length() > 0 && cat.pending.length() == 1,"read and staged")
   let owner = cat.owner
   let replayed = cat.replayed
   match cat.commit([],1700000000001L) { Ok(_) => (); Err(e) => panic(e) }
-  debug_assert(cat.opened.length() == 0 && cat.loaded.length() == 0 && cat.pending.length() == 0,"caches let go")
-  debug_assert(cat.plain.length() == 0 && cat.frame == "","no frame kept")
-  debug_assert(cat.committed_hash != "" && cat.owner == owner && cat.replayed == replayed,"what callers read stays")
-  match cat.get(id) { Ok(v) => debug_assert(v.is_some(),"a read after the commit loads its leaf again"); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 0 && cat.loaded.length() == 0 && cat.pending.length() == 0,"caches let go")
+  ca_round_must(cat.plain.length() == 0 && cat.frame == "","no frame kept")
+  ca_round_must(cat.committed_hash != "" && cat.owner == owner && cat.replayed == replayed,"what callers read stays")
+  match cat.get(id) { Ok(v) => ca_round_must(v.is_some(),"a read after the commit loads its leaf again"); Err(e) => panic(e) }
 }

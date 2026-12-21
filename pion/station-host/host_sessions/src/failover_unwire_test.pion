@@ -53,13 +53,25 @@ fn fu_box() -> host_runtime::Mailbox[Request] {
   match r { Ok(m) => m; Err(e) => panic(e) }
 }
 
+fn fu_wire(db : sql_db::Db, owner : TurnOwner, door : ProfileDoor) -> Unit {
+  owner.remote_live = Some(fn(_a : String, _b : String, _c : String, _d : String, _e : String, _f : Option[String], _g : Option[String]) -> Unit { () })
+  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { owner.mono_ms() })
+  match owner.failover.on_recheck_profile {
+    Some(recheck) => owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, reason : String) -> String {
+      door.flush_pending_profile(db, id)
+      recheck(id, force, reason)
+    })
+    None => panic("missing recheck hook")
+  }
+}
+
 // One owner and door wired as the actor wires them (its clock reading the owner), then let go as the actor lets go.
 fn fu_round(db : sql_db::Db, dir : String, pool : WaitPool, box : host_runtime::Mailbox[Request], logins : ProfileLogins, machine : Logins) -> Unit {
   let owner = wt_test_owner(dir, told=Some(fn(_rows) { () }))
   owner.opener = Some(fn(_t : String, _c : String, _s : String, _w : String) -> Unit { () })
   owner.chat_made = Some(fn(_k : String, _at : Int64) -> Unit { () })
   let door = fu_door(dir, pool, box, logins, machine)
-  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { owner.mono_ms() })
+  fu_wire(db, owner, door)
   unwire_failover_profile_hooks(owner, door)
   owner.clear_hooks()
 }
@@ -76,10 +88,9 @@ test "failover hooks: a recheck still marks its generation, and unwiring lets th
 
   let owner = wt_test_owner(dir, told=Some(fn(_rows) { () }))
   owner.opener = Some(fn(_t : String, _c : String, _s : String, _w : String) -> Unit { () })
-  owner.remote_live = Some(fn(_a : String, _b : String, _c : String, _d : String, _e : String, _f : Option[String], _g : Option[String]) -> Unit { () })
   owner.chat_made = Some(fn(_k : String, _at : Int64) -> Unit { () })
   let door = fu_door(dir, pool, box, logins, machine)
-  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { 1000L })
+  fu_wire(db, owner, door)
   debug_assert(owner.failover.on_recheck_profile is Some(_) && owner.failover.on_refresh_models is Some(_), "wired")
   debug_assert(owner.failover.on_mark_borrow_unavailable is Some(_) && door.tokens.on_login_generation is Some(_), "wired both ways")
   let gen = door.tokens.login_generation_of("api1")
@@ -104,4 +115,6 @@ test "failover hooks: a recheck still marks its generation, and unwiring lets th
   let grew = fu_live_objects() - before
   debug_assert(grew < rounds.to_int64(), "live objects grew by " + grew.to_string())
   db.close()
+  remove_tree_if_exists(dir)
+  tc_must(station_sys::lstat_raw(dir) is None, "removed the failover test directory")
 }
