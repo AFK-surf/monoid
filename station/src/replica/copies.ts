@@ -222,6 +222,9 @@ export function formerlyOf(data: string): string[] {
 }
 
 export const RELAY_COPIES = 1;
+
+class RelayNotNeeded extends Error {}
+
 export type CopiesDeps = {
   relayDailyBytes?: number;
   store?: Store;
@@ -565,7 +568,7 @@ export class Copies {
       const ask = async (r: object) => {
         const meter: Meter = (r as { [METER]?: Meter })[METER] ?? { sent: 0, recv: 0, path: "unknown" };
         const send = async () => {
-          if (limit === "any" && (!this.#targets(request.workspace).includes(station) || this.#paths.get(station) !== "relay")) throw new NoLink("relay no longer needed");
+          if (limit === "any" && (!this.#targets(request.workspace).includes(station) || this.#paths.get(station) !== "relay")) throw new RelayNotNeeded("relay no longer needed");
           return this.#d.ask(station, Object.assign(r, flags, { [METER]: meter }));
         };
         try {
@@ -1551,7 +1554,7 @@ export class Copies {
     if (k !== undefined) k.known = null;
     // (heard from: tried at once, whatever backoff a failure before kept)
     this.#retryGate.clear(`${ws}\nstation:${peer}`, this.#d.fibers.now());
-    if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#keepersOf(ws).includes(peer)))) {
+    if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#paths.get(peer) !== "relay" && this.#keepersOf(ws).includes(peer)))) {
       this.#level(ws, peer, { now: true, fresh: true });
     } else if (!acceptCopies && this.#backup().mode === "auto") {
       this.#levelAll(ws);
@@ -1956,6 +1959,16 @@ export class Copies {
         if (refusedCopies) {
           this.#peerAccepts.set(peer, false);
           this.#refusedAt.set(peer, this.#hellosAsked);
+        }
+        if (e instanceof RelayNotNeeded) {
+          keeping.known = null;
+          keeping.error = null;
+          keeping.reason = null;
+          keeping.answers = false;
+          keeping.again?.();
+          keeping.again = null;
+          this.#pruneNonTargets(ws);
+          return;
         }
         if (e instanceof RelayQuota) {
           keeping.error = e.message;

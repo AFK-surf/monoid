@@ -189,7 +189,7 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
       let m = match meter { Some(m) => m; None => return Err(relay_error("missing meter")) }
       let send = fn() { ask_place_once(self.plane,self.stop,ws,peer,request,bytes,meter) }
       let result = if limit == "any" {
-        if !station_common::str_array_contains(self.targets(ws),peer) { return Err(relay_error("relay no longer needed")) }
+        if !station_common::str_array_contains(self.targets(ws),peer) { return Err(relay_error(RELAY_NO_LONGER_NEEDED)) }
         // One copies actor serializes admission and settlement. A retry is another stream.
         ask_place_with_retry(self.stop,fn() -> Result[host_mesh::PeerAnswer,(Failed,Bool)] {
           let charge = match relay_window(self.data,self.now_ms(w),RELAY_DAILY_BYTES) {
@@ -256,6 +256,7 @@ fn Copies::chat_path(self : Copies, peer : String) -> Bool {
 
 let RELAY_DAILY_BYTES : Int64 = 33554432L
 let RELAY_DAY : Int64 = 86400000L
+let RELAY_NO_LONGER_NEEDED : String = "relay no longer needed"
 let RELAY_QUOTA : String = "relay backup quota reached"
 
 fn relay_error(why : String) -> Failed { Failed::{why:why,unreached:false,refused:false} }
