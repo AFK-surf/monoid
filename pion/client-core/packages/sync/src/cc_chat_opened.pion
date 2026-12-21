@@ -44,7 +44,8 @@ struct OpenedKeptEntry {
 let OPENED_PARSED_MAX : Int = 2048
 
 struct OpenedKeptState {
-  raw_digests : Map[String, String]
+  pending_checks : Map[String, String]
+  raw_digests : Map[String, (Array[base_codec::Json], String)]
   fetches : Map[String, OpenedFetch]
   raw_base : Map[String, (String, Array[base_codec::Json])]
   raw_rows : Map[String, Array[base_codec::Json]]
@@ -62,7 +63,7 @@ struct OpenedKeptState {
 
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
-    fetches: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
+    fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
     parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), order: [], next_id: 0L }
 }
 
@@ -446,10 +447,10 @@ fn ClientCore::advance_opened_lists(
   if store::row_cache_trusted(self.db) && k.raw_current(self.db, span.0) {
     if drop_raw {
       for key in k.raw_rows.keys() {
-        if station == "" || key.starts_with(station + "\u{0}") { k.raw_rows.remove(key); k.raw_digests.remove(key) }
+        if station == "" || key.starts_with(station + "\u{0}") { k.raw_rows.remove(key) }
       }
     } else {
-      for key in deleted.keys() { k.raw_rows.remove(key); k.raw_digests.remove(key) }
+      for key in deleted.keys() { k.raw_rows.remove(key) }
     }
     k.raw_chat_gen = span.1
   }
@@ -512,7 +513,7 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   let raw = store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
   let hit : Map[String, Bool] = Map::new()
   for rk in touched { hit.set(rk, true) }
-  if raw { for rk in touched { k.raw_rows.remove(rk); k.raw_digests.remove(rk) } }
+  if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
   for key in self.chat_pages.keys() { if self.chat_pages.get(key) is Some(page) { page.draw.advance_opened_summary_table(station, hit, og_before, og_after) } }
   for okey in k.entries.keys() {
@@ -775,7 +776,7 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
   if trusted {
     let chat = db.table_generation("chat")
     if !k.raw_current(db, chat) {
-      k.raw_rows.clear(); k.raw_digests.clear()
+      k.raw_rows.clear()
       k.raw_db_id = db.id
       k.raw_chat_gen = chat
       k.raw_opened_gen = db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
@@ -794,7 +795,7 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
     }
   }
   if trusted {
-    if k.raw_rows.length() >= 64 { k.raw_rows.clear(); k.raw_digests.clear() }
+    if k.raw_rows.length() >= 64 { k.raw_rows.clear() }
     k.raw_rows.set(key, result)
   }
   result
@@ -1472,11 +1473,15 @@ pub fn ClientCore::with_opened(
       None => (base_codec::Json::Null, false)
     }
   }
-  if for_sub && active { let _ = self.ensure_chat_opened(station, row) }
   let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
   let related = self.with_chat_lineage(value, station, lineage, lang, draw)
-  if summary { return self.with_opened_summary(related, station, row, lang, draw) }
+  if summary {
+    let result = self.with_opened_summary(related, station, row, lang, draw)
+    if for_sub && active { self.schedule_chat_opened_check(station, row) }
+    return result
+  }
   let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
+  if for_sub && active { self.schedule_chat_opened_check(station, row) }
   if opened.length() == 0 { return related }
   let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
   present::cj_with(present::cj_with(related, "opened", opened_json), "openedText", base_codec::json_str(text))

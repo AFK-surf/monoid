@@ -131,3 +131,77 @@ test "shared slim starts the other station's archive when the first children arr
   c.stop()
   sh.dispose()
 }
+
+test "shared slim defers stale child checks and drops abandoned reads" {
+  for mode in ["active", "leave", "stop"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let c = ac_core(rt, remote, db)
+    let k = c.opened_kept
+    let key = opened_raw_key(ch_st("st1"), "k1", 0)
+    ac_put(c, slim_parent(8, "old", true))
+    ac_put(c, slim_parent(9, "child", false))
+    ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+    ac_settle(c)
+    let _ = slim_sub(c, 1, "true")
+    ch_must(k.pending_checks.contains(key) && k.raw_digests.length() == 0 && remote.count("GET", CARD_READ) == 0, "first frame")
+    if mode == "leave" { let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false)) }
+    if mode != "stop" {
+      ac_settle(c)
+      ch_must(k.pending_checks.length() == 0, "check finished")
+      if mode == "leave" {
+        ch_must(k.raw_digests.length() == 0 && remote.count("GET", CARD_READ) == 0, "abandoned")
+      } else {
+        ch_must(k.raw_digests.contains(key) && remote.count("GET", CARD_READ) == 1, "stale")
+        card_mend_reply(remote, slim_parent(9, "child", true))
+        ac_settle(c)
+        ch_must(!k.fetches.contains(key), "verified reply releases old read")
+        let (_, xs) = match k.raw_base.get(key) { Some(v) => v; None => panic("missing base") }
+        let digest = match k.raw_digests.get(key) { Some(v) => v; None => panic("missing digest") }
+        ch_must(physical_equal(xs, digest.0) && digest.1 == protocol::digest(base_codec::json_arr(xs)) && j_str(xs[0], "session") == "child", "verified reply")
+        let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false))
+        ac_put(c, card_mend_old(1).replace("k1", "other").replace("\"thread\":7", "\"thread\":8"))
+        ikb_run(c, "UPDATE chat SET unread = 0 WHERE thread = 8", [])
+        let _ = slim_sub(c, 2, "true")
+        ch_must(k.raw_rows.get(key) is Some(rows) && physical_equal(rows, xs) && !k.pending_checks.contains(key), "warm base")
+        ac_settle(c)
+        ch_must(k.raw_digests.get(key) is Some(now) && physical_equal(now, digest) && remote.count("GET", CARD_READ) == 1, "no recheck")
+      }
+    }
+    c.stop()
+    let _ = rt.run_ready()
+    ch_must(k.pending_checks.length() == 0 && remote.count("GET", CARD_READ) == (if mode == "active" { 1 } else { 0 }), "stop drops checks " + mode)
+    ch_must(rt.next_timer().is_none() && rt.root().running() == 0, "stop releases checks " + mode + " running=" + rt.root().running().to_string())
+    sh.dispose()
+  }
+}
+
+test "shared slim checks a warm digest again after direct deletion" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  let k = c.opened_kept
+  let key = opened_raw_key(st, "k1", 0)
+  ac_put(c, slim_parent(8, "child", true))
+  ac_put(c, slim_parent(9, "child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c, 1, "true")
+  ac_settle(c)
+  let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false))
+  let row = nr_json(card_mend_kept(c))
+  ikb_run(c, "DELETE FROM chat_opened", [])
+  ch_must(k.raw_rows.get(key) is Some(xs) && k.raw_digests.get(key) is Some((dxs, d)) && physical_equal(xs, dxs) && d == j_str(row, "~openedDigest"), "stale cache still matches")
+  c.schedule_chat_opened_check(st, row)
+  ch_must(k.pending_checks.contains(key), "direct delete invalidates fast path")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 0 && !k.pending_checks.contains(key), "no subscriber")
+  let _ = slim_sub(c, 2, "true")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "repair deleted children")
+  c.stop()
+  let _ = rt.run_ready()
+  sh.dispose()
+}
