@@ -234,3 +234,49 @@ test "profiles: upgrade_default_profile_names persists discovered emails for def
   debug_assert(!upgrade_default_profile_names(w, root, reloaded, None), "second pass is a no-op")
   ds_rm_rf(root)
 }
+
+test "profiles: upgrade_default_profile_names reuses ProfileEmails on unchanged files and within one publish" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("upgrade-name-email-cache")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let name = words.tr("station.profile.claudeSubscription", [])
+  let profile = pdn_json("{\"id\":\"claude-1\",\"name\":\"" + name + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-1\",\"env\":{}}")
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([profile]))])
+  ds_write(root + "/config.json", base_codec::json_stringify(cfg) + "\n")
+  let path = root + "/homes/claude-1/.claude.json"
+  ds_write(path, "{}")
+
+  let reads : Array[String] = []
+  let read = fn(p : String) -> Result[base_codec::Json, String] {
+    reads.push(p)
+    disk_json(w, p)
+  }
+  let view = fn(p : base_codec::Json, emails : ProfileEmails) -> base_codec::Json {
+    let none = base_codec::json_null()
+    profile_view_with(root, p, none, none, none, [], None, None, read, fn(_path : String) -> Bool { true }, emails=Some(emails))
+  }
+
+  let first = ProfileEmails::new(Map::new())
+  debug_assert(!upgrade_default_profile_names_with(w, root, cfg, None, read, emails=Some(first)), "no email to save")
+  debug_assert(reads.length() == 1, "read the Claude login file once")
+  let _ = view(profile, first)
+  debug_assert(reads.length() == 1, "first view reuses the empty email")
+
+  let second = ProfileEmails::new(first.current)
+  debug_assert(!upgrade_default_profile_names_with(w, root, cfg, None, read, emails=Some(second)), "the unchanged login still has no email")
+  debug_assert(reads.length() == 1, "the next publish reuses the unchanged file")
+  let _ = view(profile, second)
+  debug_assert(reads.length() == 1, "the second view also reuses the empty email")
+
+  ds_must(station_sys::write_file_atomic(path, "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}".to_bytes()), "atomic replace email")
+  let third = ProfileEmails::new(second.current)
+  debug_assert(upgrade_default_profile_names_with(w, root, cfg, None, read, emails=Some(third)), "save the newly discovered email")
+  debug_assert(reads.length() == 2, "read the replacement file once")
+  let reloaded = pdn_profile_named(w, root, "claude-1")
+  debug_assert(field(reloaded, "name") == "lin@example.com", "save the login email as the name")
+  let shown = view(reloaded, third)
+  debug_assert(field(shown, "name") == "lin@example.com", "show the saved name")
+  debug_assert(field(shown, "email") == "lin@example.com", "show the discovered email")
+  debug_assert(reads.length() == 2, "the third view reuses the new email")
+  ds_rm_rf(root)
+}

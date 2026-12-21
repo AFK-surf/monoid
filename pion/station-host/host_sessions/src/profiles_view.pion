@@ -281,7 +281,7 @@ fn profile_view_with(
   }
   let raw_name = station_drivers::strip_machine_profile_name(field(p,"name"),machine)
   let shown_name = match email {
-    Str(e) if e != "" && !machine && !is_borrowed(p) && is_default_subscription_name(p) => e
+    Str(e) if e != "" && e != raw_name && !machine && !is_borrowed(p) && is_default_subscription_name(p) => e
     _ => raw_name
   }
   let serves = profile_serves_ws(p,joined,home)
@@ -508,8 +508,14 @@ fn subscription_home_email_with(
   }
 }
 
-fn subscription_home_email(w : World, runtime : String, plan : String, dir : String) -> Option[String] {
-  match subscription_home_email_with(runtime, plan, dir, fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }) {
+fn subscription_home_email(
+  w : World,
+  runtime : String,
+  plan : String,
+  dir : String,
+  emails~ : Option[ProfileEmails] = None,
+) -> Option[String] {
+  match subscription_home_email_with(runtime, plan, dir, fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }, emails=emails) {
     Str(e) if e != "" => Some(e)
     _ => None
   }
@@ -522,6 +528,18 @@ fn upgrade_default_profile_names(
   data : String,
   cfg : base_codec::Json,
   share : Option[host_upkeep::ShareHandle],
+  emails~ : Option[ProfileEmails] = None,
+) -> Bool {
+  upgrade_default_profile_names_with(w, data, cfg, share, fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) }, emails=emails)
+}
+
+fn upgrade_default_profile_names_with(
+  w : World,
+  data : String,
+  cfg : base_codec::Json,
+  share : Option[host_upkeep::ShareHandle],
+  read_json_fn : (String) -> Result[base_codec::Json, String],
+  emails~ : Option[ProfileEmails] = None,
 ) -> Bool {
   let ps = match prop(cfg, "profiles") { Arr(ps) => ps; _ => return false }
   let renames : Map[String, String] = Map::new()
@@ -530,8 +548,8 @@ fn upgrade_default_profile_names(
     let id = field(p, "id")
     if id == "" { continue }
     let dir = home_of_profile(data, p)
-    match subscription_home_email(w, field(p, "runtime"), field(prop(p, "access"), "plan"), dir) {
-      Some(e) if e != "" && e != field(p, "name") => renames.set(id, e)
+    match subscription_home_email_with(field(p, "runtime"), field(prop(p, "access"), "plan"), dir, read_json_fn, emails=emails) {
+      Str(e) if e != "" && e != field(p, "name") => renames.set(id, e)
       _ => ()
     }
   }
