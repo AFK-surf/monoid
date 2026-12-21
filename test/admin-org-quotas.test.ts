@@ -62,12 +62,15 @@ test("a save sends all four for a new organization, only what changed for an edi
 test("creation omits default guardrails, edits send only changes including false, and old forms preserve them", () => {
   const form = { name: "Studio", owner: "alice@example.test", active: true, values: written(PRESETS.team) };
   const original = saveInput(null, form);
+  assert.deepEqual(saveInput(null, { ...form, operatorProvision: false }), original);
+  assert.deepEqual(saveInput(null, { ...form, operatorProvision: true }), { ...original, operator_provision: true });
   assert.deepEqual(guardrailsOf(), DEFAULT_GUARDRAILS);
   assert.deepEqual(saveInput(null, { ...form, guardrails: guardrailsOf(null) }), original);
   const guardrails = guardrailsOf({ allow_byod_station: true, guests_policy: "allow" });
   assert.deepEqual(saveInput(null, { ...form, guardrails }), { ...original, allow_byod_station: true, guests_policy: "allow" });
   const org = { ...guardrails, name: form.name, status: "active" as const, max: PRESETS.team };
   assert.equal(saveInput(org, form), null);
+  assert.deepEqual(saveInput(org, { ...form, operatorProvision: true, name: "New" }), { name: "New" });
   assert.equal(saveInput(org, { ...form, guardrails }), null);
   assert.deepEqual(saveInput(org, { ...form, guardrails: { ...guardrails, allow_byod_station: false, xshare_policy: "by_workspace" } }),
     { allow_byod_station: false, xshare_policy: "by_workspace" });

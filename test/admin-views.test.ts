@@ -749,3 +749,15 @@ test("workspace detail keeps the organization and the managed flag only when pre
   assert.equal(page.stations[0].managed, "org");
   assert.equal("managed" in page.stations[1], false);
 });
+
+test("audit names organization provisioning actions and explains the lifetime", () => {
+  const audit = ["days=30 · Fleet", "never · Build", "Fleet"].map((detail, i) => ({
+    id: String(i), created_at: NOW - i, actor: "lin@example.com", target: "Acme",
+    action: i === 2 ? "org.provision_key_revoke" : "org.provision_key_create", detail: "sfopk_12345678 · opk_1 · " + detail,
+  }));
+  assert.deepEqual(list("audit", { audit }, "", null, null, null, NOW).rows.map((r: J) => [r.title, r.line]), [
+    ["生成组织配置密钥 · Acme", "lin@example.com · sfopk_12345678 · opk_1 · 30 天内有效 · Fleet"],
+    ["生成组织配置密钥 · Acme", "lin@example.com · sfopk_12345678 · opk_1 · 永不过期 · Build"],
+    ["吊销组织配置密钥 · Acme", "lin@example.com · sfopk_12345678 · opk_1 · Fleet"],
+  ]);
+});

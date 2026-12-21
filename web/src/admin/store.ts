@@ -47,6 +47,7 @@ export function adminListsForWrite(at: string): string[] {
   if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/members/import")) return ["orgs", "users"];
   if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/adopt")) return ["orgs", "workspaces", "users"];
   if (at.startsWith("/v1/admin/orgs/") && at.endsWith("/stations/claim")) return ["orgs", "workspaces"];
+  if (/^\/v1\/admin\/orgs\/[^/]+\/provision-keys(?:\/[^/]+\/revoke)?$/.test(at)) return [];
   if (at === "/v1/admin/orgs" || at.startsWith("/v1/admin/orgs/")) return ["orgs"];
   if (at.startsWith("/v1/admin/keys")) return [];
   if (at.startsWith("/v1/admin/hub")) return [];

@@ -75,7 +75,7 @@ const OWNER = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
  * something is missing or wrong, or (editing) nothing changed.
  */
 export function saveInput(org: Partial<Guardrails> & { name: string; status: "active" | "suspended"; max: Pool } | null,
-  form: { name: string; owner: string; active: boolean; values: Written; guardrails?: Guardrails }): Record<string, string | number | boolean> | null {
+  form: { name: string; owner: string; active: boolean; values: Written; operatorProvision?: boolean; guardrails?: Guardrails }): Record<string, string | number | boolean> | null {
   const name = form.name.trim();
   if (!name || (!org && !OWNER.test(form.owner.trim().toLowerCase()))) return null;
   if (QUOTAS.some((key) => valid(key, form.values[key]) === null)) return null;
@@ -87,6 +87,7 @@ export function saveInput(org: Partial<Guardrails> & { name: string; status: "ac
     }
   }
   if (name !== org?.name) input.name = name;
+  if (!org && form.operatorProvision) input.operator_provision = true;
   if (!org) input.owner_email = form.owner.trim();
   if (org && form.active !== (org.status === "active")) input.status = form.active ? "active" : "suspended";
   for (const key of QUOTAS) {

@@ -394,3 +394,11 @@ globalStyle(`${migrationWarning} > strong`, { color: vars.amber, fontWeight: "60
 export const byodCounts = style({ display: "grid", gap: "4px", margin: "4px 0" });
 globalStyle(`${byodCounts} > div`, { display: "flex", gap: "12px", justifyContent: "space-between" });
 globalStyle(`${byodCounts} dd`, { margin: "0", fontWeight: "500", fontVariantNumeric: "tabular-nums" });
+
+export const provision = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "16px", overflowWrap: "anywhere" });
+globalStyle(`${provision} ${command} code`, { whiteSpace: "normal", overflowWrap: "anywhere" });
+export const orgTarget = style({
+  width: "100%", minWidth: "0", height: "36px", padding: "0 10px", fontSize: vars.textInput,
+  border: `1px solid ${vars.lineStrong}`, borderRadius: BOX, background: vars.canvas, color: vars.text,
+  selectors: { "&:focus": focusRing },
+});

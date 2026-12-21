@@ -13,7 +13,7 @@ import type { Guardrails } from "./org-quotas.ts";
 import { PATH, useKept } from "./shared.tsx";
 
 type Target = { id: string; name: string };
-export type AdminOrgSummary = Target & Partial<Guardrails> & { status: "active" | "suspended" };
+export type AdminOrgSummary = Target & Partial<Guardrails> & { operator_provision?: boolean; status: "active" | "suspended" };
 type Props = { account: Account; onClose(): void };
 type Imported = Awaited<ReturnType<typeof admin.importOrgMembers>>;
 type Preview = Awaited<ReturnType<typeof admin.previewAdoptWorkspace>>;

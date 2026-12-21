@@ -298,6 +298,8 @@ function auditAction(action: string, detail: string): string {
     case "workspace.added_remove":
     case "workspace.enroll":
     case "workspace.delete":
+    case "org.provision_key_create":
+    case "org.provision_key_revoke":
     case "workspace.provision_key_create":
     case "workspace.provision_key_revoke":
     case "workspace.hub":
@@ -351,7 +353,7 @@ function auditDetail(action: string, detail: string): string {
       return days !== undefined ? t("core-views.admin.audit.detail.days", { n: Number(days) }) : part === "beta" ? channelLabel("beta") : part;
     }).join(" · ");
   }
-  if (action === "key.create" || action === "workspace.provision_key_create") {
+  if (action === "key.create" || action === "workspace.provision_key_create" || action === "org.provision_key_create") {
     return detail.split(" · ").map((part) => {
       const days = /^days=([0-9]+)$/.exec(part)?.[1];
       return days !== undefined ? t("core-views.admin.audit.detail.days", { n: Number(days) }) : part === "never" ? t("core-views.admin.key.never_expires") : part;

@@ -7,7 +7,7 @@ import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { BYOD_RESOURCES, type ByodCounts, type PreviewStation } from "./org-migration.ts";
 import { afterWrite } from "./store.ts";
-import type { AdminWorkspace, AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
+import type { OrgProvisionKeyView, AdminWorkspace, AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
 
@@ -194,6 +194,20 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
   return out as Partial<T>;
 }
 
+type Target = { id: string; name: string };
+type OrgProvisionKeys = { keys: OrgProvisionKeyView[]; workspaces: Target[]; pools: (Target & { isolation_mode: string })[] };
+type ProvisionInput = { name: string; mode: "agent" | "compute"; workspace?: string | null; pool?: string | null; days?: number };
+const keysPath = (org: string) => `/v1/admin/orgs/${at(org)}/provision-keys`;
+const timestamp = (v: unknown) => v === null || Number.isSafeInteger(v);
+function orgKey(value: unknown, org: string): boolean {
+  if (!value || typeof value !== "object") return false;
+  const k = value as Record<string, unknown>;
+  return k.org === org && text(k.id) && text(k.name) && text(k.prefix) && text(k.created_by) &&
+    (k.mode === "agent" || k.mode === "compute") && (k.workspace_id === null || text(k.workspace_id)) &&
+    (k.pool_id === null || text(k.pool_id)) && Number.isSafeInteger(k.created_at) &&
+    timestamp(k.expires_at) && timestamp(k.revoked_at) && timestamp(k.last_used_at);
+}
+
 type AdoptInput = { workspace: string; preserve_ui_config?: boolean; claim_stations?: boolean };
 type AdoptionPreview = {
   workspace: string;
@@ -209,8 +223,25 @@ type Guest = { sub: string | null; email: string; role: string };
 
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
-  saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number | boolean>) =>
-    id ? write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, input, (a) => text(a.id)) : post(sub, "/v1/admin/orgs", input, (a) => text(a.id)),
+  saveOrg(sub: string, id: string | undefined, input: Record<string, string | number | boolean>) {
+    if (!id) return post(sub, "/v1/admin/orgs", input, (a) => text(a.id));
+    const { operator_provision: _, ...changes } = input;
+    return write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, changes, (a) => text(a.id));
+  },
+  async orgProvisionKeys(sub: string, org: string) {
+    const a = await call<OrgProvisionKeys>(sub, "GET", keysPath(org));
+    if (!Array.isArray(a.keys) || !a.keys.every((k) => orgKey(k, org)) || !stationList(a.workspaces) ||
+      !stationList(a.pools) || !a.pools.every((p) => text(p.isolation_mode))) {
+      throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
+    }
+    return a;
+  },
+  createOrgProvisionKey: (sub: string, org: string, input: ProvisionInput) =>
+    post<OrgProvisionKeyView & { key: string }>(sub, keysPath(org), pick(input), (a) =>
+      orgKey(a, org) && a.created_by === "operator" && typeof a.key === "string" && /^sfopk_.+/.test(a.key) && a.key.startsWith(String(a.prefix))),
+  revokeOrgProvisionKey: (sub: string, org: string, id: string) =>
+    post<{ id: string; name: string; prefix: string; ok: true }>(sub, `${keysPath(org)}/${at(id)}/revoke`, null,
+      (a) => a.ok === true && a.id === id && text(a.name) && text(a.prefix)),
   importOrgMembers: (sub: string, orgId: string, emails: string[]) =>
     post<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/members/import`, { emails },
       (a) => texts(a.joined) && texts(a.invited) && texts(a.already) && texts(a.suspended)),

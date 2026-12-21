@@ -227,7 +227,7 @@ test("what the cloud says changed, and what a write changed, is read again where
 test("each write invalidates only its lists, unknown paths invalidate all", async () => {
   const { adminListsForWrite } = await import("../web/src/admin/store.ts");
   const groups: [string[], string[]][] = [
-    [[], ["me", "keys", "keys/k/revoke", "keys/scoped", "hub", "hub/rotate-key"]],
+    [[], ["me", "keys", "keys/k/revoke", "keys/scoped", "orgs/o/provision-keys", "orgs/o/provision-keys/k/revoke", "hub", "hub/rotate-key"]],
     [["orgs"], ["orgs", "orgs/o"]],
     [["orgs", "users"], ["orgs/o/members/import"]],
     [["orgs", "workspaces", "users"], ["orgs/o/adopt"]],
@@ -2114,4 +2114,29 @@ test("workspace search skips assigned pages, carries the query and cursor, and s
   answer = () => json({ workspaces: [assigned], has_more: true, next_cursor: String(++pages) });
   assert.deepEqual(await api.admin.searchWorkspaces("op", ""), []);
   assert.equal(pages, 4);
+});
+
+test("organization provisioning validates the list, one-time key and revocation, and never grants access on edit", async () => {
+  const { idb } = browser();
+  const { api: { admin } } = await signedIn(idb, [account()]);
+  const key = { id: "k", name: "Fleet", prefix: "sfopk_12345678", org: "o", mode: "agent", workspace_id: null,
+    pool_id: null, created_by: "operator", created_at: 1, expires_at: null, revoked_at: null, last_used_at: null };
+  const rows = { keys: [key], workspaces: [], pools: [] };
+  answer = () => json(rows);
+  assert.deepEqual(await admin.orgProvisionKeys("op", "o"), rows);
+  answer = () => json({ ...rows, pools: [{ id: "p", name: "Pool" }] });
+  await assert.rejects(admin.orgProvisionKeys("op", "o"), { code: "invalid_response" });
+  const input = { name: key.name, mode: "agent" as const, workspace: null, days: 30 };
+  answer = () => json(key);
+  await assert.rejects(admin.createOrgProvisionKey("op", "o", input), { code: "invalid_response" });
+  answer = () => json({ ...key, key: key.prefix + "example" });
+  assert.equal((await admin.createOrgProvisionKey("op", "o", input)).key, key.prefix + "example");
+  assert.deepEqual(calls.filter(to("/v1/admin/orgs/o/provision-keys")).at(-1)?.body, input);
+  answer = () => json({ ...key, ok: true });
+  await assert.rejects(admin.revokeOrgProvisionKey("op", "o", "other"), { code: "invalid_response" });
+  await admin.revokeOrgProvisionKey("op", "o", "k");
+  assert.equal(calls.filter(to("/v1/admin/orgs/o/provision-keys/k/revoke")).length, 1);
+  answer = () => json({ id: "o" });
+  await admin.saveOrg("op", "o", { name: "New", operator_provision: true });
+  assert.deepEqual(calls.filter(to("/v1/admin/orgs/o")).at(-1)?.body, { name: "New" });
 });
