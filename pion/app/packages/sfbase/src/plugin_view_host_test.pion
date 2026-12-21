@@ -529,3 +529,22 @@ test "plugin view: its state keeps 64 KiB and more than 128 keys, read back with
   pvt_must(snap.contains(pvt_many("y", 100)) && snap.contains("\"k128\""), "kept whole: \{snap.length()} bytes")
   pvt_must(snap.to_bytes().length() > 28000 && v.store.signals.length() >= 132, "every key: \{v.store.signals.length()}")
 }
+
+test "plugin view: a press that lets go of a key and adds another is taken whole, whichever comes first" {
+  for adds_first in [true, false] {
+    plugin_views_clear()
+    let add = "\"neu\":\"" + pvt_many("n", 8000) + "\""
+    let drop = "\"old\":\"\""
+    let patch = if adds_first { add + "," + drop } else { drop + "," + add }
+    let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{" + patch + "}}],\"state\":\"\"}"
+    let (v, r) = pvt_made_view(if adds_first { "ws-order-a" } else { "ws-order-b" }, pvt_opened, event, "{\"status\":\"done\"}", 0, 1)
+    pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+    // (near its most already: 60 KiB, 10 KB of it the key let go of)
+    viz_state_sig(v.store, "old", codec::Json::Null).set(codec::Json::String(pvt_many("o", 10000)))
+    viz_state_sig(v.store, "pad", codec::Json::Null).set(codec::Json::String(pvt_many("p", 51000)))
+    plugin_view_press(v, "go")
+    pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+    let snap = viz_state_snapshot(v.store).stringify()
+    pvt_must(snap.contains(pvt_many("n", 100)) && !snap.contains(pvt_many("o", 100)), "the new key kept, the old let go, \{if adds_first { "adding" } else { "letting go" }} first")
+  }
+}

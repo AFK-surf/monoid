@@ -158,6 +158,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     // (a view's state as its API promises it: 64 KiB in all, its keys not counted)
     state_most: plugin_view_state_most,
     keys_most: plugin_view_keys_most,
+    held: false,
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,
@@ -824,12 +825,9 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 ///|
 /// What a press staged, shown: its state, then its tree.
 fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
-  { let it = collections::ordered_map_iter_lazy(stage.patch); while true { match (it.next)() { Some((k, x)) => {
-    let sig = viz_state_sig(v.store, k, x)
-    if sig.untracked() != x {
-      sig.set(x)
-    }
-  }, None => break } } }
+  // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
+  // key: a key let go of after one added would make the one between too large)
+  viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
   match stage.root {
     Some(root) if v.store.root_sig.untracked() != root => {
       v.store.root_sig.set(root)

@@ -138,7 +138,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
   const hasRoot = "root" in parsed;
   const hasBody = "body" in parsed;
   // (a top-level `items` is an implicit column, as the client draws it)
-  const hasType = "type" in parsed || "kind" in parsed || "chart" in parsed || "children" in parsed || "items" in parsed;
+  const hasType = "type" in parsed || "kind" in parsed || "chart" in parsed || "children" in parsed || "items" in parsed || "options" in parsed;
   const hasWasm = "wasm" in parsed || "wasm_base64" in parsed || "wasmBase64" in parsed || "wasm_hex" in parsed || "wasmHex" in parsed;
   if (!hasRoot && !hasBody && !hasType && !hasWasm) {
     return {
@@ -172,11 +172,19 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       };
     }
   }
-  if (hasRoot && !isRecord(parsed.root) && !Array.isArray(parsed.root)) {
+  // (a node, a list of them, or words: what the client draws as a root)
+  if (hasRoot && !isRecord(parsed.root) && !Array.isArray(parsed.root) && typeof parsed.root !== "string") {
     return {
       field: "root",
-      reason: "`root` must be a node object (or an array of nodes)",
+      reason: "`root` must be a node object, an array of nodes or text",
       suggestion: "Set `root` to a node such as `{ \"type\": \"card\", \"children\": [...] }`.",
+    };
+  }
+  if (!hasRoot && hasBody && !isRecord(parsed.body) && !Array.isArray(parsed.body) && typeof parsed.body !== "string") {
+    return {
+      field: "body",
+      reason: "`body` must be a node object, an array of nodes or text",
+      suggestion: "Set `body` to an array of nodes such as `[{ \"type\": \"text\", \"text\": \"...\" }]`.",
     };
   }
   const treeRoot = hasRoot ? parsed.root : hasBody ? parsed.body : (hasType ? parsed : null);
@@ -255,7 +263,15 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       }
     }
     if (rawType === "slider" || rawType === "stepper") {
-      const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+      // (a number, or words that are one, as the client reads them)
+      const num = (v: unknown): number | null => {
+        if (typeof v === "number") return Number.isFinite(v) ? v : null;
+        if (typeof v === "string" && v.trim() !== "") {
+          const n = Number(v.trim());
+          return Number.isFinite(n) ? n : null;
+        }
+        return null;
+      };
       const min = num(node.min);
       const max = num(node.max);
       // (a slider's bound not given is the client's own: 0 and 100; a stepper keeps to the bounds it gives alone)
@@ -268,7 +284,8 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
           suggestion: rawType === "slider" ? "Set `max` strictly greater than `min`, giving both where either is outside 0..100." : "Set `max` at least `min`.",
         };
       }
-      if (node.step !== undefined && !(typeof node.step === "number" && Number.isFinite(node.step) && node.step > 0)) {
+      const step = num(node.step);
+      if (node.step !== undefined && !(step !== null && step > 0)) {
         return {
           field: `${path}.step`,
           reason: `${rawType} requires step > 0`,
@@ -291,7 +308,8 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       };
     }
     if (rawType === "range_bar" || rawType === "timeline") {
-      const lanesKey = Array.isArray(node.lanes) ? "lanes" : Array.isArray(node.items) ? "items" : "rows";
+      const filled = (k: string) => Array.isArray(node[k]) && (node[k] as unknown[]).length > 0;
+      const lanesKey = filled("lanes") ? "lanes" : filled("items") ? "items" : "rows";
       const lanes = node[lanesKey];
       if (Array.isArray(lanes) && lanes.length > MBUI_MAX_RANGE_LANES) {
         return {
@@ -302,37 +320,45 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       }
     }
 
-    // (the nodes it draws: a container's `children`, `body` and its `items`/`options`, a tab's the same, never data)
-    const walkKids = (owner: Record<string, unknown>, base: string, keys: string[]): MbuiValidationError | null => {
+    // (the one list it draws as nodes, as the client picks it: a container's first of `body`, `children`, `items`,
+    // `options` with any in it; a tabs' `items` else `options`, each tab's own the same way; never data, never a
+    // callout's `body` of words)
+    const firstFilled = (owner: Record<string, unknown>, keys: string[]): string | null => {
       for (const k of keys) {
         const v = owner[k];
-        if (Array.isArray(v)) {
-          for (let i = 0; i < v.length; i++) {
-            const err = walk(v[i], `${base}.${k}[${i}]`, depth + 1);
-            if (err) return err;
-          }
-        } else if (isRecord(v)) {
-          const err = walk(v, `${base}.${k}`, depth + 1);
-          if (err) return err;
-        }
+        if ((Array.isArray(v) && v.length > 0) || isRecord(v)) return k;
       }
       return null;
     };
-    const container = MBUI_CONTAINER_TYPES.has(rawType) || !MBUI_KNOWN_TYPES.has(rawType);
-    const kidsErr = walkKids(node, path, container ? ["children", "body", "items", "options"] : ["children", "body"]);
-    if (kidsErr) return kidsErr;
+    const walkKey = (owner: Record<string, unknown>, base: string, k: string | null): MbuiValidationError | null => {
+      if (k === null) return null;
+      const v = owner[k];
+      if (Array.isArray(v)) {
+        for (let i = 0; i < v.length; i++) {
+          const err = walk(v[i], `${base}.${k}[${i}]`, depth + 1);
+          if (err) return err;
+        }
+      } else if (isRecord(v)) {
+        return walk(v, `${base}.${k}`, depth + 1);
+      }
+      return null;
+    };
+    const childKeys = ["body", "children", "items", "options"];
     if (rawType === "tabs") {
-      const tabKey = Array.isArray(node.tabs) ? "tabs" : Array.isArray(node.items) ? "items" : "options";
-      const tabArr = node[tabKey];
+      const tabKey = firstFilled(node, ["tabs", "items", "options"]);
+      const tabArr = tabKey === null ? null : node[tabKey];
       if (Array.isArray(tabArr)) {
         for (let i = 0; i < tabArr.length; i++) {
           const tab = tabArr[i];
           if (isRecord(tab)) {
-            const err = walkKids(tab, `${path}.${tabKey}[${i}]`, ["children", "body", "items", "options"]);
+            const err = walkKey(tab, `${path}.${tabKey}[${i}]`, firstFilled(tab, childKeys));
             if (err) return err;
           }
         }
       }
+    } else if (MBUI_CONTAINER_TYPES.has(rawType) || !MBUI_KNOWN_TYPES.has(rawType)) {
+      const kidsErr = walkKey(node, path, firstFilled(node, childKeys));
+      if (kidsErr) return kidsErr;
     }
     if (isRecord(node.fallback)) {
       const err = walk(node.fallback, `${path}.fallback`, depth + 1);

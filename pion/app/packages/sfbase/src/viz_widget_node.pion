@@ -44,6 +44,9 @@ struct VizWidgetStore {
   // view's 64 KiB of state with no count of keys (plugin_view_host.pion).
   state_most : Int
   keys_most : Int
+  // A state said elsewhere too large for these bounds, whole: nothing written from here over it (what is kept there
+  // never overwritten by less).
+  mut held : Bool
   mut dirty_persist : Bool
   mut flush_cancel : Option[() -> Unit]
   mut schedule_flush : Option[() -> Unit]
@@ -947,6 +950,20 @@ fn viz_notify_wasm_event(store : VizWidgetStore, hears : VizHears, ev_json : cod
 }
 
 ///|
+/// The first of `keys` `obj` has nodes in, as viz_children_of reads them: an array with any in it, or a node (an
+/// object); "" where none has.
+fn viz_first_filled(obj : collections::OrderedMap[String, codec::Json], keys : Array[String]) -> String {
+  for k in keys {
+    match collections::ordered_map_get_mapkey(obj, k) {
+      Some(codec::Json::Array(a)) if a.length() > 0 => return k
+      Some(codec::Json::Object(_)) => return k
+      _ => ()
+    }
+  }
+  ""
+}
+
+///|
 /// Whether a node of type `kind` (as written) draws its `items`/`options` as nodes (viz_children_of's): a container's,
 /// one of no type (a column) or of a type this app does not draw; every other type's are its data.
 fn viz_kind_holds_nodes(kind : String) -> Bool {
@@ -989,30 +1006,40 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -
     codec::Json::Object(obj) => {
       let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "" })))
       let is_tabs = viz_widget_canonical(kind) == "tabs"
-      let holds = viz_kind_holds_nodes(kind)
+      // (the one list it draws as nodes, as viz_children_of picks it: its first of `body`, `children`, `items`,
+      // `options` with any in it; a tabs' tabs, its `items` else its `options`; a fallback; a callout's `body` of words
+      // never a node)
+      let drawn = if is_tabs {
+        viz_first_filled(obj, ["items", "options"])
+      } else if viz_kind_holds_nodes(kind) {
+        viz_first_filled(obj, ["body", "children", "items", "options"])
+      } else {
+        ""
+      }
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       let it = collections::ordered_map_iter_lazy(obj)
       while true {
         match (it.next)() {
           Some((k, v)) =>
-          if k == "children" || k == "body" || k == "fallback" || (!is_tabs && holds && (k == "items" || k == "options")) {
+          if k == "fallback" || (k == drawn && !is_tabs) {
             match kids(v) {
               Some(c) => out.set(k, c)
               Option::None => ()
             }
-          } else if is_tabs && (k == "tabs" || k == "items" || k == "options") {
+          } else if k == drawn && is_tabs {
             match v {
               codec::Json::Array(tabs) => {
                 let kept_tabs : Array[codec::Json] = []
                 for tab in tabs {
                   match tab {
                     codec::Json::Object(tobj) => {
+                      let tab_drawn = viz_first_filled(tobj, ["body", "children", "items", "options"])
                       let tout : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
                       let tit = collections::ordered_map_iter_lazy(tobj)
                       while true {
                         match (tit.next)() {
                           Some((tk, tv)) =>
-                          if tk == "children" || tk == "body" || tk == "items" || tk == "options" {
+                          if tk == tab_drawn {
                             match kids(tv) {
                               Some(c) => tout.set(tk, c)
                               Option::None => ()
@@ -1096,9 +1123,14 @@ fn VizWidgetStore::sync_state(s : VizWidgetStore, external_state : codec::Json) 
   // (said elsewhere while what was written here waits to be sent: its other keys taken, the keys written here kept, all
   // sent together as it is sent; taken whole or not at all)
   let dirty = s.dirty_persist
-  if !viz_state_apply(s, viz_extract_state_map(external_state), fn(k) { dirty && collections::ordered_map_contains_mapkey(s.unsent, k) }) {
+  let ext = viz_extract_state_map(external_state)
+  if !viz_state_apply(s, ext, fn(k) { dirty && collections::ordered_map_contains_mapkey(s.unsent, k) }) {
+    // (too large together with what is here: what was said elsewhere taken whole in its place, what waited here let
+    // go of; held from writing where even it alone is too large)
+    viz_state_replace(s, ext) |> ignore
     return
   }
+  s.held = false
   match viz_wasm_live(s) {
     Some(inst) => {
       viz_sync_state_to_wasm(s, inst)
@@ -1115,8 +1147,48 @@ fn VizWidgetStore::sync_state(s : VizWidgetStore, external_state : codec::Json) 
 
 ///|
 fn viz_merge_first_read(store : VizWidgetStore, remote_state : codec::Json) -> Unit {
-  viz_state_apply(store, viz_extract_state_map(remote_state), fn(k) { collections::ordered_map_contains_mapkey(store.edited_keys, k) }) |> ignore
+  let remote = viz_extract_state_map(remote_state)
+  if !viz_state_apply(store, remote, fn(k) { collections::ordered_map_contains_mapkey(store.edited_keys, k) }) {
+    // (what was read and what was changed here past the bounds together: what was read taken whole, the changes let go)
+    viz_state_replace(store, remote) |> ignore
+  }
   store.synced_raw = remote_state
+}
+
+///|
+/// The store's state made `remote` whole, in one step: its keys none other, nothing waiting to be sent. Where even
+/// `remote` alone is past the store's bounds, the state stays as it was and the store is held from writing, so a
+/// state kept elsewhere is never overwritten by less. Whether it was taken.
+fn viz_state_replace(store : VizWidgetStore, remote : collections::OrderedMap[String, codec::Json]) -> Bool {
+  store.edited_keys.clear()
+  store.unsent.clear()
+  store.dirty_persist = false
+  match store.flush_cancel {
+    Some(cancel) => {
+      cancel()
+      store.flush_cancel = Option::None
+    }
+    Option::None => ()
+  }
+  let whole : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  { let it = collections::ordered_map_iter_lazy(remote); while true { match (it.next)() { Some((k, v)) => if k != "__error" { whole.set(k, v) }, None => break } } }
+  if !viz_state_map_fits(whole, store.state_most, store.keys_most, "") {
+    store.held = true
+    return false
+  }
+  store.held = false
+  let gone = collections::arr_filter(collections::ordered_map_iter_lazy(store.signals).to_array(), fn(p : (String, signals::Signal[codec::Json])) { !collections::ordered_map_contains_mapkey(whole, p.0) })
+  for p in gone {
+    store.signals.remove(p.0) |> ignore
+  }
+  { let it = collections::ordered_map_iter_lazy(whole); while true { match (it.next)() { Some((k, v)) => {
+    match collections::ordered_map_get_mapkey(store.signals, k) {
+      Some(sig) => if sig.untracked() != v { sig.set(v) }
+      Option::None => store.signals.set(k, signals::signal(v))
+    }
+  }, None => break } } }
+  store.tree_ver.set(store.tree_ver.untracked() + 1)
+  true
 }
 
 ///|
@@ -1207,6 +1279,7 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
     unsent: collections::ordered_map_new(),
     state_most: viz_max_state,
     keys_most: viz_max_state_keys,
+    held: false,
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,
@@ -1264,14 +1337,10 @@ fn viz_state_get(store : VizWidgetStore, key : String) -> codec::Json {
 
 ///|
 fn viz_state_snapshot(store : VizWidgetStore) -> codec::Json {
-  let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
-    if k != "__error" {
-      obj.set(k, sig.untracked())
-    }
-  }, None => break } } }
+  let obj = viz_state_values(store)
+  // (why its mini-program stopped, where the state still fits its bounds with it: never past them)
   let err = store.wasm_error.untracked()
-  if err != "" {
+  if err != "" && viz_state_map_fits(obj, store.state_most, store.keys_most, err) {
     obj.set("__error", codec::Json::String(err))
   }
   codec::Json::Object(obj)
@@ -1301,7 +1370,12 @@ fn viz_persist_diagnostics(store : VizWidgetStore, hears : VizHears, err : Strin
     return
   }
   let snap = viz_state_snapshot(store)
-  if store.synced_raw != snap {
+  // (kept only where the state still fits with it, and nothing kept over a state held as too large)
+  let said = match snap {
+    codec::Json::Object(m) => collections::ordered_map_contains_mapkey(m, "__error")
+    _ => false
+  }
+  if !store.held && said && store.synced_raw != snap {
     store.synced_raw = snap
     match hears.keep {
       Some(keep) => keep(snap)
@@ -1330,27 +1404,42 @@ fn viz_inline_change(chat : Option[VizInline], run : () -> Unit) -> Unit {
 
 ///|
 fn viz_write(store : VizWidgetStore, chat : Option[VizInline], key : String, value : codec::Json) -> Bool {
-  let existed = collections::ordered_map_contains_mapkey(store.signals, key)
-  if !existed && store.signals.length() >= store.keys_most {
+  viz_write_many(store, chat, [(key, value)])
+}
+
+///|
+/// `pairs` written at once where what the state then is fits its bounds (its `__error` with it), none of them where
+/// not; nothing while a state too large is held (VizWidgetStore's `held`). Whether they were.
+fn viz_write_many(store : VizWidgetStore, chat : Option[VizInline], pairs : Array[(String, codec::Json)]) -> Bool {
+  if store.held || pairs.length() == 0 {
     return false
   }
-  let cand = viz_state_snapshot_with(store, key, value)
-  if utf16::encode_utf8(cand.stringify()).length() > store.state_most {
+  let next = viz_state_values(store)
+  for pair in pairs {
+    if pair.0 != "__error" { next.set(pair.0, pair.1) }
+  }
+  if !viz_state_map_fits(next, store.state_most, store.keys_most, store.wasm_error.untracked()) {
     return false
   }
-  if existed {
+  let mut added = false
+  for pair in pairs {
+    let (key, value) = pair
+    if key == "__error" { continue }
     match collections::ordered_map_get_mapkey(store.signals, key) {
       Some(sig) => sig.set(value)
-      Option::None => ()
+      Option::None => {
+        store.signals.set(key, signals::signal(value))
+        added = true
+      }
     }
-  } else {
-    store.signals.set(key, signals::signal(value))
-    store.tree_ver.set(store.tree_ver.untracked() + 1)
+    store.edited_keys.set(key, true)
+    store.unsent.set(key, true)
+    if chat is Some(c) && !c.load.state_read.untracked() {
+      c.load.edits.set(key, value)
+    }
   }
-  store.edited_keys.set(key, true)
-  store.unsent.set(key, true)
-  if chat is Some(c) && !c.load.state_read.untracked() {
-    c.load.edits.set(key, value)
+  if added {
+    store.tree_ver.set(store.tree_ver.untracked() + 1)
   }
   true
 }
@@ -1364,7 +1453,8 @@ fn viz_state_flush(store : VizWidgetStore, hears : VizHears) -> Unit {
     }
     Option::None => ()
   }
-  if !store.dirty_persist {
+  if !store.dirty_persist || store.held {
+    store.dirty_persist = false
     return
   }
   store.dirty_persist = false
@@ -1418,6 +1508,10 @@ fn viz_state_set(store : VizWidgetStore, hears : VizHears, chat : Option[VizInli
       Option::None => ()
     }
     store.dirty_persist = false
+    // (nothing sent over a state held as too large: viz_state_replace)
+    if store.held {
+      return
+    }
     let snap = viz_state_snapshot(store)
     store.unsent.clear()
     viz_record_sent(store, snap)
@@ -1579,9 +1673,8 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
   match collections::ordered_map_get_mapkey(obj, "set") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
-      { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, v)) => {
-        viz_write(store, chat, k, v)
-      }, None => break } } }
+      // (all of them or none: viz_write_many)
+      viz_write_many(store, chat, collections::ordered_map_iter_lazy(pairs).to_array()) |> ignore
     }
     _ => ()
   }
@@ -1598,6 +1691,7 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
   match collections::ordered_map_get_mapkey(obj, "inc") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
+      let nexts : Array[(String, codec::Json)] = []
       { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, delta_json)) => {
         let delta = match delta_json {
           codec::Json::Number(n, _) => n
@@ -1608,9 +1702,9 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
           codec::Json::String(s) => viz_parse_num(s, 0.0)
           _ => 0.0
         }
-        let next = codec::Json::Number(clamp_inc(cur + delta), Option::None)
-        viz_write(store, chat, k, next) |> ignore
+        nexts.push((k, codec::Json::Number(clamp_inc(cur + delta), Option::None)))
       }, None => break } } }
+      viz_write_many(store, chat, nexts) |> ignore
     }
     Some(codec::Json::String(inc_key)) if inc_key != "" => {
       mutated = true
@@ -1711,12 +1805,15 @@ fn viz_run_action_map(store : VizWidgetStore, hears : VizHears, obj : collection
       Option::None => ()
     }
     store.dirty_persist = false
-    let snap = viz_state_snapshot(store)
-    store.unsent.clear()
-    viz_record_sent(store, snap)
-    match hears.keep {
-      Some(keep) => keep(snap)
-      Option::None => ()
+    // (nothing sent over a state held as too large: viz_state_replace)
+    if !store.held {
+      let snap = viz_state_snapshot(store)
+      store.unsent.clear()
+      viz_record_sent(store, snap)
+      match hears.keep {
+        Some(keep) => keep(snap)
+        Option::None => ()
+      }
     }
   }
   let act_kind = sf::lower(viz_json_str(obj, "kind", viz_json_str(obj, "type", "")))
@@ -2515,9 +2612,20 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
                   if !empty {
                     saw_non_empty = true
                     // (judged as it is shown: a cell written `{qty}` is the number it says)
+                    let said = fn(j : codec::Json) -> codec::Json {
+                      match j {
+                        codec::Json::String(t) if t.contains("{") => codec::Json::String(viz_interp(store, t))
+                        _ => j
+                      }
+                    }
                     let shown = match cell_j {
-                      codec::Json::String(t) if t.contains("{") => codec::Json::String(viz_interp(store, t))
-                      _ => cell_j
+                      // (an object cell by its value or its words, as shown)
+                      codec::Json::Object(co) =>
+                      match collections::ordered_map_get_mapkey(co, "value") {
+                        Some(v) => said(v)
+                        Option::None => said(collections::ordered_map_get_mapkey(co, "text").unwrap_or(codec::Json::Null))
+                      }
+                      _ => said(cell_j)
                     }
                     if !viz_cell_looks_numeric(shown) {
                       all_num = false

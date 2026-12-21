@@ -425,11 +425,12 @@ fn viz_resolve_placeholder(store : VizWidgetStore, raw : String) -> Option[Strin
   if trimmed != raw && collections::ordered_map_contains_mapkey(store.signals, trimmed) {
     return Some(viz_state_words(viz_state_get(store, trimmed)))
   }
+  // (`{}` and `{ }` are words; a name not kept says nothing only written tight, `{name}`: `import { foo }` is words)
   if trimmed == "" {
-    return Some("")
+    return None
   }
   if viz_is_plain_ident(trimmed) {
-    return Some(viz_state_words(viz_state_get(store, trimmed)))
+    return if trimmed == raw { Some(viz_state_words(viz_state_get(store, trimmed))) } else { None }
   }
   match viz_eval_expr(store, trimmed) {
     Some(v) => Some(viz_fmt_clean_double(v))

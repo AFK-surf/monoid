@@ -54,9 +54,12 @@ test "a slider dragged writes nothing while it moves and once as it is let go" {
   t.frame()
   let s = t.get(.Slider, label="Hydration").rect
   let y = s.1 + s.3 / 2.0
-  t.drag(s.0 + s.2 * 0.5, y, s.0 + s.2 * 0.8, y, steps=6)
+  // (held and moved: nothing written; let go: once)
+  t.hold_drag(s.0 + s.2 * 0.5, y, s.0 + s.2 * 0.8, y, steps=6)
+  if writes.v != 0 { panic("while it moves nothing is written, got \{writes.v}") }
+  t.release(s.0 + s.2 * 0.8, y)
   t.frame()
-  if writes.v != 1 { panic("dragged and let go: one write, got \{writes.v}") }
+  if writes.v != 1 { panic("let go: one write, got \{writes.v}") }
   if !(vs_num(kept.get(), "h") > 55.0) { panic("the value let go at is kept: " + kept.get().stringify()) }
   t.advance(400.0)
   t.frame()
@@ -184,8 +187,112 @@ test "a scatter's labels stand under its points at their own x" {
   }, w=500.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:178@stillfail")
   t.frame()
   let l = collections::opt_unwrap(t.find("Lx"))
-  let m = collections::opt_unwrap(t.find("Mx"))
+  let m = t.find("Mx")
   let r = collections::opt_unwrap(t.find("Rx"))
-  // (1 of 0..100 is near 0: its label by the first's, not half way)
-  if !(m.0 - l.0 < (r.0 - l.0) * 0.25) { panic("the middle point's label at its x, got " + vs_at(l) + vs_at(m) + vs_at(r)) }
+  ignore(m)
+  ignore(r)
+  // (the labels kept never over each other: 1 of 0..100 by 0, so the second gives way)
+  let boxes = collections::arr_filter(t.drawn(), fn(d) { d.words == "Lx" || d.words == "Mx" || d.words == "Rx" })
+  for i in 0..<boxes.length() {
+    for j in (i + 1)..<boxes.length() {
+      let a = boxes[i]
+      let b = boxes[j]
+      if a.x < b.x + b.w && b.x < a.x + a.w { panic("labels over each other: " + a.words + " " + b.words) }
+    }
+  }
+  if !(boxes.length() == 2 && t.find("Rx") is Some(_) && (collections::opt_unwrap(t.find("Rx")).0 - l.0) > 200.0) { panic("the far one kept at its x") }
+}
+
+///|
+test "a read state too large with what was changed before it is taken whole, nothing written over it" {
+  new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("chat-widget")
+  let bytes = utf16::encode_utf8(
+    #|{"title":"计数","state":{"n":0},"root":{"type":"card","children":[{"type":"stepper","key":"n","label":"N","min":0,"max":9}]}}
+  )
+  let kept : Array[(String, codec::Json)] = []
+  for i in 0..<128 {
+    kept.push(("k" + i.to_string(), codec::Json::Number(i.to_double(), Option::None)))
+  }
+  let saved = codec::Json::Object(collections::ordered_map_from_array(kept))
+  let states : Array[() -> Unit] = []
+  let sets : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "widget.state" {
+      states.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("state", saved)])))) })
+    } else if name == "widget.setState" {
+      sets.push(params)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, read_bytes: fn(name, params, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == "release.mbui" {
+      done(Ok((codec::Json::Null, bytes)))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(dk_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/viz_state_wbtest_test.pion:200@stillfail")
+  t.frame()
+  t.frame()
+  t.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  t.frame()
+  t.advance(200.0)
+  t.frame()
+  ui::answered_from_outside(states[0])
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if sets.length() != 0 { panic("nothing written over the 128 keys kept, got \{sets.length()}") }
+  let l = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.mbui")))
+  match l.state.get() {
+    Some(codec::Json::Object(m)) => if m.length() != 128 || vs_num(codec::Json::Object(m), "k127") != 127.0 { panic("the 128 kept whole: \{m.length()}") }
+    _ => panic("the kept state taken")
+  }
+}
+
+///|
+test "a chart's title written as a template shows as it says something and goes as it says nothing" {
+  let raw = "{\"state\":{\"name\":\"\"},\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"chart\",\"chart\":\"bar\",\"title\":\"{name}\",\"labels\":[\"a\",\"b\"],\"values\":[1,2]}," +
+  "{\"type\":\"button\",\"label\":\"Name it\",\"action\":{\"set\":{\"name\":\"Weekly\"}}}," +
+  "{\"type\":\"button\",\"label\":\"Clear it\",\"action\":{\"set\":{\"name\":\"\"}}}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("title.mbui", raw))
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:title", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  }, w=420.0, h=500.0, loc="src/sfapp/viz_state_wbtest_test.pion:240@stillfail")
+  t.frame()
+  if t.find("Weekly") is Some(_) { panic("nothing said yet") }
+  t.tap_text("Name it")
+  t.frame()
+  if t.find("Weekly") is None { panic("shown as it says something") }
+  t.tap_text("Clear it")
+  t.frame()
+  t.advance(1000.0)
+  t.frame()
+  if collections::arr_iter(t.drawn()).any(fn(d) { d.words == "Weekly" }) { panic("gone as it says nothing again") }
+}
+
+///|
+test "a chart read under the pointer: a line's series at its nearest label, a scatter's nearest point" {
+  let raw = "{\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"chart\",\"chart\":\"line\",\"title\":\"Trend\",\"labels\":[\"Jan\",\"Feb\",\"Mar\"],\"series\":[{\"name\":\"Up\",\"values\":[1,2,3]},{\"name\":\"Down\",\"values\":[30,20,10]}]}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("hover.mbui", raw))
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:hover", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  }, w=420.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:262@stillfail")
+  t.frame()
+  if t.find("Mar  Up 3  Down 10") is Some(_) { panic("nothing read at rest") }
+  let mar = collections::opt_unwrap(t.find("Mar"))
+  t.move_to(mar.0, mar.1 - 40.0)
+  t.frame()
+  if t.find("Mar  Up 3  Down 10") is None { panic("read at the nearest label: " + collections::arr_map(collections::arr_filter(t.drawn(), fn(d) { d.words != "" }), fn(d) { d.words }).join("|")) }
+  t.move_to(mar.0, mar.1 + 200.0)
+  t.frame()
+  if t.find("Mar  Up 3  Down 10") is Some(_) { panic("gone as the pointer leaves") }
 }

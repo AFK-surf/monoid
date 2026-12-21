@@ -96,6 +96,7 @@ test "viz state: a plugin view keeps 64 KiB of state with no count of keys" {
     unsent: collections::ordered_map_new(),
     state_most: plugin_view_state_most,
     keys_most: plugin_view_keys_most,
+    held: false,
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,
@@ -153,6 +154,9 @@ test "viz interp: braces round what is no expression are words, a value said as 
   wb_must(viz_interp(st, "{x}") == "0.001" && viz_interp(st, "{x * 1}") == "0.001", "0.001 alike: " + viz_interp(st, "{x}"))
   wb_must(viz_eval_cond(st, Some(codec::Json::String("x == 0.001"))), "a when compares what is shown")
   wb_must(viz_interp(st, "{n / 0}") == "" && viz_interp(st, "{missing}") == "", "an expression gone wrong says nothing")
+  wb_must(viz_interp(st, "import { foo } from \"m\"") == "import { foo } from \"m\"", "spaced braces round a name are words")
+  wb_must(viz_interp(st, "function f() { }") == "function f() { }" && viz_interp(st, "a {} b") == "a {} b", "empty braces are words")
+  wb_must(viz_interp(st, "{ n + 1 }") == "4" && viz_interp(st, "{ round(x, 2) }") == "0" && viz_interp(st, "{ n }") == "3", "spaced expressions and kept names still said: " + viz_interp(st, "{ round(x, 2) }"))
   viz_widget_states_clear()
 }
 
@@ -183,4 +187,53 @@ test "viz chart: ticks never alike, small bar charts say each value, larger ones
   wb_must(big.length() == 1 && big[0].3, "12 bars: the peak alone")
   let line = viz_chart_marks(chart("line", 12, 1, false), 400.0, 160.0, 0.0, 20.0)
   wb_must(line.length() == 1 && line[0].2 == "12", "a line's last reading")
+}
+
+test "viz chart: a scatter read at its nearest point, its points and labels on one x, ticks as precise as they are" {
+  let c = VizChart::{ kind: "scatter", title: "", subtitle: "", center: "", labels: ["a", "b", "c"], series: [VizSeries::{ name: "S", values: [1.0, 2.0, 3.0], xs: [0.0, 1.0, 100.0], color: "" }, VizSeries::{ name: "T", values: [2.0, 2.0], xs: [], color: "" }], items: [], slices: [], min: None, max: None, unit: "", height: 160.0, stacked: false, show_legend: false, show_grid: true, reference: None, reference_label: "" }
+  wb_must(viz_chart_reading(c, 390.0, 30.0, 400.0, 160.0, 0.0, 3.0) == "S 100, 3", "the far point: " + viz_chart_reading(c, 390.0, 30.0, 400.0, 160.0, 0.0, 3.0))
+  // (a series of values alone shares the x domain: its index among the others' x)
+  match viz_scatter_xs(c) {
+    Some((lo, hi, xs)) => wb_must(lo == 0.0 && hi == 100.0 && xs.length() == 3, "one domain over both series")
+    None => wb_must(false, "a scatter with its own x")
+  }
+  wb_must(viz_fmt_axis_ticks([0.25, 1.25, 2.25, 3.25, 4.25]) == ["0.25", "1.25", "2.25", "3.25", "4.25"], "ticks as precise as they are: " + viz_fmt_axis_ticks([0.25, 1.25, 2.25, 3.25, 4.25]).join(","))
+}
+
+test "viz state: a set of several keys is written whole or not at all" {
+  let pairs : Array[String] = []
+  for i in 0..<127 {
+    pairs.push("\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  let st = wb_store("{" + pairs.join(",") + "}")
+  wb_must(st.signals.length() == 127, "127 kept")
+  wb_must(!viz_write_many(st, Option::None, [("a", wb_num(1.0)), ("b", wb_num(2.0))]), "two more refused together")
+  wb_must(st.signals.length() == 127 && viz_state_get(st, "a") == codec::Json::Null, "neither written")
+  wb_must(viz_write_many(st, Option::None, [("a", wb_num(1.0))]), "one more fits")
+  viz_widget_states_clear()
+}
+
+test "viz state: a state said elsewhere too large is taken whole in place of this one, or holds every write back" {
+  let st = wb_store("{\"n\":1}")
+  let kept : Array[(String, codec::Json)] = []
+  for i in 0..<128 {
+    kept.push(("k" + i.to_string(), wb_num(i.to_double())))
+  }
+  viz_write(st, Option::None, "n", wb_num(2.0)) |> ignore
+  st.dirty_persist = true
+  st.sync_state(codec::Json::Object(collections::ordered_map_from_array(kept)))
+  wb_must(st.signals.length() == 128 && !st.dirty_persist && !st.held, "the 128 taken whole, nothing waiting: \{st.signals.length()}")
+  kept.push(("k128", wb_num(128.0)))
+  st.sync_state(codec::Json::Object(collections::ordered_map_from_array(kept)))
+  wb_must(st.held && !viz_write(st, Option::None, "k0", wb_num(9.0)), "too large alone: held from writing")
+  viz_widget_states_clear()
+}
+
+test "viz tree cap: a callout's words are no node, and only the first list with nodes is drawn" {
+  let callouts : Array[codec::Json] = []
+  for i in 0..<499 {
+    callouts.push(wb_obj([("type", codec::Json::String("callout")), ("body", codec::Json::String("w" + i.to_string()))]))
+  }
+  let capped = viz_cap_tree(wb_obj([("type", codec::Json::String("col")), ("children", codec::Json::Array(callouts))]), viz_max_nodes)
+  wb_must(capped.stringify().contains("w498"), "499 callouts and their column: 500 nodes, none cut")
 }

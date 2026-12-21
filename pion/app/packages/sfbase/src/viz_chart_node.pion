@@ -491,24 +491,84 @@ fn viz_scatter_xs(chart : VizChart) -> Option[(Double, Double, Array[Double])] {
   if sf::lower(chart.kind) != "scatter" {
     return None
   }
-  let mut lo = 1.0e300
-  let mut hi = -1.0e300
   let mut first : Option[Array[Double]] = None
   for s in chart.series {
-    if s.xs.length() == s.values.length() && s.xs.length() > 0 {
-      if first is None { first = Some(s.xs) }
-      for xv in s.xs {
-        if viz_is_finite(xv) {
-          if xv < lo { lo = xv }
-          if xv > hi { hi = xv }
-        }
+    if s.xs.length() == s.values.length() && s.xs.length() > 0 && first is None {
+      first = Some(s.xs)
+    }
+  }
+  guard first is Some(xs0) else { return None }
+  // (every point's x, its own or its index where its series has none, as the plot places them)
+  let mut lo = 1.0e300
+  let mut hi = -1.0e300
+  for s in chart.series {
+    for i in 0..<s.values.length() {
+      let xv = if i < s.xs.length() { s.xs[i] } else { i.to_double() }
+      if viz_is_finite(xv) {
+        if xv < lo { lo = xv }
+        if xv > hi { hi = xv }
       }
     }
   }
-  match first {
-    Some(xs) => Some((lo, hi, xs))
-    None => None
+  Some((lo, hi, xs0))
+}
+
+///|
+/// What the point nearest (`x`, `y`) on a plot `w` by `h` reads: its label, then each series's value there (a
+/// scatter's point nearest by both, its series's name and x and y), as viz_cartesian_chart_svg places them.
+pub fn viz_chart_reading(chart : VizChart, x : Double, y : Double, w : Double, h : Double, y_min : Double, y_max : Double) -> String {
+  let n = viz_chart_count(chart)
+  if n == 0 || chart.series.length() == 0 {
+    return ""
   }
+  let pad_t = viz_chart_pad_t(chart)
+  let pad_l = 8.0
+  let pw = sf::dmax(20.0, w - pad_l - 10.0)
+  let ph = sf::dmax(20.0, h - pad_t - 8.0)
+  let span = sf::dmax(1.0e-9, y_max - y_min)
+  let k = sf::lower(chart.kind)
+  let named = fn(s : VizSeries, si : Int) { if s.name != "" { s.name } else if chart.series.length() > 1 { "S" + (si + 1).to_string() } else { "" } }
+  let join = fn(parts : Array[String]) { collections::arr_filter(parts, fn(p) { p != "" }).join("  ") }
+  // (a series's name and its value, a space between: the parts two apart)
+  let said = fn(name : String, value : String) { if name == "" { value } else { name + " " + value } }
+  if viz_scatter_xs(chart) is Some((x_min, x_max, _)) {
+    let x_span = x_max - x_min
+    let mut best = 1.0e300
+    let mut best_said = ""
+    for si, s in chart.series {
+      for i in 0..<s.values.length() {
+        let xv = if i < s.xs.length() { s.xs[i] } else { i.to_double() }
+        let px = if x_span.abs() < 1.0e-12 { pad_l + pw * 0.5 } else { pad_l + pw * sf::dclamp((xv - x_min) / x_span, 0.0, 1.0) }
+        let py = pad_t + ph * (1.0 - sf::dclamp((s.values[i] - y_min) / span, 0.0, 1.0))
+        let d = (px - x) * (px - x) + (py - y) * (py - y)
+        if d < best {
+          best = d
+          best_said = said(named(s, si), viz_fmt_num(xv, "") + ", " + viz_fmt_num(s.values[i], chart.unit))
+        }
+      }
+    }
+    return best_said
+  }
+  // (the category under the pointer: a line's nearest point, a bar's slot)
+  let li = if k == "line" || k == "area" || k == "scatter" {
+    if n <= 1 { 0 } else { collections::int_clamp(((x - pad_l) / pw * (n - 1).to_double()).round().to_int(), min=0, max=n - 1) }
+  } else {
+    collections::int_clamp(((x - pad_l) / (pw / n.to_double())).floor().to_int(), min=0, max=n - 1)
+  }
+  let parts : Array[String] = [if li < chart.labels.length() { chart.labels[li] } else { "" }]
+  for si, s in chart.series {
+    if li < s.values.length() {
+      parts.push(said(named(s, si), viz_fmt_num(s.values[li], chart.unit)))
+    }
+  }
+  join(parts)
+}
+
+///|
+/// How wide an x label's box is drawn on a plot `w` wide: its words' width as the display counts it, within a third of
+/// the plot and the plot.
+fn viz_x_label_w(label : String, w : Double) -> Double {
+  sf::dmin(w, sf::dmin(sf::dmax(48.0, w * 0.35), sf::dmax(28.0, viz_display_width(label).to_double() * 8.0 + 6.0)))
 }
 
 ///|
@@ -536,7 +596,16 @@ pub fn viz_fmt_axis_ticks(ticks : Array[Double]) -> Array[String] {
   } else {
     (1.0, "")
   }
-  let decimals = if step <= 0.0 { 0 } else { collections::int_clamp(dmath::ceil(-dmath::log10(step / scale) - 1.0e-9).to_int(), min=0, max=6) }
+  // (as many decimals as the step needs, and as each tick itself does: 0.25 from a minimum given is said 0.25)
+  let mut decimals = if step <= 0.0 { 0 } else { collections::int_clamp(dmath::ceil(-dmath::log10(step / scale) - 1.0e-9).to_int(), min=0, max=6) }
+  for t in ticks {
+    let v = t / scale
+    let mut d = decimals
+    while d < 6 && ((v * viz_pow10(d)).round() / viz_pow10(d) - v).abs() > 1.0e-9 * sf::dmax(1.0, v.abs()) {
+      d = d + 1
+    }
+    if d > decimals { decimals = d }
+  }
   let said = collections::arr_map(ticks, fn(t) {
     let f = viz_pow10(decimals)
     let v = (t / scale * f).round() / f
@@ -679,24 +748,10 @@ pub fn viz_cartesian_chart_svg(chart : VizChart, w : Double, h : Double, y_min :
       }
     }
   } else if kind == "scatter" {
-    let mut use_real_x = false
-    let mut x_min = 1.0e300
-    let mut x_max = -1.0e300
-    for s in chart.series {
-      if s.xs.length() == s.values.length() && s.xs.length() > 0 {
-        use_real_x = true
-      }
-    }
-    if use_real_x {
-      for s in chart.series {
-        for i in 0..<s.values.length() {
-          let xv = if i < s.xs.length() { s.xs[i] } else { i.to_double() }
-          if viz_is_finite(xv) {
-            if xv < x_min { x_min = xv }
-            if xv > x_max { x_max = xv }
-          }
-        }
-      }
+    // (one x domain for the points and their labels: viz_scatter_xs)
+    let (use_real_x, x_min, x_max) = match viz_scatter_xs(chart) {
+      Some((lo, hi, _)) => (true, lo, hi)
+      None => (false, 0.0, 0.0)
     }
     let x_span = x_max - x_min
     for si, s in chart.series {
@@ -1015,61 +1070,61 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
     let show_header_center = kind != "donut" && snap.center != ""
     // (a cartesian chart's unit said once at its head's end, its ticks then bare numbers)
     let cartesian = kind != "hbar" && kind != "donut" && kind != "pie" && kind != "spark" && kind != "sparkline"
-    let show_header_unit = cartesian && !show_header_center && snap.unit != ""
-    if snap.title != "" || snap.subtitle != "" || snap.reference_label != "" || show_header_center || show_header_unit {
-      holder.box(fn(head) {
-        sf::style_node(head, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-        if snap.title != "" || show_header_center || show_header_unit {
-          head.box(fn(r) {
-            sf::style_node(r, fn() { viz_chart_head_row() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-            r.box(fn(w) {
-              sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              if snap.title != "" {
-                sf::read_words_node(w, fn() { chart_fn().title }, fn() { viz_head_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-              }
-            }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-            |> ignore
-            if show_header_center {
-              r.box(fn(w) {
-                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-                sf::read_words_node(w, fn() { chart_fn().center }, fn() { viz_count_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              |> ignore
-            } else if show_header_unit {
-              r.box(fn(w) {
-                sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-                sf::read_words_node(w, fn() { chart_fn().unit }, fn() { viz_note_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              |> ignore
-            }
+    let show_header_unit = cartesian && !show_header_center
+    // (the point under the pointer, or pressed, read at the head's end in the unit's place; "" at rest)
+    let reading : signals::Signal[String] = signals::signal("")
+    // (its head as its words come to be: a title or subtitle written as a template shown as it says something, gone as
+    // it says nothing again)
+    let says_title = fn() { chart_fn().title != "" }
+    let says_sub = fn() {
+      let c = chart_fn()
+      c.subtitle != "" || c.reference_label != ""
+    }
+    holder.show(fn() { says_title() || says_sub() || show_header_center || show_header_unit }, fn(head) {
+      sf::style_node(head, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+      head.show(fn() { says_title() || show_header_center || show_header_unit }, fn(r) {
+        sf::style_node(r, fn() { viz_chart_head_row() }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        r.box(fn(w) {
+          sf::style_node(w, fn() { ui::style(w=sf::grow, min_w=viz_zero_len) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          w.show(says_title, fn(t) {
+            sf::read_words_node(t, fn() { chart_fn().title }, fn() { viz_head_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+          }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        |> ignore
+        if show_header_center {
+          r.box(fn(w) {
+            sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+            sf::read_words_node(w, fn() { chart_fn().center }, fn() { viz_count_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
-        }
-        if snap.subtitle != "" || snap.reference_label != "" {
-          head.box(fn(r) {
-            r.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-            sf::style_node(r, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.ACenter) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-            if snap.subtitle != "" {
-              sf::read_words_node(r, fn() { chart_fn().subtitle }, fn() { viz_note_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-            }
-            // (its reference line's words beside a short dash of the line's colour, never run on after a dot)
-            if snap.reference_label != "" {
-              r.box(fn(item) {
-                sf::style_node(item, fn() { viz_legend_item() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-                item.box(fn(dash) {
-                  sf::style_node(dash, fn() { ui::style(w=viz_fixed_len(12.0), h=viz_fixed_len(2.0), radius=.Full, bg=.Accent) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-                }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-                |> ignore
-                sf::read_words_node(item, fn() { chart_fn().reference_label }, fn() { viz_note_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
-              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-              |> ignore
-            }
+        } else if show_header_unit {
+          r.box(fn(w) {
+            sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+            sf::read_words_node(w, fn() {
+              let now = reading.get()
+              if now != "" { now } else { chart_fn().unit }
+            }, fn() { if reading.get() != "" { viz_point_words } else { viz_note_words } }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
-      |> ignore
-    }
+      head.show(says_sub, fn(r) {
+        r.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+        sf::style_node(r, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.ACenter) }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        r.show(fn() { chart_fn().subtitle != "" }, fn(t) {
+          sf::read_words_node(t, fn() { chart_fn().subtitle }, fn() { viz_note_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+        // (its reference line's words beside a short dash of the line's colour, never run on after a dot)
+        r.show(fn() { chart_fn().reference_label != "" }, fn(item) {
+          sf::style_node(item, fn() { viz_legend_item() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          item.box(fn(dash) {
+            sf::style_node(dash, fn() { ui::style(w=viz_fixed_len(12.0), h=viz_fixed_len(2.0), radius=.Full, bg=.Accent) }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          |> ignore
+          sf::read_words_node(item, fn() { chart_fn().reference_label }, fn() { viz_note_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+      }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+    }, loc="src/sfbase/viz_chart_node.pion@stillfail")
     if kind == "hbar" {
       viz_hbar_node(holder, chart_fn)
     } else if kind == "donut" || kind == "pie" {
@@ -1083,7 +1138,7 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
         if c.series.length() > 0 { c.series[0].values } else { vals }
       }, color, 160.0, h)
     } else {
-      viz_cartesian_node(holder, key_prefix, chart_fn)
+      viz_cartesian_node(holder, key_prefix, chart_fn, reading)
     }
     if snap.show_legend && kind != "hbar" && kind != "spark" && kind != "sparkline" {
       viz_legend_node(holder, chart_fn, kind)
@@ -1092,7 +1147,7 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
 }
 
 ///|
-fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () -> VizChart) -> Unit {
+fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () -> VizChart, reading : signals::Signal[String]) -> Unit {
   let pad_b = 8.0
   let pad_l = 8.0
   let pad_r = 10.0
@@ -1203,6 +1258,24 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
           let (ylo, yhi, ts) = domain_of(c)
           viz_cartesian_chart_svg(c, pw, ph, ylo, yhi, ts)
         })
+        // (a point read: under a mouse as it moves over the plot, gone as it leaves; pressed with a finger, till the
+        // next press)
+        let read_at = fn() {
+          match svg_box.pointer_here() {
+            Some((x, y)) => {
+              let c = chart_fn()
+              let (ylo, yhi, _) = dom_now.get()
+              reading.set(viz_chart_reading(c, x, y, plot_w(), plot_h(), ylo, yhi))
+            }
+            None => ()
+          }
+        }
+        // (pointed at as a mouse goes over it, taking no press from what is under it)
+        svg_box.points(.Is(true)).on_pointer_moved(read_at) |> ignore
+        svg_box.reacts(fn() { svg_box.pointer_within() }, fn(within) { if !within && reading.untracked() != "" { reading.set("") } })
+        if ui::pointing() is .Finger {
+          svg_box.on_press(read_at) |> ignore
+        }
         // (the values said over it, in native words, centred over what they say of and held inside the plot)
         svg_box.each(at_once=true, fn() { collections::arr_mapi(marks.get(), fn(i, m) { (i, m) }) }, fn(p) { p.0 }, fn(lbl, p) {
           // (each as wide as its share of the plot, so it stands over what it says of, never pushed off it)
@@ -1239,21 +1312,31 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
           x_row.each(at_once=true, fn() {
             let c = chart_fn()
             let n = c.labels.length()
-            let stride = viz_x_axis_stride(c.labels, plot_w())
-            // (counted back from the last label, so the newest is always said)
             let visible : Array[(Int, String)] = []
-            for idx in 0..<n {
-              if (n - 1 - idx) % stride == 0 {
-                visible.push((idx, c.labels[idx]))
+            if viz_scatter_xs(c) is Some(_) {
+              // (a scatter's at its points' own x: each kept only clear of the one kept before it, by the words' width)
+              let mut right = -1.0e300
+              for idx in 0..<n {
+                let lw = viz_x_label_w(c.labels[idx], plot_w())
+                let (cx, _) = point_at(c, idx, 0.0)
+                let left = sf::dclamp(cx - lw * 0.5, 0.0, sf::dmax(0.0, plot_w() - lw))
+                if left >= right + 4.0 {
+                  visible.push((idx, c.labels[idx]))
+                  right = left + lw
+                }
+              }
+            } else {
+              let stride = viz_x_axis_stride(c.labels, plot_w())
+              // (counted back from the last label, so the newest is always said)
+              for idx in 0..<n {
+                if (n - 1 - idx) % stride == 0 {
+                  visible.push((idx, c.labels[idx]))
+                }
               }
             }
             visible
           }, fn(p) { p.0 }, fn(cell, p) {
-            let box_w_of = fn() -> Double {
-              let w = plot_w()
-              let (_, lbl) = p.get()
-              sf::dmin(w, sf::dmin(sf::dmax(48.0, w * 0.35), sf::dmax(28.0, viz_display_width(lbl).to_double() * 8.0 + 6.0)))
-            }
+            let box_w_of = fn() -> Double { viz_x_label_w(p.get().1, plot_w()) }
             cell.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
             .width(.By(fn() { Some(box_w_of()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
             .offset(.By(fn() {

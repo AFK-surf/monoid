@@ -128,8 +128,25 @@ fn mbui_str_field(j : base_codec::Json, k : String) -> Option[String] {
 fn mbui_num_field(j : base_codec::Json, k : String) -> Option[Double] {
   match base_codec::json_get(j, k) {
     Some(Num(n, _)) => Some(n)
+    // (words that are a number, as the client reads them)
+    Some(Str(s)) =>
+    match base_codec::json_parse(s.trim()) {
+      Ok(Num(n, _)) => Some(n)
+      _ => None
+    }
     _ => None
   }
+}
+
+fn mbui_first_filled(owner : base_codec::Json, keys : Array[String]) -> String {
+  for k in keys {
+    match base_codec::json_get(owner, k) {
+      Some(Arr(a)) if a.length() > 0 => return k
+      Some(Obj(_)) => return k
+      _ => ()
+    }
+  }
+  ""
 }
 
 fn mbui_walk_kids(name : String, owner : base_codec::Json, base : String, keys : Array[String], depth : Int, count : Array[Int]) -> Result[Unit, String] {
@@ -249,12 +266,9 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
         }
       }
       if raw_type == "range_bar" || raw_type == "timeline" {
-        let lanes_key = match base_codec::json_get(node, "lanes") {
-          Some(Arr(_)) => "lanes"
-          _ => match base_codec::json_get(node, "items") {
-            Some(Arr(_)) => "items"
-            _ => "rows"
-          }
+        let lanes_key = match mbui_first_filled(node, ["lanes", "items"]) {
+          "" => "rows"
+          k => k
         }
         match base_codec::json_get(node, lanes_key) {
           Some(Arr(lanes)) if lanes.length() > MBUI_MAX_RANGE_LANES =>
@@ -262,28 +276,25 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
           _ => ()
         }
       }
-      // (the nodes it draws: a container's `children`, `body` and its `items`/`options`, a tab's the same, never data)
-      let keys = if mbui_is_container(raw_type) { ["children", "body", "items", "options"] } else { ["children", "body"] }
-      mbui_walk_kids(name, node, path, keys, depth, count)?
+      // (the one list it draws as nodes, as the client picks it: a container's first of `body`, `children`, `items`,
+      // `options` with any in it; a tabs' `items` else `options`, each tab's own the same way; never data, never a
+      // callout's `body` of words)
+      let child_keys = ["body", "children", "items", "options"]
       if raw_type == "tabs" {
-        let tab_key = match base_codec::json_get(node, "tabs") {
-          Some(Arr(_)) => "tabs"
-          _ => match base_codec::json_get(node, "items") {
-            Some(Arr(_)) => "items"
-            _ => "options"
-          }
-        }
+        let tab_key = mbui_first_filled(node, ["tabs", "items", "options"])
         match base_codec::json_get(node, tab_key) {
           Some(Arr(tabs)) => {
             for i in 0..<tabs.length() {
               match tabs[i] {
-                Obj(_) => mbui_walk_kids(name, tabs[i], path + "." + tab_key + "[" + i.to_string() + "]", ["children", "body", "items", "options"], depth, count)?
+                Obj(_) => mbui_walk_kids(name, tabs[i], path + "." + tab_key + "[" + i.to_string() + "]", [mbui_first_filled(tabs[i], child_keys)], depth, count)?
                 _ => ()
               }
             }
           }
           _ => ()
         }
+      } else if mbui_is_container(raw_type) {
+        mbui_walk_kids(name, node, path, [mbui_first_filled(node, child_keys)], depth, count)?
       }
       match base_codec::json_get(node, "fallback") {
         Some(fb) => match fb {
@@ -315,7 +326,7 @@ pub fn validate_mbui_json(name : String, raw : String) -> Result[Unit, String] {
   let has_root = mbui_has_key(parsed, "root")
   let has_body = mbui_has_key(parsed, "body")
   // (a top-level `items` is an implicit column, as the client draws it)
-  let has_type = mbui_has_key(parsed, "type") || mbui_has_key(parsed, "kind") || mbui_has_key(parsed, "chart") || mbui_has_key(parsed, "children") || mbui_has_key(parsed, "items")
+  let has_type = mbui_has_key(parsed, "type") || mbui_has_key(parsed, "kind") || mbui_has_key(parsed, "chart") || mbui_has_key(parsed, "children") || mbui_has_key(parsed, "items") || mbui_has_key(parsed, "options")
   let has_wasm = mbui_has_key(parsed, "wasm") || mbui_has_key(parsed, "wasm_base64") || mbui_has_key(parsed, "wasmBase64") || mbui_has_key(parsed, "wasm_hex") || mbui_has_key(parsed, "wasmHex")
   if !has_root && !has_body && !has_type && !has_wasm {
     return Err(mbui_err(name, "root", "missing widget root (`root`, `body`, `type`, `children`, or `wasm`/`wasm_hex`)", "Add a `root` (or `body`/`type`/`children`) node or a `wasm`/`wasm_hex` module."))
@@ -336,9 +347,15 @@ pub fn validate_mbui_json(name : String, raw : String) -> Result[Unit, String] {
     }
   }
   if has_root {
+    // (a node, a list of them, or words: what the client draws as a root)
     match base_codec::json_get(parsed, "root") {
-      Some(Obj(_)) | Some(Arr(_)) => ()
-      _ => return Err(mbui_err(name, "root", "`root` must be a node object (or an array of nodes)", "Set `root` to a node such as `{ \"type\": \"card\", \"children\": [...] }`."))
+      Some(Obj(_)) | Some(Arr(_)) | Some(Str(_)) => ()
+      _ => return Err(mbui_err(name, "root", "`root` must be a node object, an array of nodes or text", "Set `root` to a node such as `{ \"type\": \"card\", \"children\": [...] }`."))
+    }
+  } else if has_body {
+    match base_codec::json_get(parsed, "body") {
+      Some(Obj(_)) | Some(Arr(_)) | Some(Str(_)) => ()
+      _ => return Err(mbui_err(name, "body", "`body` must be a node object, an array of nodes or text", "Set `body` to an array of nodes such as `[{ \"type\": \"text\", \"text\": \"...\" }]`."))
     }
   }
   let tree_opt : Option[base_codec::Json] = if has_root {

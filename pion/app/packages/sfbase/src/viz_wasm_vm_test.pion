@@ -285,6 +285,7 @@ test "a mini-program that put its functions in an imported table is let go of as
     unsent: collections::ordered_map_new(),
     state_most: viz_max_state,
     keys_most: viz_max_state_keys,
+    held: false,
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,

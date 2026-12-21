@@ -131,6 +131,29 @@ test("validateMbuiJson matches the client's reading: a node root, a slider's def
   assert.equal(validateMbuiJson("wasm:base64:")?.field, "root");
 });
 
+test("validateMbuiJson counts only the list the client draws: a callout's words no node, the first filled list of a node", () => {
+  const callouts = Array.from({ length: 499 }, (_, i) => ({ type: "callout", body: `w${i}` }));
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "col", children: callouts } })), null);
+  assert.equal(
+    validateMbuiJson(JSON.stringify({ root: { type: "tabs", items: [], options: [{ id: "a", children: [{ type: "slider", key: "x", min: 10, max: 5 }] }] } }))?.field,
+    "root.options[0].children[0].min",
+  );
+  const l65 = Array.from({ length: 65 }, () => ({ label: "L", start: 1, end: 2 }));
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "timeline", lanes: [], items: l65 } }))?.field, "root.items");
+  // (a container's empty first list: its next one drawn and checked)
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "col", children: [], items: [{ type: "slider", key: "x", min: 9, max: 1 }] } }))?.field, "root.items[0].min");
+});
+
+test("validateMbuiJson takes what the client takes as a root and reads numbers written as words", () => {
+  assert.equal(validateMbuiJson(JSON.stringify({ root: "just words" })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ options: [{ type: "text", text: "legacy" }] })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ body: null }))?.field, "body");
+  assert.equal(validateMbuiJson(JSON.stringify({ body: 20 }))?.field, "body");
+  assert.equal(validateMbuiJson(JSON.stringify({ body: "words" })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: "120" } }))?.field, "root.min");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: "20", max: "40", step: "0.5" } })), null);
+});
+
 test("validateMbuiJson errors never repeat what was written: no URL, no JSON, no type name", () => {
   const secret = "https://user@evil.test/cb?token=SECRET123";
   const err = validateMbuiJson(JSON.stringify({ root: { type: "link", url: secret } }));

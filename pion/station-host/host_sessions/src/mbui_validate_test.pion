@@ -139,4 +139,33 @@ test "mbui validate: accepts valid generative UI primitives and rejects malforme
     Err(e) => mbui_must(!e.contains("SECRET123"), "no type echoed: " + e)
     Ok(_) => mbui_must(false, "unknown type refused")
   }
+
+  // Only the list the client draws is counted: a callout's words are no node, a node's first filled list is drawn
+  let cb = StringBuilder::new()
+  cb.write_string("{\"root\":{\"type\":\"col\",\"children\":[")
+  for i in 0..<499 {
+    if i > 0 { cb.write_string(",") }
+    cb.write_string("{\"type\":\"callout\",\"body\":\"w\"}")
+  }
+  cb.write_string("]}}")
+  mbui_must(validate_mbui_json("callouts.mbui", cb.to_string()) is Ok(_), "499 callouts with words in their body")
+  match validate_mbui_json("tabopts.mbui", "{\"root\":{\"type\":\"tabs\",\"items\":[],\"options\":[{\"id\":\"a\",\"children\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":10,\"max\":5}]}]}}") {
+    Err(e) => mbui_must(e.contains("[field: root.options[0].children[0].min]"), "tabs: options drawn where items is empty: " + e)
+    Ok(_) => mbui_must(false, "tabs: options drawn where items is empty")
+  }
+  let li = StringBuilder::new()
+  li.write_string("{\"root\":{\"type\":\"timeline\",\"lanes\":[],\"items\":[")
+  for i in 0..<65 {
+    if i > 0 { li.write_string(",") }
+    li.write_string("{\"label\":\"L\",\"start\":1,\"end\":2}")
+  }
+  li.write_string("]}}")
+  mbui_must(validate_mbui_json("tl.mbui", li.to_string()) is Err(_), "timeline: items drawn where lanes is empty")
+
+  // What the client takes as a root, and numbers written as words
+  mbui_must(validate_mbui_json("sroot.mbui", "{\"root\":\"just words\"}") is Ok(_), "a root of words")
+  mbui_must(validate_mbui_json("topts.mbui", "{\"options\":[{\"type\":\"text\",\"text\":\"legacy\"}]}") is Ok(_), "top-level options")
+  mbui_must(validate_mbui_json("bnull.mbui", "{\"body\":null}") is Err(_), "body null")
+  mbui_must(validate_mbui_json("bnum.mbui", "{\"body\":20}") is Err(_), "body number")
+  mbui_must(validate_mbui_json("smin3.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":\"120\"}}") is Err(_), "slider min written as words past 100")
 }
