@@ -301,6 +301,8 @@ class PlanPionUiTest(unittest.TestCase):
             "station/src/agents/runtime.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/move_member.pion",
+            "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
         ):
@@ -1993,6 +1995,8 @@ class MainPlanTest(unittest.TestCase):
             "station/test/fixtures/vault-vectors.json",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/move_member.pion",
+            "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/scheduling_door.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",

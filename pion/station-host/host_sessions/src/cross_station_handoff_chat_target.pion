@@ -421,6 +421,7 @@ fn handoff_handle_chat_prepare(
     ("receivedAt", sql_db::int64_to_json(now_ms)),
     ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
     ("reason", base_codec::json_str(reason)),
+    ("resumeUnanswered", base_codec::json_bool(prop(request, "resumeUnanswered") is Bool(true))),
     ("note", base_codec::json_str(note)),
     ("origin", base_codec::json_obj([
       ("station", base_codec::json_str(peer)),
@@ -559,9 +560,9 @@ fn handoff_chat_activate_db(
         Err(e) => return Err(e.message)
       }
     }
-    // P2-1: only fallback-queue the latest person message or incoming letter on `rate_limit` when unanswered.
+    // P2-1: fallback-queue the latest person message or incoming letter on `rate_limit` or explicit `resumeUnanswered` when unanswered.
     let reason = field(meta, "reason")
-    if reason == "rate_limit" {
+    if reason == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true) {
       let has_pending = match t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]) {
         Ok(Some(_)) => true
         _ => false
