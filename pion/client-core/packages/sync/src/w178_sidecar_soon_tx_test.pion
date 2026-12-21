@@ -137,7 +137,7 @@ fn w178_scene(count : Int, check_batch : Bool) -> String {
   let early = hb_count(sh, from, "COMMIT")
   if check_batch {
     wpk_must(db.has_soon_open() && early == 0, "no early commit: " + early.to_string())
-    wpk_must(calls == [0, 0, count, count], "only the atomic project pair")
+    wpk_must(calls == [0, 0, 0, 0], "all preferences staged")
   }
   wpk_ok(db.flush_soon(), "finish")
   let elapsed = clock_monotonic_us() - start
@@ -149,7 +149,7 @@ fn w178_scene(count : Int, check_batch : Bool) -> String {
   wpk_must(busy == 0L && frames > 0L && frames == done, "physical WAL frames")
   if check_batch {
     wpk_must(commits == 1 && !db.has_soon_open(), "single commit")
-    wpk_must(calls == [1, 1, count, count] && writes == 2 + count * 2, "four preferences")
+    wpk_must(calls == [1, 1, 1, 1] && writes == 4, "four preferences")
   }
   wpk_must(cmr_count(db) == count && cms_count(db) == 2, "marks and both station totals before reopen")
   let folders = base_codec::json_stringify(c.folder_doc(CO_WS))
@@ -175,6 +175,7 @@ fn w178_scene(count : Int, check_batch : Bool) -> String {
   }
   if count > 1 {
     let bound = bytes[0] + bytes[1] + bytes[2] + bytes[3]
+    cw_say("W179_PROJECTS " + (calls[2] + calls[3]).to_string() + " " + (bytes[2] + bytes[3]).to_string())
     cw_say("W178 " + early.to_string() + " " + commits.to_string() + " " + writes.to_string() + " " + bound.to_string() + " " + calls[0].to_string() + " " + bytes[0].to_string() + " " + frames.to_string() + " " + steps.to_string() + " " + elapsed.to_string() + " " + digest)
   }
   digest
@@ -256,6 +257,10 @@ test "w178 lost batch invalidates named and linked records and rewrites every pa
   wpk_ok(c.cache_step_in_soon_tx(fn(b) { store::put_meta_in_burst(b, "unrelated", "1") }), "other batch")
   wpk_ok(db.flush_soon(), "other commit")
   wpk_must(db.soon_commit_count() > tentative.soon_commits && db.soon_rollback_count() != tentative.soon_losses, "both counters moved")
+  c.project_transport_changed(CO_WS, CO_ST)
+  wpk_must(!c.projects_info.contains(CO_WS), "transport discarded lost projects")
+  c.project_transport_changed(CO_WS, CO_ST)
+  wpk_must(!c.projects_info.contains(CO_WS), "transport kept absent projects cold")
   let cold = c.projects_info_of(CO_WS)
   wpk_must(!physical_equal(tentative, cold) && !cold.loaded.contains(CO_ST) && project() == prior, "reload projects after loss")
   update(cold)
@@ -317,4 +322,98 @@ test "w178 explicit flushes and preferences still commit immediately" {
   d.close()
   db.close()
   sh.dispose()
+}
+
+fn w178_pair_db(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, writes : Array[Int]) -> sql::Sql {
+  seed_empty_account(sh, "pair")
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
+      writes[0] += 1
+      if writes[0] == 2 { return shell::AskResult::Err(shell::ShellError::{ message: "second preference failed" }) }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  wpk_ok(store::open_account_db(bridge, "pair"), "open pair").db
+}
+
+test "w178 unchanged preference pair stays cold and a restricted pair rolls back together" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let writes = [0]
+  let db = w178_pair_db(rt, sh, writes)
+  let pairs = [("one","1"), ("choice:usual:two","2")]
+  let save = fn() { store::pref_put_many_soon_staged(db, CO_WS, pairs, history_commit_timer(rt)) }
+  let start = sh.ran.length()
+  wpk_must(save() is sql::SqlResult::Err(_) && writes[0] == 2, "second write failed")
+  wpk_must(hb_count(sh, start, "ROLLBACK TO") == 1 && om_int(db, "SELECT count(*) FROM workspace_pref WHERE key IN ('one','choice:usual:two')") == 0, "savepoint restored both")
+  wpk_must(!db.has_soon_open() && !db.in_savepoint(), "failed cold batch closed")
+  wpk_ok(save(), "retry pair")
+  wpk_ok(db.flush_soon(), "commit pair")
+  for pair in pairs {
+    wpk_must(wpk_ok(store::get_workspace_pref(db, CO_WS, pair.0), "warm") == Some(pair.1), "retry persisted")
+  }
+  let batch = db.soon_batch()
+  wpk_ok(save(), "unchanged")
+  wpk_must(!db.has_soon_open() && db.soon_batch() == batch && writes[0] == 4, "no new transaction")
+  db.close()
+  sh.dispose()
+}
+
+test "w178 failed preference pair leaves a shared batch and its outer savepoint intact" {
+  for nested in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let writes = [0]
+    let db = w178_pair_db(rt, sh, writes)
+    let schedule = history_commit_timer(rt)
+    wpk_ok(store::pref_put_soon_staged(db, CO_WS, "prior", "7", schedule), "stage prior")
+    let outer = sql::Burst::new(db)
+    if nested { wpk_ok(outer.begin(), "outer savepoint") }
+    let owner = if nested { outer } else { sql::Burst::in_step(db) }
+    wpk_ok(store::put_meta_in_burst(owner, "mirror", "held"), "prior meta")
+    let losses = db.soon_rollback_count()
+    let second = if nested { "two" } else { "choice:usual:two" }
+    let failed = store::pref_put_many_soon_staged(db, CO_WS, [("one","1"), (second,"2")], schedule)
+    wpk_must(failed is sql::SqlResult::Err(_) && writes[0] == 2, "second write failed")
+    wpk_must(db.has_soon_open() && db.in_savepoint() == nested && db.soon_rollback_count() == losses, "owner intact")
+    let check = "SELECT count(*) FROM workspace_pref WHERE key IN ('one','two','choice:usual:two')"
+    wpk_must(om_int(db, check) == 0 && store::pref_pending_get(db, CO_WS, "prior") == Some("7"), "only pair rolled back")
+    if nested { wpk_ok(outer.commit(), "commit outer") } else { wpk_ok(db.flush_soon(), "commit shared") }
+    wpk_must(!db.has_soon_open() && !db.in_savepoint() && db.soon_rollback_count() == losses, "owner committed")
+    db.close()
+    let d = css_real_db(sh, "pair")
+    wpk_must(om_int(d, check) == 0, "pair absent after reopen")
+    wpk_must(wpk_ok(store::get_meta(d, "mirror"), "mirror") == Some("held"), "meta persisted")
+    wpk_must(wpk_ok(store::get_workspace_pref(d, CO_WS, "prior"), "prior") == Some("7"), "prior persisted")
+    d.close()
+    sh.dispose()
+  }
+}
+
+test "w178 folders subscribers see retraction even after an unrelated commit" {
+  for later in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = co_open(rt, sh, "retract", 0)
+    let db = c.db
+    wpk_must(c.folder_take(CO_WS, w178_folder("old")).is_some(), "old")
+    let initial = dp_value(dp_sub(c, 79, "folders", ",\"scope\":\"" + CO_WS + "\""))
+    let _ = c.drain_pending_wire_events()
+    wpk_must(c.folder_take(CO_WS, w178_folder("tentative"), defer_commit=true).is_some(), "stage")
+    guard ak_said(c, 79) is Some((first, _)) else { panic("no tentative folders") }
+    wpk_must(base_codec::json_stringify(dp_value(first)).contains("tentative"), "pending visible")
+    sh.fail_commits = 1
+    wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+    if later {
+      wpk_ok(c.put_workspace_pref_soon_staged(CO_WS, "unrelated", "1"), "unrelated")
+      wpk_ok(db.flush_soon(), "later commit")
+    }
+    c.folders_sync_soon_losses()
+    guard ak_said(c, 79) is Some((last, _)) else { panic("no retraction") }
+    wpk_must(base_codec::json_stringify(dp_value(last)) == base_codec::json_stringify(initial), "old folders restored")
+    c.folders_sync_soon_losses()
+    wpk_must(c.chats_windows.folder_soon_ws.is_empty() && ak_said(c, 79).is_none(), "one retraction")
+    db.close()
+    sh.dispose()
+  }
 }

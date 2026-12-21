@@ -27,6 +27,7 @@ fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) 
 
 /// Clear non-generation-guarded history link state when a deferred transaction rolls back.
 fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
+  self.folders_sync_soon_losses()
   let h = self.history
   let losses = self.db.soon_rollback_count()
   if h.soon_losses_db_id != self.db.id {
@@ -72,6 +73,11 @@ fn ClientCore::put_workspace_pref_soon(self : ClientCore, ws : String, key : Str
 fn ClientCore::put_workspace_pref_soon_staged(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
   let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
   store::pref_put_soon_staged(self.db, ws, key, raw, history_commit_timer(self.rt), deadline_ms=deadline)
+}
+
+fn ClientCore::put_workspace_prefs_soon_staged(self : ClientCore, ws : String, pairs : Array[(String, String)]) -> sql::SqlResult[Unit] {
+  let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
+  store::pref_put_many_soon_staged(self.db, ws, pairs, history_commit_timer(self.rt), deadline_ms=deadline)
 }
 
 fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Unit] {

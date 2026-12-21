@@ -128,8 +128,10 @@ test "w174 SQLite BINARY and staged range checks agree across Unicode planes" {
 }
 
 test "w174 heard cursors survive lazy and nested savepoint rollback and commit" {
-  for nested in [false, true] {
-    for op in ["put", "delete", "heard", "workspace", "prefs-only"] {
+  for mode in ["lazy", "release inner", "release outer", "commit both"] {
+    let nested = mode != "lazy"
+    let ops = if mode == "commit both" { ["put", "delete"] } else { ["put", "delete", "heard", "workspace", "prefs-only"] }
+    for op in ops {
       let rt = effect::Runtime::new()
       let sh = sqlite_shell::SqliteShell::new(rt)
       let c = or_core(rt, sh, op)
@@ -148,13 +150,33 @@ test "w174 heard cursors survive lazy and nested savepoint rollback and commit" 
         _ => run_drop_plan_in_burst(b, [("DELETE FROM workspace_pref WHERE workspace = ?", [base_codec::json_str("ws")])])
       }, op)
       wpk_must(store::heard_pending_count(db) == 0, "displaced " + op)
-      if nested { wpk_ok(b.commit(), "release") }
-      outer.rollback()
-      wpk_must(store::heard_pending_get(db, "ws", key) == Some("\"42\"") && store::pref_pending_get(db, "ws", "other") == Some("1"), "restored " + op)
-      wpk_ok(db.flush_soon(), "commit")
+      let restored = fn() -> Bool {
+        store::heard_pending_get(db, "ws", key) == Some("\"42\"") && store::pref_pending_get(db, "ws", "other") == Some("1")
+      }
+      if mode == "release outer" || mode == "commit both" {
+        if mode == "release outer" {
+          b.rollback()
+          wpk_must(restored(), "inner rollback " + op)
+        } else {
+          wpk_ok(b.commit(), "release inner")
+        }
+        // Outside in_soon_tx, releasing the last savepoint also flushes the batch.
+        wpk_ok(outer.commit(), "release outer")
+        wpk_must(!db.has_soon_open() && store::heard_pending_count(db) == 0 && store::pref_pending_count(db) == 0, "outer commit flushed " + op)
+      } else {
+        if nested { wpk_ok(b.commit(), "release inner") }
+        outer.rollback()
+        wpk_must(restored(), "restored " + op)
+        wpk_ok(db.flush_soon(), "commit")
+      }
+      let expected = if mode != "commit both" { Some("\"42\"") } else if op == "put" { Some("\"43\"") } else { None }
+      wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", key), "persisted heard") == expected &&
+        wpk_ok(store::get_workspace_pref(db, "ws", "other"), "persisted other") == Some("1"), "persisted " + mode + op)
       db.close()
       let reopened = css_real_db(sh, op)
-      wpk_must(store::heard_read(reopened, "ws", "ws/st") == Some("42"), "persisted " + op)
+      wpk_must(wpk_ok(store::get_workspace_pref(reopened, "ws", key), "reopened heard") == expected &&
+        wpk_ok(store::get_workspace_pref(reopened, "ws", "other"), "reopened other") == Some("1"), "reopened " + mode + op)
+      if mode != "commit both" { wpk_must(store::heard_read(reopened, "ws", "ws/st") == Some("42"), "cursor " + op) }
       reopened.close()
       sh.dispose()
     }

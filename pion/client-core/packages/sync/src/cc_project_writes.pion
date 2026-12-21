@@ -312,14 +312,14 @@ fn ClientCore::drop_project_lanes(self : ClientCore, ws_scope : Option[String]) 
 /// picks again. After dispatch only the original transport can settle the write.
 fn ClientCore::project_transport_changed(self : ClientCore, ws : String, st : String) -> Unit {
   let lane = self.project_lanes.get(ws)
-  match self.projects_info.get(ws) {
+  match self.projects_info_cached(ws) {
     Some(info) => {
       info.loaded.remove(st)
       let seq = info.req_seq.get(st).unwrap_or(0) + 1
       info.req_seq.set(st, seq)
       if self.project_needs_read(ws, st) {
         let _ = self.rt.fork_quiet_named("projects:read-link", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-          match self.projects_info.get(ws) {
+          match self.projects_info_cached(ws) {
             Some(now) if physical_equal(now, info) && info.req_seq.get(st) == Some(seq) && self.project_needs_read(ws, st) => self.fetch_projects_info(st)
             _ => ()
           }

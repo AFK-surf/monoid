@@ -46,6 +46,8 @@ test "w177 personal_arc rereads only the affected station and reuses the combine
   gp_must(cw.arc_folders.length() == 29, "archive only drops one station")
   let next = w177_rows(core, stations)
   gp_must(next.length() == first.length() - 1 && !physical_equal(next, first), "archive visible")
+  let full = wpk_ok(store::query_personal_folder_rows(core.db, stations), "full folder rows")
+  gp_must(arc_apart_rows_eq(next, full), "all 17 columns in SQL order")
   core.db.indexes_later.set("chat_pin_folder", true)
   let later = w177_rows(core, stations)
   gp_must(cw.arc_folders.length() == 60 && !physical_equal(next, later), "mode isolation")
@@ -78,4 +80,25 @@ test "w177 personal_arc folder deletion at fixed generation matches a cold list"
   core.rows_memo = views::RowsMemo::new()
   core.chats_windows.forget_made()
   gp_must(base_codec::json_stringify(after) == base_codec::json_stringify(carry_value(core, 40)), "stale body")
+}
+
+test "w177 personal_arc keeps at most 128 station entries and reloads evictions" {
+  let (core, shell) = pa_core(effect::Runtime::new(), false)
+  let cw = core.chats_windows
+  let stations : Array[String] = []
+  for i in 0..<132 { stations.push(pa_station(i)) }
+  let all = w177_rows(core, stations)
+  gp_must(cw.arc_folders.length() == 128 && cw.arc_folders_prev.length() <= 128, "bounded")
+  gp_must(arc_apart_rows_eq(all, wpk_ok(store::query_personal_folder_rows(core.db, stations), "full")), "full after eviction")
+  let active = [stations[20]]
+  let evicted = [stations[0]]
+  let start = shell.ran.length()
+  let hot = w177_rows(core, active)
+  gp_must(shell.ran.length() == start, "retained station")
+  let cold = w177_rows(core, evicted)
+  gp_must(shell.ran.length() == start + 1 && cw.arc_folders.length() == 128, "evicted station reread")
+  gp_must(arc_apart_rows_eq(cold, wpk_ok(store::query_personal_folder_rows(core.db, evicted), "cold")), "evicted rows")
+  gp_must(arc_apart_rows_eq(hot, wpk_ok(store::query_personal_folder_rows(core.db, active), "hot")), "active rows")
+  core.db.close()
+  shell.dispose()
 }
