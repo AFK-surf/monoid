@@ -383,8 +383,9 @@ fn trim_trailing_slash(s : String) -> String {
 }
 
 // Relative path of `path` strictly under `root`, rejecting empty, `.` and `..` segments.
-fn relative_under(root : String, path : String) -> Result[String, String] {
-  let base = trim_trailing_slash(root)
+fn relative_under(root : String, raw_path : String) -> Result[String, String] {
+  let path = local_slashes(raw_path)
+  let base = trim_trailing_slash(local_slashes(root))
   let prefix = if base == "/" { "/" } else { base + "/" }
   if !path.starts_with(prefix) || path.length() <= prefix.length() { return Err(path + " is not the machine's") }
   let rel = path.slice(prefix.length(), path.length())
