@@ -32,10 +32,10 @@ test "chats marks agent completion updates status with unread and keeps trigger 
     let _ = ctu_upsert(fast, TS_ST, idle)
     let _ = ctu_force_full_upsert(full, TS_ST, idle)
     let ran = ctu_ran_slice(a, from)
-    let stmt = if active { sql_chat_update_json_active_status_unread } else { sql_chat_update_json_status_unread }
+    let stmt = if active { sql_chat_targeted_update(["last_active", "state", "running", "tone", "unread"]) } else { sql_chat_targeted_update(["state", "running", "tone", "unread"]) }
     cue_must(ctu_has_stmt(ran, stmt) && !ctu_has_insert_chat(ran), "combined template")
     cue_must(cm_state(fast) == cm_state(full), "completion parity")
-    pcb_plan(fast.db, stmt, if active { 12 } else { 11 }, "SEARCH chat")
+    pcb_plan(fast.db, stmt, if active { 10 } else { 9 }, "SEARCH chat")
   }
   a.dispose()
   b.dispose()
