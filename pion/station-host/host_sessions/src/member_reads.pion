@@ -216,7 +216,7 @@ pub fn answer_read_at_with_cancel(
     ("op", base_codec::json_str(op)), ("args", base_codec::json_obj(fields)), ("lang", base_codec::json_str(lang)),
     ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr(states)), ("clientKeys", base_codec::json_arr([])),
   ])
-  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/", memory_cache=Some(conn.memory_cache))
+  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, peer_path_sep(), memory_cache=Some(conn.memory_cache))
   // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
   if op == "usage" || op == "outflowUsage" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))

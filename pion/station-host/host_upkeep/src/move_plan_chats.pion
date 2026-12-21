@@ -176,14 +176,16 @@ fn chat_external_cannot(
   members : Array[Map[String, base_codec::Json]],
 ) -> Option[String] {
   if data == "" { return None }
-  let sessions_root = if data.ends_with("/") { data + "sessions" } else { data + "/sessions" }
+  let root = slashed(data)
+  let sessions_root = if root.ends_with("/") { root + "sessions/" } else { root + "/sessions/" }
   for m in members {
     match sql_db::row_val(m, "archived_at") {
       Null => ()
       _ => continue
     }
     let wd = match sql_db::row_val(m, "workspace") { Str(s) => s; _ => "" }
-    if wd == "" || wd.starts_with(sessions_root) || linked_room_match(data, wd) { continue }
+    let path = slashed(wd)
+    if wd == "" || path.starts_with(sessions_root) || linked_room_match(data, path) { continue }
     let mk = match sql_db::row_val(m, "key") { Str(s) => s; _ => "" }
     let mt = match sql_db::row_val(m, "title") { Str(s) if s != "" => s; _ => short_chat_key(mk) }
     return Some(why_in(lang, "filesOutside", [("chat", mt), ("dir", wd)]))

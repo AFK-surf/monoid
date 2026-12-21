@@ -9,6 +9,11 @@ import "station_sys"
 
 let LEGACY_WS_MAX_ROWS : Int = 1000
 
+// Compare stored paths with station_sys::realpath without collapsing dot or empty components.
+fn local_slashes(path : String, sep~ : String = peer_path_sep()) -> String {
+  if sep == "\\" { path.replace("\\", "/") } else { path }
+}
+
 fn ws_path_has_traversal(path : String) -> Bool {
   let b = path.to_bytes()
   for i in 0..<b.length() {
@@ -46,8 +51,8 @@ fn ws_canonicalize_existing_ancestor(target : String) -> Result[String, String] 
   let mut steps = 0
   while steps < 64 {
     steps = steps + 1
-    let parent = nodepath::dirname("/", cur)
-    let base = nodepath::basename("/", cur)
+    let parent = nodepath::dirname(peer_path_sep(), cur)
+    let base = nodepath::basename(peer_path_sep(), cur)
     if parent == cur || base == "" {
       return Err("no existing ancestor for workspace path")
     }
@@ -61,7 +66,7 @@ fn ws_canonicalize_existing_ancestor(target : String) -> Result[String, String] 
           parts.push(tail[ti])
           ti = ti - 1
         }
-        return Ok(nodepath::join("/", parts))
+        return Ok(local_slashes(nodepath::join(peer_path_sep(), parts)))
       }
       Err(code) if code == -2 => ()
       Err(code) => return Err("realpath failed for ancestor (" + code.to_string() + ")")

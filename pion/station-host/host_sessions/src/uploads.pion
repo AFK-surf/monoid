@@ -431,8 +431,9 @@ fn within_or_at(path : String, dir : String) -> Bool { path == dir || path.start
 // The room of a chat whose workspace is `ws`, as it really is (path_guard.pion `session_room_of_path`): the
 // `<data>/sessions/<kind>/<id>` it is named in (the data directory as named or as it really is), None for a workspace
 // outside the data directory, which has none.
-fn room_of(data : String, ws : String) -> Option[String] {
-  for root in [data, real_dir(data)] {
+fn room_of(data : String, workspace : String) -> Option[String] {
+  let ws = local_slashes(workspace)
+  for root in [local_slashes(data), real_dir(data)] {
     let sessions = root + "/sessions"
     if !ws.starts_with(sessions + "/") { continue }
     let parts = ws.slice(sessions.length() + 1, ws.length()).split("/")
@@ -668,11 +669,9 @@ fn same_dir(a : String, b : String) -> Bool {
 fn rel_in(raw : String, named_dir : String, real_dir_path : String, sep~ : String = peer_path_sep()) -> Option[String] {
   // Agent posts use native separators, while member uploads append "/uploads".
   // Keep dot and empty components visible to inside_dir.
-  let (path, dir, real) = if sep == "\\" {
-    (raw.replace("\\", "/"), named_dir.replace("\\", "/"), real_dir_path.replace("\\", "/"))
-  } else {
-    (raw, named_dir, real_dir_path)
-  }
+  let path = local_slashes(raw, sep=sep)
+  let dir = local_slashes(named_dir, sep=sep)
+  let real = local_slashes(real_dir_path, sep=sep)
   if inside_dir(path, dir) { return Some(path.slice(dir.length() + 1, path.length())) }
   if inside_dir(path, real) { return Some(path.slice(real.length() + 1, path.length())) }
   if !inside_dir(path, "") { return None }
@@ -707,7 +706,19 @@ fn same_there(from : String, name : String, dest : String, as_name : String) -> 
 // anything (true): a file of that name there already is the same one sent again (false), or a conflict; Err("") where
 // the disks do not let it be linked there (another disk, or one with no links).
 fn publish_into(from : String, name : String, dest : String, as_name : String) -> Result[Bool, String] {
-  match station_sys::publish_noreplace_under_nofollow("/", from.slice(1, from.length()) + "/" + name, dest.slice(1, dest.length()) + "/" + as_name) {
+  // A Windows volume has no common "/" root. Staged uploads and chat files normally share the data directory.
+  let root = if peer_path_sep() == "\\" { nodepath::dirname("\\", from) } else { "/" }
+  let prefix = if root.ends_with("/") { root } else { root + "/" }
+  let result = if from == dest {
+    station_sys::publish_noreplace_under_nofollow(from, name, as_name)
+  } else if from.starts_with(prefix) && dest.starts_with(prefix) {
+    let src = from.slice(prefix.length(), from.length()) + "/" + name // cap: strip only the matched source root
+    let dst = dest.slice(prefix.length(), dest.length()) + "/" + as_name // cap: strip only the matched destination root
+    station_sys::publish_noreplace_under_nofollow(root, src, dst)
+  } else {
+    Err(-8)
+  }
+  match result {
     Ok(_) => Ok(true)
     Err(_) if station_sys::lstat_raw(dest + "/" + as_name) is Some(_) => same_there(from, name, dest, as_name)
     Err(_) => Err("")
@@ -791,12 +802,12 @@ fn find_archived_message_attachments(
   if items.length() == 0 { return out }
   let wss : Array[String] = []
   match db.all("SELECT s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid", [sql_db::int64_to_json(thread)]) {
-    Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => wss.push(ws); _ => () } } }
+    Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => wss.push(local_slashes(ws)); _ => () } } }
     Err(_) => return out
   }
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<items.length() {
-    let path = match base_codec::json_get(items[i], "path") { Some(Str(p)) => p; _ => "" }
+    let path = match base_codec::json_get(items[i], "path") { Some(Str(p)) => local_slashes(p); _ => "" }
     if path == "" { continue }
     for ws in wss {
       let up = ws + "/uploads"
