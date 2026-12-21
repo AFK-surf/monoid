@@ -222,6 +222,7 @@ pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en"
 
 // The views the pictures and tests open beyond a page's own list.
 fn stage(a : App, page : String) -> Unit {
+  if page == "adopt_byod" || page == "audit_operator" { a.me = json(obj([("name", q("Demo Admin"))])) }
   match page {
     "workspace_detail" | "workspace_infra" | "workspace_settings" | "accessAdd" | "intervene" | "workspace_client" | "workspace_client_daily" | "workspace_client_auditor" | "clientAudience" | "clientReset" => {
       a.page = "workspaces"
@@ -354,6 +355,19 @@ fn stage(a : App, page : String) -> Unit {
       for pair in [("org.grant.add", "infra_admin"), ("org.grant.remove", "r_compliance")] {
         let detail = obj([("role_id", q(pair.1)), ("scope_type", q("org")), ("scope_id", q(a.org))])
         a.recent.push(json(obj([("action", q(pair.0)), ("actor_email", q("lin@example.com")), ("target_label", q(pair.1 + ":org")), ("detail", q(detail)), ("created_at", demo_now.to_string())])))
+      }
+    }
+    "adopt_byod" => {
+      a.page = "workspaces"
+      let required = obj([("provision_keys", "2"), ("rigs", "3"), ("unclaimable_stations", "1"), ("managed_stations", "0")])
+      open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("byod_required", required), ("unclaimed_stations", demo_unclaimed())])))
+    }
+    "audit_operator" => {
+      a.page = "audit"
+      a.events = []
+      for target in ["Studio North", "Design Lab", "Build Tools"] {
+        let at = demo_now - a.events.length() * 1720
+        a.events.push(json(obj([("actor_sub", q("operator")), ("action", q("org.workspace.adopt")), ("target_label", q(target)), ("created_at", at.to_string())])))
       }
     }
     "adopt_preview" => { a.page = "workspaces"; open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("guests", "[]"), ("unclaimed_stations", demo_unclaimed())]))) }

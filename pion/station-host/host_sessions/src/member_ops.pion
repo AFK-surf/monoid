@@ -402,7 +402,10 @@ fn post_mode(w : World, owner : TurnOwner, pool : WaitPool, plane : Option[host_
 
 fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upkeep::ElevationDoor, ask : host_mesh::MemberAsk, changed : () -> Unit) -> host_http::Reply {
   let words = member_words(w, owner.data, ask.headers)
-  if !ask.viewer.manages() { return said(403, words.tr("station.elevation.managersOnly", [])) }
+  if !ask.viewer.manages_station() {
+    if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+    return said(403, words.tr("station.elevation.managersOnly", []))
+  }
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
     Ok(j) => j
     Err(_) => return said(400, "invalid JSON")

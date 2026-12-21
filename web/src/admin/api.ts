@@ -5,6 +5,7 @@ export { ApiError } from "./error.ts";
 import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
+import { BYOD_RESOURCES, type ByodCounts, type PreviewStation } from "./org-migration.ts";
 import { afterWrite } from "./store.ts";
 import type { AdminWorkspace, AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
@@ -55,6 +56,7 @@ const WORDS: Record<string, string> = {
   referral_ineligible: "core-misc.cloud.referral_ineligible",
   not_beta: "core-misc.cloud.not_beta",
   invalid_limits: "core-misc.cloud.invalid_limits",
+  org_byod_required: "web-pages.admin.orgs.error.org_byod_required",
   already_in_org: "web-pages.admin.orgs.error.already_in_org",
   workspace_in_other_org: "web-pages.admin.orgs.error.workspace_in_other_org",
   locked_workspace_must_unlock_first: "web-pages.admin.orgs.error.locked_workspace_must_unlock_first",
@@ -193,6 +195,16 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
 }
 
 type AdoptInput = { workspace: string; preserve_ui_config?: boolean; claim_stations?: boolean };
+type AdoptionPreview = {
+  workspace: string;
+  adopted: false;
+  guests: Guest[];
+  unclaimed_stations: PreviewStation[];
+  // Older clouds omit both fields.
+  byod_required?: ByodCounts | null;
+  shared_stations?: PreviewStation[];
+};
+const stationList = (rows: unknown) => Array.isArray(rows) && rows.every((s) => s && text(s.id) && typeof s.name === "string");
 type Guest = { sub: string | null; email: string; role: string };
 
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
@@ -203,11 +215,12 @@ export const admin = {
     post<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/members/import`, { emails },
       (a) => texts(a.joined) && texts(a.invited) && texts(a.already) && texts(a.suspended)),
   async previewAdoptWorkspace(sub: string, orgId: string, input: { workspace: string }) {
-    const a = await call<{ workspace: string; adopted: false; guests: Guest[]; unclaimed_stations: { id: string; name: string }[] }>(
-      sub, "POST", `/v1/admin/orgs/${at(orgId)}/adopt`, { workspace: input.workspace, dry_run: true });
+    const a = await call<AdoptionPreview>(sub, "POST", `/v1/admin/orgs/${at(orgId)}/adopt`, { workspace: input.workspace, dry_run: true });
+    const counts = a.byod_required;
     if (a.workspace !== input.workspace || a.adopted !== false || !Array.isArray(a.guests) ||
       !a.guests.every((g) => g && typeof g.email === "string" && (g.sub === null || text(g.sub)) && text(g.role)) ||
-      !Array.isArray(a.unclaimed_stations) || !a.unclaimed_stations.every((s) => s && text(s.id) && typeof s.name === "string")) {
+      !stationList(a.unclaimed_stations) || (a.shared_stations !== undefined && !stationList(a.shared_stations)) ||
+      (counts != null && !BYOD_RESOURCES.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0))) {
       throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
     }
     return a;

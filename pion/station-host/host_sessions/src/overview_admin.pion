@@ -111,12 +111,14 @@ fn finalize_overview_json(
   manages : Bool,
   assets : String,
   can_request_permission : Bool = true,
+  manages_station : Option[Bool] = None,
 ) -> base_codec::Json {
   if let Some(h) = connects {
     if let Some(service) = h.screen_service { overview.push(("screenService", service.view(manages))) }
     if let Some(grants) = h.permission_overview(can_request_permission) { overview.push(("permissions",grants)) }
   }
-  if let Some(elev) = elevation { overview.push(("elevation", elev.view(manages))) }
+  let elev_manage = match manages_station { Some(m) => m; None => manages }
+  if let Some(elev) = elevation { overview.push(("elevation", elev.view(elev_manage))) }
   append_overview_built_at(overview, assets)
   base_codec::json_obj(overview)
 }
@@ -143,6 +145,7 @@ fn build_overview_fields(
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
   let manages = match viewer { Some(v) => v.manages(); None => true }
+  let manages_station = match viewer { Some(v) => v.manages_station(); None => true }
   let seen_connects = scoped_connect_ids(cfg, sight)
   let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
     Ok(pair) => pair
@@ -378,7 +381,7 @@ fn build_overview_fields(
     None => ()
   }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
-  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
+  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission, manages_station=Some(manages_station)))
 }
 
 // A resumed event stream reads the same inputs as a publication. Keep the

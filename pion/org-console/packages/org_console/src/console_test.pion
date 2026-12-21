@@ -3788,3 +3788,95 @@ test "a direct audit visit reads names before showing custom grants" {
   if !t.find("Operations · Field").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
   t.dispose()
 }
+
+test "enabling personal devices refreshes the preview and keeps the import choices" {
+  let sent : Array[String] = []
+  let a = sample("adopt_byod", false, send=fn(s) { sent.push(s) })
+  stage(a, "adopt_byod")
+  a.reach = "t_client"
+  a.preserve_ui_config = false
+  a.claim_stations = true
+  a.checked = true
+  if !adopt_blocked(a) || allowed(a) || byod_notice(a).contains(tr(a, "byod.managed_stations").replace("{n}", "0")) { panic("blocked preview") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.find(tr(a, "confirm")).is_some() { panic("premature confirmation") }
+  match t.find_last(tr(a, "enableByod")) { Some(at) => t.tap(at.0, at.1), None => panic("missing settings action") }
+  let patch = last(sent)
+  if str(patch, "method") != "PATCH" || str(patch, "path") != "/v1/orgs/" + a.org || str(get(patch, "body"), "allow_byod_station") != "true" { panic(patch.stringify()) }
+  ok(a, "{}")
+  let req = last(sent)
+  let body = get(req, "body")
+  if str(a.info, "allow_byod_station") != "true" || !writer(a) || str(req, "method") != "POST" || str(req, "path") != "/v1/orgs/" + a.org + "/workspaces/adopt" { panic(req.stringify()) }
+  if str(body, "workspace") != "ws_studio" || str(body, "dry_run") != "true" || str(body, "team_id") != "t_client" || str(body, "claim_stations") != "true" || str(body, "preserve_ui_config") != "false" { panic(body.stringify()) }
+  ok(a, obj([("workspace", q("ws_studio")), ("byod_required", "null"), ("shared_stations", "[]"), ("unclaimed_stations", demo_unclaimed())]))
+  t.frame(ms=300.0)
+  if !t.find(tr(a, "confirm")).is_some() || a.checked || a.reach != "t_client" || !a.claim_stations || a.preserve_ui_config { panic("refreshed preview") }
+  a.checked = true
+  if !allowed(a) { panic("import still blocked") }
+  t.dispose()
+}
+
+test "personal device settings require permission and refusals stay in the preview" {
+  let sent : Array[String] = []
+  let a = sample("adopt_byod", false, send=fn(s) { sent.push(s) })
+  stage(a, "adopt_byod")
+  let info = a.info
+  a.lang = "zh"
+  a.info = json("{\"my_permissions\":{\"owner\":false,\"org\":[\"workspaces.manage\"]}}")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !writer(a) || has_org_perm(a, "org.settings.write") { panic("wrong permissions: " + a.info.stringify()) }
+  // The warning also contains the button label in Chinese. Check the actual control.
+  if t.query(view::Role::Button, label=tr(a, "enableByod")).is_some() { panic("unexpected settings button") }
+  let runs : Array[String] = []
+  for r in t.text_runs() { runs.push(r.text) }
+  if !runs.join("").contains(tr(a, "byodAdmin")) { panic("missing administrator hint: " + runs.join("|")) }
+  if t.find(tr(a, "confirm")).is_some() { panic("premature confirmation: " + runs.join("|")) }
+  let before = sent.length()
+  enable_byod(a)
+  if a.busy || sent.length() != before { panic("unauthorized settings write") }
+  t.dispose()
+  a.info = info
+  for refresh in [false, true] {
+    enable_byod(a)
+    if refresh { ok(a, "{}") }
+    receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
+    if a.dialog != "adoptConfirm" || a.error != tr(a, "err.org_byod_required") || !adopt_blocked(a) || a.busy { panic("lost preview refusal") }
+  }
+  enable_byod(a)
+  if str(last(sent), "method") != "POST" { panic("repeated settings write") }
+}
+
+test "shared stations block import and show names or shortened ids" {
+  let a = sample("workspaces", false)
+  let id = "0123456789abcdefabcd"
+  let shared = list_of([obj([("name", q("studio-mac"))]), obj([("id", q(id)), ("name", q(""))])])
+  open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("shared_stations", shared)])))
+  a.checked = true
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let runs : Array[String] = []
+  for r in t.text_runs() { runs.push(r.text) }
+  if allowed(a) || t.find(tr(a, "confirm")).is_some() || !says(runs, "studio-mac") || !says(runs, short_id(id)) { panic("shared stations") }
+  t.dispose()
+}
+
+test "the audit list and drawer identify platform operators without an email" {
+  let a = sample("audit_operator", false)
+  stage(a, "audit_operator")
+  for pair in [("zh", "平台运营"), ("zh-TW", "平台營運"), ("en", "Platform operator"), ("ja", "プラットフォーム運営"), ("ko", "플랫폼 운영")] {
+    a.lang = pair.0
+    if value_of(a, a.events[0], "actor") != pair.1 { panic(pair.0) }
+  }
+  a.lang = "zh"
+  let label = tr(a, "actor.operator")
+  if audit_actor(a, json("{\"actor_sub\":\"operator\",\"actor_email\":\"lin@example.com\"}")) != "lin@example.com" || audit_actor(a, json("{}")) != "" { panic("actor fallback") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(label).is_some() { panic("audit actor") }
+  inspect(a, a.events[0])
+  t.frame(ms=300.0)
+  let _ = in_drawer(t, label)
+  t.dispose()
+}

@@ -44,6 +44,17 @@ fn rows(v : codec::Json, k : String) -> Array[codec::Json] {
   }
 }
 
+fn has_byod_required(it : codec::Json) -> Bool {
+  match get(it, "byod_required") {
+    codec::Json::Object(_) => true
+    _ => false
+  }
+}
+
+fn shared_stations(it : codec::Json) -> Array[codec::Json] { rows(it, "shared_stations") }
+
+fn can_enable_byod(a : App) -> Bool { writer(a) && has_org_perm(a, "org.settings.write") }
+
 // (a list of words: the strings of an array, the rest left out)
 fn words_of(v : codec::Json, k : String) -> Array[String] {
   let out : Array[String] = []
