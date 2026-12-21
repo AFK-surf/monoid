@@ -280,6 +280,8 @@ jobs:
           # read the checkout's keys again, three to eight calls 20-40 s of plan (main 44674271258, 2026-11-20). `pick`
           # is what of $all is in the lists named (each part:target, as the BRANCH_ lists say them), in $all's order.
           pick() { printf '%s\n' $all | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } $0 in w' "$@"; }
+          # With pipefail, an early grep match can give printf SIGPIPE and make the match look absent.
+          needs_mini() { [[ ${missing_mac:-} =~ (^|[[:space:]])(mesh|rescue|shell-apple):darwin-arm64($|[[:space:]]) ]]; }
           # (Apple's: native.ts's --mac, its targets darwin-* and ios-*, test/native-missing-plan.test.ts)
           apple() { printf '%s\n' $all | grep -E ':(darwin|ios)-' || true; }
           apple_except() { apple | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } !($0 in w)' "$@" || true; }
@@ -431,7 +433,7 @@ jobs:
             # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
             if [ -n "$missing_mac$missing_mac_reader$missing_mac_shell_station$missing_mac_station_pion" ]; then
               covered="$missing_mac_reader $missing_mac_shell_station $missing_mac_station_pion"
-              if [ "${{ vars.MINI1 }}" != off ] && printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|rescue|shell-apple):darwin-arm64$'; then
+              if [ "${{ vars.MINI1 }}" != off ] && needs_mini; then
                 covered="$missing_mac $covered"
               fi
               missing_mac_main=$(apple_except $covered)
@@ -440,7 +442,7 @@ jobs:
             fi
           fi
           # Windows x64 readers only need to wait for natives-build when it rebuilds their static shell.
-          if [ -n "${missing_win:-}" ] && ! printf '%s\n' ${missing:-} | grep -qx 'shell-station:win32-x64'; then
+          if [ -n "${missing_win:-}" ] && ! [[ ${missing:-} =~ (^|[[:space:]])shell-station:win32-x64($|[[:space:]]) ]]; then
             missing=$(printf '%s\n%s\n' "${missing:-}" "$missing_win" | sed '/^$/d')
             missing_win=""
           fi
@@ -565,7 +567,7 @@ jobs:
           # branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228 and
           # 323 s before packing; Mini1's pionc CAS stays on its disk). The lighter parts use macos-26, and every run while
           # vars.MINI1 is 'off'.
-          if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|rescue|shell-apple):darwin-arm64$'; }; then
+          if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || needs_mini; }; then
             natives_mac_runner='["self-hosted","quick"]'
           else
             natives_mac_runner='"macos-26"'
@@ -924,10 +926,10 @@ jobs:
           else
             bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" "${parts[@]}"
           fi
-          if printf '%s\n' "${parts[@]}" | grep -qx 'pion-reader:linux-arm64'; then
+          if [[ " ${parts[*]} " == *" pion-reader:linux-arm64 "* ]]; then
             file "$(node scripts/native.ts file pion-reader linux-arm64)" | grep -E 'ELF 64-bit.*ARM aarch64'
           fi
-          if printf '%s\n' "${parts[@]}" | grep -qx 'station-pion:linux-arm64'; then
+          if [[ " ${parts[*]} " == *" station-pion:linux-arm64 "* ]]; then
             file "$(node scripts/native.ts file station-pion linux-arm64)" | grep -E 'ELF 64-bit.*ARM aarch64'
           fi
       - name: Stage native archives in R2
@@ -1172,10 +1174,10 @@ jobs:
           else
             bash scripts/with-timeout.sh @$((JOB_END - 30)) node scripts/native.ts ensure --outbox "$RUNNER_TEMP/native-out" "${parts[@]}"
           fi
-          if printf '%s\n' "${parts[@]}" | grep -qx 'pion-reader:linux-arm64'; then
+          if [[ " ${parts[*]} " == *" pion-reader:linux-arm64 "* ]]; then
             file "$(node scripts/native.ts file pion-reader linux-arm64)" | grep -E 'ELF 64-bit.*ARM aarch64'
           fi
-          if printf '%s\n' "${parts[@]}" | grep -qx 'station-pion:linux-arm64'; then
+          if [[ " ${parts[*]} " == *" station-pion:linux-arm64 "* ]]; then
             file "$(node scripts/native.ts file station-pion linux-arm64)" | grep -E 'ELF 64-bit.*ARM aarch64'
           fi
       - name: Stage native archives in R2
@@ -2253,7 +2255,8 @@ jobs:
           }
           trap finish EXIT
           # (the machine's own, as the registry keeps it: Git's bash is x64's, which emulation tells AMD64)
-          reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | grep -q ARM64
+          architecture=$(reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE)
+          [[ $architecture == *ARM64* ]]
           app="$RUNNER_TEMP/bundle/stillfail"
           # Each started as Windows starts it, held to the one exit it must give (a DLL it lacks ends it at once with
           # STATUS_DLL_NOT_FOUND, 0xC0000135), its first lines kept in $RUNNER_TEMP/said for what it must say.
@@ -2313,7 +2316,7 @@ jobs:
           # what is left after says whether the tree ended, node.exe too (no other runs during this step)
           taskkill //PID "$pid" //T //F || true
           left='"(stillfail-station|stillfail-runner|node)\.exe"'
-          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -qiE "$left" || break; sleep 1; done
+          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -iE "$left" >/dev/null || break; sleep 1; done
           if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
 
   # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
