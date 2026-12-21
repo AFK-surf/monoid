@@ -15,6 +15,7 @@ pub fn StationEvents::apply_marks_to_db(
   scoped_threads : Array[Int] = [],
   journal : Map[String, SharedMarkChange] = Map::new(),
   shared_fence : String = "",
+  pending_auth_confirm : Bool = false,
   marks_tag : Option[(String, String)] = None,
   marks_epoch : Option[Int] = None,
   kept_gen : Option[Int64] = None,
@@ -28,12 +29,12 @@ pub fn StationEvents::apply_marks_to_db(
   let payload = floor_station_reads(retell_station_marks(answer, journal), self.woke.reads_confirmed, is_whole, scoped_threads)
   let staged = if is_whole { self.staged_shared } else { None }
   let ready = match staged {
-    Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
+    Some(snapshot) if shared_read_fence_compatible(snapshot.fence, shared_fence, pending_auth_confirm) => Some(snapshot)
     _ => None
   }
   let staged_delta_raw = if is_whole { self.woke.staged_delta_raw } else { None }
   let staged_delta = if staged_delta_raw.is_some() { Some([]) } else if is_whole { self.woke.staged_delta_changed } else { None }
-  let same_fence = self.woke.staged_delta_fence == shared_fence
+  let same_fence = shared_read_fence_compatible(self.woke.staged_delta_fence, shared_fence, pending_auth_confirm)
   let ready_delta = if same_fence { staged_delta } else { None }
   let ready_delta_raw = if same_fence { staged_delta_raw } else { None }
   // (a large list or delta left staged is told a slice at a time after this answer, `shared_meta` with its last)
@@ -272,7 +273,7 @@ pub fn StationEvents::apply_marks_to_db(
       Some(snapshot) if sliced_whole => {
         relist[0] = self.shared_refetch || changed || was_hidden_known != viewer.hidden_known || was_muted_known != viewer.muted_known
         if let Some(out) = defer_slice {
-          out.push(StagedSharedSlice::{ rows: snapshot.rows, raw_rows: None, gone: [], listing: Some(SharedListing::new(targets~)), viewer, tag: self.woke.staged_shared_tag, archive: staged_archive_epoch, reading: snapshot.reading, dirty: self.woke.shared_dirty_gen })
+          out.push(StagedSharedSlice::{ source_fence: snapshot.fence, rows: snapshot.rows, raw_rows: None, gone: [], listing: Some(SharedListing::new(targets~)), viewer, tag: self.woke.staged_shared_tag, archive: staged_archive_epoch, reading: snapshot.reading, dirty: self.woke.shared_dirty_gen })
         }
       }
       Some(snapshot) => {
@@ -302,7 +303,7 @@ pub fn StationEvents::apply_marks_to_db(
         }
         match ready_delta {
           Some(delta_rows) if sliced_delta => if defer_slice is Some(out) {
-            out.push(StagedSharedSlice::{ rows: delta_rows, raw_rows: ready_delta_raw, gone: self.woke.staged_delta_gone, listing: None, viewer, tag: self.woke.staged_delta_tag, archive: staged_archive_epoch, reading: staged_delta_reading, dirty: self.woke.shared_dirty_gen })
+            out.push(StagedSharedSlice::{ source_fence: self.woke.staged_delta_fence, rows: delta_rows, raw_rows: ready_delta_raw, gone: self.woke.staged_delta_gone, listing: None, viewer, tag: self.woke.staged_delta_tag, archive: staged_archive_epoch, reading: staged_delta_reading, dirty: self.woke.shared_dirty_gen })
           }
           Some(delta_rows) => {
             let rows = match ready_delta_raw {

@@ -519,8 +519,13 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
             link.each_details.clear()
             link.asked.clear()
             link.md_warmed.clear()
-            link.first.set_all(first)
-            link.rest.clear()
+            let urgent : Array[HistoryRead] = []
+            let deferred : Array[HistoryRead] = []
+            for read in first {
+              if history_is_backward_backfill(read) { deferred.push(read) } else { urgent.push(read) }
+            }
+            link.first.set_all(urgent)
+            link.rest.set_all(deferred)
             link.rest_owed = true
             self.history_enqueue(st, sweep, 0, false)
           }
@@ -1031,6 +1036,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let cut = self.revision_cut(st)
+  let enqueue_next = fn(after : HistoryRead) -> Unit {
+    if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
+      if !idle && history_is_backward_backfill(after) { link.rest.push(after) } else { queue.push(after) }
+    }
+  }
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
     let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
     let flush_entries = fn() -> Unit {
@@ -1040,9 +1050,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       let nexts = self.history_apply_entries_group(st, pending_entries, idle, window=window, cut=cut)
       pending_entries.clear()
       for after in nexts {
-        if self.history_stands(st, f) && link.asked.get(after.path()).is_none() {
-          queue.push(after)
-        }
+        enqueue_next(after)
       }
     }
     for item in items {
@@ -1065,7 +1073,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         _ => {
           flush_entries()
           match self.history_apply(st, batch[at], st_code, answer, idle=idle, window=window, cut=cut) {
-            Some(after) => if self.history_stands(st, f) && link.asked.get(after.path()).is_none() { queue.push(after) }
+            Some(after) => enqueue_next(after)
             None => ()
           }
         }
@@ -1344,7 +1352,7 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
             match self.history_apply(st, read, status, body, idle=priority == effect::priority_idle(), cut=cut) {
               // (each read once a sweep: a station saying the same again is not asked again)
               Some(after) => if link.asked.get(after.path()).is_none() {
-                if priority == effect::priority_idle() { link.rest.push(after) } else { link.first.push(after) }
+                if priority == effect::priority_idle() || history_is_backward_backfill(after) { link.rest.push(after) } else { link.first.push(after) }
               }
               None => ()
             }
