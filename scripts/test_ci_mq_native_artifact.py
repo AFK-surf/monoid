@@ -40,6 +40,16 @@ def _make_macho64_arm64(cputype: int = 0x0100000C, payload: bytes = b"macho") ->
     return bytes(header) + payload
 
 
+def _make_pe(machine: int, magic: int = 0x020B) -> bytes:
+    header = bytearray(128 + 24 + 240)
+    header[:2] = b"MZ"
+    struct.pack_into("<I", header, 0x3C, 128)
+    struct.pack_into("<4sH", header, 128, b"PE\0\0", machine)
+    struct.pack_into("<H", header, 148, 240)
+    struct.pack_into("<H", header, 152, magic)
+    return bytes(header)
+
+
 def _sample_bin_bytes(target: str) -> bytes:
     if target == "linux-x64":
         return _make_elf64(62, b"-x64")
@@ -47,6 +57,10 @@ def _sample_bin_bytes(target: str) -> bytes:
         return _make_elf64(183, b"-arm64")
     if target == "darwin-arm64":
         return _make_macho64_arm64(0x0100000C, b"-darwin")
+    if target == "win32-x64":
+        return _make_pe(0x8664)
+    if target == "win32-arm64":
+        return _make_pe(0xAA64)
     raise AssertionError(target)
 
 
@@ -81,7 +95,7 @@ class TestPackAndVerify(unittest.TestCase):
     def test_pack_and_verify_all_targets(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for target in ("linux-x64", "linux-arm64", "darwin-arm64"):
+            for target in ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"):
                 src = root / f"bin-{target}"
                 src.write_bytes(_sample_bin_bytes(target))
                 out = root / f"out-{target}"
@@ -91,9 +105,48 @@ class TestPackAndVerify(unittest.TestCase):
                 self.assertEqual(manifest["target"], target)
                 self.assertEqual(manifest["native_key"], KEY_A)
                 self.assertEqual(manifest["asset_name"], f"station-pion-{target}-{KEY_A}.tar.gz")
-                self.assertEqual(os.stat(out / mod.BIN_NAME).st_mode & 0o777, 0o755)
+                if target.startswith("win32-"):
+                    self.assertEqual((out / "stillfail-station-pion.exe").stat().st_mode, src.stat().st_mode)
+                else:
+                    self.assertEqual(os.stat(out / mod.BIN_NAME).st_mode & 0o777, 0o755)
                 verified = mod.verify_extracted_dir(out, "station-pion", target, KEY_A)
                 self.assertEqual(verified, manifest)
+
+    def test_windows_rejects_invalid_pe_and_wrong_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "station.exe"
+            for target, machine, other in (("win32-x64", 0x8664, 0xAA64), ("win32-arm64", 0xAA64, 0x8664)):
+                pe = _make_pe(machine)
+                for bad in (
+                    _make_pe(other), _make_pe(machine, 0x010B), b"XX" + pe[2:], pe[:63],
+                    pe[:60] + b"\xff" * 4 + pe[64:], pe[:128] + b"PX" + pe[130:],
+                    pe[:153], pe[:-1], pe[:148] + b"\0\0" + pe[150:],
+                ):
+                    src.write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        mod.pack_native_artifact("station-pion", target, KEY_A, src, Path(td) / "out")
+
+    def test_windows_rejects_extra_files_tampering_and_links(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "station.exe"
+            out = root / "out"
+            for target in ("win32-x64", "win32-arm64"):
+                src.write_bytes(_sample_bin_bytes(target))
+                mod.pack_native_artifact("station-pion", target, KEY_A, src, out)
+                extra = out / mod.BIN_NAME
+                extra.write_bytes(b"extra")
+                with self.assertRaises(ValueError):
+                    mod.verify_extracted_dir(out, "station-pion", target, KEY_A)
+                extra.unlink()
+                exe = out / "stillfail-station-pion.exe"
+                exe.write_bytes(src.read_bytes() + b"changed")
+                with self.assertRaises(ValueError):
+                    mod.verify_extracted_dir(out, "station-pion", target, KEY_A)
+                exe.unlink()
+                exe.symlink_to(src)
+                with self.assertRaises(ValueError):
+                    mod.verify_extracted_dir(out, "station-pion", target, KEY_A)
 
     def test_magic_validation_rejects_wrong_arch_and_garbage(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -160,6 +213,12 @@ class TestPackAndVerify(unittest.TestCase):
 
 
 class TestFetchNativeArtifact(unittest.TestCase):
+    def test_workflow_ref_suffix_preserves_the_producer_check(self) -> None:
+        path = ".github/workflows/pipeline.yml"
+        run = _make_run(path=path + "@refs/heads/main")
+        self.assertTrue(mod._is_valid_mg_run(run, REPO, path))
+        self.assertFalse(mod._is_valid_mg_run(run, REPO, ".github/workflows/pion-station-main.yml"))
+
     def _build_packed_zip(self, root: Path, target: str, native_key: str) -> Path:
         src = root / f"src-{target}-{native_key[:6]}"
         src.write_bytes(_sample_bin_bytes(target))
@@ -169,13 +228,15 @@ class TestFetchNativeArtifact(unittest.TestCase):
         _zip_dir(packed, zpath)
         return zpath
 
-    def test_fetch_linux_and_darwin_writes_native_ts_compatible_tarball(self) -> None:
+    def test_fetch_all_targets_writes_native_ts_compatible_tarball(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for target, wf_file, wf_path in (
                 ("linux-x64", "pion-station-main.yml", ".github/workflows/pion-station-main.yml"),
                 ("linux-arm64", "pion-station-main.yml", ".github/workflows/pion-station-main.yml"),
                 ("darwin-arm64", "pipeline.yml", ".github/workflows/pipeline.yml"),
+                ("win32-x64", "pipeline.yml", ".github/workflows/pipeline.yml"),
+                ("win32-arm64", "pipeline.yml", ".github/workflows/pipeline.yml"),
             ):
                 zpath = self._build_packed_zip(root, target, KEY_A)
                 art_name = mod.artifact_name_for("station-pion", target, KEY_A)
@@ -228,15 +289,44 @@ class TestFetchNativeArtifact(unittest.TestCase):
                 # Verify real tar.gz root structure matches scripts/native.ts unpack().
                 with tarfile.open(tar_path, "r:gz") as tf:
                     names = sorted(m.name for m in tf.getmembers())
-                    self.assertEqual(names, ["manifest.json", "stillfail-station-pion"])
-                    bin_member = tf.getmember("stillfail-station-pion")
-                    self.assertEqual(bin_member.mode & 0o777, 0o755)
+                    windows = target.startswith("win32-")
+                    name = "stillfail-station-pion.exe" if windows else "stillfail-station-pion"
+                    self.assertEqual(names, ["manifest.json", name])
+                    bin_member = tf.getmember(name)
+                    self.assertEqual(bin_member.mode & 0o777, 0o644 if windows else 0o755)
                     bin_bytes = tf.extractfile(bin_member).read()
                     self.assertEqual(bin_bytes, _sample_bin_bytes(target))
                     mf_data = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
                     self.assertEqual(mf_data["part"], "station-pion")
                     self.assertEqual(mf_data["target"], target)
                     self.assertEqual(mf_data["key"], KEY_A)
+
+    def test_windows_fetch_falls_back_on_corrupt_archive_or_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for target in ("win32-x64", "win32-arm64"):
+                name = mod.artifact_name_for("station-pion", target, KEY_A)
+
+                def lookup(api, path, token, deadline):
+                    if "/actions/artifacts?" in path:
+                        return {"artifacts": [{"id": 1, "name": name, "workflow_run": {"id": 1001},
+                                               "archive_download_url": "https://example.invalid/a.zip"}]}
+                    return _make_run(path=".github/workflows/pipeline.yml")
+
+                def corrupt(url, token, dest, deadline):
+                    dest.write_bytes(b"truncated")
+
+                def timeout(url, token, dest, deadline):
+                    raise TimeoutError()
+
+                for download in (corrupt, timeout):
+                    messages = []
+                    result = mod.fetch_native_artifact(
+                        part="station-pion", target=target, native_key=KEY_A, inbox_dir=root / "inbox",
+                        repo=REPO, token="tok", log=messages.append, gh_json_fn=lookup, gh_download_fn=download,
+                    )
+                    self.assertEqual(result, {"hit": "false"})
+                    self.assertFalse(list((root / "inbox").glob("*.tar.gz")))
 
     def test_fetch_fail_open_on_disable_expired_error_and_redirect_strips_auth(self) -> None:
         with tempfile.TemporaryDirectory() as td:
