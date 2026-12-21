@@ -58,6 +58,7 @@ fn pid_reverted(db : sql_db::Db, key : String) -> Bool {
 fn pid_start(tag : String) -> (sql_db::Db, String) {
   let data = station_sys::tmpdir() + "/host-sessions-plugin-identity-" + tag + "-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   (pcp_db(""), data)
 }
 

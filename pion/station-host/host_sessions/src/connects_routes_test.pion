@@ -102,6 +102,7 @@ test "a single-session connect pointed at a session of its workspace, on the sto
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "the store's schema")
   let data = station_sys::tmpdir() + "/host-sessions-bind-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(data), "data dir")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let cfg = jp("{\"connects\":[{\"id\":\"one\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"many\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}")
   for k in [("s-claude","claude"),("s-codex","codex")] {
     debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'x','thread',?2,'p','/w',?1,1,1)",[base_codec::json_str(k.0),base_codec::json_str(k.1)]).is_ok(), "a session")

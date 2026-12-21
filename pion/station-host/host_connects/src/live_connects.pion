@@ -228,22 +228,43 @@ pub fn start_live_connects(
           return false
         }
       }
+      let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+        Ok(bs) => match base_codec::json_parse(bs.to_string()) {
+          Ok(j) => (
+            match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
+            match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
+          )
+          Err(_) => ("", "")
+        }
+        Err(_) => ("", "")
+      }
       let fps : Map[String, String] = Map::new()
+      let blocked_reasons : Map[String, String] = Map::new()
       for cfg in parsed_cfgs {
         fps.set(cfg.id, connect_worker_fingerprint(data, cfg))
+        if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+          match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
+            Some(why) => blocked_reasons.set(cfg.id, why)
+            None => ()
+          }
+        }
       }
       for id in kept.keys() {
         let gone = !fps.contains(id)
+        let blocked = blocked_reasons.contains(id)
         let changed = match (kept.get(id), fps.get(id)) {
           // (a live worker whose run was ended meanwhile, as a disable written and undone before this reload, is not kept)
           (Some(wk), Some(cur_fp)) => !held.contains(id) && (wk.fingerprint != cur_fp || (wk.ended.is_some() && host_runtime::cancelled(wk.stop)))
           _ => false
         }
-        if gone || changed {
+        if gone || changed || blocked {
+          if blocked {
+            io_eprintln(w, "connects: WARN stopping active local worker for " + id + ": " + blocked_reasons.get(id).unwrap_or("hub-hosted"))
+          }
           match kept.get(id) {
             Some(wk) => {
               host_runtime::cancel(wk.stop)
-              if wait_removed || changed {
+              if wait_removed || changed || blocked {
                 match wk.ended {
                   Some(ch) => match ch.recv_timeout(5000L) { Ok(Some(_)) => (); _ => { all_stopped = false } }
                   None => ()
@@ -254,7 +275,7 @@ pub fn start_live_connects(
           }
           let _ = kept.remove(id)
           handle.unregister_channel(id)
-          if gone { connect_run_gone(data, id) }
+          if gone || blocked { connect_run_gone(data, id) }
         }
       }
       // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
@@ -566,6 +587,16 @@ fn run_connects(
 ) -> Unit {
   let configs = read_connects_config(w, data)
   let away = moving_away(w, data)
+  let (here_id, home_ws) = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) {
+      Ok(j) => (
+        match base_codec::json_get(j, "station") { Some(Str(s)) => s; _ => "" },
+        match base_codec::json_get(j, "workspace") { Some(Str(s)) => s; _ => "" },
+      )
+      Err(_) => ("", "")
+    }
+    Err(_) => ("", "")
+  }
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already, and calls
     // for it end at once, as for a connect that does not run)
@@ -577,6 +608,15 @@ fn run_connects(
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     if cfg.kind == "group" { continue }
     if cfg.kind == "comma" && comma is None { continue }
+    if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
+      match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
+        Some(why) => {
+          io_eprintln(w, "connects: WARN skipping local activation of " + cfg.id + ": " + why)
+          continue
+        }
+        None => ()
+      }
+    }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu

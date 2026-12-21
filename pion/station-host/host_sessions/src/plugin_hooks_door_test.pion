@@ -18,6 +18,7 @@ import "station_sys"
 fn hk_dir(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/hk-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   hk_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  hk_ck(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   dir
 }
 

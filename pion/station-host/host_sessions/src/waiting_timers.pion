@@ -798,12 +798,18 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       }
     }
     let prompt = user_line(body)
+    let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep) {
       Err(err) => {
-        let _ = finish(w, e, db, key, turn, Some(err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
+        if is_missing_or_disabled_profile_error(err) && handle_open_failure_failover(Some(w), Some(s), e, db, owner, srow, key, turn, prompt, err, None, tid_live, "", owner.wall_ms(w)) {
+          continue
+        }
+        let user_err = if is_missing_or_disabled_profile_error(err) {
+          format_missing_profile_user_error(Some(w), owner.data, key, text_column(srow, "runtime"), text_column(srow, "profile"), err)
+        } else { err }
+        let _ = finish(w, e, db, key, turn, Some(user_err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
       }
       Ok(_) => {
-        let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
         owner.active[key].thread_id = tid_live
       }
     }

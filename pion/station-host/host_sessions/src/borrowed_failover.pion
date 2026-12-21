@@ -140,7 +140,10 @@ fn resume_deferred_failover(
   match launch.pending { Some(p) => owner.failed_input.set(key, p.newest); None => () }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
-  match finish_with(w, engine, db, key, launch.turn, Some(err), now, ran=true,
+  let user_err = if is_missing_or_disabled_profile_error(err) {
+    format_missing_profile_user_error(w, owner.data, key, text_column(launch.row, "runtime"), text_column(launch.row, "profile"), err)
+  } else { err }
+  match finish_with(w, engine, db, key, launch.turn, Some(user_err), now, ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
     data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }

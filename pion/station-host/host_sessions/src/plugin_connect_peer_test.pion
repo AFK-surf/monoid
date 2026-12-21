@@ -38,6 +38,7 @@ fn pcp_db(path : String) -> sql_db::Db {
 fn pcp_station(root : String, name : String) -> PcpStation {
   let data = root + "/" + name
   pcx_ck(station_sys::mkdir_p(data + "/mesh"), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   pcx_ck(station_sys::write_file_mode(data + "/mesh/cloud.json", ("{\"station\":\"" + name + "\",\"workspace\":\"ws_a\"}").to_bytes(), 384, false), "cloud.json")
   let db = pcp_db(data + "/stillfail.db")
   let wasm = pcx_file(["host_plugins/testdata/connect_echo_demo.wasm"])

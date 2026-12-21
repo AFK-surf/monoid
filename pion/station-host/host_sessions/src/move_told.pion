@@ -161,7 +161,7 @@ fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : 
   for kv in all {
     let (k,v) = kv
     if k.starts_with("home:") { self.lent_back(w,data,plane,home,k.slice(5,k.length()),[]) }
-    else if k == "directory" { self.refresh_directory(w,data,plane,box) }
+    else if k == "directory" { self.refresh_directory(w,data,plane,box,allow_readd_removed=v == "api") }
     else if k.starts_with("heard:") { let _ = self.exchange_directory(w,data,plane,box,k.slice(6,k.length()),PROBE_MS) }
     else if k == "rosters" { self.rosters_changed(w,data,plane,box) }
     else if k.starts_with("unused:") {

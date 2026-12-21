@@ -372,8 +372,14 @@ fn select_profile_with_config(
       if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0), now_ms) { continue }
     } else {
       if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
+      // Terminal sign-in expiry (`check=login`) must never be picked as a fallback for new sessions;
+      // keep `no profile to run on` so cross-station routing/failover can place the chat on a healthy station.
+      match health.check {
+        Some(check) if check.state == "login" => continue
+        _ => ()
+      }
       let failed = match health.check {
-        Some(check) => check.state == "login" || check.state == "failed"
+        Some(check) => check.state == "failed"
         None => false
       }
       let blocked = quota_is_blocked_for(health, eff_model)

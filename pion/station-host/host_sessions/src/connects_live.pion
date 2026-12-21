@@ -31,6 +31,7 @@ fn resolve_connect_profile(data : String, want_runtime : String, want_profile : 
           if want_profile != "" {
             for p in ps {
               if field(p, "id") == want_profile {
+                if prop(p, "enabled") is Bool(false) { continue }
                 let prt = field(p, "runtime")
                 if prt == "acp" { continue }
                 let m = optional(field(p, "model"))
@@ -39,7 +40,10 @@ fn resolve_connect_profile(data : String, want_runtime : String, want_profile : 
             }
           }
           for p in ps {
-            if field(p, "runtime") == rt {
+            if prop(p, "enabled") is Bool(false) { continue }
+            let prt = field(p, "runtime")
+            let runs_rt = prt == rt || has_name(string_items(prop(p, "runtimes")), rt) || resolved_profile_runtimes(p).contains(rt)
+            if runs_rt {
               let pid = field(p, "id")
               if pid != "" { return (rt, pid, optional(field(p, "model"))) }
             }
@@ -51,7 +55,8 @@ fn resolve_connect_profile(data : String, want_runtime : String, want_profile : 
     }
     Err(_) => ()
   }
-  (rt, if want_profile != "" { want_profile } else { "cc" }, None)
+  // Never fabricate a nonexistent literal placeholder such as "cc" when no local profile exists.
+  (rt, "", None)
 }
 
 // Workspace-isolated thread lookup: NEVER joins a session from workspace B into a thread
@@ -391,6 +396,36 @@ fn handle_connect_inbound_in_db(
             let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
             if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
               return Err(reject(ACP_REFUSED))
+            }
+            if run.profile == "" {
+              return Err(reject(CONNECT_REFUSED + "no profile to run on"))
+            }
+            let snap_in = ProfileStatusSnapshot::load(t)
+            let is_login_expired = fn(pid : String) -> Bool {
+              match snap_in.status(pid).check { Some(c) => c.state == "login"; None => false }
+            }
+            let run = if is_login_expired(run.profile) {
+              // If the connect explicitly pinned this expired profile, refuse locally rather than silently
+              // substituting another account; otherwise try another non-expired enabled profile of the same
+              // runtime that is authorized to serve the target workspace.
+              if run.pinned { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
+              let target_ws_opt = optional(target_ws_str)
+              let home_ws_opt = optional(home_ws_str)
+              let mut replacement = ""
+              for p in values(prop(cfg_json, "profiles")) {
+                let pid = field(p, "id")
+                if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { continue }
+                if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { continue }
+                let prt = field(p, "runtime")
+                if prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime) {
+                  replacement = pid
+                  break
+                }
+              }
+              if replacement == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
+              InboundRun::{ ..run, profile: replacement }
+            } else {
+              run
             }
             let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
             let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"

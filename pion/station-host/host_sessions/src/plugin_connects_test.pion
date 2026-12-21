@@ -58,6 +58,7 @@ test "connect plugin (4, 5): an external user's message begins a chat that is no
   let db = pcx_db()
   let data = station_sys::tmpdir() + "/host-sessions-plugin-connect-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let author = "plugin:acme.echo:alice@example.com"
   let msg = host_plugins::ConnectMessage::{ plugin: "acme.echo", ws: "ws_a", author, channel: "room-1", text: "hi", ts: "p-0a1b" }
   pcx_ck(handle_connect_inbound_in_db(db, data, Some("ws_a"), 1700000000000L, plugin_inbound_event(msg)) == Ok(true), "taken")
@@ -154,6 +155,7 @@ test "connect plugin: end to end on the real module: a message out there is a ch
   let db = pcx_db()
   let data = station_sys::tmpdir() + "/host-sessions-plugin-e2e-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let sent : Array[String] = []
   let now = 1700000000000L
   let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("") }, dial: fn(_a, _b, _c, _d, _e) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }

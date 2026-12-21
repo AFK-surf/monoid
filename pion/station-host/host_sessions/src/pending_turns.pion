@@ -1096,7 +1096,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           owner.borrow.release_slot(key)
           owner.borrow.sync_local_active(owner)
           owner.failed_input.set(key, newest)
-          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner))?
+          let user_err = if is_missing_or_disabled_profile_error(err) {
+            format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+          } else { err }
+          finish(w, e, db, key, turn, Some(user_err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner))?
           return Ok(false)
         }
         Ok(_) => {

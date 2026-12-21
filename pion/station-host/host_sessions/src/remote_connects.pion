@@ -368,6 +368,191 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
   }
 }
 
+/// Matches a live Hub `connect.list` row against a connect's `(local, known_id, fingerprint)` and returns its `connectId`.
+fn match_hub_connector_id(hub_rows : Array[base_codec::Json], local : String, known_id : String, fp : String) -> String {
+  let hid_local = hub_connect_id_for(local)
+  let hid_known = hub_connect_id_for(known_id)
+  for row in hub_rows {
+    let cid = field(row, "connectId")
+    if !is_hub_connect_id(cid) { continue }
+    if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { continue }
+    if fp != "" && field(row, "fingerprint") == fp { return cid }
+    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { return cid }
+  }
+  ""
+}
+
+/// Converges `remote-connects.json` when `connects-directory.json` claims update (e.g. a connect moved to another
+/// station or migrated to Hub and its old host marked `removed: true`). Replaces stale `@<retired-station>` pointers
+/// with the authoritative holder or `station: "hub"` + `connectId`.
+fn reconcile_remote_connects_from_claims(
+  data : String,
+  here : String,
+  claims : Array[base_codec::Json],
+  hub_rows : Array[base_codec::Json] = [],
+) -> Int {
+  if claims.length() == 0 { return 0 }
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let kept = remote_connects_kept(data)
+  let mut changed = 0
+  let dirty_keys : Array[String] = []
+  match kept {
+    Obj(fs) => {
+      // Index existing Hub entries in `remote-connects.json` by workspace for quick fallback matching.
+      let find_existing_hub_cid = fn(ws : String, local : String, cid : String) -> String {
+        let hid_local = hub_connect_id_for(local)
+        let hid_cid = hub_connect_id_for(cid)
+        for kv in fs {
+          if field(kv.1, "station") != station_mesh::HUB_PEER { continue }
+          let rws = field(prop(kv.1, "described"), "workspace")
+          if ws != "" && rws != "" && rws != ws { continue }
+          let rcid = field(kv.1, "connectId")
+          if rcid != "" && (rcid == local || rcid == cid || rcid == hid_local || rcid == hid_cid || kv.0 == local || kv.0 == cid) {
+            return rcid
+          }
+        }
+        ""
+      }
+      for c in claims {
+        let known = prop(c, "known")
+        let cid = field(known, "id")
+        let origin = field(known, "origin")
+        let ws = field(c, "workspace")
+        let holder = field(c, "holder")
+        let removed = prop(c, "removed") is Bool(true)
+        let fp = field(c, "fingerprint")
+        if cid == "" || origin == "" || origin == PLUGIN_ORIGIN { continue }
+        let local = connect_local_of(cid, origin, here)
+        let had = match base_codec::json_get(kept, local) { Some(r) => r; None => continue }
+        let had_ws = field(prop(had, "described"), "workspace")
+        if had_ws != "" && ws != "" && had_ws != ws { continue }
+        let cur_station = field(had, "station")
+        if !removed && holder != "" && holder != station_mesh::HUB_PEER {
+          if holder == here {
+            let next_fs : Array[(String, base_codec::Json)] = []
+            for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+            fs.clear()
+            for kv in next_fs { fs.push(kv) }
+            dirty_keys.push(local)
+            changed = changed + 1
+          } else if cur_station != holder {
+            let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
+            base_codec::json_obj_set(fs, local, updated)
+            dirty_keys.push(local)
+            changed = changed + 1
+          }
+        } else if removed || holder == station_mesh::HUB_PEER {
+          let matched_hub = {
+            let live = match_hub_connector_id(hub_rows, local, cid, fp)
+            if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
+          }
+          if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
+            let updated = base_codec::json_obj([
+              ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+              ("described", prop(had, "described")),
+              ("connectId", base_codec::json_str(matched_hub)),
+            ])
+            base_codec::json_obj_set(fs, local, updated)
+            dirty_keys.push(local)
+            changed = changed + 1
+          }
+        }
+      }
+      if changed > 0 {
+        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+          for k in dirty_keys {
+            remote_meta_note_route(data, k)
+            remote_meta_invalidate(k)
+          }
+        } else {
+          changed = 0
+        }
+      }
+    }
+    _ => ()
+  }
+  REMOTE_CONNECTS_LOCK.unlock()
+  changed
+}
+
+// Reconciles enabled local Slack/Feishu connects in `config.json` against live Hub active connectors:
+// whenever a local connect matches an active Hub connector (by fingerprint or connectId), converges
+// `remote-connects.json` to `station: "hub"` + `connectId` so `live_connects.pion` refuses to activate
+// or stops any already-running local worker without mutating `config.json`. Returns matched local IDs.
+fn reconcile_local_connects_against_live_hub(
+  data : String,
+  home : String,
+  hub_rows : Array[base_codec::Json],
+) -> Array[String] {
+  let matched : Array[String] = []
+  if hub_rows.length() == 0 { return matched }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(j) => j; Err(_) => return matched }
+    Err(_) => return matched
+  }
+  let cs = match prop(cfg, "connects") { Arr(xs) => xs; _ => return matched }
+  let to_write : Array[(String, String, base_codec::Json)] = []
+  for c in cs {
+    if prop(c, "enabled") is Bool(false) { continue }
+    let kind = field(c, "kind")
+    if kind != "slack" && kind != "feishu" { continue }
+    let cid = field(c, "id")
+    if cid == "" { continue }
+    let fp = connect_print(kind, prop(c, kind))
+    let hub_cid = match_hub_connector_id(hub_rows, cid, cid, fp)
+    if hub_cid == "" { continue }
+    matched.push(cid)
+    let ws = if field(c, "workspace") != "" { field(c, "workspace") } else { home }
+    let described = base_codec::json_obj([
+      ("kind", base_codec::json_str(kind)),
+      ("workspace", base_codec::json_str(ws)),
+      ("mode", prop(c, "mode")),
+      ("requireMention", base_codec::json_bool(match prop(c, "requireMention") { Bool(false) => false; _ => true })),
+      ("bind", prop(c, "bind")),
+    ])
+    to_write.push((cid, hub_cid, described))
+  }
+  if to_write.length() == 0 { return matched }
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let kept = remote_connects_kept(data)
+  match kept {
+    Obj(fs) => {
+      let mut changed = 0
+      let dirty_keys : Array[String] = []
+      for item in to_write {
+        let (cid, hub_cid, fallback_desc) = item
+        let existing = base_codec::json_get(kept, cid)
+        let already = match existing {
+          Some(had) => field(had, "station") == station_mesh::HUB_PEER && field(had, "connectId") == hub_cid
+          None => false
+        }
+        if already { continue }
+        let desc = match existing {
+          Some(had) if is_obj(prop(had, "described")) => prop(had, "described")
+          _ => fallback_desc
+        }
+        let updated = base_codec::json_obj([
+          ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+          ("described", desc),
+          ("connectId", base_codec::json_str(hub_cid)),
+        ])
+        base_codec::json_obj_set(fs, cid, updated)
+        dirty_keys.push(cid)
+        changed = changed + 1
+      }
+      if changed > 0 && station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+        for k in dirty_keys {
+          remote_meta_note_route(data, k)
+          remote_meta_invalidate(k)
+        }
+      }
+    }
+    _ => ()
+  }
+  REMOTE_CONNECTS_LOCK.unlock()
+  matched
+}
+
 fn local_connect_entry(data : String, local : String) -> Option[host_connects::LiveConnectConfig] {
   for c in host_connects::read_connects_config_path(data) {
     if c.id == local { return Some(c) }
