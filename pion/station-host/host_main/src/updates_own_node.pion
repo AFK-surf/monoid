@@ -170,13 +170,16 @@ fn run_lines_cwd(
   if os == "win32" { "." } else { "/tmp" }
 }
 
+fn own_node_link_matches(target : String, data : String, os : String) -> Bool {
+  win_path_starts_under(target, own_node_home_for(data, os), os)
+}
+
 /// `removeOwnNodeLinks`: removes legacy symlinks in `<home>/.local/bin` pointing into `<data>/node/`, leaving
 /// everything else untouched.
 fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
   if home == "" { return }
   let sep = os_path_sep(os)
   let bin = path_join_os(sep, path_join_os(sep, home, ".local"), "bin")
-  let own_prefix = own_node_home_for(data, os) + sep
   let names : Array[String] = ["node", "npm", "npx"]
   for k in station_drivers::runtime_kinds() {
     if !(k is Acp) && !(k is Mar) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
@@ -186,7 +189,7 @@ fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
     match station_sys::lstat_raw(link) {
       Some(raw) if raw.starts_with("link|") => {
         match station_sys::readlink(link) {
-          Some(target) if target.starts_with(own_prefix) => { let _ = station_sys::unlink(link) }
+          Some(target) if own_node_link_matches(target, data, os) => { let _ = station_sys::unlink(link) }
           _ => ()
         }
       }

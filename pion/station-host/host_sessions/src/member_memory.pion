@@ -261,7 +261,7 @@ fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : S
   let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(station_sys::resolve_under(data, h)) }; None => None }
   let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
-    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
+    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: preset_dirs, site_skills_dir: match session_env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
   let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
@@ -309,7 +309,7 @@ fn session_resolved_skills(w : World, data : String, row : Map[String, base_code
   let ws_skills_dir = if cwd_col != "" { None } else { Some(ws_home + "/skills") }
   let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
-    fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
+    fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match session_env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
   (runtime, resolved, preset_name)

@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 import "sql_db"
+import "station_common"
 import "station_drivers"
 import "station_ops"
 import "station_sys"
@@ -232,7 +233,8 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
     let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
     return using(npm_of_path(path, found, name), ["uninstall", "-g", pkg, "--prefix", prefix])
   }
-  if kind == "claude" && real.contains(CLAUDE_VERSIONS) { return claude_native_uninstall_with_home(home, found) }
+  let has_claude_versions = if os == "win32" { station_common::ascii_lower(real).contains(CLAUDE_VERSIONS) } else { real.contains(CLAUDE_VERSIONS) }
+  if kind == "claude" && has_claude_versions { return claude_native_uninstall_for_os(home, found, os) }
   if kind == "codex" && real.contains("/packages/standalone/releases/") { return Plan::Unable("station.updates.uninstallCodexStandalone", [("path", real)]) }
   elsewhere
 }
@@ -245,19 +247,64 @@ fn how_to_uninstall(w : World, path : String, kind : String, found : Found) -> P
   how_to_uninstall_for_os(path, station_sys::env_homedir(), main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name())
 }
 
+fn ps_single_quote(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+fn win_path_starts_under(path : String, dir : String, os : String) -> Bool {
+  if os != "win32" { return path.starts_with(dir + "/") }
+  let path_norm = path.replace("\\", "/")
+  let mut dir_norm = dir.replace("\\", "/")
+  while dir_norm.length() > 1 && dir_norm.ends_with("/") {
+    if dir_norm.length() == 3 && dir_norm.code_unit_at(1) == 58 { break }
+    dir_norm = dir_norm.slice(0, dir_norm.length() - 1)
+  }
+  let n = dir_norm.length()
+  if n == 0 || path_norm.length() <= n { return false }
+  if !station_common::ascii_lower(path_norm).starts_with(station_common::ascii_lower(dir_norm)) { return false }
+  dir_norm.ends_with("/") || (path_norm.code_unit_at(n) == 47 && path_norm.length() > n + 1)
+}
+
 /// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
 /// ~/.local/bin/claude); never a file that is not a link into it.
 fn claude_native_uninstall_with_home(home : String, found : Found) -> Plan {
-  let versions = found.real.slice(0, found.real.index_of(CLAUDE_VERSIONS) + CLAUDE_VERSIONS.length() - 1)
+  claude_native_uninstall_for_os(home, found, station_sys::os_name())
+}
+
+fn claude_native_uninstall_for_os(home : String, found : Found, os : String) -> Plan {
+  let real_norm = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
+  let key = if os == "win32" { station_common::ascii_lower(real_norm) } else { real_norm }
+  let at = key.index_of(CLAUDE_VERSIONS)
+  if at < 0 { return Plan::Unable("station.updates.uninstallElsewhere", [("name", kind_name("claude")), ("path", real_norm)]) }
+  let versions = found.real.slice(0, at + CLAUDE_VERSIONS.length() - 1)
   let places = [found.on_path]
-  if home != "" && home + "/.local/bin/claude" != found.on_path { places.push(home + "/.local/bin/claude") }
-  let args = ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", versions]
+  if home != "" {
+    let default_bin = if os == "win32" {
+      let sep = os_path_sep(os)
+      path_join_os(sep, path_join_os(sep, path_join_os(sep, home, ".local"), "bin"), "claude.exe")
+    } else { home + "/.local/bin/claude" }
+    let same = if os == "win32" {
+      station_common::ascii_lower(default_bin.replace("\\", "/")) == station_common::ascii_lower(found.on_path.replace("\\", "/"))
+    } else { default_bin == found.on_path }
+    if !same { places.push(default_bin) }
+  }
+  let links : Array[String] = []
   for p in places {
     match station_sys::lstat_raw(p) {
-      Some(raw) if raw.starts_with("link|") => match station_sys::realpath(p) { Some(r) if r.starts_with(versions + "/") => args.push(p); _ => () }
+      Some(raw) if raw.starts_with("link|") => match station_sys::realpath(p) { Some(r) if win_path_starts_under(r, versions, os) => links.push(p); _ => () }
       _ => ()
     }
   }
+  if os == "win32" {
+    let commands = ["$ErrorActionPreference = 'Stop'"]
+    for link in links {
+      let q = ps_single_quote(link)
+      commands.push("if (Test-Path -LiteralPath " + q + ") { Remove-Item -LiteralPath " + q + " -Force }")
+    }
+    let q = ps_single_quote(versions)
+    commands.push("if (Test-Path -LiteralPath " + q + ") { Remove-Item -LiteralPath " + q + " -Recurse -Force }")
+    return how("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", commands.join("; ")])
+  }
+  let args = ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", versions]
+  for link in links { args.push(link) }
   how("/bin/sh", args)
 }
 
