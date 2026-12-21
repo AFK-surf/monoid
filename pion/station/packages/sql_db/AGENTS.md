@@ -19,6 +19,8 @@
   may change the schema is kept: a rolled-back change's cookie is handed again to the next one. Only a single
   `INSERT`/`REPLACE`/`UPDATE`/`DELETE` naming one table plainly, not `sqlite_master` (`is_pure_dml_sql`), is taken as
   leaving the schema alone, besides the reserved numbered history snapshots on clean connections.
+  Keep connections that rely on this snapshot fast path away from `Db::handle_id()` (including `Db::id()`):
+  exposing the handle conservatively sets `conn_has_untrusted_temp` for the rest of the connection.
   Never reuse these names for main tables. After unknown DDL or ATTACH keep the full barrier even after rollback:
   dropping a temporary parent may cascade through a temporary trigger to main. When a temporary or attached
   table could shadow a main table, look up columns locally without caching. Outside a transaction what

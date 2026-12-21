@@ -1386,7 +1386,14 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   let file_key = self.schema_file_key()
   let asked : Array[(String, Bool)] = []
   for q in queries {
-    let key = q.0 + "\u{0}" + q.1
+    let key = match column_cache_key(q.0, q.1) {
+      Some(k) => k
+      None => {
+        let row = self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)])?
+        out.push(row is Some(_))
+        continue
+      }
+    }
     match self.cols.get(key) {
       Some(b) => {
         out.push(b)
@@ -1423,6 +1430,12 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
     }
   }
   Ok(out)
+}
+
+// Numbered TEMP snapshots can come and go without changing main's cookie.
+fn column_cache_key(table : String, column : String) -> Option[String] {
+  if table.length() > "history_session_snapshot_".length() && is_reserved_readonly_temp_snapshot_name(tg_ascii_lower(table)) { return None }
+  Some(table + "\u{0}" + column)
 }
 
 pub fn Db::kept_len(self : Db) -> Int {
