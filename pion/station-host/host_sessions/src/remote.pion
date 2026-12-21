@@ -935,7 +935,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
   true
 }
 
-fn Remoting::close(self : Remoting) -> Unit {
+fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit {
   host_runtime::cancel(self.stop_tok)
   self.abandon_upkeep()
   self.workspace_sizes.close()
@@ -971,8 +971,11 @@ fn Remoting::close(self : Remoting) -> Unit {
     }
   }
   while true { match self.members_in.try_take() { Some(Asked(ask)) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Some(Gone(t)) => self.events.gone(t); Some(_) => (); None => break } }
+  watch_sub(watch, SUB_STOP_POOLS_EVENTS_DRAIN)
   self.events.drain_shared_for_handover()
+  watch_sub(watch, SUB_STOP_POOLS_EVENTS_WRITE)
   self.events.hand_over()
+  watch_sub(watch, SUB_STOP_POOLS_REMOTING)
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }
   self.procs.clear()

@@ -143,12 +143,12 @@ fn exclusive_opts(mode : Int) -> fs::OpenOptions {
   fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create_new: true, nofollow: true, nonblock: true, mode }
 }
 
-fn flush_temp(w : World, f : fs::File, data : Bytes, mode : Int) -> Bool {
-  let ok = fs::write_all(w, f, data).is_ok() && (mode < 0 || fs::is_windows() || fs::file_set_permissions(w, f, mode & 511).is_ok()) && fs::sync(w, f).is_ok()
+fn flush_temp(w : World, f : fs::File, data : Bytes, mode : Int, sync : Bool) -> Bool {
+  let ok = fs::write_all(w, f, data).is_ok() && (mode < 0 || fs::is_windows() || fs::file_set_permissions(w, f, mode & 511).is_ok()) && (!sync || fs::sync(w, f).is_ok())
   fs::close(w, f).is_ok() && ok
 }
 
-pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384) -> Bool {
+pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384, sync~ : Bool = true) -> Bool {
   let w = require_world()
   let prefix = parent_prefix(path)
   let opts = exclusive_opts(if mode < 0 { 438 } else { mode & 511 })
@@ -158,11 +158,11 @@ pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384) -> Bool 
     match fs::open(w, tmp, opts) {
       Err(e) => if fs_code(e) != -7 { return false }
       Ok(f) => {
-        if !flush_temp(w, f, data, mode) || fs::rename(w, tmp, path).is_err() {
+        if !flush_temp(w, f, data, mode, sync) || fs::rename(w, tmp, path).is_err() {
           let _ = fs::remove_file(w, tmp)
           return false
         }
-        return fs::is_windows() || fs::sync_dir(w, if prefix == "" { "." } else { prefix }).is_ok()
+        return !sync || fs::is_windows() || fs::sync_dir(w, if prefix == "" { "." } else { prefix }).is_ok()
       }
     }
   }

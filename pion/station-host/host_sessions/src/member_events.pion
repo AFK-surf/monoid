@@ -902,7 +902,8 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
     Some(n) => fields.push(("names", n))
     None => ()
   }
-  let _ = station_sys::write_file_atomic(file,base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+  // Like run/handover.json, run/events.json only needs atomic rename on the same kernel, so we skip both fsync calls.
+  let _ = station_sys::write_file_atomic(file, base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes(), sync=false)
 }
 
 fn own_str(s : String) -> String {
