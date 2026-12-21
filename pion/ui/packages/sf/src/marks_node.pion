@@ -149,13 +149,14 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 ///|
 /// The mark of the company that made a model (maker_mark's) as a node, `size` across: the core's `maker` where there
-/// is a mark for it, else its runtime's maker's, else the neutral `other` icon; the one-colour ones in the page's ink
-/// as it is now. The node.
+/// is a mark for it, else its runtime's maker's (`lend`), else the neutral `unknown_maker_icon`; the one-colour ones in
+/// the page's ink as it is now. A list of models by maker passes `lend=false`: a model whose maker has no mark is never
+/// drawn as the maker of the runtime it runs on. The node.
 
-pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
-  let id = maker_of(maker, runtime)
+pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, lend~ : Bool = true, loc~ : String = "") -> view::View {
+  let id = maker_of(maker, runtime, lend=lend)
   if id == "" {
-    return icon_node(parent, "other", size, .By(fn() { theme().p.text }), loc=loc)
+    return icon_node(parent, unknown_maker_icon, size, .By(fn() { theme().p.text }), loc=loc)
   }
   if id == "mar" { return place_mark_node(parent, place_mark_name("stillfail", theme().dark), size, loc=loc) }
   if id == "acp" && !has_drawable("maker_acp") {
@@ -193,7 +194,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
     }, fn(w) {
       let (id, ink, scale) = w
       if id == "" {
-        let shapes = match icon_numbers("other") {
+        let shapes = match icon_numbers(unknown_maker_icon) {
           Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
           Option::None => []
         }
@@ -201,7 +202,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
         .height(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
         .picture(.Is(Option::None), loc="src/controls/marks_node.pion@ui")
         .shapes(.Is(shapes), loc="src/controls/marks_node.pion@ui")
-        .drawn_as(.Is("/icon/other/"), loc="src/controls/marks_node.pion@ui")
+        .drawn_as(.Is("/icon/" + unknown_maker_icon + "/"), loc="src/controls/marks_node.pion@ui")
         .tint(.Is(ink), loc="src/controls/marks_node.pion@ui")
         |> ignore
         return
@@ -244,12 +245,20 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
 }
 
 ///|
-/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
-/// Returns "" when neither names a known maker mark so callers draw the neutral `other` icon instead of another maker's.
-fn maker_of(maker : String, runtime : String) -> String {
+/// The icon a model's maker is drawn with where it has no mark of its own (a custom API's, the core's "other" makers):
+/// a chip, a model in general, never another company's mark.
+let unknown_maker_icon : String = "cpu"
+
+///|
+/// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it, unless `lend` is
+/// false) come to (maker_mark's). Returns "" when neither names a known maker mark so callers draw
+/// `unknown_maker_icon` instead of another maker's.
+fn maker_of(maker : String, runtime : String, lend~ : Bool = true) -> String {
   if runtime == "mar" { return "mar" }
   if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
+  } else if !lend {
+    ""
   } else {
     match runtime {
       "claude" => "anthropic"

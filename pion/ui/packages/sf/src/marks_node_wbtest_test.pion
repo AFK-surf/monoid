@@ -262,11 +262,12 @@ test "comma task status busy icon stays static at zero wakeups and follows light
 }
 
 ///|
-test "maker_of returns empty for unknown makers and maker_mark_node draws other icon instead of anthropic" {
+test "maker_of returns empty for unknown makers and maker_mark_node draws the chip icon instead of anthropic" {
   if maker_of("", "claude") != "anthropic" { panic("claude runtime should map to anthropic") }
   if maker_of("", "") != "" { panic("empty maker and runtime should return empty") }
   if maker_of("unknown-lab", "") != "" { panic("unknown maker without runtime should return empty") }
   if maker_of("", "unknown-rt") != "" { panic("unknown runtime without maker should return empty") }
+  if maker_of("", "dsh", lend=false) != "" { panic("a maker with no mark should not borrow its runtime's when lend is false") }
   let prev = drawables.v
   register_drawables(({ let pairs : Array[(String, pixels::Vector)] = [("maker_anthropic", pixels::Vector::{
     w: 24.0,
@@ -291,9 +292,9 @@ test "maker_of returns empty for unknown makers and maker_mark_node draws other 
     Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
     Option::None => []
   }
-  if !other_names.contains("/icon/other/") {
+  if !other_names.contains("/icon/cpu/") {
     let got = other_names.join(",")
-    panic("expected unknown maker to draw /icon/other/, got \{got}")
+    panic("expected unknown maker to draw /icon/cpu/, got \{got}")
   }
   let t_anth = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
     maker_mark_node(root, "anthropic", "", 14.0) |> ignore
@@ -303,8 +304,8 @@ test "maker_of returns empty for unknown makers and maker_mark_node draws other 
     Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
     Option::None => []
   }
-  if anth_names.contains("/icon/other/") {
-    panic("anthropic maker should not draw /icon/other/")
+  if anth_names.contains("/icon/cpu/") {
+    panic("anthropic maker should not draw /icon/cpu/")
   }
   drawables.v = prev
 }

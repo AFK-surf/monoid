@@ -633,7 +633,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     r.show(fn() { !offers() }, fn(n) { sf::words_node(n, fn() { sf::t("web-main.model.none") }, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     r.show(fn() { offers() && instead() != "" }, fn(n) { sf::words_node(n, instead, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     r.show(full, fn(m) {
-      m.pick(fn() { (settings::text(settings::field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { sf::maker_mark_node(k, x.0, x.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+      m.pick(fn() { (settings::text(settings::field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { sf::maker_mark_node(k, x.0, x.1, 14.0, lend=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     // (within the room it has, the most it can say: model_triple's; the model never, its name stepping to short before effort drops and cut short last)
     r.show(full, fn(nm) {
@@ -2978,7 +2978,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
               sf::style_node(hd, fn() { triple_name_line() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
               // (a name too long for its line wraps in it: what goes with it has gone to the line under it by then)
               hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), runs()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), runs()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, lend=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
               sf::words_node(hd, name, fn() { if picked() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.pion@stillfail")
               .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
               .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
@@ -3120,7 +3120,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
               sf::style_node(hd, fn() { triple_name_line() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
               // (a name too long for its line wraps in it: what goes with it has gone to the line under it by then)
               hd.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), settings::text(x(), "runtime")) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+              hd.pick(fn() { (settings::text(settings::field(o(), "maker"), "id"), settings::text(x(), "runtime")) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, lend=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
               sf::words_node(hd, name, fn() { if on() { triple_row_picked } else { triple_row_name } }, loc="src/sfpages/model_triple.pion@stillfail")
               .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
               .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")

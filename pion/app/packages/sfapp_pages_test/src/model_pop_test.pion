@@ -1883,7 +1883,7 @@ test "desktop session model warning fits the open panel and clears the model row
 }
 
 ///|
-test "wide, other makers row draws the neutral other icon instead of the anthropic mark" {
+test "wide, other makers row draws the neutral chip icon instead of the anthropic mark" {
   let base = sfapp::fixture_app("newchat-providers-model")
   let custom_model = fn(id : String, name : String) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(id)), ("name", codec::Json::String(name)), ("family", codec::Json::String("")), ("runtimes", codec::Json::Array([codec::Json::String("dsh"), codec::Json::String("pi"), codec::Json::String("mar")])), ("ids", codec::Json::Array([codec::Json::String(id)])), ("availability", codec::Json::String("here"))]))
@@ -1918,11 +1918,18 @@ test "wide, other makers row draws the neutral other icon instead of the anthrop
     Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
     Option::None => []
   }
-  let other_count = collections::arr_filter(names, fn(n) { n == "/icon/other/" }).length()
-  if other_count != 1 { panic("expected exactly 1 /icon/other/ mark for 其他厂商 row, got \{other_count}") }
+  let other_count = collections::arr_filter(names, fn(n) { n == "/icon/cpu/" }).length()
+  if other_count != 1 { panic("expected exactly 1 /icon/cpu/ mark for 其他厂商 row, got \{other_count}") }
   t.click(.Button, label="其他厂商")
   t.draw()
   if !(t.query(.Button, label="custom-model-v2") is Some(_)) { panic("custom-model-v2 missing after clicking 其他厂商") }
+  // (its models wear the same chip, never the mark of the runtime they run on: DSH's here)
+  let row_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  let chips = collections::arr_filter(row_names, fn(n) { n == "/icon/cpu/" }).length()
+  if chips < 3 { panic("expected the 其他厂商 row and its two models to draw /icon/cpu/, got \{chips}") }
   let faults = t.audit()
   if faults != [] { panic(faults.join("\n")) }
 }
