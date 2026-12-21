@@ -81,6 +81,7 @@ fn ChatPage::new(weighted : Bool) -> ChatPage {
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
   let key = chat_page_key(station, thread)
   match self.chat_pages.get(key) { Some(p) => return p; None => () }
+  self.preload_chat_open_head(held, station, thread)
   let summary = match held_thread_read(self.db, held, station, thread) {
     sql::SqlResult::Ok(t) => t.rec
     _ => None

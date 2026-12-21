@@ -52,11 +52,54 @@ pub fn open_chat_record(db : sql::Sql, station : String, thread : Int, held : Ar
   let result = get_chat_by_thread(db, station, thread)
   match result {
     sql::SqlResult::Ok(row) if !db.is_closed() && row_cache_trusted(db) && db.table_generation("chat") == gen => {
-      held.push(OpenChatRead::{ db, station, thread, gen, row })
-      let id = match row { Some(rec) => Some(rec.id); None => None }
-      row_cache_put_opt_str_read(db, CACHE_CHAT_ID_BY_THREAD, "chat", gen, station + "\u{0}" + thread.to_string(), id)
+      keep_open_chat(db, station, thread, held, gen, row)
     }
     _ => ()
   }
   result
+}
+
+fn keep_open_chat(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead], gen : Int64, row : Option[ChatRecord]) -> Unit {
+  held.push(OpenChatRead::{ db, station, thread, gen, row })
+  let id = match row { Some(rec) => Some(rec.id); None => None }
+  row_cache_put_opt_str_read(db, CACHE_CHAT_ID_BY_THREAD, "chat", gen, station + "\u{0}" + thread.to_string(), id)
+}
+
+// The listed chat binds ?1 and ?2 first. The seed keeps the other reads independent of
+// both missing rows. Each side of the join contributes at most one row.
+let HEAD_COLUMNS : String = "WITH listed AS (" + sql_chat_id_by_thread() + ") SELECT t.id,t.last,t.read,t.unread,t.sort_at,t.created_at,t.surface,t.first_member,t.json," +
+"(SELECT n FROM entry WHERE station=?1 AND thread=?2 ORDER BY n DESC LIMIT 1),c.archived,c.id,c.json,c.unread"
+let HEAD_FROM : String = " FROM (SELECT 1) AS seed LEFT JOIN thread AS t ON t.station=?1 AND t.id=?2 LEFT JOIN chat AS c ON c.station=?1 AND c.archived=0 AND c.id=(SELECT id FROM listed)"
+pub let SQL_CHAT_OPEN_HEAD_3 : String = HEAD_COLUMNS + HEAD_FROM
+pub let SQL_CHAT_OPEN_HEAD_4 : String = HEAD_COLUMNS + ",(SELECT json FROM workspace_pref WHERE workspace=?3 AND key=?4)" + HEAD_FROM
+
+pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active : Array[OpenChatRead], place_ws~ : String = "", place_key~ : String = "") -> Option[(ThreadRead, Int, Int64)] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let place = place_ws != "" && place_key != "" && cached_workspace_pref(db, place_ws, place_key).is_none()
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]
+  if place {
+    args.push(sql::SqlParam::Text(place_ws))
+    args.push(sql::SqlParam::Text(place_key))
+  }
+  let g = DbGuard::new(if place { ["thread", "entry", "chat", "workspace_pref"] } else { ["thread", "entry", "chat"] })
+  guard g.settle(db) is DbSettle::Reset else { return None }
+  let stmt = if place { SQL_CHAT_OPEN_HEAD_4 } else { SQL_CHAT_OPEN_HEAD_3 }
+  let result = row_typed(db, stmt, args, fn(r : sql::SqlRow) -> (Option[ThreadRecord], Int, Option[ChatRecord], Option[String]) {
+    let num = fn(i : Int) -> Option[Int] { match r.col_opt_int64(i) { Some(n) => Some(n.to_int()); None => None } }
+    let rec = match num(0) {
+      Some(id) => Some(ThreadRecord::{ id, last: num(1), read: num(2), unread: num(3), sort_at: r.col_int64(4),
+        created_at: r.col_int64(5), surface: r.col_opt_text(6), first_member: r.col_opt_text(7), json: r.col_text(8) })
+      None => None
+    }
+    let row = match r.col_opt_text(11) {
+      Some(id) => Some(ChatRecord::{ station, archived: r.col_int(10), id, json: r.col_text(12), unread: num(13) })
+      None => None
+    }
+    (rec, num(9).unwrap_or(0), row, if place { r.col_opt_text(14) } else { None })
+  })
+  guard result is sql::SqlResult::Ok(Some((rec, n, row, pref))) else { return None }
+  if !g.is_current(db) { return None }
+  keep_open_chat(db, station, thread, active, g.gens[2], row)
+  if place { row_cache_put_workspace_pref_read(db, g.gens[3], place_ws, place_key, pref) }
+  Some((ThreadRead::{ station, thread, gen: g.gens[0], rec }, n, g.gens[1]))
 }

@@ -76,7 +76,7 @@ test "unread chat open reads the highest entry once while its generation holds" 
   let query = "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
   let start = s.ran.length()
   let page = co_chat(core, 19)
-  co_must(co_messages(page).length() > 0 && co_ran(s, start, query) == 1, "cold open maximum")
+  co_must(co_messages(page).length() > 0 && co_ran(s, start, query) == 0 && co_ran(s, start, store::SQL_CHAT_OPEN_HEAD_3) + co_ran(s, start, store::SQL_CHAT_OPEN_HEAD_4) == 1, "cold open maximum")
   let h = ChatOpenHeld::new()
   let db = core.db
   let read = fn() -> Int { batch_ok(held_entry_max_read(db, Some(h), CO_ST, 19)) }
