@@ -230,9 +230,9 @@ fn Copies::level_on(
     let wss = self.relevel.keys()
     self.relevel.clear()
     for x in wss {
-      for p in self.targets(x) {
+      self.level_all_on(x, fn(p : String) -> Unit {
         self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
-      }
+      })
     }
   }
 }
@@ -307,9 +307,9 @@ fn Copies::level_once_on(
         fn(was_away : Bool) -> (String, Bool) { probe_peer(peer, ws, f, was_away) },
         log_err,
         fn() -> Unit {
-          for p in self.targets(ws) {
+          self.level_all_on(ws, fn(p : String) -> Unit {
             self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
-          }
+          })
         },
         start_ms=start_ms,
         on_trace=on_trace,
@@ -337,6 +337,15 @@ fn Copies::on_level_error(
   start_ms~ : Int64 = -1L,
   on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
+  if f.why == RELAY_NO_LONGER_NEEDED {
+    k.known = None
+    k.error = None
+    k.reason = ""
+    k.answers = false
+    k.again_at = -1L
+    self.prune_non_targets(ws)
+    return
+  }
   if f.why == RELAY_QUOTA {
     k.known = None
     k.error = Some(f.why)

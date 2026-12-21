@@ -3319,3 +3319,42 @@ test("light keeper restore never requests an omitted original", async () => {
   assert.ok(gets.includes(createHash("sha256").update("tiny").digest("hex")));
   assert.equal(gets.filter(h => h === hash).length, 0);
 });
+
+test("a relay removed after replica.held cancels the next stream without reporting an offline backup", async () => {
+  const mesh = new Mesh();
+  const a = id("a"), b = id("b");
+  mesh.rosters.set(HOME, [a, b]);
+  mesh.paths.set(b, "relay");
+  const failures: string[] = [];
+  const traces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, _attrs: unknown, failed: boolean) => {
+      if (failed) failures.push(name);
+    },
+  } as unknown as Traces;
+  const source = mesh.add(a, [HOME], station(), { traces: () => traces });
+  const relay = mesh.add(b, [HOME]);
+  let removed = false;
+  mesh.through.set(b, async (_ws, request) => {
+    const answer = await relay.bus.handle(HOME, a, across(request));
+    if (request.method === "replica.held") {
+      mesh.rosters.set(HOME, [a]);
+      removed = true;
+    }
+    return across(answer);
+  });
+  const lines: Line[] = [];
+  hearLines((line) => lines.push(line));
+  try {
+    await source.copies.start();
+    await relay.copies.start();
+    await mesh.settle();
+    assert.ok(removed, "the relay answered the first stream");
+    assert.equal(mesh.log.some((r) => r.to === b && r.what.startsWith("put:")), false);
+    assert.equal(source.copies.history(HOME).some((r) => r.target === b), false);
+    assert.equal(lines.some((line) => line.message === "a place not brought level"), false);
+    assert.equal(failures.includes("replica.level"), false);
+  } finally {
+    hearLines(null);
+  }
+});

@@ -705,12 +705,12 @@ fn Copies::heard_on(
   // (heard from: tried at once, whatever backoff a failure before kept)
   self.handle.s3.retry_gate.clear(ws + "\nstation:" + peer, now_ms())
   let keeps = self.backup.mode == "auto" && station_common::str_array_contains(self.keepers_of(ws), peer)
-  if accept && (station_common::str_array_contains(self.targets(ws), peer) || keeps) {
+  if accept && (station_common::str_array_contains(self.targets(ws), peer) || (keeps && self.paths.get(peer) != Some("relay"))) {
     self.level_on(ws, peer, true, true, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
   } else if !accept && self.backup.mode == "auto" {
-    for p in self.targets(ws) {
+    self.level_all_on(ws, fn(p : String) -> Unit {
       self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
-    }
+    })
   }
   let accept_changed = match prev_accept { Some(p) => p != accept; None => !accept }
   if !was_online || accept_changed {
@@ -757,7 +757,15 @@ fn Copies::targets(self : Copies, ws : String) -> Array[String] {
 }
 
 fn Copies::level_all(self : Copies, w : World, ws : String) -> Unit {
-  for peer in self.targets(ws) { self.level(w,ws,peer,false,false) }
+  self.level_all_on(ws, fn(peer : String) -> Unit { self.level(w,ws,peer,false,false) })
+}
+
+fn Copies::level_all_on(self : Copies, ws : String, level : (String) -> Unit) -> Unit {
+  // A level can discover a relay and change the remaining targets before it returns.
+  for peer in self.targets(ws) {
+    if !station_common::str_array_contains(self.targets(ws), peer) { continue }
+    level(peer)
+  }
 }
 
 // `peer` found not reached directly on the local network (copies.ts `#foundNotLan`): left out for NOT_LAN_FIRST_MS,
