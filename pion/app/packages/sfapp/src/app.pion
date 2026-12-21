@@ -1376,6 +1376,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfbase::note_list_query_pref("", "", "")
     }
   })
+  // unified root-level splash mounted directly on root (outside root.sides() and above bar_glass_node across all shells,
+  // below full_layers_node / presented_nodes / toasts_node / window_keys_node)
+  if first {
+    root_splash_node(root, src)
+  }
   // full-window overlays mounted directly under root so their claimed stack order interleaves cleanly with
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
@@ -1486,7 +1491,9 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         if state is .Failed {
           launch_intro_spend()
         }
-        splash_tree(v, src, state)
+        if wid != 0 {
+          splash_tree(v, src, state)
+        }
       }
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
@@ -1587,11 +1594,11 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             h.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
             match held {
               Some(w) => workspace_held_tree(h, src, w)
-              None => desk_shells_tree(h, src, shell_was)
+              None => desk_shells_tree(h, src, shell_was, wid)
             }
           })
         } else {
-          desk_shells_tree(v, src, shell_was)
+          desk_shells_tree(v, src, shell_was, wid)
         }
       }
     }
@@ -1602,7 +1609,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
 /// The shell the signed-in app is laid out in, in `v` (app_state_tree's), a node picked by the window's width and what
 /// is in view (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels'
 /// nodes (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width.
-fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs]) -> Unit {
+fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs], wid : Int) -> Unit {
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
     if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
@@ -1619,19 +1626,15 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
     }
     match shell {
       .Stacked => narrow_shell(s, src)
-      .Taped => {
-        taped_shell(s, src)
-        first_splash_node(s)
-      }
-      .Paned => {
-        paned_shell(s, src)
-        first_splash_node(s)
-      }
+      .Taped => taped_shell(s, src)
+      .Paned => paned_shell(s, src)
       ShellIs::Landing => {
         launch_intro_spend()
         landing_tree(s, src)
       }
-      .Reading => reading_tree(s, src)
+      .Reading => if wid != 0 {
+        reading_tree(s, src)
+      }
       .Lone => {
         launch_intro_spend()
         lone_tree(s, src)
@@ -2210,17 +2213,28 @@ fn launch_intro_reset() -> Unit {
 }
 
 ///|
-fn launch_intro_start(at : Double, animate_intro : Bool) -> Unit {
+fn launch_intro_start(_at : Double, animate_intro : Bool) -> Unit {
   if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Pending {
     return
   }
   if animate_intro && ui::platform() == 2 && !signals::untracked(fn() { first_shown.get() }) {
     launch_intro_phase.set(LaunchIntroPhase::Active)
+    // Hold motionless at exact 1.0x (56dp) during 0..splash_min_ms so Android's SplashScreenView
+    // lifts onto a pixel-identical centered mark (0px handoff jump) and background GLES shader
+    // pre-linking completes core shaders uncontested (`animating == 0`). Slow loads start growing
+    // at `splash_min_ms` via `launch_intro_begin_grow`.
     launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
-    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
   } else {
     launch_intro_phase.set(LaunchIntroPhase::Spent)
     launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+fn launch_intro_begin_grow(at : Double) -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Active &&
+  !signals::untracked(fn() { first_shown.get() }) {
+    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
   }
 }
 
@@ -2274,9 +2288,10 @@ fn launch_ease_out_quad(t : Double) -> Double {
 }
 
 ///|
-/// Pure geometric whole-icon launch scale over `p` (`0 -> 1`) for viewport height `vh`: exact `1.0` (`56pt`) at
-/// `t = 0` for pixel-identical Android system splash continuity, crisp gather (`1.00 -> 0.85`, `0..90ms`), then
-/// continuous forward scale-up (`0.85 -> rest_scale`, `90..900ms`) that keeps expanding without freezing (never loops).
+/// Pure geometric whole-icon launch scale over `p` (`0 -> 1`) for viewport height `vh`: exact `1.0` (`56pt`) during
+/// the motionless `0..splash_min_ms` Android system splash handoff, then on slow loads (`t >= splash_min_ms`) crisp
+/// gather (`1.00 -> 0.85`, first 10% of `launch_intro_ms`) into continuous forward scale-up (`0.85 -> rest_scale`,
+/// settling before `splash_label_ms`, never looping).
 fn launch_mark_scale(p : Double, vh? : Double) -> Double {
   let vh = match vh { Some(v) => v, None => 844.0 }
 
@@ -2294,35 +2309,6 @@ fn launch_mark_scale(p : Double, vh? : Double) -> Double {
 
 ///|
 // moved to 00_init_order.pion: splash_pi
-
-///|
-/// Closed rounded-rectangle polygon `(x0, y0, ...)` for `(x, y, w, h)` with corner radius `r`, deduplicating
-/// coincident consecutive arc endpoints so the borderless `even_odd` brand-silhouette window stays crisp at every scale.
-fn splash_rounded_rect_outline(x : Double, y : Double, w : Double, h : Double, r : Double, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(v) => v, None => 16 }
-
-  let cr = sf::dclamp(r, 0.0, sf::dmin(w, h) / 2.0)
-  let pts : Array[Double] = []
-  let push_pt = fn(px : Double, py : Double) {
-    let n = pts.length()
-    if n >= 2 && (px - pts[n - 2]).abs() < 1.0e-4 && (py - pts[n - 1]).abs() < 1.0e-4 {
-      return
-    }
-    pts.push(px)
-    pts.push(py)
-  }
-  let add_arc = fn(cx : Double, cy : Double, a0 : Double, a1 : Double) {
-    for i in 0..=segs {
-      let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
-      push_pt(cx + cr * dmath::cos(a), cy + cr * dmath::sin(a))
-    }
-  }
-  add_arc(x + w - cr, y + cr, -splash_pi / 2.0, 0.0)
-  add_arc(x + w - cr, y + h - cr, 0.0, splash_pi / 2.0)
-  add_arc(x + cr, y + h - cr, splash_pi / 2.0, splash_pi)
-  add_arc(x + cr, y + cr, splash_pi, 1.5 * splash_pi)
-  pts
-}
 
 ///|
 /// Closed circle polygon `(x0, y0, ...)` centered at `(cx, cy)` with radius `r` for smooth GPU `even_odd` eye cutouts.
@@ -2508,14 +2494,14 @@ fn splash_clip_poly_rect(pts : Array[Double], xmin : Double, ymin : Double, xmax
 }
 
 ///|
-/// Adaptive arc segment count for radius `r` and angular span `sweep` targeting <= 0.25pt sagitta, clamped to
-/// `[min_segs, max_segs]`: keeps small radii lean while preventing visible faceting on large zooming arcs (offscreen
-/// segments are clipped away by `splash_clip_poly_rect` before banding).
+/// Adaptive arc segment count for radius `r` and angular span `sweep` targeting <= 0.015pt sagitta, clamped to
+/// `[min_segs, max_segs]`: keeps small radii lean while keeping zooming arcs sub-pixel smooth (~0.04px at 3x DPI;
+/// offscreen segments are clipped away by `splash_clip_poly_rect` before banding).
 fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -> Int {
   if r <= 0.5 || sweep <= 0.0 {
     return min_segs
   }
-  let cos_half = sf::dclamp(1.0 - 0.25 / r, -1.0, 1.0)
+  let cos_half = sf::dclamp(1.0 - 0.015 / r, -1.0, 1.0)
   let step = 2.0 * dmath::acos(cos_half)
   if step <= 1.0e-4 {
     return max_segs
@@ -2531,37 +2517,15 @@ fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -
 }
 
 ///|
-/// Closed concave corner wedge filling the outside of one rounded corner of the mascot body (`corner`: 0=TL, 1=TR,
-/// 2=BR, 3=BL), inset by `0.5pt` under the opaque mascot body so no AA seam can appear.
-fn splash_corner_wedge(bx : Double, by : Double, side : Double, br : Double, corner : Int, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(v) => v, None => 10 }
-
-  let r = sf::dmax(0.5, br - 0.5)
-  let x0 = bx + 0.5
-  let y0 = by + 0.5
-  let x1 = bx + side - 0.5
-  let y1 = by + side - 0.5
-  let (vx, vy, cx, cy, a0, a1) = match corner {
-    0 => (x0 - 0.5, y0 - 0.5, x0 + r, y0 + r, splash_pi, 1.5 * splash_pi)
-    1 => (x1 + 0.5, y0 - 0.5, x1 - r, y0 + r, -splash_pi / 2.0, 0.0)
-    2 => (x1 + 0.5, y1 + 0.5, x1 - r, y1 - r, 0.0, splash_pi / 2.0)
-    _ => (x0 - 0.5, y1 + 0.5, x0 + r, y1 - r, splash_pi / 2.0, splash_pi)
-  }
-  let pts : Array[Double] = [vx, vy]
-  for i in 0..=segs {
-    let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
-    pts.push(cx + r * dmath::cos(a))
-    pts.push(cy + r * dmath::sin(a))
-  }
-  pts
-}
-
-///|
-/// Pure SDF `@ui.Rect` outer backdrop strips (`kind == 0`, drawn under `v.shapes`) covering the screen area outside
-/// the mascot bounding box during Android splash exit, replacing full-screen `even_odd` path banding for Layer 1.
-fn splash_hollow_eye_bg_rects(vw : Double, vh : Double, start_scale : Double, lp : Double, bg_col : Int64) -> Array[paint::Rect] {
+/// Geometry `(left, top, size, border_w, radius)` for the single-instance analytic GPU SDF outer backdrop frame
+/// (`ground = 0L`, `edge = (border_w, bg_col)`, `circular_corners(true)`) that masks everything outside the exact
+/// rounded mascot rectangle `(body_x, body_y, side, side, br)` during Android splash exit.
+/// Because `half_size - radius = (side/2 + T) - (br + T) = side/2 - br`, the inner SDF edge (`d + T = 0`) is
+/// algebraically identical to the circular rounded mascot box at every scale with zero polygon banding or tangent
+/// notches. Returns `None` once the mascot body strictly covers the viewport or the twin-eye portal clears the screen.
+fn splash_hollow_eye_outer_frame(vw : Double, vh : Double, start_scale : Double, lp : Double) -> Option[(Double, Double, Double, Double, Double)] {
   if vw <= 0.0 || vh <= 0.0 {
-    return []
+    return Option::None
   }
   let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
   let d = (rx - lx) * 0.5
@@ -2569,47 +2533,18 @@ fn splash_hollow_eye_bg_rects(vw : Double, vh : Double, start_scale : Double, lp
   let corner_dx = (vw * 0.5 + 4.0 - d).abs()
   let farthest = (sf::dmax(d, corner_dx) * sf::dmax(d, corner_dx) + max_dy * max_dy).sqrt()
   if farthest < eye_r - 2.0 {
-    return []
+    return Option::None
   }
-  let out : Array[paint::Rect] = []
-  let bx0 = body_x + 0.5
-  let by0 = body_y + 0.5
-  let bx1 = body_x + side - 0.5
-  let by1 = body_y + side - 0.5
-  // Top & bottom full-width strips outside the mascot body
-  if by0 > -4.0 {
-    let h = sf::dmin(vh + 4.0, by0) - -4.0
-    if h > 0.0 {
-      out.push(paint::rect(-4.0, -4.0, vw + 8.0, h, color=bg_col))
-    }
+  let br = 7.2 * (side / 32.0)
+  let body_covers_screen = body_x + br <= -8.0 &&
+  body_y + br <= -8.0 &&
+  body_x + side - br >= vw + 8.0 &&
+  body_y + side - br >= vh + 8.0
+  if body_covers_screen {
+    return Option::None
   }
-  if by1 < vh + 4.0 {
-    let y = sf::dmax(-4.0, by1)
-    let h = vh + 4.0 - y
-    if h > 0.0 {
-      out.push(paint::rect(-4.0, y, vw + 8.0, h, color=bg_col))
-    }
-  }
-  // Left & right side strips spanning `[mid_y0, mid_y1]`
-  let mid_y0 = sf::dmax(-4.0, by0 - 0.5)
-  let mid_y1 = sf::dmin(vh + 4.0, by1 + 0.5)
-  let mid_h = mid_y1 - mid_y0
-  if mid_h > 0.0 {
-    if bx0 > -4.0 {
-      let w = sf::dmin(vw + 4.0, bx0) - -4.0
-      if w > 0.0 {
-        out.push(paint::rect(-4.0, mid_y0, w, mid_h, color=bg_col))
-      }
-    }
-    if bx1 < vw + 4.0 {
-      let x = sf::dmax(-4.0, bx1)
-      let w = vw + 4.0 - x
-      if w > 0.0 {
-        out.push(paint::rect(x, mid_y0, w, mid_h, color=bg_col))
-      }
-    }
-  }
-  out
+  let t = (vw * vw + vh * vh).sqrt() + 32.0
+  Some((body_x - t, body_y - t, side + 2.0 * t, t, br + t))
 }
 
 ///|
@@ -2645,19 +2580,16 @@ fn splash_hollow_eye_cheek_rects(vw : Double, vh : Double, start_scale : Double,
 }
 
 ///|
-/// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shapes for Android splash
-/// zoom-through (`lp: 0 -> 1`): starts at exact live centered `56.0 * start_scale` (0px jump) with both eyes cut out
-/// (`even_odd`) to reveal full-contrast Home inside them; both eyes open symmetrically and smoothly merge into a
-/// centered binocular visor that sweeps past all 4 corners (`alpha = 1.0`, zero fade-out, zero inverse-color flash).
-/// Outer backdrop strips and peach cheeks render via pure SDF `@ui.Rect` (`splash_hollow_eye_bg_rects` /
-/// `splash_hollow_eye_cheek_rects`), and all polygons clip to nested viewport rectangles (`[-8..vw+8]` outer,
-/// `[-4..vw+4]` inner) so zero offscreen `shape_band_made` bands are ever emitted.
-fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp : Double, bg_col : Int64, mark_name : String, dark : Bool) -> Array[paint::Shape] {
+/// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shape for Android splash
+/// zoom-through (`lp: 0 -> 1`): emits a 4-vertex axis-aligned outer box (expanded by `0.5pt` strictly under the
+/// opaque analytic GPU SDF outer backdrop frame from `splash_hollow_eye_outer_frame` so outer corners have zero
+/// polygon faceting or tangent notches) with high-resolution `even_odd` twin-eye / binocular visor cutout (`<= 244`
+/// total vertices, staying strictly on GPU `kind == 18` for large fills with up to 236 eye vertices).
+fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp : Double, mark_name : String, dark : Bool) -> Array[paint::Shape] {
   if vw <= 0.0 || vh <= 0.0 {
     return []
   }
   let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
-  let s = side / 32.0
   let d = (rx - lx) * 0.5
   // Once the twin-eye union strictly encloses all 4 viewport corners and top/bottom centers, splash is 100% gone.
   let max_dy = sf::dmax((ly + 4.0).abs(), (vh + 4.0 - ly).abs())
@@ -2667,70 +2599,56 @@ fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp :
     return []
   }
   let (body_col, _eye_col, _cheek_col) = splash_mark_colors(mark_name, dark)
-  let br = 7.2 * s
-  let outer_box = [-8.0, -8.0, vw + 8.0, -8.0, vw + 8.0, vh + 8.0, -8.0, vh + 8.0]
-  let body_covers_screen = body_x + br <= -8.0 &&
-  body_y + br <= -8.0 &&
-  body_x + side - br >= vw + 8.0 &&
-  body_y + side - br >= vh + 8.0
-  let out : Array[paint::Shape] = []
-  // Layer 1 (corners only; straight outer strips are pure SDF rects in `splash_hollow_eye_bg_rects`):
-  // emit top and bottom corner pairs as separate shapes so `shape_band_made` never iterates empty bands across
-  // the vertical gap `[body_y + br .. body_y + side - br]`.
-  let corner_segs = splash_arc_segs(br, splash_pi * 0.5, 8, 24)
-  if !body_covers_screen && br > 0.5 {
-    let cx_ranges = [
-      (body_x, body_y, body_x + br, body_y + br),
-      (body_x + side - br, body_y, body_x + side, body_y + br),
-      (body_x + side - br, body_y + side - br, body_x + side, body_y + side),
-      (body_x, body_y + side - br, body_x + br, body_y + side),
-    ]
-    for pair in [(0, 1), (2, 3)] {
-      let contours : Array[(Array[Double], Bool)] = []
-      for ci in [pair.0, pair.1] {
-        let (rx0, ry0, rx1, ry1) = cx_ranges[ci]
-        if rx1 >= -4.0 && rx0 <= vw + 4.0 && ry1 >= -4.0 && ry0 <= vh + 4.0 {
-          let wedge = splash_clip_poly_rect(splash_corner_wedge(body_x, body_y, side, br, ci, segs=corner_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-          if wedge.length() >= 6 {
-            contours.push((wedge, true))
-          }
-        }
-      }
-      if contours.length() > 0 {
-        out.push(paint::shape_of(contours, fill=bg_col))
-      }
-    }
+  let imax = fn(a : Int, b : Int) -> Int { if a > b { a } else { b } }
+  // 4-vertex axis-aligned outer contour clipped to [-8..vw+8, -8..vh+8]; the 0.5pt margin sits strictly under
+  // the opaque analytic SDF outer backdrop frame (`splash_hollow_eye_outer_frame`), leaving up to 236 vertices
+  // for the eye cutout within Invar's 256-vertex GPU fill budget.
+  let bx0 = sf::dmax(-8.0, body_x - 0.5)
+  let by0 = sf::dmax(-8.0, body_y - 0.5)
+  let bx1 = sf::dmin(vw + 8.0, body_x + side + 0.5)
+  let by1 = sf::dmin(vh + 8.0, body_y + side + 0.5)
+  if bx1 <= bx0 || by1 <= by0 {
+    return []
   }
-  // Layer 2: opaque mascot body with symmetric hollow eyes (outer clipped to [-8..+8], eyes clipped to [-4..+4]
-  // so boundary edges never coincide while emitting zero offscreen horizontal bands).
-  let body_outer = if body_covers_screen {
-    outer_box
+  let body_outer = [bx0, by0, bx1, by0, bx1, by1, bx0, by1]
+  let outer_n = 4
+  let hole_budget = imax(24, 240 - outer_n)
+  let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
+  if eye_r <= d + 0.05 {
+    let r_sep = sf::dmin(eye_r, d - 0.05)
+    let max_per_eye = imax(16, (hole_budget - 8) / 2)
+    let mut eye_segs = splash_arc_segs(r_sep, 2.0 * splash_pi, 24, max_per_eye)
+    let mut le = splash_clip_poly_rect(splash_circle_outline(lx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    let mut re = splash_clip_poly_rect(splash_circle_outline(rx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    while outer_n + le.length() / 2 + re.length() / 2 > 244 && eye_segs > 16 {
+      eye_segs = imax(16, eye_segs - 8)
+      le = splash_clip_poly_rect(splash_circle_outline(lx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      re = splash_clip_poly_rect(splash_circle_outline(rx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    }
+    if le.length() >= 6 {
+      body_contours.push((le, true))
+    }
+    if re.length() >= 6 {
+      body_contours.push((re, true))
+    }
   } else {
-    splash_clip_poly_rect(splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=corner_segs), -8.0, -8.0, vw + 8.0, vh + 8.0)
-  }
-  if body_outer.length() >= 6 {
-    let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
-    if eye_r <= d - 0.05 {
-      let eye_segs = splash_arc_segs(eye_r, 2.0 * splash_pi, 20, 64)
-      let le = splash_clip_poly_rect(splash_circle_outline(lx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if le.length() >= 6 {
-        body_contours.push((le, true))
-      }
-      let re = splash_clip_poly_rect(splash_circle_outline(rx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if re.length() >= 6 {
-        body_contours.push((re, true))
-      }
-    } else {
-      let theta = dmath::acos(sf::dclamp(d / eye_r, -1.0, 1.0))
-      let union_segs = splash_arc_segs(eye_r, 2.0 * (splash_pi - theta), 24, 64)
-      let uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if uni.length() >= 6 {
-        body_contours.push((uni, true))
-      }
+    let pinch_h = (eye_r * eye_r - d * d).sqrt()
+    let clip_pad = if (ly - pinch_h + 4.0).abs() < 0.5 || (ly + pinch_h - (vh + 4.0)).abs() < 0.5 { 3.0 } else { 4.0 }
+    let theta = dmath::acos(sf::dclamp(d / eye_r, -1.0, 1.0))
+    let mut union_segs = splash_arc_segs(eye_r, 2.0 * (splash_pi - theta), 24, 160)
+    let mut uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -clip_pad, -clip_pad, vw + clip_pad, vh + clip_pad)
+    while outer_n + uni.length() / 2 > 244 && union_segs > 20 {
+      let cur_n = uni.length() / 2
+      let target = imax(24, 232 - outer_n)
+      let next_segs = imax(20, (union_segs * target) / imax(cur_n, 1) - 2)
+      union_segs = if next_segs < union_segs { next_segs } else { union_segs - 4 }
+      uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -clip_pad, -clip_pad, vw + clip_pad, vh + clip_pad)
     }
-    out.push(paint::shape_of(body_contours, fill=body_col, even_odd=true))
+    if uni.length() >= 6 {
+      body_contours.push((uni, true))
+    }
   }
-  out
+  [paint::shape_of(body_contours, fill=body_col, even_odd=true)]
 }
 
 ///|
@@ -2782,19 +2700,20 @@ fn splash_tree(v : view::View, src : sfbase::Source, state : AppIs) -> Unit {
 /// `Failed` at `t = 0` stays still at `56pt`). Once Home releases (`is_leaving`), the solid brand mark unmounts on
 /// frame 0 and hands off with zero jump to an opaque borderless `even_odd` brand-silhouette mask (`alpha = 1.0`, zero
 /// fade-out, zero ring/border) that sweeps past all 4 corners over full-contrast Home (0 extra nodes, 0 black flash).
-fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool, show_details? : () -> Bool, show_ground? : () -> Bool, is_leaving? : () -> Bool, leave_progress? : () -> Double, leave_start_scale? : () -> Double) -> Unit {
+fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool, show_details? : () -> Bool, show_ground? : () -> Bool, is_leaving? : () -> Bool, leave_progress? : () -> Double, leave_start_scale? : () -> Double, hold_min? : () -> Bool) -> Unit {
   let show_details = match show_details { Some(x) => x, None => fn() { true } }
   let show_ground = match show_ground { Some(x) => x, None => fn() { true } }
   let is_leaving = match is_leaving { Some(x) => x, None => fn() { false } }
   let leave_progress = match leave_progress { Some(x) => x, None => fn() { 0.0 } }
   let leave_start_scale = match leave_start_scale { Some(x) => x, None => fn() { launch_rest_scale } }
+  let hold_min = match hold_min { Some(x) => x, None => fn() { false } }
 
   v.ground(.By(fn() { if show_ground() { sf::theme().p.bg } else { 0L } }), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
     o.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
   }, loc="src/sfapp/app.pion@stillfail")
-  if signals::untracked(fn() { first_shown.get() }) && signals::untracked(launch_intro_is_active) {
+  if signals::untracked(fn() { first_shown.get() }) && !signals::untracked(hold_min) && signals::untracked(launch_intro_is_active) {
     launch_intro_spend()
   }
   match splash_owner.v {
@@ -2809,42 +2728,85 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
   let android = ui::platform() == 2
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
   let show_mark = fn() {
-    ((android && !launch_intro_is_spent() && !first_shown.get()) || show_detail()) && !is_leaving()
+    ((android && !launch_intro_is_spent() && (!first_shown.get() || hold_min())) || show_detail()) && !is_leaving()
   }
   let mark = fn() { if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   let mark_h = fn() { sf::drawable_height(mark(), 56.0) }
-  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit: outer backdrop strips render via pure
-  // SDF `v.rects` underneath `v.shapes` (corner wedges + hollow mascot body), and peach cheeks render via pure SDF
-  // rects on a transient exit-only child overlay so zero offscreen path bands or cheek polygons are ever banded.
+  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit: `v.shapes` draws the 4-vertex
+  // mascot body with high-segment `even_odd` eye cutouts; the transient exit overlay draws peach cheeks and a
+  // single analytic GPU SDF circular-corner outer backdrop frame (`View::edge`) over it so outer corners are
+  // mathematically exact at every scale with zero polygon banding or tangent notches.
   v
-  .rects(.By(fn() {
-    if !android || !is_leaving() {
-      return []
-    }
-    splash_hollow_eye_bg_rects(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg)
-  }), loc="src/sfapp/app.pion@stillfail")
   .shapes(.By(fn() {
     if !android || !is_leaving() {
       return []
     }
-    splash_hollow_eye_shapes(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg, mark(), sf::theme().dark)
+    splash_hollow_eye_shapes(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
   }), loc="src/sfapp/app.pion@stillfail")
   |> ignore
-  v.show(at_once=true, fn() { android && is_leaving() }, fn(c) {
-    c
-    .over(.Is(true), loc="src/sfapp/app.pion@stillfail")
-    .points(.Is(false))
-    .rects(.By(fn() {
-      splash_hollow_eye_cheek_rects(c.window_w(), c.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
-    }), loc="src/sfapp/app.pion@stillfail")
+  v.show(at_once=true, fn() { android && is_leaving() }, fn(exit_layer) {
+    exit_layer.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
+    exit_layer.box(fn(c) {
+      c
+      .over(.Is(true), loc="src/sfapp/app.pion@stillfail")
+      .points(.Is(false))
+      .circular_corners(true)
+      .rects(.By(fn() {
+        splash_hollow_eye_cheek_rects(c.window_w(), c.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
+      }), loc="src/sfapp/app.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/app.pion@stillfail")
+    |> ignore
+    exit_layer.box(fn(f) {
+      let geom = fn() {
+        splash_hollow_eye_outer_frame(f.window_w(), f.window_h(), leave_start_scale(), leave_progress())
+      }
+      f
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfapp/app.pion@stillfail")
+      .points(.Is(false))
+      .circular_corners(true)
+      .width(.By(fn() {
+        match geom() {
+          Some((_, _, sz, _, _)) => Some(sz)
+          Option::None => Some(0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .height(.By(fn() {
+        match geom() {
+          Some((_, _, sz, _, _)) => Some(sz)
+          Option::None => Some(0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .offset(.By(fn() {
+        match geom() {
+          Some((left, top, _, _, _)) => (left, top)
+          Option::None => (0.0, 0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .radius(.By(fn() {
+        match geom() {
+          Some((_, _, _, _, r)) => r
+          Option::None => 0.0
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .edge(.By(fn() {
+        match geom() {
+          Some((_, _, _, bw, _)) => (bw, sf::theme().p.bg)
+          Option::None => (0.0, 0L)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/app.pion@stillfail")
-  // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android via pure
-  // compositor `Place`-only `.scale` over 5 static SDF rects (zero frame-0 path shader compile, zero per-frame `Paint`
-  // dirtying); the instant leave begins it unmounts cleanly (`at_once=true`) and hands off to the hollow-eye exit.
+  // Layer 1: centered 56pt brand mark holding motionless during 0..splash_min_ms (matching Android's
+  // SplashScreenView pixel-for-pixel via circular-corner SDF rects) and scaling up on slow loads (>=splash_min_ms)
+  // via compositor `Place`-only `.scale`; the instant leave begins it unmounts cleanly (`at_once=true`) and hands
+  // off to the hollow-eye exit.
   v.lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(at_once=true, show_mark, fn(k) {
     k
+    .circular_corners(true)
     .width(.Is(Some(56.0)), loc="src/sfapp/app.pion@stillfail")
     .height(.By(fn() { Some(mark_h()) }), loc="src/sfapp/app.pion@stillfail")
     .scale(.By(fn() {
@@ -3302,55 +3264,165 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: splash_leave_ms
 
 ///|
-/// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
-/// the frame as it is: first_hide), in node `v`: on Android, keeps a non-blocking `splash_leave_ms` opaque
-/// borderless brand-silhouette zoom-through continuing directly from the live `launch_intro` scale straight past all
-/// 4 viewport corners over full-contrast Home; on non-Android platforms, unmounts immediately with `leave = 0.0`.
-fn first_splash_node(v : view::View) -> Unit {
+/// Active phase of the unified root-level splash mounted directly on `root` (outside `root.sides` and above shells).
+#derive(Eq)
+enum RootSplashMode {
+  SplashOff
+  SplashStarting
+  SplashFailed
+  SplashReading
+  SplashFirstPage
+}
+
+///|
+/// Unified full-viewport splash mounted directly on `root` (when `first` is true): covers `[0..window_w, 0..window_h]`
+/// outside `root.sides(...)` and above `bar_glass_node` across `Starting`, `Failed`, `Reading`, and `FirstPage`,
+/// while keeping `points(false)` non-blocking interaction during Android's hollow-eye exit (`splash_leave_ms`).
+/// Defers creating the splash host node until `mode()` first leaves `SplashOff` so idle screens pay zero nodes.
+fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
   let android = ui::platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
-  v.box(fn(host) {
-    if signals::untracked(fn() { first_shown.get() }) && signals::untracked(launch_intro_is_active) {
-      launch_intro_spend()
-    }
-    host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
-    let want = fn() {
-      (sfbase::first_page_waits.get() &&
-        ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
-          (splash_waited.get() && !first_splash_suppressed.get()))) ||
-      (android && launch_intro_is_active() && !first_shown.get())
-    }
-    let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
-    let leave_start_scale = signals::ref_new(1.0)
-    host.reacts(want, fn(on) {
-      if android && !on && signals::untracked(fn() { shown.get() }) &&
-      signals::untracked(launch_intro_is_active) {
-        leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
-        launch_intro_begin_leave() |> ignore
-        view::transition(within=host, fn() { shown.set(false) })
+  let min_hold_active = signals::signal(false, same=fn(a, b) { a == b })
+  let min_hold_armed = signals::ref_new(false)
+  let cancel_min_hold : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  root.owns(fn() { (cancel_min_hold.v)() }) |> ignore
+  root.reacts(launch_intro_is_active, fn(active) {
+    if android && active && !min_hold_armed.v && splash_from.v >= 0.0 {
+      min_hold_armed.v = true
+      let due = splash_from.v + splash_min_ms
+      if root.cause_at() < due {
+        min_hold_active.set(true)
+        cancel_min_hold.v = root.at_moment(due, fn() {
+          min_hold_active.set(false)
+          launch_intro_begin_grow(due)
+        }, loc="src/sfapp/app.pion@stillfail")
       } else {
-        if !on && signals::untracked(launch_intro_is_active) {
+        launch_intro_begin_grow(root.cause_at())
+      }
+    } else if !active {
+      (cancel_min_hold.v)()
+      cancel_min_hold.v = fn() { }
+      if signals::untracked(fn() { min_hold_active.get() }) {
+        min_hold_active.set(false)
+      }
+    }
+  })
+  let in_workspace_shell = fn() {
+    !sfbase::share_over.get() &&
+    app_is(src) is .SignedIn &&
+    !(ui::windows_here() && workspace_held_now(src, 0) is Some(_)) &&
+    sfbase::workspace_in_view(src).0 is Some(_) &&
+    sfbase::first_lone_page() is None
+  }
+  let mode = fn() -> RootSplashMode {
+    if sfbase::share_over.get() {
+      return RootSplashMode::SplashOff
+    }
+    match app_is(src) {
+      AppIs::Starting => RootSplashMode::SplashStarting
+      AppIs::Failed => RootSplashMode::SplashFailed
+      .SignedOut => RootSplashMode::SplashOff
+      .SignedIn => {
+        if ui::windows_here() && workspace_held_now(src, 0) is Some(_) {
+          return RootSplashMode::SplashOff
+        }
+        match sfbase::workspace_in_view(src).0 {
+          Option::None =>
+          if sfbase::first_lone_page() is None && !landing_now(src) && root.window_w() > 0.0 {
+            RootSplashMode::SplashReading
+          } else {
+            RootSplashMode::SplashOff
+          }
+          Some(_) => {
+            if sfbase::first_lone_page() is Some(_) {
+              return RootSplashMode::SplashOff
+            }
+            let first_want = (sfbase::first_page_waits.get() &&
+              ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
+                (splash_waited.get() && !first_splash_suppressed.get()))) ||
+            (android && launch_intro_is_active() && (!first_shown.get() || (min_hold_active.get() && !sf::presenting())))
+            if first_want && root.window_w() > 0.0 {
+              RootSplashMode::SplashFirstPage
+            } else {
+              RootSplashMode::SplashOff
+            }
+          }
+        }
+      }
+    }
+  }
+  let want = fn() { mode() != RootSplashMode::SplashOff }
+  let mount = fn() {
+    root.box(fn(host) {
+      host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
+      let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
+      let leave_start_scale = signals::ref_new(1.0)
+      // Clear stale `launch_intro_active` if `first_shown` completes while `Reading` (or another non-`SplashOff` mode) stays up.
+      host.reacts(fn() { first_shown.get() }, fn(done) {
+        if done && signals::untracked(launch_intro_is_active) && signals::untracked(fn() {
+          let m = mode()
+          m != RootSplashMode::SplashOff && !(m == RootSplashMode::SplashFirstPage && min_hold_active.get())
+        }) {
           launch_intro_spend()
         }
-        if on {
-          sfbase::first_splash_leaving.set(false)
+      })
+      host.reacts(want, fn(on) {
+        if android && !on && signals::untracked(fn() { shown.get() }) &&
+        signals::untracked(launch_intro_is_active) &&
+        signals::untracked(in_workspace_shell) {
+          leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
+          launch_intro_begin_leave() |> ignore
+          view::transition(within=host, fn() { shown.set(false) })
+        } else {
+          if !on && signals::untracked(launch_intro_is_active) {
+            launch_intro_spend()
+          }
+          if on {
+            sfbase::first_splash_leaving.set(false)
+          }
+          shown.set(on)
         }
-        shown.set(on)
-      }
-    }, at_start=false)
-    host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
-      s.owns(fn() { launch_intro_finish_leave() }) |> ignore
-      let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
-      s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
-      splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false }, show_details=fn() {
-        !first_splash_suppressed.get() &&
-        !(splash_from.v >= 0.0 &&
-          first_due.v >= 0.0 &&
-          first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
-      }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v })
+      }, at_start=false)
+      host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
+        s.owns(fn() { launch_intro_finish_leave() }) |> ignore
+        let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
+        s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
+        splash_of_tree(s, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed)
+            RootSplashMode::SplashReading => Some(reading_said_words(src).0)
+            RootSplashMode::SplashFirstPage => Some(first_words.get())
+            RootSplashMode::SplashOff => Option::None
+          }
+        }, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting) is Some(_)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed) is Some(_)
+            RootSplashMode::SplashReading => reading_said_words(src).1
+            RootSplashMode::SplashFirstPage | RootSplashMode::SplashOff => false
+          }
+        }, show_details=fn() {
+          match mode() {
+            RootSplashMode::SplashFirstPage =>
+            !first_splash_suppressed.get() &&
+            !(splash_from.v >= 0.0 &&
+              first_due.v >= 0.0 &&
+              first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
+            RootSplashMode::SplashOff => false
+            _ => true
+          }
+        }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v }, hold_min=fn() { min_hold_active.get() })
+      }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
-  }, loc="src/sfapp/app.pion@stillfail")
-  |> ignore
+    |> ignore
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { !made.v && want() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
 }
 
 ///|

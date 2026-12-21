@@ -191,16 +191,22 @@ test "D4: Android splash mark gathers and scales up centered from t=0 while load
   let rest_side = 56.0 * launch_rest_scale
   let (cx_rest, cy_rest) = ((win_w - rest_side) / 2.0, (win_h - rest_side) / 2.0)
 
-  // 1) Android (platform=2) Starting: frame 0 exact (cx, cy, 56, 56); animates smoothly from t=0 during Starting
+  // 1) Android (platform=2) Starting: frame 0..splash_min_ms holds motionless at exact (cx, cy, 56, 56) for 0px
+  //    system-splash handoff; past splash_min_ms gathers and scales up continuously during slow Starting
   new_run()
   let accounts = signals::signal(false, same=fn(a, b) { a == b })
   let src_and = splash_src(accounts)
   let t_and = ui::Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:226:15-226:112@stillfail")
   let m0 = collections::opt_unwrap(mark_box())
   if !((m0.x, m0.y, m0.w, m0.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:228: frame-0 mark must match Android system splash exactly") }
-  t_and.run_for(launch_intro_ms * 0.10)
+  // Mid-handoff-hold (splash_min_ms * 0.5 < splash_min_ms): stays motionless at exact 56x56 (0px handoff jump, animating==0 for GPU prewarm)
+  t_and.run_for(splash_min_ms * 0.5)
+  let m_hold = collections::opt_unwrap(mark_box())
+  if !((m_hold.x, m_hold.y, m_hold.w, m_hold.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:229: mark must stay motionless 56x56 during splash_min_ms hold: got (\{dmath::format_double_shortest(m_hold.x)}, \{dmath::format_double_shortest(m_hold.y)}, \{dmath::format_double_shortest(m_hold.w)}, \{dmath::format_double_shortest(m_hold.h)})") }
+  // Past splash_min_ms: slow load begins gather (<50pt) and continuous scale-up (>180pt)
+  t_and.run_for(splash_min_ms * 0.5 + launch_intro_ms * 0.10)
   let m_gather = collections::opt_unwrap(mark_box())
-  if !(m_gather.w < 50.0) { panic("assertion failed at splash_moment_wbtest.mbt:231: Starting frame must already gather (<50pt) from t=0: w=\{dmath::format_double_shortest(m_gather.w)}") }
+  if !(m_gather.w < 50.0) { panic("assertion failed at splash_moment_wbtest.mbt:231: Starting frame past splash_min_ms must gather (<50pt): w=\{dmath::format_double_shortest(m_gather.w)}") }
   t_and.run_for(launch_intro_ms * 0.35)
   let m_grow = collections::opt_unwrap(mark_box())
   if !(m_grow.w > 180.0) { panic("assertion failed at splash_moment_wbtest.mbt:234: Starting frame must keep growing continuously (>180pt) before SignedIn: w=\{dmath::format_double_shortest(m_grow.w)}") }

@@ -33,7 +33,7 @@ pub let toast_ms : Double = sf::toast_ms
 pub let toast_action_ms : Double = sf::toast_action_ms
 
 // origin: app.mbt:1472:5:36:36
-pub let launch_intro_ms : Double = 900.0
+pub let launch_intro_ms : Double = 750.0
 
 // origin: app.mbt:1476:5:38:38
 pub let launch_rest_scale : Double = 5.0
@@ -93,7 +93,13 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: app.mbt:2606:5:36:36
-pub let splash_leave_ms : Double = 220.0
+pub let splash_leave_ms : Double = 360.0
+
+// Brief Android SplashScreenView handoff window (ms, ~40-75ms / 2-4 frames after system splash lift)
+// so the centered 56dp mark hands off with 0px jump and core shaders (`ui_heavy`, `glyph`, `post`,
+// `frosted`) finish uncontested background pre-linking before exit without a perceptible motionless
+// pause; the hollow-eye expanding exit animation itself runs for `splash_leave_ms = 360.0` (>= 300ms).
+pub let splash_min_ms : Double = 170.0
 
 // origin: app.mbt:2684:1:32:44
 let first_from : signals::Ref[Double] = signals::ref_new(-1.0)
