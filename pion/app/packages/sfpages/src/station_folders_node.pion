@@ -132,19 +132,19 @@ pub fn station_folder_sheet(src : sfbase::Source, ws : String, editing? : core_b
         }, loc="src/sfpages/station_folders_node.pion@stillfail")
         |> ignore
       }
-        sf::field_node(b, fn() { sf::t("web-main.folders.name_label") }, fn(b) {
-          b.box(fn(r) {
-            sf::style_node(r, fn() { folder_name_line }, loc="src/sfpages/station_folders_node.pion@stillfail")
-            r.box(fn(n) {
-              n.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-              let input = sf::input_node(n, name_field, placeholder_by=fn() { sf::t("web-main.folders.name_placeholder") }, solid=true, edited=fn(s) { name.set(s) }, submitted=fn(_) { submit(close) })
-              sf::panel_opens_in_node(input)
-            }, loc="src/sfpages/station_folders_node.pion@stillfail")
-            |> ignore
-            icon_key(r, true)
+      sf::field_node(b, fn() { sf::t("web-main.folders.name_label") }, fn(b) {
+        b.box(fn(r) {
+          sf::style_node(r, fn() { folder_name_line }, loc="src/sfpages/station_folders_node.pion@stillfail")
+          r.box(fn(n) {
+            n.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+            let input = sf::input_node(n, name_field, placeholder_by=fn() { sf::t("web-main.folders.name_placeholder") }, solid=true, edited=fn(s) { name.set(s) }, submitted=fn(_) { submit(close) })
+            sf::panel_opens_in_node(input)
           }, loc="src/sfpages/station_folders_node.pion@stillfail")
           |> ignore
+          icon_key(r, true)
         }, loc="src/sfpages/station_folders_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/station_folders_node.pion@stillfail")
       b.box(fn(slot) {
         slot.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
         sf::segmented_node(slot, fn() { [sf::t("web-pages.remote.folders.scopePersonal"), sf::t("web-pages.remote.folders.scopeTeam")] }, fn() { if whose.get() == "team" { 1 } else { 0 } }, fn(i) { whose.set(if i == 1 { "team" } else { "personal" }) }, loc="src/sfpages/station_folders_node.pion@stillfail")
@@ -203,7 +203,7 @@ fn station_folder_pick_sheet(src : sfbase::Source, ws : String, folder : core_bu
       let q = utf16::to_lower(query.get().trim())
       let out : Array[Int] = []
       for i, row in all {
-        let kind = if i < stations.length() { sf::t("android-misc.bar.action.stations") } else { sf::t("web-pages.rigs.mode.tasks") }
+        let kind = if i < stations.length() { sf::t("web-pages.stations.enrollAsk.mode.full") } else { sf::t("web-pages.rigs.mode.tasks") }
         if q == "" || utf16::to_lower(settings::text(Some(row), "name") + " " + ws + "/" + ids[i] + " " + kind).contains(q) { out.push(i) }
       }
       out
@@ -324,7 +324,6 @@ pub fn station_row_folder_menu_items(src : sfbase::Source, ws : String, id : Str
   }
   out
 }
-
 
 #derive(Eq)
 struct SDragged {
@@ -680,51 +679,51 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       // (pointed at on a desktop lit as a chat's line is; a carried row held over it the selected one's)
       .ground(.By(fn() { if over() { sf::theme().p.selected } else if !touch && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/station_folders_node.pion@stillfail")
       |> ignore
-        let collapsed = folded
-        let gkey = fn() { f().realm + "/" + f().id }
-        let open_of = fn(col : Bool) -> Double { if col { 0.0 } else { 1.0 } }
-        let open_t = motion::NodeWay::new(open_of(signals::untracked(collapsed)))
-        let last_gk = signals::ref_new(signals::untracked(gkey))
-        let snap = fn() {
-          last_gk.v = signals::untracked(gkey)
-          open_t.put(open_of(signals::untracked(collapsed)), loc="src/sfpages/station_folders_node.pion@stillfail")
+      let collapsed = folded
+      let gkey = fn() { f().realm + "/" + f().id }
+      let open_of = fn(col : Bool) -> Double { if col { 0.0 } else { 1.0 } }
+      let open_t = motion::NodeWay::new(open_of(signals::untracked(collapsed)))
+      let last_gk = signals::ref_new(signals::untracked(gkey))
+      let snap = fn() {
+        last_gk.v = signals::untracked(gkey)
+        open_t.put(open_of(signals::untracked(collapsed)), loc="src/sfpages/station_folders_node.pion@stillfail")
+      }
+      row.on_reused(snap)
+      row.on_rest(fn() { () }, wake=snap) |> ignore
+      row.reacts(fn() { (gkey(), collapsed()) }, fn(st) {
+        let (gk, col) = st
+        let target = open_of(col)
+        if gk != last_gk.v || view::answering_now() || signals::untracked(ui::reduced_motion) {
+          last_gk.v = gk
+          open_t.put(target, loc="src/sfpages/station_folders_node.pion@stillfail")
+        } else {
+          open_t.go(row, target, motion::moved(), loc="src/sfpages/station_folders_node.pion@stillfail")
         }
-        row.on_reused(snap)
-        row.on_rest(fn() { () }, wake=snap) |> ignore
-        row.reacts(fn() { (gkey(), collapsed()) }, fn(st) {
-          let (gk, col) = st
-          let target = open_of(col)
-          if gk != last_gk.v || view::answering_now() || signals::untracked(ui::reduced_motion) {
-            last_gk.v = gk
-            open_t.put(target, loc="src/sfpages/station_folders_node.pion@stillfail")
-          } else {
-            open_t.go(row, target, motion::moved(), loc="src/sfpages/station_folders_node.pion@stillfail")
-          }
-        }, at_start=false)
-        // (its own mark where it has one (an icon, its colour as picked; an emoji), at the folder's mark's place)
-        let own_mark = fn() { f().icon }
-        row.show(at_once=true, fn() { own_mark() != "" }, fn(fi) {
-          fi.width(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-          sf::station_mark_node(fi, fn() { if own_mark().starts_with("glyph:") { "" } else { own_mark() } }, fn() { if own_mark().starts_with("glyph:") { own_mark() } else { "" } }, mark, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/station_folders_node.pion@stillfail")
-        }, loc="src/sfpages/station_folders_node.pion@stillfail")
-        row.show(at_once=true, fn() { own_mark() == "" }, fn(fi) {
-          fi.width(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-          let ink = fn() { if sf::lit_in_node(row) { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
-          for which in [(if first.realm == "team" { "users" } else { "folder" }, false), (if first.realm == "team" { "users" } else { "folder-open" }, true)] {
-            fi.box(fn(k) {
-              k.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-              let shown = fn() {
-                let t = open_t.shown(k)
-                if which.1 { t } else { 1.0 - t }
-              }
-              k.sets_together(shown, fn(t) {
-                k.alpha(.Is(t), loc="src/sfpages/station_folders_node.pion@stillfail").scale(.Is(0.96 + 0.04 * t), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-              }) |> ignore
-              sf::icon_node(k, which.0, mark, .By(ink), weighed=true, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-            }, loc="src/sfpages/station_folders_node.pion@stillfail")
-            |> ignore
-          }
-        }, loc="src/sfpages/station_folders_node.pion@stillfail")
+      }, at_start=false)
+      // (its own mark where it has one (an icon, its colour as picked; an emoji), at the folder's mark's place)
+      let own_mark = fn() { f().icon }
+      row.show(at_once=true, fn() { own_mark() != "" }, fn(fi) {
+        fi.width(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+        sf::station_mark_node(fi, fn() { if own_mark().starts_with("glyph:") { "" } else { own_mark() } }, fn() { if own_mark().starts_with("glyph:") { own_mark() } else { "" } }, mark, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/station_folders_node.pion@stillfail")
+      }, loc="src/sfpages/station_folders_node.pion@stillfail")
+      row.show(at_once=true, fn() { own_mark() == "" }, fn(fi) {
+        fi.width(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+        let ink = fn() { if sf::lit_in_node(row) { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
+        for which in [(if first.realm == "team" { "users" } else { "folder" }, false), (if first.realm == "team" { "users" } else { "folder-open" }, true)] {
+          fi.box(fn(k) {
+            k.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+            let shown = fn() {
+              let t = open_t.shown(k)
+              if which.1 { t } else { 1.0 - t }
+            }
+            k.sets_together(shown, fn(t) {
+              k.alpha(.Is(t), loc="src/sfpages/station_folders_node.pion@stillfail").scale(.Is(0.96 + 0.04 * t), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+            }) |> ignore
+            sf::icon_node(k, which.0, mark, .By(ink), weighed=true, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/station_folders_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/station_folders_node.pion@stillfail")
       sf::words_node(row, fn() { f().name }, fn() { folder_heading_words }, loc="src/sfpages/station_folders_node.pion@stillfail")
       .words_optical_ink(.Is(true))
       .shrink(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail")

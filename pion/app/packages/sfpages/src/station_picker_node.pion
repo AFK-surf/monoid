@@ -1260,8 +1260,12 @@ fn sp_folder_filters_node(body : view::View, list : StationPickList) -> Unit {
       sf::style_node(strip, fn() { sf::panel_field_in_node(strip) })
       strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(row) {
         row.row(.Is(true)).gap(.Is(6.0)) |> ignore
+        let active_key = fn() {
+          let k = list.filter_key.get()
+          if k != "" && collections::arr_any((list.filters)(), fn(g) { g.key == k }) { k } else { "" }
+        }
         let chip = fn(key : String, label : String, icon : String) {
-          sp_pill_node(row, fn() { label }, icon, reach=if remote_key_finger() { remote_key_reach() } else { sf::menu_row_min }, fn() { list.filter_key.get() == key }, fn() {
+          sp_pill_node(row, fn() { label }, icon, reach=if remote_key_finger() { remote_key_reach() } else { sf::menu_row_min }, fn() { active_key() == key }, fn() {
             list.search_at.set(0)
             list.navigated.set(false)
             list.filter_key.set(key)

@@ -187,80 +187,80 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }) |> ignore
       }
       let draw = fn(line : view::View) {
-      if made_as == 6 {
-        let summed = signals::computed(fn(_) {
-          sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
-        sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
-          sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::StationsOverview)
-          sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, ov_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
-          ls.show(fn() { summed.get() != "" }, fn(k) {
-            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        if made_as == 6 {
+          let summed = signals::computed(fn(_) {
+            sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 8 {
-        let sc_label = fn() { sf::t("web-pages.stations.scheduling.title") }
-        let said = fn() { sfpages::scheduling_mode_said(here()) }
-        sf::nav_item_node(line, list_at, fn() { lit("sc") }, sc_label, fn(_) {
-          sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Scheduling)
-          sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "sliders", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, sc_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
-          ls.show(fn() { said() != "" }, fn(k) {
-            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, said, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 7 {
-        let hub_label = fn() { sf::t("web-pages.stations.hub.title") }
-        let online = fn() { settings::flag(data(), "online") }
-        sf::nav_item_node(line, list_at, fn() { lit("hb") }, hub_label, fn(_) {
-          sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Hub)
-          sfbase::show_chosen()
-        }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
-          sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
-        }, keep_lines=1, more=more)
-      } else if made_as == 0 {
-        sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 4 {
-        sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 1 || made_as == 5 || made_as == 9 || made_as == 10 {
-        let online = fn() { settings::flag(data(), "online") }
-        let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
-        let is_local = made_as == 5
-        let is_console_only = made_as == 9
-        let is_console_machine = made_as == 10
-        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
-          if is_local {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          } else if is_console_only {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-              sfpages::console_mark_node(a, 13.0, fn() { true }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
+          let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
+          sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
+            sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::StationsOverview)
+            sfbase::show_chosen()
+          }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, ov_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
+            ls.show(fn() { summed.get() != "" }, fn(k) {
+              sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          } else if is_console_machine {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-              sfpages::console_mark_node(a, 13.0, fn() { false }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else if made_as == 8 {
+          let sc_label = fn() { sf::t("web-pages.stations.scheduling.title") }
+          let said = fn() { sfpages::scheduling_mode_said(here()) }
+          sf::nav_item_node(line, list_at, fn() { lit("sc") }, sc_label, fn(_) {
+            sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Scheduling)
+            sfbase::show_chosen()
+          }, fn(m) { sf::icon_node(m, "sliders", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, sc_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
+            ls.show(fn() { said() != "" }, fn(k) {
+              sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, said, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          } else {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          }
-        }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else if made_as == 2 {
-        // those that only run tasks: whose each is and how it is, in the figures' place
-        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
-      } else {
-        // the workspace's devices (attached to a station, or a person's phone), each opening its panel
-        sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {
-          let d = signals::untracked(data)
-          settings::open_device(core, signals::untracked(here), settings::text(d, "station"), settings::text(d, "id"), .Unanchored)
-        }, fn(m) {
-          m.pick(fn() { settings::device_icon(data()) }, fn(k, icon) {
-            sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
-          sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
-      }
+          }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else if made_as == 7 {
+          let hub_label = fn() { sf::t("web-pages.stations.hub.title") }
+          let online = fn() { settings::flag(data(), "online") }
+          sf::nav_item_node(line, list_at, fn() { lit("hb") }, hub_label, fn(_) {
+            sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Hub)
+            sfbase::show_chosen()
+          }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
+            sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
+          }, keep_lines=1, more=more)
+        } else if made_as == 0 {
+          sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else if made_as == 4 {
+          sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else if made_as == 1 || made_as == 5 || made_as == 9 || made_as == 10 {
+          let online = fn() { settings::flag(data(), "online") }
+          let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
+          let is_local = made_as == 5
+          let is_console_only = made_as == 9
+          let is_console_machine = made_as == 10
+          sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
+            if is_local {
+              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            } else if is_console_only {
+              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
+                sfpages::console_mark_node(a, 13.0, fn() { true }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
+              }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            } else if is_console_machine {
+              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
+                sfpages::console_mark_node(a, 13.0, fn() { false }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
+              }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            } else {
+              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            }
+          }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else if made_as == 2 {
+          // those that only run tasks: whose each is and how it is, in the figures' place
+          sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+        } else {
+          // the workspace's devices (attached to a station, or a person's phone), each opening its panel
+          sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {
+            let d = signals::untracked(data)
+            settings::open_device(core, signals::untracked(here), settings::text(d, "station"), settings::text(d, "id"), .Unanchored)
+          }, fn(m) {
+            m.pick(fn() { settings::device_icon(data()) }, fn(k, icon) {
+              sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
+            sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }
       }
       if child || shape >= 15 {
         line.switch_by(key, fn(slot, _k) {

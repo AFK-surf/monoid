@@ -323,9 +323,10 @@ fn wsr_retry_case(n : Int, status : Int, code : String, second : String) -> Unit
     core.stop()
     return
   }
+  if second == "offline" { core.detach_station_transport(ch_st("st2")) }
   first.answer("POST", path, status, "{\"code\":\"station.refused.records." + code + "\"}")
   let _ = rt.run_ready()
-  if second == "" {
+  if second == "" || second == "offline" {
     ch_must(next.count("POST", path) == 0, "no retry on " + code)
   } else {
     ch_must(next.count("POST", path) == 1 && next.body_of("POST", path) == body, "same atomic batch")
@@ -339,11 +340,17 @@ fn wsr_retry_case(n : Int, status : Int, code : String, second : String) -> Unit
   }
   let reply = ch_later(core, 77)
   ch_must(base_codec::json_get(reply, "ok").is_some() == (second == "ok"), "final response " + base_codec::json_stringify(reply))
-  if second != "" && second != "ok" {
+  if second == "offline" {
+    ch_must(base_codec::json_stringify(reply).contains("station_offline"), "the next station went offline")
+  } else if second != "" && second != "ok" {
     ch_must(base_codec::json_stringify(reply).contains("station.refused.records.badKind"), "upgrade requested")
   }
   ch_must(core.ws_records_pending.length() == 0, "settled once")
   core.stop()
+}
+
+test "wsRecords reports offline if the next station disconnects before retry" {
+  wsr_retry_case(1, 400, "badKind", "offline")
 }
 
 test "wsRecords retries only explicit old-version refusals on the next full station" {

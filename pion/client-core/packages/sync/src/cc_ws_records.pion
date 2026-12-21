@@ -409,20 +409,21 @@ fn ClientCore::call_ws_records_batch(self : ClientCore, id : Int64, params : bas
   for s in self.stars_stations(ws) {
     if self.stars_reached(s.0) && self.write_refused(s.0).is_none() { stations.push(s.0) }
   }
-  self.ws_records_send_batch(id, ws, stations, 0, batch, ops.length(), settle)
+  self.ws_records_send_batch(id, ws, stations, 0, false, batch, ops.length(), settle)
 }
 
 /// Only a definite refusal before the transaction may go to another station. Older
 /// stations checked the 200-op limit before checking whether they knew the kinds.
 fn ClientCore::ws_records_send_batch(
-  self : ClientCore, id : Int64, ws : String, stations : Array[String], start : Int,
+  self : ClientCore, id : Int64, ws : String, stations : Array[String], start : Int, skipped : Bool,
   batch : base_codec::Json, count : Int, settle : () -> Unit,
 ) -> Option[protocol::CoreEvent] {
   let mut next = start
   while next < stations.length() && (!self.stars_reached(stations[next]) || self.write_refused(stations[next]).is_some()) { next += 1 }
+  let skipped = skipped || next > start
   if next == stations.length() {
     settle()
-    if start > 0 {
+    if start > 0 && !skipped {
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station.refused.records.badKind", message: i18n::tr(self.lang, "core-misc.folders.station_unsupported", []) }))
     }
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station_offline", message: "no station of the workspace is reached" }))
@@ -437,8 +438,8 @@ fn ClientCore::ws_records_send_batch(
         self.reply_later(protocol::CoreEvent::Ok(id, said, None))
       }
       StationGot::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
-        (count > 200 && j_str(said, "code") == "station.refused.records.tooMany") => {
-        match self.ws_records_send_batch(id, ws, stations, at + 1, batch, count, settle) {
+      (count > 200 && j_str(said, "code") == "station.refused.records.tooMany") => {
+        match self.ws_records_send_batch(id, ws, stations, at + 1, skipped, batch, count, settle) {
           Some(ev) => self.reply_later(ev)
           None => ()
         }
