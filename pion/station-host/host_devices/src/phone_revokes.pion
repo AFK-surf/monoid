@@ -20,16 +20,18 @@ pub struct DeviceEventsQueue {
   items : Mutex[Array[DeviceEvent]]
   // What the station tells a session's agent (hub.ts `notify`): (session, words), for its inbox, never its chat.
   notices : Mutex[Array[(String, String)]]
+  accept_notices : Bool
   closed : AtomicInt
   wake : Channel[Bool]
   wake_pending : AtomicInt
   card_outbox_pending : AtomicInt
 }
 
-pub fn DeviceEventsQueue::new() -> DeviceEventsQueue {
+pub fn DeviceEventsQueue::new(notices~ : Bool = true) -> DeviceEventsQueue {
   DeviceEventsQueue::{
     items: Mutex::new([]),
     notices: Mutex::new([]),
+    accept_notices: notices,
     closed: AtomicInt::new(0),
     wake: Channel::new(1),
     wake_pending: AtomicInt::new(0),
@@ -98,14 +100,18 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
 // Tells session `session`'s agent `text` (rigs/requests.ts, adb/grants.ts `hub.notify`): the sessions actor takes it
 // into the session's station notices (`InboxNotices`), woken as for an event. None dropped: the actor takes them all.
 pub fn DeviceEventsQueue::push_notice(self : DeviceEventsQueue, session : String, text : String) -> Unit {
-  if self.closed.load() != 0 || session == "" || text == "" { return }
+  if !self.accept_notices || self.closed.load() != 0 || session == "" || text == "" { return }
   let need_wake = self.items.with_lock(fn(_held) {
-    self.notices.with_lock(fn(ns) {
-      ns.push((session, text))
-    })
-    let need_wake = self.wake_pending.load() == 0
-    if need_wake { self.wake_pending.store(1) }
-    need_wake
+    if self.closed.load() != 0 {
+      false
+    } else {
+      self.notices.with_lock(fn(ns) {
+        ns.push((session, text))
+      })
+      let need_wake = self.wake_pending.load() == 0
+      if need_wake { self.wake_pending.store(1) }
+      need_wake
+    }
   })
   if need_wake { let _ = self.wake.send(true) }
 }
@@ -659,16 +665,18 @@ fn sweep_expired_phone_tunnels(
           last_used_at: None,
         }
         let owner_lc = ascii_lower(rec.owner)
-        let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
-        store.flush_card_outbox(event_subs, now_ms)
-        let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
-        emit_device_event(event_subs, DeviceEvent::{
-          name: "adb-grant",
-          data_json: phone_request_shown_json(store, ended),
-          workspace: ws,
-          email: owner_lc,
-          key: "adb-grant\u{0}" + ended.id,
-        })
+        if store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None).is_ok() {
+          store.flush_card_outbox(event_subs, now_ms)
+          let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
+          emit_device_event(event_subs, DeviceEvent::{
+            name: "adb-grant",
+            data_json: phone_request_shown_json(store, ended),
+            workspace: ws,
+            email: owner_lc,
+            key: "adb-grant\u{0}" + ended.id,
+          })
+          if why != "archived" { emit_phone_notice(store, event_subs, ended) }
+        }
       }
       _ => ()
     }
@@ -729,6 +737,10 @@ fn sweep_expired_phone_tunnels(
         })
         for pair in to_end {
           let (why, rec) = pair
+          match store.get_phone_request(rec.id) {
+            Ok(Some(cur)) if cur.status is grant_proto::GrantStatus::Granted => ()
+            _ => continue
+          }
           let ended = grant_proto::PhoneRequestRecord::{
             ..rec,
             status: grant_proto::GrantStatus::Ended,
@@ -736,15 +748,17 @@ fn sweep_expired_phone_tunnels(
             last_used_at: None,
           }
           let owner_lc = ascii_lower(rec.owner)
-          let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
-          store.flush_card_outbox(event_subs, now_ms)
-          emit_device_event(event_subs, DeviceEvent::{
-            name: "adb-grant",
-            data_json: phone_request_shown_json(store, ended),
-            workspace: ph.workspace,
-            email: owner_lc,
-            key: "adb-grant\u{0}" + ended.id,
-          })
+          if store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None).is_ok() {
+            store.flush_card_outbox(event_subs, now_ms)
+            emit_device_event(event_subs, DeviceEvent::{
+              name: "adb-grant",
+              data_json: phone_request_shown_json(store, ended),
+              workspace: ph.workspace,
+              email: owner_lc,
+              key: "adb-grant\u{0}" + ended.id,
+            })
+            if why != "archived" { emit_phone_notice(store, event_subs, ended) }
+          }
         }
       }
       None => ()

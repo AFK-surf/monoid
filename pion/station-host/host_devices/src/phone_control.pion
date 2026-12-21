@@ -551,6 +551,7 @@ fn handle_phone_control_op(
           email: email_lc,
           key: "adb-grant\u{0}" + ended.id,
         })
+        emit_phone_notice(store, event_subs, ended)
         let _ = reply.send(PhoneControlReply::{ status: 200, body: "{\"request\":" + shown + "}" })
       }
     }
@@ -628,7 +629,7 @@ fn handle_phone_control_op(
         status: grant_proto::GrantStatus::Denied,
         grant_scope: None,
         exp: None,
-        why: Some("denied"),
+        why: None,
         last_used_at: None,
         signed: None,
       }
@@ -654,6 +655,7 @@ fn handle_phone_control_op(
           email: email_lc,
           key: "adb-grant\u{0}" + updated.id,
         })
+        emit_phone_notice(store, event_subs, updated)
         if scope_opt.is_some() { on_granted() }
         let _ = reply.send(PhoneControlReply::{ status: 200, body: "{\"request\":" + shown + "}" })
       }
