@@ -949,6 +949,22 @@ fn is_permanent_hub_connect_event_err(e : String) -> Bool {
   e.ends_with(" event of another station's connect is not taken on this station")
 }
 
+fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -> Result[RemotePostOut, String] {
+  let th = prop(res, "thread")
+  let ch = field(th, "channel")
+  let tts = field(th, "threadTs")
+  let ts = field(res, "ts")
+  if ch == "" || tts == "" || ts == "" {
+    return Err("remote connect begin returned no thread")
+  }
+  let joined = if target_channel.starts_with("oc_") {
+    true
+  } else {
+    match prop(res, "joined") { Bool(false) => false; _ => true }
+  }
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }) })
+}
+
 /// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
 /// made by that station (`connect.call` `post`, `begin`, or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
 fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "") -> Option[Result[RemotePostOut, String]] {
@@ -1044,19 +1060,7 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
       ("args", base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(staged), card])),
     ])
     return Some(match p.ask_cancel(stop, Some(route_ws), station, begin_req, None) {
-      Ok(a) => {
-        let res = prop(a.json(), "result")
-        let th = prop(res, "thread")
-        let ch = field(th, "channel")
-        let tts = field(th, "threadTs")
-        let ts = field(res, "ts")
-        if ch == "" || tts == "" || ts == "" {
-          Err("remote connect begin returned no thread")
-        } else {
-          let joined = match prop(res, "joined") { Bool(false) => false; _ => true }
-          Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }) })
-        }
-      }
+      Ok(a) => decode_remote_begin_result(channel, prop(a.json(), "result"))
       Err(e) => Err(e)
     })
   }

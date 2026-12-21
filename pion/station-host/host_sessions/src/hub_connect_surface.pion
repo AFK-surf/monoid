@@ -82,7 +82,11 @@ fn hub_connect_begin_and_route(
   if ts == "" || begun_ch == "" || begun_tts == "" || owner == "" {
     return Err("The Hub connector returned no thread after posting")
   }
-  let joined = match prop(begun, "joined") { Bool(false) => false; _ => true }
+  let joined = if channel.starts_with("oc_") {
+    true
+  } else {
+    match prop(begun, "joined") { Bool(false) => false; _ => true }
+  }
   if joined {
     hub_thread_set_with(ask, connect, begun_ch, begun_tts, owner, base_codec::json_int(0))?
   }

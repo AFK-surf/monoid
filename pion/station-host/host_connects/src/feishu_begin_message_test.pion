@@ -1,0 +1,149 @@
+import "base_codec"
+import "http"
+import "station_sys"
+
+fn fbm_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn fbm_read_req(w : World, fd : Int) -> (String, String, String) {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 32768 { break }
+  }
+  let hdr_end = acc.index_of("\r\n\r\n")
+  let hdr_str = if hdr_end >= 0 { acc.slice(0, hdr_end) } else { acc }
+  let mut body = if hdr_end >= 0 { acc.slice(hdr_end + 4, acc.length()) } else { "" }
+  let lines = hdr_str.split("\r\n")
+  let mut method = ""
+  let mut target = ""
+  let mut content_len = 0
+  if lines.length() > 0 {
+    let parts = lines[0].split(" ")
+    if parts.length() >= 2 { method = parts[0]; target = parts[1] }
+  }
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let k = http::ascii_lower(line.slice(0, colon).trim())
+      if k == "content-length" {
+        let v = line.slice(colon + 1, line.length()).trim()
+        content_len = match base_codec::json_parse(v) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+      }
+    }
+  }
+  while body.length() < content_len {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    body = body + chunk
+  }
+  (method, target, body)
+}
+
+fn fbm_send_json(w : World, fd : Int, body : String) -> Unit {
+  let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+  let _ = tcp_write(w, fd, resp)
+}
+
+fn fbm_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
+  let dm_seq = AtomicInt::new(0)
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (_method, target, body) = fbm_read_req(w, cfd)
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-unit\",\"expire\":7200}"
+    } else {
+      let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let rid = j_str(j, "receive_id")
+      if rid == "oc_grp_flat" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_g1\",\"chat_id\":\"oc_grp_flat\"}}"
+      } else if rid == "oc_grp_thr" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_g2\",\"chat_id\":\"oc_grp_thr\"}}"
+      } else if rid == "oc_topic_1" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_t1\",\"chat_id\":\"oc_topic_1\",\"thread_id\":\"omt_topic_1\"}}"
+      } else if rid == "ou_dm_flat" {
+        let n = dm_seq.fetch_add(1) + 1
+        "{\"code\":0,\"data\":{\"message_id\":\"om_d" + n.to_string() + "\",\"chat_id\":\"oc_dm_flat\"}}"
+      } else if rid == "ou_dm_thr" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dt1\",\"chat_id\":\"oc_dm_thr\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_x\",\"chat_id\":\"" + rid + "\"}}"
+      }
+    }
+    fbm_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+test "feishu_begin_message: joined semantics for regular group, topic group, flat DM, and threaded DM" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  fbm_check(lfd >= 0, "tcp_listen failed")
+  let port = tcp_local_port(w, lfd)
+  fbm_check(port > 0, "tcp_local_port failed")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let stop = AtomicInt::new(0)
+  let dir = "/tmp/fbm-test-" + clock_now_ms(w).to_string()
+  fbm_check(fs_mkdir_p(w, dir), "mkdir dir")
+  let cfg_json =
+  "{\"connects\":[" +
+  "{\"id\":\"fs-flat\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false}}," +
+  "{\"id\":\"fs-thr\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_2\",\"appSecret\":\"sec_2\",\"domain\":\"feishu\",\"threads\":true,\"directThreads\":true}}" +
+  "]}"
+  fbm_check(fs_write(w, dir + "/config.json", cfg_json).is_ok(), "write config.json")
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { fbm_serve(w, lfd, stop) })
+
+    // 1. Regular group (threads=false) -> joined=true
+    let r1 = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_grp_flat", "hello", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("regular group flat: " + e)
+    }
+    fbm_check(r1 == ("oc_grp_flat", "om_g1", "om_g1", true), "regular group (threads=false) must return joined=true")
+
+    // 2. Regular group (threads=true) -> joined=true
+    let r2 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "oc_grp_thr", "hello", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("regular group thr: " + e)
+    }
+    fbm_check(r2 == ("oc_grp_thr", "om_g2", "om_g2", true), "regular group (threads=true) must return joined=true")
+
+    // 3. Topic group (thread_id=omt_topic_1) -> joined=true with topic thread_ts
+    let r3 = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_topic_1", "hello topic", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("topic group: " + e)
+    }
+    fbm_check(r3 == ("oc_topic_1", "omt_topic_1", "om_t1", true), "topic group must return (oc_topic_1, omt_topic_1, om_t1, true)")
+
+    // 4. Flat DM (directThreads=false): 1st send sets root, 2nd send reuses root, both joined=false
+    let r4a = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "ou_dm_flat", "dm 1", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("flat dm 1: " + e)
+    }
+    fbm_check(r4a == ("oc_dm_flat", "om_d1", "om_d1", false), "flat DM 1st send must return joined=false")
+    let r4b = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "ou_dm_flat", "dm 2", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("flat dm 2: " + e)
+    }
+    fbm_check(r4b == ("oc_dm_flat", "om_d1", "om_d2", false), "flat DM 2nd send must reuse root om_d1 and return joined=false")
+
+    // 5. Threaded DM (directThreads=true) -> joined=true
+    let r5 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "ou_dm_thr", "threaded dm", [], None, base_override=base) {
+      Ok(v) => v
+      Err(e) => panic("threaded dm: " + e)
+    }
+    fbm_check(r5 == ("oc_dm_thr", "om_dt1", "om_dt1", true), "threaded DM must return joined=true")
+
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+}

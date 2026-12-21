@@ -153,6 +153,38 @@ fn find_workspace_thread_in_tx(
     Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
     None => ()
   }
+  // Workspace-scoped lookup for zero-membership letter-only threads (e.g. unjoined flat DM notes)
+  // so subsequent notes or inbound replies in the same workspace reuse it while other workspaces stay isolated.
+  let has_letters = t.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters' LIMIT 1", [])?.is_some()
+  if has_letters {
+    let kind = connect_surface_kind(base_surface)
+    let use_kind = kind != "" && kind != "chat" && kind != "stillfail" && kind != "ember"
+    let kind_base = if use_kind { kind } else { base_surface }
+    let kind_scoped = if use_kind { kind + "@" + ws_scope } else { scoped_surf }
+    let kind_legacy = if use_kind && target_ws_str != "" { kind + "@" + target_ws_str } else { legacy_surf }
+    let letter_owned = t.first(
+      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND t.surface IN (?3, ?4, ?8, ?11, ?12, ?13) AND NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) AND EXISTS (SELECT 1 FROM letters l JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND ((?5<>'' AND (COALESCE(NULLIF(s.ws,''),?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM letters l JOIN sessions s ON s.key=l.author WHERE l.thread=t.id AND (?5<>'' AND COALESCE(NULLIF(s.ws,''),?6)<>?5 AND COALESCE(s.ws,'')<>?9 AND COALESCE(s.ws,'')<>?10)) ORDER BY t.id DESC LIMIT 1",
+      [
+        base_codec::json_str(channel),
+        base_codec::json_str(thread_ts),
+        base_codec::json_str(base_surface),
+        base_codec::json_str(scoped_surf),
+        base_codec::json_str(target_ws_str),
+        base_codec::json_str(home_ws_str),
+        base_codec::json_str(connect_id),
+        base_codec::json_str(legacy_surf),
+        base_codec::json_str(handed_ws),
+        base_codec::json_str(coming_ws),
+        base_codec::json_str(kind_base),
+        base_codec::json_str(kind_scoped),
+        base_codec::json_str(kind_legacy),
+      ],
+    )?
+    match letter_owned {
+      Some(r) => return Ok((Some((row_id(r, "id")?, text_column(r, "hidden_by"))), base_surface))
+      None => ()
+    }
+  }
   let occupied = t.first(
     "SELECT 1 FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
     [base_codec::json_str(base_surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
@@ -1104,14 +1136,17 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
 // Returns:
 //   None -> normal `chat` surface (handled by `post_state` via `dispatch_chat_post`).
 //   Some(Some(res)) -> immediate synchronous error/reply.
-fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_codec::Json]], args : base_codec::Json) -> Result[Option[String], String] {
+fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_codec::Json]], args : base_codec::Json, want_ws : String = "") -> Result[Option[String], String] {
   let reply_to = field(args, "reply_to").trim()
   if reply_to == "" { return Ok(None) }
   match existing {
     None => Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
     Some(row) => {
       let surf = text_column(row, "surface")
-      if surf != "feishu" && !surf.starts_with("feishu:") {
+      if is_foreign_scoped_feishu_surface(surf, want_ws, connect_id=text_column(row, "connect")) {
+        return Err("unknown chat")
+      }
+      if !is_bare_feishu_surface_for_ws(surf, want_ws) && !surf.starts_with("feishu:") {
         return Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
       }
       let tid = sql_db::row_val(row, "id")
@@ -1204,7 +1239,9 @@ fn try_post_connect_async(
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
   }
-  let explicit_reply_to = match validate_feishu_reply_to(db, existing, args) {
+  let home_ws = home_workspace(w, owner.data).unwrap_or("")
+  let want_ws = workspace.unwrap_or(home_ws)
+  let explicit_reply_to = match validate_feishu_reply_to(db, existing, args, want_ws=want_ws) {
     Ok(v) => v
     Err(e) => return Some(Some(text_result(e, true)))
   }
@@ -1239,8 +1276,6 @@ fn try_post_connect_async(
     }
   }
   let rid = base_codec::json_stringify(id)
-  let home_ws = home_workspace(w, owner.data).unwrap_or("")
-  let want_ws = workspace.unwrap_or(home_ws)
   let is_plugin = match existing { Some(row) => text_column(row, "surface").starts_with("plugin:"); None => false }
   let (is_slack, is_comma, is_group, is_weixin, is_telegram, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
@@ -1356,6 +1391,10 @@ fn effective_existing_post_connect_id(
   want_ws : String,
   home_ws : String,
 ) -> Result[String, String] {
+  let candidate_cid = if raw_m_connect != "" { raw_m_connect } else { session_connect }
+  if is_foreign_scoped_feishu_surface(surface, want_ws, connect_id=candidate_cid) {
+    return Err("unknown chat")
+  }
   if raw_m_connect != "" { return Ok(raw_m_connect) }
   if is_bare_feishu_surface_for_ws(surface, want_ws) && !feishu_connect_in_ws(data, session_connect, want_ws, home_ws) {
     return resolve_feishu_post_connect_id(db, data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws)

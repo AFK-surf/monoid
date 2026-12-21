@@ -459,30 +459,47 @@ fn connect_post_commit_in_tx(
       Some(b) => (b.channel, b.thread_ts, b.joined)
       None => (job.channel, posted_ts, true)
     }
+    let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
+    let base_surface = match remote_connect_of(job.data, job.connect_id) {
+      Some((_, desc)) => {
+        let team = field(desc, "team")
+        if team != "" { "feishu:" + team } else { "feishu" }
+      }
+      None => "feishu"
+    }
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, real_channel, real_thread_ts, eff_ws, job.home_ws, job.connect_id)?
     if joined {
       created_new = true
-      let creator = session_thread_creator_in_tx(t, job.session)?
-      // (conversations.ts `openThread`)
-      tid = station_store::open_thread(t, "feishu", real_channel, real_thread_ts, match creator { Str(c) => Some(c); _ => None }, now)?
-      // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
       let titled = clean_title(field(parsed_args, "title"))
-      if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+      match existing_opt {
+        Some((etid, _)) => {
+          tid = etid
+          if titled != "" {
+            let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND COALESCE(title,'')=''", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)?
+          }
+        }
+        None => {
+          let creator = session_thread_creator_in_tx(t, job.session)?
+          // (conversations.ts `openThread`)
+          tid = station_store::open_thread(t, create_surf, real_channel, real_thread_ts, match creator { Str(c) => Some(c); _ => None }, now)?
+          // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
+          if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+        }
+      }
       let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
       target_label = real_channel + "/" + real_thread_ts + " (now one of your conversations)"
     } else {
-      let existing_row = t.first(
-        "SELECT id, home FROM threads WHERE surface LIKE 'feishu%' AND channel=?1 AND thread_ts=?2 ORDER BY id DESC LIMIT 1",
-        [base_codec::json_str(real_channel), base_codec::json_str(real_thread_ts)],
-      )?
       let mut existing_tid_opt : Option[Int64] = None
       let mut existing_home = ""
       let members : Array[String] = []
       let mut is_member = false
-      match existing_row {
-        Some(er) => {
-          let etid = match sql_db::row_val(er, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+      match existing_opt {
+        Some((etid, _)) => {
           existing_tid_opt = Some(etid)
-          existing_home = text_column(er, "home")
+          match t.first("SELECT home FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(etid)])? {
+            Some(hr) => existing_home = text_column(hr, "home")
+            None => ()
+          }
           let mrows = t.all(
             "SELECT session FROM thread_sessions WHERE thread=?1 AND connect=?2 AND left_at IS NULL ORDER BY joined_at ASC",
             [sql_db::int64_to_json(etid), base_codec::json_str(job.connect_id)],
@@ -504,7 +521,7 @@ fn connect_post_commit_in_tx(
       } else {
         let letter_tid = match existing_tid_opt {
           Some(etid) => etid
-          None => station_store::open_thread(t, "feishu", real_channel, real_thread_ts, None, now)?
+          None => station_store::open_thread(t, create_surf, real_channel, real_thread_ts, None, now)?
         }
         let sender_home = t.first("SELECT id, title FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
         let from_title = match sender_home {

@@ -331,6 +331,7 @@ pub fn feishu_post_message(
   card : Option[base_codec::Json],
   reply_in_thread : Bool = false,
   card_thread_ts : String = "",
+  base_override : String = "",
 ) -> Result[String, String] {
   // The original thread is independent of an explicit reply target.
   feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
@@ -338,7 +339,11 @@ pub fn feishu_post_message(
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
   }
-  let base = feishu_base_url(w, cfg.feishu_domain)
+  let base = if base_override != "" {
+    if base_override.ends_with("/") { base_override.slice(0, base_override.length() - 1) } else { base_override }
+  } else {
+    feishu_base_url(w, cfg.feishu_domain)
+  }
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let auth = "Authorization: Bearer " + tok
   // 1. Upload all attachments before posting the main message (FB-41).

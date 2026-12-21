@@ -472,6 +472,7 @@ pub fn feishu_begin_message(
   text : String,
   files : Array[String],
   card : Option[base_codec::Json],
+  base_override : String = "",
 ) -> Result[(String, String, String, Bool), String] {
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
@@ -481,7 +482,11 @@ pub fn feishu_begin_message(
   if direct && card.is_some() && !cfg.feishu_direct_threads {
     return Err("cannot attach an interactive card when messaging a Feishu user by open_id/email while directThreads is off (their reply goes to their own DM session); ask in plain text or turn on directThreads")
   }
-  let base = feishu_base_url(w, cfg.feishu_domain)
+  let base = if base_override != "" {
+    if base_override.ends_with("/") { base_override.slice(0, base_override.length() - 1) } else { base_override }
+  } else {
+    feishu_base_url(w, cfg.feishu_domain)
+  }
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let receive_id = if direct { feishu_resolve_open_id(base, cfg.feishu_app_id, tok, target)? } else { target }
   if card.is_none() && text.trim() == "" && files.length() == 0 { return Err("nothing to post") }
@@ -568,14 +573,14 @@ pub fn feishu_begin_message(
     let topic = j_str(d, "thread_id")
     if topic != "" {
       let _ = feishu_threads_heard_topic(data, connect_id, topic, msg_id)
-      (topic, false)
+      (topic, true)
     } else {
       if cfg.feishu_threads {
         let _ = feishu_threads_heard_topic(data, connect_id, msg_id, msg_id)
       } else {
         let _ = feishu_threads_begin(data, connect_id, chat_id, msg_id)
       }
-      (msg_id, false)
+      (msg_id, true)
     }
   }
   match card {

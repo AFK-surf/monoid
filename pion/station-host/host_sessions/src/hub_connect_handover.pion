@@ -19,6 +19,27 @@ fn is_bare_feishu_surface_for_ws(surface : String, ws : String) -> Bool {
   surface == "feishu" || (ws != "" && (surface == "feishu@" + ws || surface.starts_with("feishu@" + ws + ":")))
 }
 
+fn is_foreign_scoped_feishu_surface(surface : String, want_ws : String, connect_id : String = "") -> Bool {
+  if surface.starts_with("feishu@") {
+    if want_ws != "" {
+      return !is_bare_feishu_surface_for_ws(surface, want_ws)
+    }
+    return connect_id == "" || surface != "feishu@" + connect_id
+  }
+  if surface.starts_with("feishu:") {
+    let at_idx = surface.index_of("@")
+    if at_idx >= 0 {
+      let after_at = surface.slice(at_idx + 1, surface.length())
+      let colon_idx = after_at.index_of(":")
+      if colon_idx >= 0 {
+        let scoped_ws = after_at.slice(0, colon_idx)
+        return scoped_ws != "" && scoped_ws != want_ws
+      }
+    }
+  }
+  false
+}
+
 /// Resolves an empty `thread_sessions.connect` on a bare `feishu` / `feishu@<ws>` thread
 /// to the unique or deterministically-selected movable Feishu connect in workspace `ws`.
 fn resolve_empty_feishu_connect(data : String, home : String, ws : String, whole_move : Bool) -> String {
