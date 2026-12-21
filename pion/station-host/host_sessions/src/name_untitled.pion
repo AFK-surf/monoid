@@ -107,7 +107,7 @@ fn start_title_with(
     match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) {
       Err(err) => {
         let _ = take_suspended_turn(owner, key)
-        owner.borrow.release_slot(key)
+        owner.release_slot(key)
         return Err(err)
       }
       Ok(_) => ()

@@ -390,6 +390,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      // Slots may already be free after a restart, with no future release to wake the queue.
+      if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
@@ -724,6 +726,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: expire abandoned external account leases so local and borrowed concurrency slots reclaim automatically
         if owner.failover.account_leases.leases.length() > 0 && owner.failover.account_leases.sweep(now_tick, owner.borrow.share) {
           owner.borrow.sync_local_active(owner)
+          if owner.failover.cap_queue.len() > 0 { let _ = deliver_pending(w, s, engine, db, owner) }
         }
         lengths.tick(db, now_mono, w=Some(w))
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
@@ -1984,6 +1987,7 @@ fn actor_handle_ended_with(
   let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
+  owner.unclaim(key)
   wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
   settle_completed_switch(db, owner, key, turn, error)

@@ -870,6 +870,7 @@ fn deliver_pending_with(
   on_widget_prep : (Array[Int64]) -> Unit,
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
   now_ms : Int64,
+  on_auto~ : Option[(String, QueuedAutoTurn) -> Unit] = None,
   on_files_kick~ : Option[(Map[String, base_codec::Json]) -> Bool] = None,
   on_login~ : Option[(Map[String, base_codec::Json]) -> Option[ClaudeLogin]] = None,
   on_skills~ : Option[(Map[String, base_codec::Json]) -> Array[station_sessions::ResolvedSkill]] = None,
@@ -877,10 +878,18 @@ fn deliver_pending_with(
   on_command~ : Option[(String, ThreadCommand, InputMark) -> Unit] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
-  for batch in batches {
+  let blocked : Map[String, Bool] = Map::new()
+  for work in batches {
+    let batch = match work {
+      InputWork(b) => b
+      AutoWork(k, intent) => {
+        if let Some(run) = on_auto { drain_auto(db, owner, k, intent, blocked, run) }
+        continue
+      }
+    }
     let row = batch.session
     let key = text_column(row, "key")
-    match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
+    match only_keys { Some(ks) if !ks.contains(key) && !owner.failover.cap_queue.is_queued(key) => continue; _ => () }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     if station_moving_here(owner,key) { continue }
@@ -980,7 +989,9 @@ fn deliver_pending_with(
       None => {
         let thawing = on_files_wait(row)
         if thawing == Some("") { continue }
-        if on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)? {
+        let start = on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)
+        if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
+        if start? {
           // (this turn holds its messages: a start held for a model not reached is not made again besides)
           net_redeliver_drop(owner, key)
           mark_tags_told(owner, key, tags)
@@ -1102,7 +1113,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
             return pending_failover_started(e, keyarg)
           }
-          owner.borrow.release_slot(key)
+          owner.release_slot(key)
           owner.borrow.sync_local_active(owner)
           fail_input(owner, key, newest)
           if let Err(failure) = finish(w, e, db, key, turn, Some(err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
@@ -1123,6 +1134,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       Ok(true)
     },
     owner.wall_ms(w),
+    on_auto=Some(fn(key : String, intent : QueuedAutoTurn) -> Unit { wake_auto(w, s, e, db, owner, key, intent) }),
     on_files_kick=Some(fn(row : Map[String, base_codec::Json]) -> Bool { files_kick(w, s, owner, row) }),
     on_skills=Some(fn(row : Map[String, base_codec::Json]) -> Array[station_sessions::ResolvedSkill] { session_resolved_skills(w, owner.data, row, "").1 }),
     on_login=Some(fn(row : Map[String, base_codec::Json]) -> Option[ClaudeLogin] {

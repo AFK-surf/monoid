@@ -93,7 +93,19 @@ pub fn ActorsGen::refills_at_k(
   ) -> Unit {
     match ex {
       effect::Exit::Succeeded(base_codec::Json::Num(n, _)) => k(effect::Exit::Succeeded(n))
-      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(self.gen.counters.now + 3600000.0))
+      effect::Exit::Succeeded(answer) => {
+        // Keep the quota deadline as a fallback. A slot release can wake this
+        // refill earlier, in order with the actors already waiting to start.
+        match sessions_core::num_of(sessions_core::jget(answer, "cappedUntil")) {
+          Some(at) => {
+            a.cap_account = ""
+            a.paused_cap = true
+            self.enqueue_cap_wait(a)
+            k(effect::Exit::Succeeded(at))
+          }
+          None => k(effect::Exit::Succeeded(self.gen.counters.now + 3600000.0))
+        }
+      }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
@@ -4061,7 +4073,9 @@ pub fn ActorsGen::wake_cap_queued_k(
 ) -> Unit {
   self.enqueue_k(
     a,
-    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit { self.resume_cap_k(a, tk) },
+    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.resume_cap_k(a, tk, check_refill=true)
+    },
     k,
   )
 }
@@ -4070,6 +4084,7 @@ fn ActorsGen::resume_cap_k(
   self : ActorsGen,
   a : Actor,
   tk : (effect::Exit[Unit]) -> Unit,
+  check_refill~ : Bool = false,
 ) -> Unit {
   if a.phase == "closed" || is_some(a.turn) {
     tk(effect::Exit::Succeeded(()))
@@ -4081,6 +4096,17 @@ fn ActorsGen::resume_cap_k(
       effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
       effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
       effect::Exit::Succeeded(false) => {
+        if check_refill && a.refill is Some(token) {
+          self.refills_at_k(a, fn(result : effect::Exit[Double]) -> Unit {
+            match result {
+              effect::Exit::Succeeded(at) if at <= self.gen.counters.now => self.fire_refill_k(a, token, tk)
+              effect::Exit::Succeeded(_) => tk(effect::Exit::Succeeded(()))
+              effect::Exit::Failed(err) => tk(effect::Exit::Failed(err))
+              effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            }
+          })
+          return
+        }
         self.busy_k(a, fn(ex_b : effect::Exit[Bool]) -> Unit {
           match ex_b {
             effect::Exit::Interrupted => tk(effect::Exit::Interrupted)

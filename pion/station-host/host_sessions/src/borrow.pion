@@ -237,12 +237,7 @@ fn Borrowing::sync_local_active(self : Borrowing, owner : TurnOwner) -> Unit {
   account_summary_due()
   match self.share {
     Some(sh) => {
-      let counts : Map[String,Int] = Map::new()
-      for k in owner.active.keys() {
-        let pid = owner.active[k].profile
-        counts.set(pid, counts.get(pid).unwrap_or(0) + 1)
-      }
-      owner.failover.account_leases.add_active_counts(counts)
+      let counts = collect_active_profile_counts(owner)
       sh.set_local_active(counts)
     }
     None => ()
@@ -254,7 +249,7 @@ fn Borrowing::reconcile_slots(self : Borrowing, owner : TurnOwner) -> Unit {
   for s in self.slot_held.keys() {
     if !owner.active.contains(s) { gone.push(s) }
   }
-  for s in gone { self.release_slot(s) }
+  for s in gone { owner.release_slot(s) }
   self.sync_local_active(owner)
 }
 
@@ -763,4 +758,45 @@ fn renew_unhosted_codex(w : World, stop : host_runtime::CancelToken, data : Stri
   let renewed = codex_app_server_call(w,stop,argv,env_set,home,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]))
   if prop(profile,"machine") is Bool(true) { let _ = codex_machine_login_kept(w,home) }
   if renewed.is_ok() { "" } else { "Codex login renewal failed" }
+}
+
+// A session can appear in several launch stages. Charge its running profile
+// first, then its pending launch, and only then the short selection hold.
+fn collect_active_profile_counts(owner : TurnOwner, exclude_key~ : String = "") -> Map[String, Int] {
+  let f = owner.failover
+  let now = owner.mono_ms()
+  let sessions : Map[String, String] = Map::new()
+  for k in f.in_flight_claims.keys() {
+    let (id, at) = f.in_flight_claims[k]
+    if owner.active.contains(k) || now - at >= SLOT_CAPPED_TTL_MS || owner.stopping.contains(k) || f.handoff_in_flight.contains(k) {
+      let _ = f.in_flight_claims.remove(k)
+    } else { sessions.set(k, id) }
+  }
+  for k in owner.borrow.slot_asking.keys() { sessions.set(k, owner.borrow.slot_asking[k].0) }
+  for k in owner.borrow.slot_ready.keys() { sessions.set(k, owner.borrow.slot_ready[k].0) }
+  for k in owner.borrow.slot_held.keys() { sessions.set(k, owner.borrow.slot_held[k]) }
+  for k in f.pending_afresh_carry.keys() { sessions.set(k, text_column(f.pending_afresh_carry[k].1.row, "profile")) }
+  for k in f.pending_borrowed_failover.keys() { sessions.set(k, text_column(f.pending_borrowed_failover[k].row, "profile")) }
+  for k in f.login_starts.keys() { sessions.set(k, text_column(f.login_starts[k].row, "profile")) }
+  for k in owner.active.keys() { sessions.set(k, owner.active[k].profile) }
+  let counts : Map[String, Int] = Map::new()
+  for k in sessions.keys() {
+    let id = sessions[k]
+    if k != exclude_key && id != "" { counts.set(id, counts.get(id).unwrap_or(0) + 1) }
+  }
+  f.account_leases.add_active_counts(counts)
+  counts
+}
+
+fn TurnOwner::claim_profile(self : TurnOwner, key : String, id : String) -> Unit {
+  self.failover.in_flight_claims.set(key, (id, self.mono_ms()))
+}
+
+fn TurnOwner::unclaim(self : TurnOwner, key : String) -> Unit {
+  let _ = self.failover.in_flight_claims.remove(key)
+}
+
+fn TurnOwner::release_slot(self : TurnOwner, key : String) -> Unit {
+  self.unclaim(key)
+  self.borrow.release_slot(key)
 }

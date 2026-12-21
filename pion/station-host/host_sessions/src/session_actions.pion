@@ -497,7 +497,7 @@ fn stop_remote_connect_sessions(
       match suspended_turn {
         Some(_) => {
           let _ = take_suspended_turn(owner, key)
-          owner.borrow.release_slot(key)
+          owner.release_slot(key)
           let _ = owner.nudging.remove(key)
           told_rows(owner, [comma_session_row(key)])
           surface_asked(db, owner, key)
@@ -519,7 +519,7 @@ fn stop_remote_connect_sessions(
           net_forget(owner, key)
           let _ = owner.failover.refill_failures.remove(key)
           let _ = owner.failover.overloaded_retries.remove(key)
-          if owner.failover.cap_queue.remove(key) { owner.borrow.release_slot(key) }
+          if owner.failover.cap_queue.remove(key) { owner.release_slot(key) }
           if !keep_failed_retry { clear_failed_input(owner, key) }
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)
