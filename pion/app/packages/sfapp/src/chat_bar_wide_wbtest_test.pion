@@ -1728,13 +1728,15 @@ test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展�
 }
 
 ///|
-/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: fading ground from the bar's top, as
-/// wide as the bar, as tall as it and 16 more; the rightmost such, the page's over the sidebar's), (x, y, w, h).
+/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: progressive blur or solid fallback
+/// fading ground from the bar's top, as wide as the bar, as tall as it and 16 more; the rightmost such, the page's over
+/// the sidebar's), (x, y, w, h).
 fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
   let mut found : Option[(Double, Double, Double, Double)] = Option::None
   for a in t.drawn_instances() {
     let (x, y, w, h) = (a[0], a[1], a[2], a[3])
-    if a[5] == 0.0 && a[55] < 0.0 &&
+    let is_edge = (a[5] == 5.0 && a[22] == -1.0 && a[55] < 0.0) || (a[5] == 0.0 && a[55] < 0.0)
+    if is_edge &&
     y < 40.0 &&
     w >= 300.0 &&
     h >= sf::wide_bar_h() + 16.0 - 0.01 &&
@@ -1744,6 +1746,14 @@ fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
     }
   }
   found
+}
+
+///|
+/// Linear scroll-edge ramp (0 at bottom, 1 at top) without tint alpha `a[11]`, matching progressive blur instances
+/// (`a[5] == 5.0`).
+fn wide_bar_edge_ramp(a : Array[Double], py : Double) -> Double {
+  if py < a[1] || py > a[1] + a[3] || a[55] == 0.0 { return 0.0 }
+  sf::dclamp((a[54] - py) / a[55].abs(), 0.0, 1.0)
 }
 
 ///|
@@ -1916,16 +1926,16 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
                 let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
                   (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
                 })
-                let own_keys = ui::window_keys_own_now()
-                if collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) ||
-                !collections::arr_iter(bands).any(fn(a) {
-                  let keys_ok = !own_keys || (
-                    title_band_alpha(a, ey + bar_h - sf::window_keys_bar_below()) >= 0.9 &&
-                    (scale != 1.0 || (-a[55] - sf::title_fade_length(sf::window_keys_bar_below(), 16.0)).abs() < 0.01)
-                  )
-                  a[5] == 0.0 && a[55] < 0.0 && title_band_alpha(a, y + h) >= 0.9 && title_band_alpha(a, ey + eh) == 0.0 && keys_ok
+                if !collections::arr_iter(bands).any(fn(a) {
+                  a[5] == 5.0 &&
+                  a[22] == -1.0 &&
+                  a[55] < 0.0 &&
+                  (-a[55] - (bar_h + 16.0)).abs() < 0.01 &&
+                  a[15] >= 0.99 &&
+                  wide_bar_edge_ramp(a, y + h) >= 0.30 &&
+                  wide_bar_edge_ramp(a, ey + eh) == 0.0
                 }) {
-                  panic("wide chat title has no smooth opaque ground over the messages")
+                  panic("\{msg}: wide chat bar has no progressive blur scroll edge over the messages")
                 }
 
                 let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
@@ -1936,6 +1946,135 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
           }
           _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:1857: \{msg}: no edge under the bar") } }
         }
+      }
+    }
+  }
+}
+
+///|
+test "大屏, 中屏: Comma look keeps progressive blur scroll edge on light and dark, desktop and Windows" {
+  let states : Array[(String, () -> ui::Tester)] = [
+    ("大屏 comma", fn() { wide_bar_at([], over=comma_prefs) }),
+    ("中屏 comma", fn() { wide_bar_at([], w=720.0, over=comma_prefs) }),
+    ("windows comma", fn() { wide_bar_at([], platform=3, inset=true, over=comma_prefs) }),
+  ]
+  for s in states {
+    for dark in [false, true] {
+      sf::set_comma_look(true)
+      let t = (s.1)()
+      ui::set_glass_edge_blurs(true)
+      t.set_dark(dark)
+      t.run_for(ui::move_most_ms)
+      let msg = "\{s.0} \{if dark { "dark" } else { "light" }}"
+      if ui::glass_edge_solid() {
+        t.dispose()
+        sf::set_comma_look(false)
+        ui::set_glass_edge_blurs(false)
+        ui::set_glass_material(.Liquid)
+        panic("\{msg}: expected Comma edge blurs active")
+      }
+      match wide_bar_edge(t) {
+        Some((ex, ey, ew, eh)) => {
+          let bar_h = sf::wide_bar_h() + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+          if (eh - (bar_h + 16.0)).abs() >= 0.01 {
+            t.dispose()
+            sf::set_comma_look(false)
+            ui::set_glass_edge_blurs(false)
+            ui::set_glass_material(.Liquid)
+            panic("\{msg}: expected edge height \{dmath::format_double_shortest(bar_h + 16.0)}, got \{dmath::format_double_shortest(eh)}")
+          }
+          match wide_bar_title_at(t, wide_bar_title_words) {
+            Some((_, y, _, h)) => {
+              let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+                (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
+              })
+              let ok = collections::arr_iter(bands).any(fn(a) {
+                a[5] == 5.0 &&
+                a[22] == -1.0 &&
+                a[55] < 0.0 &&
+                (-a[55] - (bar_h + 16.0)).abs() < 0.01 &&
+                a[15] >= 0.99 &&
+                wide_bar_edge_ramp(a, y + h) >= 0.30 &&
+                wide_bar_edge_ramp(a, ey + eh) == 0.0
+              })
+              let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
+              t.dispose()
+              sf::set_comma_look(false)
+              ui::set_glass_edge_blurs(false)
+              ui::set_glass_material(.Liquid)
+              if !ok { panic("\{msg}: Comma wide chat bar has no progressive blur scroll edge") }
+              if !(audit == []) { panic("\{msg}: audit \{audit.join("; ")}") }
+            }
+            _ => {
+              t.dispose()
+              sf::set_comma_look(false)
+              ui::set_glass_edge_blurs(false)
+              ui::set_glass_material(.Liquid)
+              panic("\{msg}: no title")
+            }
+          }
+        }
+        _ => {
+          t.dispose()
+          sf::set_comma_look(false)
+          ui::set_glass_edge_blurs(false)
+          ui::set_glass_material(.Liquid)
+          panic("\{msg}: no edge under the bar")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "大屏: solid scroll-edge fallback keeps title and Windows controls on opaque smooth ground" {
+  let states : Array[(String, () -> ui::Tester)] = [
+    ("大屏 solid", fn() { wide_bar_at([]) }),
+    ("windows solid", fn() { wide_bar_at([], platform=3, inset=true) }),
+  ]
+  for s in states {
+    let t = (s.1)()
+    ui::set_glass_solid(Some(true))
+    t.run_for(ui::move_most_ms)
+    let msg = s.0
+    match wide_bar_edge(t) {
+      Some((ex, ey, ew, eh)) => {
+        let bar_h = sf::wide_bar_h() + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+        match wide_bar_title_at(t, wide_bar_title_words) {
+          Some((_, y, _, h)) => {
+            let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+              (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
+            })
+            let own_keys = ui::window_keys_own_now()
+            let th = ui::tree_theme()
+            let (_, line) = th.text_size(.Title)
+            let title_below = sf::dmax(0.0, (sf::wide_bar_h() - th.leading(.L6).unwrap_or(line)) / 2.0)
+            let below = if own_keys { sf::dmin(title_below, sf::window_keys_bar_below()) } else { title_below }
+            let ok = !collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) &&
+            collections::arr_iter(bands).any(fn(a) {
+              let keys_ok = !own_keys || title_band_alpha(a, ey + bar_h - sf::window_keys_bar_below()) >= 0.9
+              a[5] == 0.0 &&
+              a[55] < 0.0 &&
+              (-a[55] - sf::title_fade_length(below, 16.0)).abs() < 0.01 &&
+              title_band_alpha(a, y + h) >= 0.9 &&
+              title_band_alpha(a, ey + eh) == 0.0 &&
+              keys_ok
+            })
+            ui::set_glass_solid(Option::None)
+            t.dispose()
+            if !ok { panic("\{msg}: solid fallback has no opaque smooth plateau under title/controls") }
+          }
+          _ => {
+            ui::set_glass_solid(Option::None)
+            t.dispose()
+            panic("\{msg}: no title")
+          }
+        }
+      }
+      _ => {
+        ui::set_glass_solid(Option::None)
+        t.dispose()
+        panic("\{msg}: no edge under the bar")
       }
     }
   }

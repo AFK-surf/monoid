@@ -209,18 +209,23 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // Keep the title’s centered line (and self-drawn window controls on Windows/Linux) on the page color.
+      // Progressive scroll-edge blur across the bar and its tail; when scroll-edge blur falls back to solid, keep the
+      // title's centered line (and self-drawn window controls on Windows/Linux) on the opaque page ground.
       wide_bar_scrim_node(bar, fn(_) { high() + wide_bar_past }, fn(v) {
-        let th = ui::tree_theme()
-        let (_, line) = th.text_size(.Title)
-        let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
-        let title_below = sf::dmax(0.0, (sf::wide_bar_h() - title_h) / 2.0)
-        let below = if ui::window_keys_own_now() {
-          sf::dmin(title_below, sf::window_keys_bar_below())
+        if !ui::glass_edge_solid() {
+          high() + wide_bar_past
         } else {
-          title_below
+          let th = ui::tree_theme()
+          let (_, line) = th.text_size(.Title)
+          let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
+          let title_below = sf::dmax(0.0, (sf::wide_bar_h() - title_h) / 2.0)
+          let below = if ui::window_keys_own_now() {
+            sf::dmin(title_below, sf::window_keys_bar_below())
+          } else {
+            title_below
+          }
+          sf::title_fade_length(below, wide_bar_past)
         }
-        sf::title_fade_length(below, wide_bar_past)
       }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
@@ -293,12 +298,13 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
 }
 
 ///|
-/// The bar's soft scroll edge in `parent` (narrow_shell.mbt's narrow_bar_scrim_node, in the bar's ground `ground`):
-/// `base_h` tall from its top, faded out over the lower `fade_h` of it. It takes no presses: it reaches past the bar, and
-/// what lies under its fade there is pressed as it is seen; the bar itself takes the presses within it (none reach the
-/// chat under it), its empty part still dragging the window.
+/// The bar's progressive blur scroll edge in `parent` (narrow_shell.mbt's narrow_bar_scrim_node, in the bar's ground
+/// `ground`): `base_h` tall from its top, faded out over the lower `fade_h` of it. It takes no presses: it reaches past
+/// the bar, and what lies under its fade there is pressed as it is seen; the bar itself takes the presses within it
+/// (none reach the chat under it), its empty part still dragging the window.
 fn wide_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, ground : (view::View) -> Int64) -> Unit {
-  sf::top_ground_fade_node(parent, base_h, fade_h, ground=ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  sf::top_scroll_edge_by_node(parent, base_h, fade_h, ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
