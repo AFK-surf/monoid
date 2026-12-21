@@ -89,23 +89,39 @@ fn unposted_said_text(owner : TurnOwner, key : String, turn_id : String) -> Stri
 }
 
 // Whether `key` has already posted a visible message in `thread` since `started_at`
-// (or since the latest `input`/`message` turn for `nudge`/`resume` follow-up turns).
+// (or since the start of the active undeclared follow-up chain for `nudge`/`resume` turns).
+// Rolling back stops at any preceding turn that already declared a state (such as `waiting`,
+// `all_done`, or `need_help`) so post-`waiting` wakeups do not treat pre-wait posts as replies.
 fn replied_since_for_turn_in_tx(
   t : sql_db::Db,
   key : String,
+  turn_id : String,
   turn_kind : String,
   thread : base_codec::Json,
   started_at : base_codec::Json,
 ) -> Result[Bool, sql_db::SqlError] {
-  let since = if turn_kind == "input" || turn_kind == "message" {
-    started_at
-  } else {
-    match t.first(
-      "SELECT started_at FROM turns WHERE session_key=?1 AND kind IN ('input','message') ORDER BY started_at DESC, rowid DESC LIMIT 1",
+  let mut since = started_at
+  if turn_kind != "input" && turn_kind != "message" {
+    let prevs = t.all(
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
       [base_codec::json_str(key)],
-    )? {
-      Some(r) => sql_db::row_val(r, "started_at")
-      None => started_at
+    )?
+    let mut seen_current = false
+    for p in prevs {
+      if !seen_current {
+        if text_column(p, "id") == turn_id {
+          seen_current = true
+        }
+        continue
+      }
+      if text_column(p, "declared") != "" {
+        break
+      }
+      since = sql_db::row_val(p, "started_at")
+      let pk = text_column(p, "kind")
+      if pk == "input" || pk == "message" {
+        break
+      }
     }
   }
   if matches_null(since) { return Ok(false) }
@@ -130,6 +146,6 @@ fn is_unreplied_person_turn_in_tx(
   if matches_null(thread) {
     return Ok(false)
   }
-  let replied = replied_since_for_turn_in_tx(t, key, turn_kind, thread, sql_db::row_val(turn_row, "started_at"))?
+  let replied = replied_since_for_turn_in_tx(t, key, text_column(turn_row, "id"), turn_kind, thread, sql_db::row_val(turn_row, "started_at"))?
   Ok(!replied)
 }

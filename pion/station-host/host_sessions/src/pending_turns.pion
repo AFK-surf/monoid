@@ -649,7 +649,7 @@ fn pending_batches_read(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -1101,7 +1101,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by_fields : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", batch.trigger)]
       match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
       let by = base_codec::json_obj(by_fields)
-      let kind = if batch.deliveries.length() == 0 { "input" } else { "message" }
+      let kind = if batch.person.is_none() { "input" } else { "message" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       cancel_waiting(owner, key)
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?

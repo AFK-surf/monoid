@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NUDGE } from "../src/agents/instructions.ts";
 import { newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { Rig, settle } from "./hub-fakes.ts";
+import { Rig, settle, testClock } from "./hub-fakes.ts";
 
 const web = () => ({ runtime: "claude" as const, createdBy: "ada@x.com" });
 
@@ -150,6 +150,73 @@ test("turn-end safety net clears premature all_done and nudges when ordinary tex
     await settle();
     assert.equal(r.store.lastTurn(key)?.ending, "all_done");
     assert.equal(r.said(thread.id).filter((m) => m.authorKind === "agent").length, 1);
+  } finally {
+    await r.close();
+  }
+});
+
+test("post-waiting wakeup nudge refuses unposted all_done despite pre-wait progress post, while undeclared-end nudge sees same-chain post", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    const [key, thread] = await newSession(r.hub, web());
+    const to = `CHAT/${thread.threadTs}`;
+    sayIn(r.hub, thread.id, "ada@x.com", "跑完测试后告诉我结果");
+    await settle();
+
+    // Turn 1 posts a progress update and declares waiting.
+    await r.call(key, "chat_post", {
+      to,
+      text: "正在等待构建完成。",
+      kind: "waiting",
+      for: "等待构建完成",
+      seconds: 60,
+    });
+    r.claude.last().complete();
+    await settle();
+    assert.equal(r.store.lastTurn(key)?.ending, "waiting");
+
+    // Timer expires -> wakeup turn starts with kind="nudge" inheriting person & thread.
+    await time.adjust(61_000);
+    await settle();
+    assert.equal(r.store.lastTurn(key)?.kind, "nudge");
+
+    // Agent writes the final result only in ordinary output and tries bare chat_state(all_done).
+    r.claude.last().says("构建已通过：62/62 全部通过。");
+    await settle();
+    const refused = await r.refused(key, "chat_state", { kind: "all_done", done: "62 条验证测试全部通过并已整理结论" });
+    assert.ok(refused.includes("ordinary output is not visible"), refused);
+
+    // Layer 2 race on a post-waiting wakeup turn also refuses to treat the pre-wait post as a reply.
+    // Simulate resume after an undeclared post-waiting wakeup directly in the store:
+    assert.equal(r.store.hasUnrepliedPersonTurn(key), true);
+
+    // Posting visibly in the wakeup turn succeeds and closes the turn cleanly.
+    await r.call(key, "chat_post", {
+      to,
+      text: "构建已通过：62/62 全部通过。",
+      kind: "all_done",
+      done: "62 条验证测试全部通过并已整理结论",
+    });
+    r.claude.last().complete();
+    await settle();
+    assert.equal(r.store.lastTurn(key)?.ending, "all_done");
+    assert.equal(r.said(thread.id).filter((m) => m.authorKind === "agent").length, 2);
+
+    // Conversely, when an input turn posts a reply and ends undeclared, its nudge turn sees that same-chain post.
+    sayIn(r.hub, thread.id, "ada@x.com", "第二轮问题");
+    await settle();
+    await r.call(key, "chat_post", { to, text: "第二轮回复" });
+    r.claude.last().complete();
+    await settle();
+    assert.equal(r.store.lastTurn(key)?.kind, "nudge");
+    assert.equal(r.store.hasUnrepliedPersonTurn(key), false);
+    r.claude.last().says("Recording all_done now.");
+    await settle();
+    assert.equal(await r.call(key, "chat_state", { kind: "all_done", done: "已回复第二轮问题并确认无剩余事项" }), "Recorded state all_done.");
+    r.claude.last().complete();
+    await settle();
+    assert.equal(r.store.lastTurn(key)?.ending, "all_done");
   } finally {
     await r.close();
   }

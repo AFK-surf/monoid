@@ -6416,22 +6416,24 @@ export class Store {
   }
 
   /// Whether `session`'s active turn (`ended_at IS NULL`) is a non-automated, non-title turn in a thread where
-  /// `session` has not posted a message since the turn (or latest `input` turn for nudges/resumes) started.
+  /// `session` has not posted a message since the turn (or the start of its undeclared follow-up chain) started.
   hasUnrepliedPersonTurn(session: string): boolean {
-    const row = this.#one(
-      "SELECT kind, person, thread, started_at, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    const rows = this.#all(
+      "SELECT kind, declared, person, thread, started_at, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 32",
       session,
-    ) as { kind: string; person: string | null; thread: number | null; started_at: number; ended_at: number | null } | undefined;
+    ) as { kind: string; declared: string | null; person: string | null; thread: number | null; started_at: number; ended_at: number | null }[];
+    const row = rows[0];
     if (!row || row.ended_at !== null) return false;
     if (row.kind === "title" || row.kind === "job" || row.kind === "compact") return false;
     if (row.person === AUTOMATED_PERSON || row.thread === null) return false;
     let since = row.started_at;
     if (row.kind !== "input" && row.kind !== "message") {
-      const inputRow = this.#one(
-        "SELECT started_at FROM turns WHERE session_key = ? AND kind IN ('input', 'message') ORDER BY started_at DESC, rowid DESC LIMIT 1",
-        session,
-      ) as { started_at: number } | undefined;
-      if (inputRow !== undefined) since = inputRow.started_at;
+      for (let i = 1; i < rows.length; i++) {
+        const prev = rows[i]!;
+        if (prev.declared !== null && prev.declared !== "") break;
+        since = prev.started_at;
+        if (prev.kind === "input" || prev.kind === "message") break;
+      }
     }
     const hasIndex = this.#one("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entries_agent_at' LIMIT 1") !== undefined;
     const replied = hasIndex

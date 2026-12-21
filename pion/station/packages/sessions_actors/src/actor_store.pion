@@ -1069,15 +1069,33 @@ pub fn ActorsGen::unposted_all_done_turn(self : ActorsGen, key : String, turn_id
       _ => ()
     }
   }
-  let since = if kind == "input" || kind == "message" {
-    col(row, "started_at")
-  } else {
+  let mut since = col(row, "started_at")
+  if kind != "input" && kind != "message" {
     match (sdb.all)(
-      "SELECT started_at FROM turns WHERE session_key = ?1 AND kind IN ('input', 'message') ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
       [sessions_core::jstr(key)],
     ) {
-      Ok(ir) if ir.length() > 0 => col(ir[0], "started_at")
-      _ => col(row, "started_at")
+      Ok(prevs) => {
+        let mut seen_current = false
+        for i in 0..<prevs.length() {
+          let p = prevs[i]
+          if !seen_current {
+            if str_val(col(p, "id")) == turn_id {
+              seen_current = true
+            }
+            continue
+          }
+          if str_val(col(p, "declared")) != "" {
+            break
+          }
+          since = col(p, "started_at")
+          let pk = str_val(col(p, "kind"))
+          if pk == "input" || pk == "message" {
+            break
+          }
+        }
+      }
+      Err(_) => ()
     }
   }
   match since {

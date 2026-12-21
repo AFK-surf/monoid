@@ -281,7 +281,7 @@ fn notify_connect_post_committed(
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
   if out.tid > 0L { rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(out.tid))]) }
-  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, done_rep)) {
+  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, true, out.decl_seq, out.progress_seq, done_rep)) {
     wake()
     return
   }
