@@ -51,12 +51,12 @@ case "$mode" in
     STILLFAIL_CHECK_PART=ts
     unset STILLFAIL_NO_PREP
     ;;
-  plan-base)
+  plan-base|base-deps)
     full=1
     changed=$(cat)
     STILLFAIL_CHECK_PART="station core cloud-tests"
     STILLFAIL_SKIP_RUST_TESTS=1
-    STILLFAIL_CHECK_LINUX_RUNS=1
+    if [ "$mode" = plan-base ]; then STILLFAIL_CHECK_LINUX_RUNS=1; fi
     ;;
   *) echo "usage: sh scripts/check.sh commit | push <range> | full <range> | all" >&2; exit 2 ;;
 esac
@@ -342,6 +342,42 @@ if [ "$mode" = plan-linux ]; then
   wasm_pkg() { separate; }
   step() { [ "$1" = --inline ] || separate; }
   added() { :; }
+elif [ "$mode" = base-deps ]; then
+  # Inspect the same steps as the base job, after its range and Linux owner are final.
+  # Unknown steps leave all preparation enabled. Never read cache keys or run a command.
+  while IFS= read -r path; do
+    case "$path" in
+      .github/*|client/*|cloud/*|libs/*|pion/*|scripts/*|shared/*|station/*|test/*|vendor/*|web/*|bin/*) ;;
+      *) exit 0 ;;
+    esac
+  done <<EOF
+$changed
+EOF
+  packages=false
+  host=false
+  cloud=false
+  prep() {
+    case "$1" in
+      root|station|cloud) packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  parsed() { packages=true; }
+  remembered() {
+    case "$1" in
+      'tests: Pion station sessions host (G3)') host=true ;;
+      'tests: cloud') cloud=true; packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  step() {
+    case "$1" in
+      --inline) ;;
+      'typecheck: station'|'station: time through its clock'|'what is deployed for each file') packages=true ;;
+      *) exit 0 ;;
+    esac
+  }
+  wasm_pkg() { exit 0; }
 elif [ "$mode" = plan-base ]; then
   # Stop before installing packages, reading cache keys or spawning any check.
   prep() { exit 0; }
@@ -1238,10 +1274,10 @@ if [ $full = 1 ]; then
   g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
   g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
-  if [ "$mode" = plan-base ]; then g3_host=1; fi
+  case "$mode" in plan-base|base-deps) g3_host=1 ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
-    prep station deps station
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts pion/runner pion/launcher pion/cli/scripts/pe-imports.py station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
+    # The host test imports only Node built-ins and local files. Its four binaries come from native.ts.
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts pion/runner pion/launcher pion/cli/scripts/pe-imports.py station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station, and
   # `stillfail` through bin/stillfail, held call by call to the sh it was.
@@ -1292,3 +1328,13 @@ if [ -n "$failed" ]; then
 fi
 if [ "$mode" = plan-base ]; then echo empty; fi
 if [ "$mode" = plan-linux ]; then echo inline; fi
+
+if [ "$mode" = base-deps ]; then
+  if [ "$host" = true ]; then
+    if [ "$packages" = false ]; then echo host-only; fi
+  elif [ "$cloud" = true ]; then
+    echo cloud
+  elif [ "$packages" = true ]; then
+    echo packages
+  fi
+fi

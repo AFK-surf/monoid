@@ -366,3 +366,42 @@ test("plan and base together run each shared guard once", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("base preparation follows the selected checks and keeps unknown steps on the full path", { skip: process.platform === "win32" }, () => {
+  const select = (paths: string[], linux = "0") => execFileSync("sh", ["scripts/check.sh", "base-deps"], {
+    input: paths.join("\n") + "\n", encoding: "utf8", env: { ...process.env, STILLFAIL_CHECK_LINUX_RUNS: linux },
+  }).trim();
+  const host = "pion/station-host/host_main/src/main.pion";
+  const tests = "pion/station-host/tests/example.pion";
+  assert.equal(select([host]), "host-only");
+  assert.equal(select(["pion/station-main/packages/station_sys/src/main.pion"]), "host-only");
+  assert.equal(select([host, tests]), "");
+  assert.equal(select([host, tests], "1"), "host-only");
+  assert.equal(select(["station/src/main.ts"]), "packages");
+  assert.equal(select(["cloud/src/index.ts"]), "cloud");
+  assert.equal(select(["station/src/main.ts", "cloud/src/index.ts"]), "cloud");
+  for (const path of ["cloud/src/index.ts", "station/test/example.test.ts", "station/src/main.ts", "pion/cli/src/main.pion"]) {
+    assert.equal(select([host, path]), "", path);
+  }
+  assert.equal(select([host, "unknown/file"]), "");
+  const marker = "tests_ran=0";
+  assert.ok(check.includes(marker));
+  for (const call of ['step "extra" false', 'prep extra false', 'remembered extra inputs false', 'wasm_pkg']) {
+    const source = check.replace(marker, call + "\n" + marker);
+    assert.equal(execFileSync("sh", ["-c", source, "scripts/check.sh", "base-deps"], {
+      input: host + "\n", encoding: "utf8", cwd: root,
+    }), "", call);
+  }
+  assert.equal(select(["pion/cli/src/main.pion"]), "");
+  const body = jobs.find((j) => j.name === "check-base")!.body;
+  const probe = body.indexOf("deps=$(sh scripts/check.sh base-deps");
+  assert.ok(body.indexOf("then range=all") >= 0 && body.indexOf("then range=all") < probe);
+  assert.ok(probe < body.indexOf("uses: ./.github/actions/setup"));
+  assert.ok(body.includes("host-only) echo \"pnpm=false\""));
+  assert.ok(body.includes("cloud) echo \"natives=false\""));
+  assert.ok(body.includes("packages) echo \"natives=false\" >> \"$GITHUB_OUTPUT\"; echo \"cache=false\""));
+  assert.ok(body.includes("steps.base-inputs.outputs.range"));
+  assert.ok(body.includes("steps.base-inputs.outputs.pnpm != 'false'"));
+  assert.ok(body.includes("steps.base-inputs.outputs.natives != 'false'"));
+  assert.equal(body.split("steps.base-inputs.outputs.cache != 'false'").length - 1, 4);
+});

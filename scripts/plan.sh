@@ -61,6 +61,8 @@ base_empty() {
   while IFS= read -r path; do
     case "$path" in
       .github/*) [[ $path =~ $standalone_wf ]] || return 1 ;;
+      client/i18n/catalog/*|pion/launcher/*|pion/client-core/*|web/public/*)
+        [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]] || return 1 ;;
       scripts/*|test/*|web/src/*|web/ui/*|pion/app/*|pion/ui/*|pion/fullstack/*|pion/org-console/*|pion/tui/*|pion/rules/*) ;;
       *) return 1 ;;
     esac
@@ -291,12 +293,6 @@ decide() {
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
     fi
   fi
-  # With no base steps, plan already runs stable selection, undone and changelog.
-  if [ "$check_base" = true ] && [ "$check_linux" = true ] &&
-     [ "${GITHUB_REF:-}" != refs/heads/main ] && [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
-     [[ ${range:-} = ?*..?* ]] && base_empty "$raw_changed"; then
-    check_base=false
-  fi
   # Pipeline PRs and queue runs provide both full SHAs. A missing or symbolic range is not proof.
   check_linux_bounded=false
   check_linux_cache=true
@@ -304,6 +300,13 @@ decide() {
      [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
      [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
     linux_plan "$raw_changed"
+  fi
+  # Decide after Linux: an inline Linux check can delegate parser gates to the base job.
+  # With no base steps, plan already runs stable selection, undone and changelog.
+  if [ "$check_base" = true ] && [ "$check_linux" = true ] &&
+     [ "${GITHUB_REF:-}" != refs/heads/main ] && [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
+     [[ ${range:-} = ?*..?* ]] && base_empty "$raw_changed"; then
+    check_base=false
   fi
   # Keep G3 native binary planning scoped to changes that actually run check.sh's G3 step.
   local g3_paths=$_plan_g3_paths g3_paths_but=$_plan_g3_paths_but
