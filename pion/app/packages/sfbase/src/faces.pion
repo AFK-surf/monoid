@@ -125,6 +125,14 @@ fn default_code_face() -> Bytes {
 }
 
 ///|
+/// Whether catalog face `id` is the Inter face already bundled with the app
+/// (`inter_face()`, with oversized 1.366em enclosed glyphs unmapped from cmap —
+/// avoid downgrading to or fetching the unpatched catalog build).
+fn is_bundled_ui_face(id : String) -> Bool {
+  id == "inter"
+}
+
+///|
 /// Whether catalog face `id` is the JetBrains Mono face already bundled with the app
 /// (`sf::code_face()`, official v2.305 with full geometric-shape/symbol coverage — avoid
 /// downgrading to or fetching the older Google Fonts catalog build).
@@ -463,6 +471,11 @@ fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
       if host_face == hostapi::face_ui && wide { desktop_face } else { "" }
     } else if id.starts_with(local_face) {
       id
+    } else if is_bundled_ui_face(id) {
+      match inter_face() {
+        Some(_) => id
+        Option::None => ""
+      }
     } else if is_bundled_code_face(id) {
       if default_code_face().length() > 0 { id } else { "" }
     } else {
@@ -502,9 +515,9 @@ fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
     }
     ui::face_clear(host_face)
     let mut loaded = now
-    if now == desktop_face {
+    if now == desktop_face || is_bundled_ui_face(now) {
       match inter_face() {
-        Some(b) => ignore(ui::face_add_bytes(host_face, b))
+        Some(b) => if !ui::face_add_bytes(host_face, b) { loaded = "" }
         Option::None => loaded = ""
       }
     } else if now == "" {

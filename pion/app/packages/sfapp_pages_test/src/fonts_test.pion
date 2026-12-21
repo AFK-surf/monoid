@@ -1891,6 +1891,138 @@ test "selecting jetbrains-mono while built-in code face bytes are empty clears o
 }
 
 ///|
+test "selecting inter uses bundled Inter directly without fonts.fetch, fonts.file, or stale disk path" {
+  sfapp::new_run()
+  let base = sffixture::fixture("home")
+  let fetched = signals::ref_new(0)
+  let file_reads = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let t = base.topic(name, params).get().snapshot()
+      if name == "prefs" {
+        match settings::field(t.value, "faces") {
+          Some(codec::Json::Object(faces)) => {
+            for slot in ["ui", "text"] {
+              for f in settings::items(collections::ordered_map_get_mapkey(faces, slot), "files") {
+                match f {
+                  codec::Json::Object(m) => m.set("path", codec::to_json("/stale/inter-4.001.ttf"))
+                  _ => ()
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      t
+    },
+    call: fn(name, params, done) {
+      if name == "fonts.fetch" && settings::text(Some(params), "id") == "inter" {
+        fetched.v += 1
+      }
+      (base.call)(name, params, done)
+    },
+    read_bytes: fn(name, params, done) {
+      if name == "fonts.file" {
+        file_reads.v += 1
+      }
+      (base.read_bytes)(name, params, done)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/fonts_test.pion")
+  let expected_len = match sfbase::bundled_ui_face() {
+    Some(b) => b.length()
+    Option::None => -1
+  }
+  let h = hostapi::host()
+  let orig_add = h.face_add
+  let orig_add_bytes = h.face_add_bytes
+  let path_adds = signals::ref_new(0)
+  let ui_byte_adds : Array[Int] = []
+  let text_byte_adds : Array[Int] = []
+  h.face_add = fn(face, path, weight) {
+    if face == hostapi::face_ui || face == hostapi::face_text {
+      path_adds.v += 1
+    }
+    orig_add(face, path, weight)
+  }
+  h.face_add_bytes = fn(face, data, weight) {
+    if face == hostapi::face_ui {
+      ui_byte_adds.push(data.length())
+    } else if face == hostapi::face_text {
+      text_byte_adds.push(data.length())
+    }
+    orig_add_bytes(face, data, weight)
+  }
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("inter")), ("text", codec::Json::String("inter"))])))])), fn(_) { })
+  t.draw()
+  let ui_in = sfbase::faces_in[hostapi::face_ui]
+  let text_in = sfbase::faces_in[hostapi::face_text]
+  let here = sfbase::face_here("inter")
+  let ui_given = ui::face_given(hostapi::face_ui)
+  let text_given = ui::face_given(hostapi::face_text)
+  h.face_add = orig_add
+  h.face_add_bytes = orig_add_bytes
+  if fetched.v != 0 { panic("unexpected fonts.fetch for inter: " + fetched.v.to_string()) }
+  if file_reads.v != 0 { panic("unexpected fonts.file for inter: " + file_reads.v.to_string()) }
+  if path_adds.v != 0 { panic("unexpected stale path face_add for inter: " + path_adds.v.to_string()) }
+  if expected_len <= 0 { panic("expected bundled Inter bytes") }
+  if ui_byte_adds.length() != 1 || ui_byte_adds[0] != expected_len { panic("expected 1 bundled Inter load for face_ui, got " + ui_byte_adds.length().to_string()) }
+  if text_byte_adds.length() != 1 || text_byte_adds[0] != expected_len { panic("expected 1 bundled Inter load for face_text, got " + text_byte_adds.length().to_string()) }
+  if ui_in != "inter" { panic("expected inter in face_ui, got " + ui_in) }
+  if text_in != "inter" { panic("expected inter in face_text, got " + text_in) }
+  if !here { panic("expected face_here(\"inter\") to be true") }
+  if !ui_given || !text_given { panic("expected face_ui and face_text to be given") }
+}
+
+///|
+test "selecting inter while built-in Inter bytes are empty clears slot without fetching and loads on arrival" {
+  sfapp::new_run()
+  let orig_inter = match sfbase::bundled_ui_face() {
+    Some(b) => b
+    Option::None => panic("expected bundled Inter bytes")
+  }
+  let base = sffixture::fixture("home")
+  let fetched_inter = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "fonts.fetch" && settings::text(Some(params), "id") == "inter" {
+      fetched_inter.v += 1
+    }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp_pages_test/fonts_test.pion")
+  // First select inter with bundled bytes present
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("inter"))])))])), fn(_) { })
+  t.draw()
+  if sfbase::faces_in[hostapi::face_text] != "inter" { panic("expected inter in face_text before empty override") }
+  // Simulate Web before inter.woff2 arrives
+  sfbase::register_inter_face_raw(fn() { "".to_bytes() })
+  let h = hostapi::host()
+  let orig_clear = h.face_clear
+  let cleared : Array[Int] = []
+  h.face_clear = fn(face) {
+    cleared.push(face)
+    orig_clear(face)
+  }
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("inter")), ("text", codec::Json::String("inter"))])))])), fn(_) { })
+  t.draw()
+  h.face_clear = orig_clear
+  let empty_text_in = sfbase::faces_in[hostapi::face_text]
+  let empty_text_given = ui::face_given(hostapi::face_text)
+  // Restore bytes (simulating deferred arrival) -> loads automatically without fetching
+  sfbase::register_inter_face_raw(fn() { orig_inter })
+  t.draw()
+  if fetched_inter.v != 0 { panic("unexpected fonts.fetch for inter: " + fetched_inter.v.to_string()) }
+  if !cleared.contains(hostapi::face_text) { panic("expected face_text to be cleared") }
+  if empty_text_in != "" { panic("expected empty faces_in[face_text] before arrival, got " + empty_text_in) }
+  if empty_text_given { panic("expected face_text not given before arrival") }
+  if sfbase::faces_in[hostapi::face_text] != "inter" { panic("expected inter in face_text after arrival, got " + sfbase::faces_in[hostapi::face_text]) }
+  if !ui::face_given(hostapi::face_text) { panic("expected face_text given after arrival") }
+  if !sfbase::face_here("inter") { panic("expected face_here(\"inter\") after arrival") }
+}
+
+///|
 /// The faces the fonts page shows previews in (preview_faces_from up to own_ui_face) falling back to `fallback`.
 fn previews_falling_back_to(fallback : Int) -> Int {
   let mut n = 0

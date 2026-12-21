@@ -10,10 +10,12 @@ published into what the apps take, under fonts/<id>/<version>/ in the releases b
 
   python3 scripts/fonts.py [--put [--previews]]     (needs fontTools and brotli: pip install fonttools brotli)
   python3 scripts/fonts.py --share                  the share card's face, written into the app (below)
+  python3 scripts/fonts.py --inter-bundled [--fetch]  unmap oversized enclosed glyphs in the app's bundled Inter
 
 Prints the catalogue's files (sizes and hashes) to put in fonts_files.pion. --put puts what it made in the bucket with wrangler
 (cloud/'s, logged in); --previews only the previews (the pages' words changed: each is named by its hash, the
 rest stays). A face's files never change once put: a new version of it is a new <version>."""
+from __future__ import annotations
 import concurrent.futures
 import gzip
 import hashlib
@@ -55,6 +57,35 @@ FACES = [
 # Where Google Fonts' own CSS for Noto Sans SC says its slices are (asked as a browser that takes woff2).
 SLICES_CSS = "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400"
 BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+
+# Inter 4.x draws these 78 enclosed circle/square glyphs at 1.318-1.366 em (y=[-654, 2144] at UPM=2048,
+# overflowing hhea ascent/descent; rsms/inter#250, #795) and omits U+2469..U+2473 (⑩..⑳). Unmapping them
+# from cmap lets platforms fall back to normal 1 em system/CJK glyphs without altering any other glyph or
+# OpenType table.
+INTER_OVERSIZED_ENCLOSED: frozenset[int] = frozenset(
+    [0x20DD, 0x20DE]
+    + list(range(0x2295, 0x2299))
+    + [0x2A38]
+    + list(range(0x2460, 0x2469))
+    + [0x24EA]
+    + list(range(0x2780, 0x2789))
+    + list(range(0x24B6, 0x24D0))
+    + list(range(0x1F130, 0x1F14A))
+)
+
+
+def strip_inter_enclosed(ttf_bytes: bytes) -> bytes:
+    """Remove INTER_OVERSIZED_ENCLOSED from every cmap subtable, keeping all other tables intact."""
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(io.BytesIO(ttf_bytes), recalcTimestamp=False)
+    for table in font["cmap"].tables:
+        if hasattr(table, "cmap"):
+            for cp in INTER_OVERSIZED_ENCLOSED:
+                table.cmap.pop(cp, None)
+    out = io.BytesIO()
+    font.save(out)
+    return out.getvalue()
 
 
 def url_of(source: str) -> str:
@@ -184,6 +215,8 @@ def make(face) -> dict:
     ranges = slices() if sliced else []
     for weight, url, member, sha in sources:
         data = source_bytes(url, member, sha)
+        if fid == "inter":
+            data = strip_inter_enclosed(data)
         name = "var" if weight == "var" else str(weight)
         ttf = tmp / f"{name}.ttf"
         ttf.write_bytes(data)
@@ -348,9 +381,32 @@ def put() -> None:
     print(f"put {len(names)} files", file=sys.stderr)
 
 
+def inter_bundled() -> None:
+    """Unmap oversized enclosed glyphs in pion/app's bundled Inter font (`inter.gz`)."""
+    target = SHARE_OUT / "inter.gz"
+    if "--fetch" in sys.argv:
+        _, _, _, _, sources = next(f for f in FACES if f[0] == "inter")
+        _, url, member, sha = sources[0]
+        raw = source_bytes(url, member, sha)
+    else:
+        raw = gzip.decompress(target.read_bytes())
+    patched = strip_inter_enclosed(raw)
+    gz = gzip.compress(patched, 9, mtime=0)
+    target.write_bytes(gz)
+    print(
+        f"inter bundled: {len(patched)} bytes, {len(gz)} gzipped, "
+        f"ttf sha256 {hashlib.sha256(patched).hexdigest()}, "
+        f"gz sha256 {hashlib.sha256(gz).hexdigest()}",
+        file=sys.stderr,
+    )
+
+
 def main() -> None:
     if "--share" in sys.argv:
         share()
+        return
+    if "--inter-bundled" in sys.argv:
+        inter_bundled()
         return
     made = [make(f) for f in FACES]
     print(json.dumps(made, indent=1))
