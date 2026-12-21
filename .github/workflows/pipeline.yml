@@ -5508,6 +5508,7 @@ jobs:
             /pion/updater/packages/**
             /pion/base/packages/base_codec/**
           sparse-checkout-cone-mode: false
+          fetch-depth: '20'
         timeout-minutes: 1
         continue-on-error: true
       - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
@@ -5518,6 +5519,7 @@ jobs:
         with:
           sparse-checkout: *pipeline-desktop-build-paths
           sparse-checkout-cone-mode: false
+          fetch-depth: '20'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
@@ -5534,14 +5536,28 @@ jobs:
           shell_key=$(node scripts/native.ts key shell-apple darwin-arm64)
           [ -n "$shell_key" ]
           echo "key=natives-shell-apple-darwin-arm64-$shell_key" >> "$GITHUB_OUTPUT"
+          ghostty_vt_key=$(node scripts/native.ts key ghostty-vt darwin-arm64)
+          [ -n "$ghostty_vt_key" ]
+          echo "shell_key=$shell_key" >> "$GITHUB_OUTPUT"
+          echo "ghostty_vt_key=$ghostty_vt_key" >> "$GITHUB_OUTPUT"
+      # mac-app.sh clears out/pion-ui/macos if the deployment target changes.
+      - run: mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
+      - id: mac-reuse
+        if: runner.environment != 'self-hosted'
+        timeout-minutes: 1
+        env:
+          SHELL_KEY: ${{ steps.native-keys.outputs.shell_key }}
+          GHOSTTY_VT_KEY: ${{ steps.native-keys.outputs.ghostty_vt_key }}
+          STILLFAIL_NO_MAC_REUSE: ${{ vars.STILLFAIL_NO_MAC_REUSE }}
+        run: python3 pion/app/scripts/ci_mac_reuse.py fetch
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v6
         id: shell
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      - if: runner.environment != 'self-hosted' && steps.shell.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
@@ -5550,8 +5566,8 @@ jobs:
             shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-
             shell-apple-target-v2-darwin-arm64-
       - name: The core's Apple part (the shell) for macOS 12.0
+        if: steps.mac-reuse.outputs.hit != 'true'
         run: |
-          mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
             MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh shell-apple aarch64-apple-darwin
           else
@@ -5647,7 +5663,7 @@ jobs:
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - id: pion-ui
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-mac, token: "${{ secrets.PION_TOKEN }}" }
       # Hand over the same build to the signing job; mac-app.sh checks its build and beta face when taking it back.
@@ -5656,6 +5672,9 @@ jobs:
         id: bundle
         env:
           INVAR_BUILD: ${{ needs.plan.outputs.build_number }}
+          STILLFAIL_BUILT: ${{ steps.mac-reuse.outputs.hit == 'true' && '1' || '' }}
+          SHELL_KEY: ${{ steps.native-keys.outputs.shell_key }}
+          GHOSTTY_VT_KEY: ${{ steps.native-keys.outputs.ghostty_vt_key }}
         run: |
           set -eu
           case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
@@ -5668,9 +5687,15 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent pion/app/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip" &
           zip_pid=$!
           (
-            syms=$(nm "$exe")
-            grep -q ' _pion_rc_inc$' <<< "$syms" || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
-            ! grep -q 'moonbitlang\$core' <<< "$syms" || { echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1; }
+            syms=$(mktemp)
+            trap 'rm -f "$syms"' EXIT
+            nm "$exe" > "$syms"
+            LC_ALL=C grep -q ' _pion_rc_inc$' "$syms" || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
+            if LC_ALL=C grep -Fq 'moonbitlang$core' "$syms"; then
+              echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1
+            else
+              [ "$?" = 1 ] || exit 1
+            fi
             lipo -archs "$exe"
             ls -l "$exe"
           ) &
@@ -5681,6 +5706,9 @@ jobs:
           if [ "$check_rc" != 0 ] || [ "$zip_rc" != 0 ]; then
             rm -f "$RUNNER_TEMP/mac-unsigned/bundle.zip"
             exit 1
+          fi
+          if [ "${{ runner.environment }}" != "self-hosted" ]; then
+            python3 pion/app/scripts/ci_mac_reuse.py write-manifest
           fi
       # On Mini1, hand bundle.zip to macos-26 signing jobs through R2 (direct Cloudflare API via STILLFAIL_DIRECT_DNS,
       # avoiding Shanghai proxy stalls on actions/upload-artifact); hosted runs keep actions/upload-artifact.
@@ -5704,25 +5732,25 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mac-unsigned-${{ github.sha }}
-          path: ${{ runner.temp }}/mac-unsigned/bundle.zip
+          path: ${{ runner.temp }}/mac-unsigned
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
       # (main's hosted fallback: the UI's CAS as this build left it, where it changed)
-      - if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: desktop-mac, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       # (main's, when it built the shell here)
-      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
+      - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
         uses: actions/cache/save@v6
         continue-on-error: true
         timeout-minutes: 1

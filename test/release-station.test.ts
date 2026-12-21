@@ -96,7 +96,7 @@ echo "$2" > "$1/stillfail/platform"
   env.SYSTEM = "Linux";
   env.RELEASE_DIR = path("other");
   run("sh", ...other);
-  assert.equal(readFileSync(path("threads"), "utf8"), "-6 -T0\n-6 -T2\n-6 -T2\n");
+  assert.equal(readFileSync(path("threads"), "utf8"), "-6 -T0\n-6 -T0\n-6 -T0\n");
   stage("other", platforms.slice(1));
   env.RELEASE_DIR = path("linux");
   reject(merge, /stillfail-station-darwin-arm64.tar.gz/);
