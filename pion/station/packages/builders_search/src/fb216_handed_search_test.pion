@@ -25,8 +25,11 @@ test "fb216: sees includes handed:<ws> for own workspace and isolates other work
   expect_bs(!sees(Some("coming:ws-alpha"), None, Asker::{ workspace: "coming:ws-alpha", home: false, scopes: [] }), "coming: literal asker never exposes coming:")
 }
 
-test "fb216: history_session_snapshot_sql includes handed:<ws> for own workspace" {
+test "fb216: history_session_snapshot_sql includes handed:<ws> for own workspace and guards handed_over" {
   let sql = history_session_snapshot_sql()
   expect_bs(sql.contains("'handed:' || ?1"), "history snapshot SQL must include handed:<ws>: " + sql)
   expect_bs(sql.contains("s.ws"), "history snapshot SQL must select s.ws for handedOver annotation: " + sql)
+  expect_bs(sql.contains("NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)"), "history snapshot SQL must exclude handed_over rows: " + sql)
+  let legacy_sql = history_session_snapshot_sql(exclude_handed_over=false)
+  expect_bs(!legacy_sql.contains("handed_over"), "legacy SQL omits handed_over table: " + legacy_sql)
 }

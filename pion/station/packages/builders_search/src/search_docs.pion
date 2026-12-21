@@ -112,6 +112,7 @@ pub struct ReadingStepper {
   mut edits_index : Bool
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
+  mut has_handed_over_table : Option[Bool]
   mut phase : ReadingPhase
   pub mut scope_pending : Bool
   pub mut session_list_pending : Bool
@@ -226,6 +227,7 @@ pub fn ReadingStepper::new(
     letters_index: false,
     edits_index: false,
     has_runtime_sessions_ordered: None,
+    has_handed_over_table: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
     session_list_pending: false,
@@ -1366,10 +1368,11 @@ pub fn ReadingStepper::step(
         // Resumed after P4: re-check session visibility (`docs.mbt:666-668`)
         let latest = match read_job_session(db, st.key) {
           Ok(Some(s)) => {
-            if !sees(s.ws, None, self.asker) {
-              return ReadStepResult::Failed("the session changed while searching; search again")
+            match self.session_visible(db, s.ws, st.key) {
+              Ok(true) => s
+              Ok(false) => return ReadStepResult::Failed("the session changed while searching; search again")
+              Err(e) => return ReadStepResult::Failed(e)
             }
-            s
           }
           Ok(None) => return ReadStepResult::Failed("the session changed while searching; search again")
           Err(e) => return ReadStepResult::Failed(e)
@@ -1451,10 +1454,11 @@ pub fn ReadingStepper::step(
         // Resumed after P4: re-check session visibility
         let latest = match read_job_session(db, st.key) {
           Ok(Some(s)) => {
-            if !sees(s.ws, None, self.asker) {
-              return ReadStepResult::Failed("the session changed while searching; search again")
+            match self.session_visible(db, s.ws, st.key) {
+              Ok(true) => s
+              Ok(false) => return ReadStepResult::Failed("the session changed while searching; search again")
+              Err(e) => return ReadStepResult::Failed(e)
             }
-            s
           }
           Ok(None) => return ReadStepResult::Failed("the session changed while searching; search again")
           Err(e) => return ReadStepResult::Failed(e)

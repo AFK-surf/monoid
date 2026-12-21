@@ -315,6 +315,10 @@ fn job_doc(
     ("chat", chat_key),
     ("state", row_field(r, "state")),
   ]
+  match session.ws {
+    Some(w) if sql_db::is_handed_ws(w) => refs.push(("handedOver", base_codec::json_bool(true)))
+    _ => ()
+  }
   if !json_is_null(port) {
     refs.push(("port", port))
   }
@@ -873,6 +877,75 @@ fn compare_join(a : base_codec::Json, aid : Int64, b : base_codec::Json, bid : I
   if d != 0 { d } else { compare_i64(aid, bid) }
 }
 
+/// Whether `ws` is `handed:<ws>` AND `key` has a `handed_over` row (meaning full history was
+/// transferred to another station via `station_move` or native chat handoff, so this source copy
+/// must stay excluded from search). Zero SQL for non-handed sessions; tolerates schemas without
+/// `handed_over`.
+fn session_is_handed_over_in_db(
+  db : sql_db::Db,
+  ws : Option[String],
+  key : base_codec::Json,
+  text~ : Bool = false,
+  has_table~ : Option[Bool] = None,
+) -> Result[Bool, String] {
+  let handed = match ws {
+    Some(w) => sql_db::is_handed_ws(w)
+    None => false
+  }
+  if !handed {
+    return Ok(false)
+  }
+  let exists = match has_table {
+    Some(v) => v
+    None => db_exists(db, "table", "handed_over")?
+  }
+  if !exists {
+    return Ok(false)
+  }
+  let sql = if text {
+    "SELECT 1 FROM handed_over WHERE session = CAST(?1 AS TEXT) LIMIT 1"
+  } else {
+    "SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1"
+  }
+  let mut found = false
+  match db.each_row(sql, [key], fn(_c : sql_db::RowCursor) -> Unit { found = true }) {
+    Ok(_) => Ok(found)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn ReadingStepper::has_handed_over(self : ReadingStepper, db : sql_db::Db) -> Result[Bool, String] {
+  match self.has_handed_over_table {
+    Some(v) => Ok(v)
+    None => {
+      let v = db_exists(db, "table", "handed_over")?
+      self.has_handed_over_table = Some(v)
+      Ok(v)
+    }
+  }
+}
+
+fn ReadingStepper::session_visible(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  ws : Option[String],
+  key : base_codec::Json,
+  text~ : Bool = false,
+) -> Result[Bool, String] {
+  if !sees(ws, None, self.asker) {
+    return Ok(false)
+  }
+  let handed = match ws {
+    Some(w) => sql_db::is_handed_ws(w)
+    None => false
+  }
+  if !handed {
+    return Ok(true)
+  }
+  let has_tbl = self.has_handed_over(db)?
+  Ok(!session_is_handed_over_in_db(db, ws, key, text~, has_table=Some(has_tbl))?)
+}
+
 /// A thread read so far in a window: seen by the asker and of the archive asked for.
 struct ThreadSeen {
   id : base_codec::Json
@@ -1027,6 +1100,19 @@ fn ReadingStepper::read_thread_window(
     }
     if !sees(ws, None, self.asker) {
       continue
+    }
+    match home {
+      Some(h) => {
+        match self.session_visible(db, ws, h.key) {
+          Ok(true) => ()
+          Ok(false) => continue
+          Err(e) => {
+            window_broken(win, wkeys, e)?
+            return Ok(win)
+          }
+        }
+      }
+      None => ()
     }
     let mut all_sess_archived = sessions.length() > 0
     for j in 0..<sessions.length() {
@@ -1324,7 +1410,7 @@ fn ReadingStepper::visible_jobs(
     match with_jobs[i] {
       base_codec::Json::Str(k) => {
         match rows.get(k) {
-          Some(s) => if sees(s.ws, None, self.asker) { seen.push(with_jobs[i]) }
+          Some(s) => if self.session_visible(db, s.ws, with_jobs[i])? { seen.push(with_jobs[i]) }
           None => ()
         }
       }

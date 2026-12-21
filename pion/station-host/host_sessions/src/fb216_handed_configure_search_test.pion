@@ -74,6 +74,19 @@ fn fb216_store() -> sql_db::Db {
     ).is_ok(),
     "insert entries",
   )
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES" +
+      "('job-active','s-active','active job','run','.','jt1','exited',100,'')," +
+      "('job-handed','s-handed','needle job handed','run','.','jt2','exited',90,'')," +
+      "('job-handed-no-row','s-handed-no-row','needle job im-handed','run','.','jt3','exited',85,'')," +
+      "('job-other-handed','s-other-handed','needle job beta','run','.','jt5','exited',75,'')," +
+      "('job-coming','s-coming','needle job coming','run','.','jt6','exited',70,'')," +
+      "('job-retired','s-retired','needle job retired','run','.','jt7','exited',65,'')",
+      [],
+    ).is_ok(),
+    "insert jobs",
+  )
   db
 }
 
@@ -106,7 +119,7 @@ fn fb216_args(text : String) -> base_codec::Json {
 fn fb216_run_search(db : sql_db::Db, ws : String, home : Bool, query : String) -> Array[base_codec::Json] {
   let asker = builders_search::Asker::{ workspace: ws, home: home, scopes: ["write"] }
   let words = builders_search::terms(query)
-  let stepper = builders_search::ReadingStepper::new("/tmp", "/", Some(["chat", "message"]), asker, false, words, 20, 0)
+  let stepper = builders_search::ReadingStepper::new("/tmp", "/", Some(["chat", "message", "job"]), asker, false, words, 20, 0)
   let client = builders_core::ShellClient::new()
   let mut steps = 0
   while steps < 200 {
@@ -242,22 +255,70 @@ test "fb216: peer_configure_at handles handed:<ws> read + write cleanly and isol
   db.close()
 }
 
-test "fb216: search finds handed:<ws> pre-handover history (unindexed and indexed) with handedOver flag, isolates other ws and coming:" {
+test "fb216: search includes handed:<ws> without handed_over row (chats/messages/jobs/histories) and excludes handed_over rows, other ws, coming:" {
   let db = fb216_store()
 
-  // Phase A: unindexed search (no search_scope_meta yet)
-  let groups_a = fb216_run_search(db, "ws-alpha", true, "needle")
-  let raw_a = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_a))]))
-  debug_assert(raw_a.contains("s-handed"), "unindexed search must find s-handed: " + raw_a)
-  debug_assert(raw_a.contains("s-handed-no-row"), "unindexed search must find s-handed-no-row: " + raw_a)
-  debug_assert(raw_a.contains("\"handedOver\":true"), "search hit must carry handedOver:true: " + raw_a)
-  debug_assert(!raw_a.contains("s-other-handed"), "must not leak ws-beta handed session: " + raw_a)
-  debug_assert(!raw_a.contains("s-coming"), "must not leak coming:ws-alpha: " + raw_a)
-  debug_assert(!raw_a.contains("s-retired"), "must not leak retired:ws-alpha: " + raw_a)
+  let hist_keys = fn(ws : String, home : Bool) -> Array[String] {
+    let asker = builders_search::Asker::{ workspace: ws, home: home, scopes: ["write"] }
+    let snap = match builders_search::HistorySessionSnapshot::open(db, asker) { Ok(s) => s; Err(e) => panic(e) }
+    let out : Array[String] = []
+    while !snap.is_done() {
+      let pg = match snap.next_page() { Ok(rs) => rs; Err(e) => panic(e) }
+      for r in pg {
+        match r.get("key") { Some(Str(k)) => out.push(k); _ => () }
+      }
+    }
+    snap.close()
+    out
+  }
 
-  // Verify formatted text output clearly marks [handed over]
-  let formatted = format_search_groups(raw_a, station_id="st-source")
-  debug_assert(formatted.contains("[handed over]"), "formatted search output must mark [handed over]: " + formatted)
+  let check_phase = fn(phase : String) -> Unit {
+    // 1) Messages & jobs: s-handed-no-row (IM zero-file handover, NO handed_over row) IS found with handedOver:true;
+    //    s-handed (full handover WITH handed_over row) IS excluded to avoid duplicating target station history.
+    let groups = fb216_run_search(db, "ws-alpha", true, "needle")
+    let raw = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups))]))
+    debug_assert(raw.contains("s-handed-no-row"), phase + " must find IM-handed s-handed-no-row: " + raw)
+    debug_assert(raw.contains("job-handed-no-row"), phase + " must find IM-handed job-handed-no-row: " + raw)
+    debug_assert(raw.contains("\"handedOver\":true"), phase + " hit must carry handedOver:true: " + raw)
+    debug_assert(!raw.contains("\"s-handed\""), phase + " must exclude handed_over s-handed: " + raw)
+    debug_assert(!raw.contains("job-handed\""), phase + " must exclude handed_over job-handed: " + raw)
+    debug_assert(!raw.contains("s-other-handed"), phase + " must not leak ws-beta handed session: " + raw)
+    debug_assert(!raw.contains("s-coming"), phase + " must not leak coming:ws-alpha: " + raw)
+    debug_assert(!raw.contains("s-retired"), phase + " must not leak retired:ws-alpha: " + raw)
+
+    // Verify formatted text output clearly marks [handed over]
+    let formatted = format_search_groups(raw, station_id="st-source")
+    debug_assert(formatted.contains("[handed over]"), phase + " formatted output must mark [handed over]: " + formatted)
+
+    // 2) Chat title search: finds s-handed-no-row with handedOver:true, excludes s-handed (with handed_over row).
+    let groups_im_title = fb216_run_search(db, "ws-alpha", true, "Handed Without Row")
+    let raw_im_title = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_im_title))]))
+    debug_assert(raw_im_title.contains("\"kind\":\"chat\"") && raw_im_title.contains("s-handed-no-row") && raw_im_title.contains("\"handedOver\":true"), phase + " IM-handed chat hit must carry handedOver:true: " + raw_im_title)
+    let fmt_title = format_search_groups(raw_im_title, station_id="st-source")
+    debug_assert(fmt_title.contains("Handed Without Row [handed over]"), phase + " formatted chat hit must mark [handed over]: " + fmt_title)
+
+    let groups_full_title = fb216_run_search(db, "ws-alpha", true, "Pre-Handover Alpha Topic")
+    let raw_full_title = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_full_title))]))
+    debug_assert(!raw_full_title.contains("s-handed"), phase + " full-handed chat title must be excluded: " + raw_full_title)
+
+    // 3) HistorySessionSnapshot: includes s-active + s-handed-no-row, excludes s-handed (handed_over), other ws, coming, retired.
+    let h_alpha = hist_keys("ws-alpha", true)
+    debug_assert(h_alpha.contains("s-active"), phase + " history includes s-active")
+    debug_assert(h_alpha.contains("s-handed-no-row"), phase + " history includes IM-handed s-handed-no-row")
+    debug_assert(!h_alpha.contains("s-handed"), phase + " history excludes handed_over s-handed")
+    debug_assert(!h_alpha.contains("s-other-handed"), phase + " history isolates ws-beta")
+    debug_assert(!h_alpha.contains("s-coming"), phase + " history excludes coming:")
+    debug_assert(!h_alpha.contains("s-retired"), phase + " history excludes retired:")
+
+    // 4) ws-beta sees its own IM-handed s-other-handed (no handed_over row) and never ws-alpha's sessions.
+    let groups_beta = fb216_run_search(db, "ws-beta", false, "needle")
+    let raw_beta = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_beta))]))
+    debug_assert(raw_beta.contains("s-other-handed"), phase + " ws-beta must find its own IM-handed s-other-handed: " + raw_beta)
+    debug_assert(!raw_beta.contains("s-handed-no-row"), phase + " ws-beta must not see ws-alpha IM-handed: " + raw_beta)
+  }
+
+  // Phase A: unindexed search
+  check_phase("unindexed")
 
   // Phase B: build search_scope index completely and re-verify indexed fast path!
   let mut turn = 0
@@ -272,29 +333,7 @@ test "fb216: search finds handed:<ws> pre-handover history (unindexed and indexe
     }
   }
   debug_assert(built, "search_scope index must finish building")
-
-  let groups_b = fb216_run_search(db, "ws-alpha", true, "needle")
-  let raw_b = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_b))]))
-  debug_assert(raw_b.contains("s-handed"), "indexed search must find s-handed: " + raw_b)
-  debug_assert(raw_b.contains("s-handed-no-row"), "indexed search must find s-handed-no-row: " + raw_b)
-  debug_assert(raw_b.contains("\"handedOver\":true"), "indexed search hit must carry handedOver:true: " + raw_b)
-  debug_assert(!raw_b.contains("s-other-handed"), "indexed search must not leak ws-beta: " + raw_b)
-  debug_assert(!raw_b.contains("s-coming"), "indexed search must not leak coming:ws-alpha: " + raw_b)
-  debug_assert(!raw_b.contains("s-retired"), "indexed search must not leak retired:ws-alpha: " + raw_b)
-
-  // Phase C: ws-beta asker sees only handed:ws-beta, never handed:ws-alpha
-  let groups_beta = fb216_run_search(db, "ws-beta", false, "needle")
-  let raw_beta = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_beta))]))
-  debug_assert(raw_beta.contains("s-other-handed"), "ws-beta must find its own handed:ws-beta: " + raw_beta)
-  debug_assert(!raw_beta.contains("s-handed"), "ws-beta must not see ws-alpha handed: " + raw_beta)
-
-  // Phase D: chat title search also finds handed:<ws> with handedOver:true and formats [handed over]
-  let groups_title = fb216_run_search(db, "ws-alpha", true, "Pre-Handover")
-  let raw_title = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_title))]))
-  debug_assert(raw_title.contains("\"kind\":\"chat\"") && raw_title.contains("s-handed") && raw_title.contains("\"handedOver\":true"), "chat hit must carry handedOver:true: " + raw_title)
-  debug_assert(!raw_title.contains("s-other-handed"), "chat title search must isolate ws-beta: " + raw_title)
-  let fmt_title = format_search_groups(raw_title, station_id="st-source")
-  debug_assert(fmt_title.contains("Pre-Handover Alpha Topic [handed over]"), "formatted chat hit must mark [handed over]: " + fmt_title)
+  check_phase("indexed")
 
   db.close()
 }
