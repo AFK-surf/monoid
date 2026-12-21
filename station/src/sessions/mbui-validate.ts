@@ -266,7 +266,8 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       // (a number, or words that are one, as the client reads them)
       const num = (v: unknown): number | null => {
         if (typeof v === "number") return Number.isFinite(v) ? v : null;
-        if (typeof v === "string" && v.trim() !== "") {
+        // (JSON's own number syntax, as the client parses words: never ".5" nor "0x10")
+        if (typeof v === "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(v.trim())) {
           const n = Number(v.trim());
           return Number.isFinite(n) ? n : null;
         }
@@ -323,10 +324,11 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
     // (the one list it draws as nodes, as the client picks it: a container's first of `body`, `children`, `items`,
     // `options` with any in it; a tabs' `items` else `options`, each tab's own the same way; never data, never a
     // callout's `body` of words)
+    // (an array with any in it, or for `body` and `children` one node alone: an `items: {}` is no list)
     const firstFilled = (owner: Record<string, unknown>, keys: string[]): string | null => {
       for (const k of keys) {
         const v = owner[k];
-        if ((Array.isArray(v) && v.length > 0) || isRecord(v)) return k;
+        if ((Array.isArray(v) && v.length > 0) || (isRecord(v) && (k === "body" || k === "children"))) return k;
       }
       return null;
     };
@@ -345,7 +347,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
     };
     const childKeys = ["body", "children", "items", "options"];
     if (rawType === "tabs") {
-      const tabKey = firstFilled(node, ["tabs", "items", "options"]);
+      const tabKey = firstFilled(node, ["items", "options"]);
       const tabArr = tabKey === null ? null : node[tabKey];
       if (Array.isArray(tabArr)) {
         for (let i = 0; i < tabArr.length; i++) {

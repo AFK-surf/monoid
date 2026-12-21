@@ -514,6 +514,24 @@ fn viz_scatter_xs(chart : VizChart) -> Option[(Double, Double, Array[Double])] {
 }
 
 ///|
+/// Of spans (left, width, index), the indexes of those kept left to right across the line (ties in the order given),
+/// each clear by `gap` of the one kept before it, in the order given.
+fn viz_clear_spans(spans : Array[(Double, Double, Int)], gap : Double) -> Array[Int] {
+  let order = spans.copy()
+  collections::arr_sort_by(order, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { a.2 - b.2 } })
+  let kept : Array[Int] = []
+  let mut right = -1.0e300
+  for sp in order {
+    if sp.0 >= right + gap {
+      kept.push(sp.2)
+      right = sp.0 + sp.1
+    }
+  }
+  kept.sort()
+  kept
+}
+
+///|
 /// What the point nearest (`x`, `y`) on a plot `w` by `h` reads: its label, then each series's value there (a
 /// scatter's point nearest by both, its series's name and x and y), as viz_cartesian_chart_svg places them.
 pub fn viz_chart_reading(chart : VizChart, x : Double, y : Double, w : Double, h : Double, y_min : Double, y_max : Double) -> String {
@@ -1071,8 +1089,23 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
     // (a cartesian chart's unit said once at its head's end, its ticks then bare numbers)
     let cartesian = kind != "hbar" && kind != "donut" && kind != "pie" && kind != "spark" && kind != "sparkline"
     let show_header_unit = cartesian && !show_header_center
-    // (the point under the pointer, or pressed, read at the head's end in the unit's place; "" at rest)
-    let reading : signals::Signal[String] = signals::signal("")
+    // (its domain once as what it reads changes, for every tick, label, point and reading)
+    let dom_now = signals::computed_ref(fn(_) {
+      let c = chart_fn()
+      viz_chart_domain(viz_collect_chart_values(c), c.min, c.max, include_zero=viz_chart_uses_zero_baseline(c))
+    })
+    // (where the pointer is over the plot, or was pressed, and the plot's size then: None at rest)
+    let hover : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(None)
+    // (what is read there, of the chart as it is now, at the head's end in its unit's or centre's place; "" at rest)
+    let reading = signals::computed_ref(fn(_) {
+      match hover.get() {
+        Some((x, y, w, h)) => {
+          let (ylo, yhi, _) = dom_now.get()
+          viz_chart_reading(chart_fn(), x, y, w, h, ylo, yhi)
+        }
+        None => ""
+      }
+    })
     // (its head as its words come to be: a title or subtitle written as a template shown as it says something, gone as
     // it says nothing again)
     let says_title = fn() { chart_fn().title != "" }
@@ -1094,7 +1127,11 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
         if show_header_center {
           r.box(fn(w) {
             sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_chart_node.pion@stillfail")
-            sf::read_words_node(w, fn() { chart_fn().center }, fn() { viz_count_words }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
+            // (a point read stands in the centre's place while it is read, the centre back as the pointer leaves)
+            sf::read_words_node(w, fn() {
+              let now = reading.get()
+              if now != "" { now } else { chart_fn().center }
+            }, fn() { if reading.get() != "" { viz_point_words } else { viz_count_words } }, loc="src/sfbase/viz_chart_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/viz_chart_node.pion@stillfail")
           |> ignore
         } else if show_header_unit {
@@ -1138,7 +1175,7 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
         if c.series.length() > 0 { c.series[0].values } else { vals }
       }, color, 160.0, h)
     } else {
-      viz_cartesian_node(holder, key_prefix, chart_fn, reading)
+      viz_cartesian_node(holder, key_prefix, chart_fn, dom_now, hover)
     }
     if snap.show_legend && kind != "hbar" && kind != "spark" && kind != "sparkline" {
       viz_legend_node(holder, chart_fn, kind)
@@ -1147,16 +1184,19 @@ fn viz_chart_node(parent : view::View, key_prefix : String, chart_fn : () -> Viz
 }
 
 ///|
-fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () -> VizChart, reading : signals::Signal[String]) -> Unit {
+fn viz_cartesian_node(
+  parent : view::View,
+  key_prefix : String,
+  chart_fn : () -> VizChart,
+  dom_now : signals::Computed[(Double, Double, Array[Double])],
+  hover : signals::Signal[Option[(Double, Double, Double, Double)]],
+) -> Unit {
   let pad_b = 8.0
   let pad_l = 8.0
   let pad_r = 10.0
   let axis_gap = ui::Space::S1.px()
-  // (its domain once as what it reads changes, for every tick, label and point)
-  let dom_now = signals::computed_ref(fn(_) {
-    let c = chart_fn()
-    viz_chart_domain(viz_collect_chart_values(c), c.min, c.max, include_zero=viz_chart_uses_zero_baseline(c))
-  })
+  // (a scatter's own x domain once as what it reads changes, never again for each point or label: viz_scatter_xs)
+  let xs_now = signals::computed_ref(fn(_) { viz_scatter_xs(chart_fn()) })
   let domain_of = fn(_c : VizChart) -> (Double, Double, Array[Double]) { dom_now.get() }
   // (the y axis as wide as its widest tick says, bare numbers: the unit said at the chart's head)
   let y_axis_w = fn() -> Double {
@@ -1194,7 +1234,7 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
         if s.values.length() > n { n = s.values.length() }
       }
       let k = sf::lower(c.kind)
-      let x = if viz_scatter_xs(c) is Some((x_min, x_max, xs)) {
+      let x = if xs_now.get() is Some((x_min, x_max, xs)) {
         // (a scatter's points at their own x: its labels under them, as viz_cartesian_chart_svg puts them)
         let xv = if li < xs.length() { xs[li] } else { x_min }
         let x_span = x_max - x_min
@@ -1262,17 +1302,13 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
         // next press)
         let read_at = fn() {
           match svg_box.pointer_here() {
-            Some((x, y)) => {
-              let c = chart_fn()
-              let (ylo, yhi, _) = dom_now.get()
-              reading.set(viz_chart_reading(c, x, y, plot_w(), plot_h(), ylo, yhi))
-            }
+            Some((x, y)) => hover.set(Some((x, y, plot_w(), plot_h())))
             None => ()
           }
         }
         // (pointed at as a mouse goes over it, taking no press from what is under it)
         svg_box.points(.Is(true)).on_pointer_moved(read_at) |> ignore
-        svg_box.reacts(fn() { svg_box.pointer_within() }, fn(within) { if !within && reading.untracked() != "" { reading.set("") } })
+        svg_box.reacts(fn() { svg_box.pointer_within() }, fn(within) { if !within && hover.untracked() is Some(_) { hover.set(None) } })
         if ui::pointing() is .Finger {
           svg_box.on_press(read_at) |> ignore
         }
@@ -1313,17 +1349,18 @@ fn viz_cartesian_node(parent : view::View, key_prefix : String, chart_fn : () ->
             let c = chart_fn()
             let n = c.labels.length()
             let visible : Array[(Int, String)] = []
-            if viz_scatter_xs(c) is Some(_) {
-              // (a scatter's at its points' own x: each kept only clear of the one kept before it, by the words' width)
-              let mut right = -1.0e300
-              for idx in 0..<n {
-                let lw = viz_x_label_w(c.labels[idx], plot_w())
+            if xs_now.get() is Some(_) {
+              // (a scatter's at its points' own x, taken left to right across the plot whatever order they are written
+              // in: each kept only clear of the one kept before it, by the words' width)
+              let w = plot_w()
+              let placed = collections::arr_mapi(c.labels, fn(idx, l) {
+                let lw = viz_x_label_w(l, w)
                 let (cx, _) = point_at(c, idx, 0.0)
-                let left = sf::dclamp(cx - lw * 0.5, 0.0, sf::dmax(0.0, plot_w() - lw))
-                if left >= right + 4.0 {
-                  visible.push((idx, c.labels[idx]))
-                  right = left + lw
-                }
+                (sf::dclamp(cx - lw * 0.5, 0.0, sf::dmax(0.0, w - lw)), lw, idx)
+              })
+              let kept = viz_clear_spans(placed, 4.0)
+              for idx in kept {
+                visible.push((idx, c.labels[idx]))
               }
             } else {
               let stride = viz_x_axis_stride(c.labels, plot_w())

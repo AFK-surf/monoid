@@ -142,6 +142,9 @@ test("validateMbuiJson counts only the list the client draws: a callout's words 
   assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "timeline", lanes: [], items: l65 } }))?.field, "root.items");
   // (a container's empty first list: its next one drawn and checked)
   assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "col", children: [], items: [{ type: "slider", key: "x", min: 9, max: 1 }] } }))?.field, "root.items[0].min");
+  // (an `items` that is no list holds no nodes: the options after it drawn; a tabs' `tabs` none of its lists)
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "col", items: {}, options: [{ type: "slider", key: "x", min: 9, max: 1 }] } }))?.field, "root.options[0].min");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "tabs", tabs: [{ id: "t", children: [{ type: "slider", key: "x", min: 9, max: 1 }] }], items: [{ id: "a", children: [{ type: "text", text: "ok" }] }] } })), null);
 });
 
 test("validateMbuiJson takes what the client takes as a root and reads numbers written as words", () => {
@@ -152,6 +155,9 @@ test("validateMbuiJson takes what the client takes as a root and reads numbers w
   assert.equal(validateMbuiJson(JSON.stringify({ body: "words" })), null);
   assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: "120" } }))?.field, "root.min");
   assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: "20", max: "40", step: "0.5" } })), null);
+  // (JSON's own number syntax alone, as the client parses words)
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", step: ".5" } }))?.field, "root.step");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", step: "5e-1" } })), null);
 });
 
 test("validateMbuiJson errors never repeat what was written: no URL, no JSON, no type name", () => {

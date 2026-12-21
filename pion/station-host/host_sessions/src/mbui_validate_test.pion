@@ -168,4 +168,12 @@ test "mbui validate: accepts valid generative UI primitives and rejects malforme
   mbui_must(validate_mbui_json("bnull.mbui", "{\"body\":null}") is Err(_), "body null")
   mbui_must(validate_mbui_json("bnum.mbui", "{\"body\":20}") is Err(_), "body number")
   mbui_must(validate_mbui_json("smin3.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":\"120\"}}") is Err(_), "slider min written as words past 100")
+  mbui_must(validate_mbui_json("sstep.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"step\":\".5\"}}") is Err(_), "a step of \".5\" is no JSON number")
+  mbui_must(validate_mbui_json("sstep2.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"step\":\"5e-1\"}}") is Ok(_), "a step of \"5e-1\" is one")
+  // An `items` that is no list holds no nodes; a tabs' `tabs` is none of its lists
+  match validate_mbui_json("iobj.mbui", "{\"root\":{\"type\":\"col\",\"items\":{},\"options\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":9,\"max\":1}]}}") {
+    Err(e) => mbui_must(e.contains("[field: root.options[0].min]"), "the options after an items of no list: " + e)
+    Ok(_) => mbui_must(false, "the options after an items of no list")
+  }
+  mbui_must(validate_mbui_json("ttabs.mbui", "{\"root\":{\"type\":\"tabs\",\"tabs\":[{\"id\":\"t\",\"children\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":9,\"max\":1}]}],\"items\":[{\"id\":\"a\",\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}") is Ok(_), "a tabs' items drawn, never its tabs")
 }

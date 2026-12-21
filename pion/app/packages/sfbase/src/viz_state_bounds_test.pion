@@ -97,6 +97,7 @@ test "viz state: a plugin view keeps 64 KiB of state with no count of keys" {
     state_most: plugin_view_state_most,
     keys_most: plugin_view_keys_most,
     held: false,
+    defaults: collections::ordered_map_new(),
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,
@@ -236,4 +237,28 @@ test "viz tree cap: a callout's words are no node, and only the first list with 
   }
   let capped = viz_cap_tree(wb_obj([("type", codec::Json::String("col")), ("children", codec::Json::Array(callouts))]), viz_max_nodes)
   wb_must(capped.stringify().contains("w498"), "499 callouts and their column: 500 nodes, none cut")
+}
+
+test "viz tree cap: an items that is no list holds no nodes, and a fallback of words is none" {
+  // (499 nodes a fallback of words each: with their column, 500, none cut)
+  let kids : Array[codec::Json] = []
+  for i in 0..<499 {
+    kids.push(wb_obj([("type", codec::Json::String("text")), ("text", codec::Json::String("t" + i.to_string())), ("fallback", codec::Json::String("drop"))]))
+  }
+  let capped = viz_cap_tree(wb_obj([("type", codec::Json::String("col")), ("children", codec::Json::Array(kids))]), viz_max_nodes)
+  wb_must(capped.stringify().contains("t498"), "words as a fallback counted as no node")
+  // (an `items: {}` is passed over for the options drawn after it)
+  let opts : Array[codec::Json] = []
+  for i in 0..<600 {
+    opts.push(codec::Json::String("o" + i.to_string()))
+  }
+  let col = viz_cap_tree(wb_obj([("type", codec::Json::String("col")), ("items", wb_obj([])), ("options", codec::Json::Array(opts))]), viz_max_nodes)
+  wb_must(!col.stringify().contains("o599") && col.stringify().contains("o498"), "the options drawn and capped, the items no list")
+}
+
+test "viz chart: a scatter's labels are kept clear across the plot whatever order they are written in" {
+  // (written right to left, as [100, 50, 0]: each its own place, all three kept)
+  wb_must(viz_clear_spans([(380.0, 20.0, 0), (190.0, 20.0, 1), (0.0, 20.0, 2)], 4.0) == [0, 1, 2], "right to left kept")
+  // (two at one place: the first written kept)
+  wb_must(viz_clear_spans([(100.0, 20.0, 0), (105.0, 20.0, 1), (300.0, 20.0, 2)], 4.0) == [0, 2], "the one over another given way")
 }

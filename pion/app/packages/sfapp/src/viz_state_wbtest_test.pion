@@ -296,3 +296,81 @@ test "a chart read under the pointer: a line's series at its nearest label, a sc
   t.frame()
   if t.find("Mar  Up 3  Down 10") is Some(_) { panic("gone as the pointer leaves") }
 }
+
+///|
+test "a widget mounted on 128 keys kept refuses a key more: nothing written, the 128 whole, its control back as it was" {
+  let raw = "{\"state\":{\"n\":0},\"root\":{\"type\":\"card\",\"children\":[" +
+  "{\"type\":\"stepper\",\"key\":\"n\",\"label\":\"N\",\"min\":0,\"max\":9}," +
+  "{\"type\":\"text\",\"text\":\"last {k127}\"}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("full.mbui", raw))
+  let kept_keys : Array[(String, codec::Json)] = []
+  for i in 0..<128 {
+    kept_keys.push(("k" + i.to_string(), codec::Json::Number(i.to_double(), Option::None)))
+  }
+  let saved = codec::Json::Object(collections::ordered_map_from_array(kept_keys))
+  let writes = signals::ref_new(0)
+  let kept = signals::signal(saved)
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:full", widget, fn() { kept.get() }, vs_hears(writes, kept))
+  }, w=420.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:330@stillfail")
+  t.frame()
+  // (what was kept is what it reads: never dropped for its own defaults)
+  if t.find("last 127") is None { panic("the 128 kept read as they are") }
+  t.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if writes.v != 0 { panic("nothing written over the 128 kept, got \{writes.v}") }
+  match kept.untracked() {
+    codec::Json::Object(m) => if m.length() != 128 || vs_num(codec::Json::Object(m), "k127") != 127.0 { panic("the 128 kept whole: \{m.length()}") }
+    _ => panic("the kept state")
+  }
+  if t.find("last 127") is None { panic("still read as kept") }
+  // (the words drawn, each whole: "1" is in "last 127" too)
+  let said = collections::arr_map(collections::arr_filter(t.drawn(), fn(d) { d.words != "" }), fn(d) { d.words })
+  if said.contains("1") || !said.contains("0") { panic("the stepper back at its default, never the 1 refused: " + said.join("|")) }
+}
+
+///|
+test "a scatter's labels written right to left are kept clear of each other across the plot" {
+  let raw = "{\"root\":{\"type\":\"chart\",\"chart\":\"scatter\",\"labels\":[\"Ra\",\"Mb\",\"Lc\"],\"series\":[{\"name\":\"S\",\"points\":[[100,1],[50,2],[0,3]]}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("scatter-back.mbui", raw))
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:scatter-back", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  }, w=500.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:360@stillfail")
+  t.frame()
+  let boxes = collections::arr_filter(t.drawn(), fn(d) { d.words == "Ra" || d.words == "Mb" || d.words == "Lc" })
+  if boxes.length() != 3 { panic("all three kept, far apart as they are: \{boxes.length()}") }
+  for i in 0..<boxes.length() {
+    for j in (i + 1)..<boxes.length() {
+      let a = boxes[i]
+      let b = boxes[j]
+      if a.x < b.x + b.w && b.x < a.x + a.w { panic("labels over each other: " + a.words + " " + b.words) }
+    }
+  }
+  let ra = collections::opt_unwrap(t.find("Ra"))
+  let lc = collections::opt_unwrap(t.find("Lc"))
+  if !(ra.0 - lc.0 > 200.0) { panic("each under its own point: " + vs_at(ra) + " " + vs_at(lc)) }
+}
+
+///|
+test "a chart's centre gives way to the point read under the pointer and comes back as it leaves" {
+  let raw = "{\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"chart\",\"chart\":\"line\",\"title\":\"Trend\",\"center\":\"42 total\",\"labels\":[\"Jan\",\"Feb\",\"Mar\"],\"series\":[{\"name\":\"Up\",\"values\":[1,2,3]}]}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("center.mbui", raw))
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:center", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  }, w=420.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:385@stillfail")
+  t.frame()
+  if t.find("42 total") is None { panic("its centre at rest") }
+  let mar = collections::opt_unwrap(t.find("Mar"))
+  t.move_to(mar.0, mar.1 - 40.0)
+  t.frame()
+  if t.find("Mar  Up 3") is None || t.find("42 total") is Some(_) { panic("the reading in the centre's place") }
+  t.move_to(mar.0, mar.1 + 200.0)
+  t.frame()
+  if t.find("Mar  Up 3") is Some(_) || t.find("42 total") is None { panic("the centre back as the pointer leaves") }
+}

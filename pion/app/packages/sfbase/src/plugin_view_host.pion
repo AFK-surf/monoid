@@ -159,6 +159,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     state_most: plugin_view_state_most,
     keys_most: plugin_view_keys_most,
     held: false,
+    defaults: collections::ordered_map_new(),
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,

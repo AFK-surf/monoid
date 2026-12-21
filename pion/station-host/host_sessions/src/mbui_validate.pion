@@ -138,11 +138,12 @@ fn mbui_num_field(j : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
+// (an array with any in it, or for `body` and `children` one node alone: an `items: {}` is no list)
 fn mbui_first_filled(owner : base_codec::Json, keys : Array[String]) -> String {
   for k in keys {
     match base_codec::json_get(owner, k) {
       Some(Arr(a)) if a.length() > 0 => return k
-      Some(Obj(_)) => return k
+      Some(Obj(_)) if k == "body" || k == "children" => return k
       _ => ()
     }
   }
@@ -281,7 +282,7 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
       // callout's `body` of words)
       let child_keys = ["body", "children", "items", "options"]
       if raw_type == "tabs" {
-        let tab_key = mbui_first_filled(node, ["tabs", "items", "options"])
+        let tab_key = mbui_first_filled(node, ["items", "options"])
         match base_codec::json_get(node, tab_key) {
           Some(Arr(tabs)) => {
             for i in 0..<tabs.length() {
