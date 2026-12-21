@@ -181,6 +181,10 @@ fn ProfileDoor::queue_checked(self : ProfileDoor, id : String, check : base_code
   self.tokens.status_writes.queue(id, Some((base_codec::json_stringify(check), Some(now_ms))), quota, now_mono)
 }
 
+fn checked_is_background_rollover(prev_check : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  prev_check.is_some() && same_check_ignoring_at(prev_check, next) && !check_models_or_efforts_moved(prev_check, next)
+}
+
 fn same_background_check(before : Option[base_codec::Json], next : base_codec::Json, quota : Option[base_codec::Json]) -> Bool {
   let prev = match before { Some(c) => c; None => return false }
   if !same_check_ignoring_at(before,next) || check_models_or_efforts_moved(before,next) { return false }

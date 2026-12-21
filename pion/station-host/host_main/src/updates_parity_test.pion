@@ -331,3 +331,40 @@ test "parity(updates): readings asked while one goes on are one more, reading th
   debug_assert(alone.last_check == Some(2000L) && alone.checked_at == Some(2000L), "no runtime: the station's reading is the reading")
   door.stop()
 }
+
+test "updates: worked coalesces StationRead and MarRead into Checked while keeping direct reads immediate" (w : World) {
+  station_sys::set_world(w)
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.1300", Some("0.1.1300"))
+  u.kinds.push("mar")
+  let seen_same = StationSeen::{ version: Some("0.1.1300"), note: None, channel: "stable", feed: StationFeed::Unjoined, included: None }
+
+  scope(w, fn(s : Scope) {
+    // 1. checking=true, checking_runtimes=false: StationRead does not signal; Checked signals once.
+    u.checking = true
+    u.checking_runtimes = false
+    u.worked(w, s, Work::StationRead(seen_same))
+    debug_assert(door.changes.try_recv().is_err(), "station-only check suppresses intermediate StationRead signal")
+    u.worked(w, s, Work::Checked)
+    debug_assert(door.next_change(), "Checked publishes once for station-only check")
+    debug_assert(door.changes.try_recv().is_err(), "no extra signal after Checked")
+
+    // 2. checking=true, checking_runtimes=true: MarRead does not signal early; Checked signals once.
+    u.checking = true
+    u.checking_runtimes = true
+    u.worked(w, s, Work::MarRead(Some("1.2.3")))
+    debug_assert(door.changes.try_recv().is_err(), "MarRead deferred while checking=true")
+    u.worked(w, s, Work::Checked)
+    debug_assert(door.next_change(), "Checked publishes once after MarRead")
+
+    // 3. checking=false: StationRead and MarRead publish immediately when state changes.
+    u.checking = false
+    u.checking_runtimes = false
+    u.worked(w, s, Work::MarRead(Some("1.2.4")))
+    debug_assert(door.next_change(), "direct MarRead publishes when checking=false")
+    let seen_next = StationSeen::{ version: Some("0.1.1301"), note: None, channel: "stable", feed: StationFeed::Unjoined, included: None }
+    u.worked(w, s, Work::StationRead(seen_next))
+    debug_assert(door.next_change(), "direct StationRead publishes when checking=false")
+  })
+  door.stop()
+}

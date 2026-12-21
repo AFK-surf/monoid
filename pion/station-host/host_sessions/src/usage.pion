@@ -123,11 +123,18 @@ fn write_usage_hour(t : sql_db::Db, id : String, hour : Int64, wins_json : Strin
   Ok(())
 }
 
-fn keep_usage_actor(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64) -> Result[Option[(String,Bool,Bool)],sql_db::SqlError] {
-  keep_usage_actor_at(db,owner,profiles,key,turn,generation,raw,now_mono,clock_now_ms(w),fn(id : String) -> Option[String] { usage_token(w,owner,id) })
+fn keep_usage_actor(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64) -> Result[Option[(String,Bool,Bool,Bool)],sql_db::SqlError] {
+  keep_usage_actor_classified(db,owner,profiles,key,turn,generation,raw,now_mono,clock_now_ms(w),fn(id : String) -> Option[String] { usage_token(w,owner,id) })
 }
 
 fn keep_usage_actor_at(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64, at : Int64, token_of : (String) -> Option[String]) -> Result[Option[(String,Bool,Bool)],sql_db::SqlError] {
+  match keep_usage_actor_classified(db,owner,profiles,key,turn,generation,raw,now_mono,at,token_of)? {
+    Some((id,moved,changed,_)) => Ok(Some((id,moved,changed)))
+    None => Ok(None)
+  }
+}
+
+fn keep_usage_actor_classified(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, key : String, turn : String, generation : String, raw : String, now_mono : Int64, at : Int64, token_of : (String) -> Option[String]) -> Result[Option[(String,Bool,Bool,Bool)],sql_db::SqlError] {
   let (info,id) = match usage_source(db,owner,key,turn,generation,raw,token_of)? { Some(v) => v; None => return Ok(None) }
   let (check,stored) = profiles.read_pending_status(db,id)?
   match stored { Some(j) if prop(j,"restricted") is Bool(true) => return Ok(None); _ => () }
@@ -139,6 +146,7 @@ fn keep_usage_actor_at(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoo
   let value = q.to_json_value()
   let moved = quota_moved(stored,value)
   let changed = moved || !same_profile_quota(stored,value,check,at)
+  let urgent = moved || quota_urgent_transition(stored,Some(value))
   let batch = profiles.tokens.status_writes
   let hour = at/3600000L
   // Preserve a previous hour even if the wall clock moved backwards.
@@ -152,5 +160,5 @@ fn keep_usage_actor_at(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoo
     batch.queue(id,None,Some((q.to_json(),Some(at))),now_mono,quota_hour=Some((hour,usage_windows(q),at)))
   }
   profiles.tokens.told_now(owner,id,generation)
-  Ok(Some((id,moved,changed)))
+  Ok(Some((id,moved,changed,urgent)))
 }
