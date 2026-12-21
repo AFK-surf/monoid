@@ -542,7 +542,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   debug_assert(station_store::join_thread(db, 1L, gpt, "stillfail", 200L).is_ok(), "gpt join")
 
   // 1. Whole-station chats_in deduplicates the two-agent group to a single scheduled item.
-  let planned = chats_in(db, "w1", "w1")
+  let planned = match chats_in(db, "w1", "w1") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(planned.length() == 1 && planned[0] == cl, "chats_in must deduplicate group to [chat:cl-1], got " + planned.length().to_string())
   db.close()
 

@@ -452,7 +452,7 @@ fn MoveSizes::seed_keys_from_db(self : MoveSizes, db_path : String, home : Strin
   let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(_) => return matched }
   let arr : Array[base_codec::Json] = []
   for k in keys { arr.push(base_codec::json_str(k)) }
-  let rows = db.all("SELECT key, last_active_at, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(ws, ?2) = ?3", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(home), base_codec::json_str(ws)]).unwrap_or([])
+  let rows = db.all("SELECT key, last_active_at, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(ws, ''), ?2) = ?3", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(home), base_codec::json_str(ws)]).unwrap_or([])
   let jobs = station_store::jobs_mark_of(db, keys).unwrap_or(Map::new())
   db.close()
   for r in rows {

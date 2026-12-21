@@ -126,9 +126,9 @@ fn strs(j : base_codec::Json) -> Array[String] {
 }
 
 fn keys_live(data : String, home : String, ws : String, keys : Array[String]) -> Result[Bool,String] {
-  if keys.length() == 0 { return Ok(false) }
+  if keys.length() == 0 || ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") { return Ok(false) }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let r = match db.first("SELECT 1 FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND archived_at IS NULL AND COALESCE(ws,?2)=?3 LIMIT 1",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))),base_codec::json_str(home),base_codec::json_str(ws)]) { Ok(Some(_)) => Ok(true); Ok(None) => Ok(false); Err(e) => Err(e.message) }
+  let r = match db.first("SELECT 1 FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(ws,''),?2)=?3 LIMIT 1",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys))),base_codec::json_str(home),base_codec::json_str(ws)]) { Ok(Some(_)) => Ok(true); Ok(None) => Ok(false); Err(e) => Err(e.message) }
   db.close()
   r
 }

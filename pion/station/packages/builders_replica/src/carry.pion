@@ -694,7 +694,7 @@ fn sessions_in_sql(home : Bool, keys : Bool) -> String {
   if keys {
     "SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key"
   } else {
-    let which = if home { "(ws = ? OR ws IS NULL)" } else { "ws = ?" }
+    let which = if home { "(ws = ? OR ws IS NULL OR ws = '')" } else { "ws = ?" }
     "SELECT key, workspace, cwd, runtime, profile, runtime_session_id, archived_at FROM sessions WHERE " + which + " ORDER BY key"
   }
 }

@@ -605,6 +605,13 @@ fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String
   }
 }
 
+fn has_owned_sessions_in_ws(db : sql_db::Db, home : String, ws : String) -> Bool {
+  match station_store::owned_sessions_page_of_ws(db, home, ws, "", 1) {
+    Ok(rows) => rows.length() > 0
+    Err(_) => false
+  }
+}
+
 // Fetches peer `to`'s `move.accounts` answer for all local profiles so `plan`/`status`/`page` marks
 // peer-hosted key/own/share accounts as `there` (Node `accounts.ts:170`). On peer timeout/failure
 // returns `(None, err)` so `account_items` marks them `cannot = unanswered` + `again = true` instead
@@ -614,11 +621,11 @@ fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, 
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let lang = host_upkeep::config_lang(w, data)
   let (_, home) = here_of(plane)
-  let has_live = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(db) => { let ok = match station_store::live_sessions_page_of_ws(db, home, ws, "", 1) { Ok(rows) => rows.length() > 0; Err(_) => false }; db.close(); ok }
+  let has_owned = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => { let ok = has_owned_sessions_in_ws(db, home, ws); db.close(); ok }
     Err(_) => false
   }
-  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_live || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws))
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws))
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).
