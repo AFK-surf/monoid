@@ -16,7 +16,7 @@ operator's, read from the environment as it starts, so one build serves any name
 | Google sign-in | Google with the operator's client, or any OpenID provider (`OIDC_ISSUER`); and codes sent to an email |
 | The relay's Container (`relay-worker.ts`, `Dockerfile`) | `iroh-relay` itself, on a name of its own (`RELAY_URL`) |
 | TLS, the hosts | A reverse proxy in front (Caddy, say) |
-| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog) |
+| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog, and :17 for Classic mode adoption telemetry if GCP_TELEMETRY is set) |
 
 ## Build
 
