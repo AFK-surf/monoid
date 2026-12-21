@@ -485,7 +485,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     AskMetered(_,_,_,_,reply,_) => reply.tell(gone)
-    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body(body); reply.tell(gone) }
+    ConnectorStream(_,_,_,body,_,reply) => { close_connector_body_arg(body); reply.tell(gone) }
     List(_,_,reply) => reply.tell(gone)
     Fanout(_,_,_,reply) => reply.tell(gone)
     MeshRosters(reply) => reply.tell(gone)
