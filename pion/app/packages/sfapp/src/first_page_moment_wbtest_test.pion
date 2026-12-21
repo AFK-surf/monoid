@@ -1144,10 +1144,10 @@ test "Android warm-DB splash holds solid SDF mark for splash_min_ms before start
 }
 
 ///|
-test "Android warm-DB handoff hold blocks taps, drags, and wheel to Home/bar, then unblocks on exit frame 0" {
+test "Android warm-DB handoff keeps Home reachable without modal barrier and passes taps on exit frame 0" {
   new_run()
   let ref_src = sffixture::fixture("home")
-  let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1150:15-1150:100@stillfail")
+  let ref_t = ui::Tester::new(fn(c) { view(c, ref_src) }, tree=app_tree(ref_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
   ref_t.run_for(ui::move_most_ms)
   let (bx, by, bw, bh) = tab_named_at(ref_t, "Profile")
   let (tap_x, tap_y) = (bx + bw / 2.0, by + bh / 2.0)
@@ -1161,7 +1161,7 @@ test "Android warm-DB handoff hold blocks taps, drags, and wheel to Home/bar, th
     }
     base.topic(name, params).get().snapshot()
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion:1166:11-1166:90@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
   let t0 = t.time()
   ready.set(true)
   t.frame()
@@ -1171,58 +1171,88 @@ test "Android warm-DB handoff hold blocks taps, drags, and wheel to Home/bar, th
   if sfbase::first_splash_leaving.get() {
     panic("expected splash exit held before splash_min_ms on first ready frame")
   }
-  // Home IS drawn/warmed behind the opaque splash, yet hidden from semantics by View::modal.
+  // Home is drawn/warmed behind the opaque full-viewport root_splash_node while holding for splash_min_ms.
   if t.find("整理发布清单") is Option::None {
     panic("expected Home drawn/warmed behind opaque splash during solid hold")
   }
-  if collections::arr_iter(t.semantics()).any(fn(s) {
-    !s.hidden && (s.label.contains("整理发布清单") || s.label == "Profile")
-  }) {
-    panic("expected occluded Home and bottom bar hidden from semantics during solid hold")
+  let splash_hold = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+    d.ground != 0L && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if splash_hold is Option::None {
+    panic("expected opaque full-viewport splash covering Home during solid hold")
   }
-  let row_before = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  let (row_x, row_y) = (row_before.x + row_before.w / 2.0, row_before.y + row_before.h / 2.0)
-  let row_y0 = row_before.y
-  if sfbase::app.nav.top() != .Home {
-    panic("expected starting route at Home before hold inputs")
+  let src_hold = t.sources_at(195.0, 200.0)
+  if !src_hold.contains("app.pion") {
+    panic("expected opaque splash topmost over Home during solid hold: \{src_hold}")
   }
-  // Tap Profile bottom-bar slot during hold -> blocked.
-  t.tap(tap_x, tap_y)
-  if sfbase::app.nav.top() != .Home {
-    panic("expected Profile tap blocked during handoff solid hold")
+  // root_splash_node stays non-modal (matching origin/main first_splash_node) so recorded Android replay flows
+  // can still reach Home and bottom-bar targets during the brief warm-DB hold window.
+  if t.reachable("整理发布清单").is_empty() {
+    panic("expected Home row reachable without modal interference during solid hold")
   }
-  // Tap rendered Home row during hold -> blocked.
-  t.tap(row_x, row_y)
-  if sfbase::app.nav.top() != .Home {
-    panic("expected Home row tap blocked during handoff solid hold")
-  }
-  // Drag vertically over Home during hold -> blocked.
-  t.drag(195.0, 580.0, 195.0, 260.0, steps=3)
-  t.frame()
-  // Wheel over Home during hold -> blocked.
-  t.wheel(195.0, 400.0, -300.0)
-  if sfbase::first_splash_leaving.get() {
-    panic("expected all hold inputs to finish before splash_min_ms elapsed")
+  if t.reachable("Profile").is_empty() {
+    panic("expected Profile tab reachable without modal interference during solid hold")
   }
   if sfbase::app.nav.top() != .Home {
-    panic("expected drag/wheel during handoff solid hold not to navigate away from Home")
+    panic("expected starting route at Home before exit")
   }
-  let row_after = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  if (row_after.y - row_y0).abs() >= 0.5 {
-    panic("expected Home list not to scroll during handoff solid hold: y0=\{dmath::format_double_shortest(row_y0)} y1=\{dmath::format_double_shortest(row_after.y)}")
-  }
-  // Exit frame 0: modal drops and taps pass straight through.
+  // Exit frame 0: hollow-eye exit starts and taps pass straight through to the bottom bar.
   t.run_for(t0 + splash_min_ms + first_short_ms - t.time())
   if !sfbase::first_splash_leaving.get() {
     panic("expected hollow-eye exit started once splash_min_ms elapsed")
-  }
-  if !collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label == "Profile" }) {
-    panic("expected Profile visible in semantics immediately on exit frame 0")
   }
   t.tap(tap_x, tap_y)
   t.frame()
   if sfbase::app.nav.top() != sfbase::place_page("profiles") {
     panic("expected Profile tap to pass through immediately on exit frame 0")
+  }
+}
+
+///|
+test "Android warm-DB handoff releases opaque hold immediately when a presented overlay opens" {
+  new_run()
+  let ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if !ready.get() {
+      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    base.topic(name, params).get().snapshot()
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest_test.pion@stillfail")
+  let t0 = t.time()
+  ready.set(true)
+  t.frame()
+  if !first_shown.get() {
+    panic("expected warm-DB first_shown true on first ready frame")
+  }
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash hold active before splash_min_ms with no presented overlay")
+  }
+  // Open the workspace switcher popover during 0..splash_min_ms while Home is already ready.
+  t.tap_text("星火工作室")
+  if !sf::presenting() {
+    panic("expected workspace switcher popover presented after tapping workspace trigger")
+  }
+  if t.time() >= t0 + splash_min_ms {
+    panic("expected popover tap to complete before splash_min_ms elapsed")
+  }
+  if !sfbase::first_splash_leaving.get() {
+    panic("expected opaque splash hold to release immediately into hollow-eye exit when a presented overlay opens")
+  }
+  let exit_drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  let has_exit_mask = collections::arr_iter(exit_drawn).any(fn(d) {
+    d.shapes.length() > 0 && d.x <= 0.0 && d.x + d.w >= 390.0 && d.y <= 0.0 && d.y + d.h >= 844.0
+  })
+  if !has_exit_mask {
+    panic("expected hollow-eye exit shapes active instead of opaque solid cover behind presented overlay")
+  }
+  t.run_for(splash_leave_ms + 20.0)
+  if sfbase::first_splash_leaving.get() {
+    panic("expected splash leave to finish cleanly while presented overlay stays open")
+  }
+  if !sf::presenting() {
+    panic("expected presented workspace switcher popover to remain open after splash finishes leaving")
   }
 }
 
