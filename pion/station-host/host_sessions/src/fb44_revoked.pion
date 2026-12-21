@@ -367,11 +367,10 @@ fn format_missing_profile_user_error(
     None => station_ops::Lang::En
   }
   let rt_title = runtime_title_of(if rt != "" { rt } else { "claude" })
-  let base = station_ops::tr(lang, "station.session.noProfile", [("runtime", rt_title)])
-  match lang {
-    station_ops::Lang::Zh => base + "：当前无可用账号，请检查账号登录或切换模型/runtime"
-    station_ops::Lang::ZhTw => base + "：目前無可用帳號，請檢查帳號登入或切換模型/runtime"
-    _ => base + ": no available account for this runtime; check account sign-in or switch model/runtime"
+  if err == "session profile disabled" {
+    station_ops::tr(lang, "station.session.allProfilesDisabled", [("runtime", rt_title)])
+  } else {
+    station_ops::tr(lang, "station.copies.handoff.noProfile", [])
   }
 }
 

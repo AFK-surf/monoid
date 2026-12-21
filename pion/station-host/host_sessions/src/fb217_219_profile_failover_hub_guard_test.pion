@@ -87,7 +87,9 @@ test "FB-217: handle_open_failure_failover switches unpinned missing profile to 
   debug_assert(!switched2, "no local or remote profile available")
   let user_msg = format_missing_profile_user_error(Some(w), dir2, "s-empty", "claude", "gone-profile", "unknown session profile")
   debug_assert(!user_msg.contains("unknown session profile"), "must not leak raw internal error: " + user_msg)
-  debug_assert(user_msg.contains("Claude"), "user-facing message must name runtime: " + user_msg)
+  debug_assert(user_msg == station_ops::tr(station_ops::Lang::Zh, "station.copies.handoff.noProfile", []), "must use catalog noProfile copy: " + user_msg)
+  let disabled_msg = format_missing_profile_user_error(Some(w), dir2, "s-empty", "claude", "gone-profile", "session profile disabled")
+  debug_assert(disabled_msg == station_ops::tr(station_ops::Lang::Zh, "station.session.allProfilesDisabled", [("runtime", "Claude Code")]), "must use catalog allProfilesDisabled copy: " + disabled_msg)
   engine2.close()
 }
 
@@ -342,9 +344,9 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
   let home_a = dir_ws + "/homes/cc-ws-a"
   debug_assert(station_sys::mkdir_p(home_exp) && station_sys::mkdir_p(home_a), "mkdir homes")
   let cfg_ws = "{\"language\":\"en\",\"profiles\":[" +
-    "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true}," +
-    "{\"id\":\"cc-ws-a\",\"name\":\"WsA\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_a + "\",\"enabled\":true,\"withheld\":[\"ws-b\"]}" +
-    "]}"
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-ws-a\",\"name\":\"WsA\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_a + "\",\"enabled\":true,\"withheld\":[\"ws-b\"]}" +
+  "]}"
   let (eng_ws, db_ws) = fb217_open_engine(dir_ws, cfg_ws, "station-iso", "ws-a")
   fo_set_status(db_ws, "cc-exp", login_c, unsup_q)
   fo_set_status(db_ws, "cc-ws-a", ok_c, unsup_q)
@@ -366,9 +368,9 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
   let home_p2 = dir_pin + "/homes/cc-other"
   debug_assert(station_sys::mkdir_p(home_p1) && station_sys::mkdir_p(home_p2), "mkdir pin homes")
   let cfg_pin = "{\"language\":\"en\",\"profiles\":[" +
-    "{\"id\":\"cc-pin\",\"name\":\"Pin\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p1 + "\",\"enabled\":true}," +
-    "{\"id\":\"cc-other\",\"name\":\"Other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p2 + "\",\"enabled\":true}" +
-    "],\"connects\":[{\"id\":\"feishu-pin\",\"kind\":\"feishu\",\"workspace\":\"ws-demo\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc-pin\"}}]}"
+  "{\"id\":\"cc-pin\",\"name\":\"Pin\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p1 + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-other\",\"name\":\"Other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p2 + "\",\"enabled\":true}" +
+  "],\"connects\":[{\"id\":\"feishu-pin\",\"kind\":\"feishu\",\"workspace\":\"ws-demo\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc-pin\"}}]}"
   let (eng_pin, db_pin) = fb217_open_engine(dir_pin, cfg_pin, "station-pin", "ws-demo")
   fo_set_status(db_pin, "cc-pin", login_c, unsup_q)
   fo_set_status(db_pin, "cc-other", ok_c, unsup_q)
