@@ -8,12 +8,14 @@ enum ClaudeRead {
   Line(ScannedLine)
   Stderr(Bytes)
   Pause
+  Exited(String)
   Disconnected
 }
 
 fn BoundedLineScanner::claude_read(self : BoundedLineScanner, read : () -> Result[AgentOutput,String]) -> Result[ClaudeRead,String] {
   if self.pending.length() == 0 {
     match read()? {
+      Exited(detail) => return Ok(ClaudeRead::Exited(detail))
       Closed => return Ok(ClaudeRead::Disconnected)
       Idle => return Ok(ClaudeRead::Pause)
       ErrorStream(bytes) => return Ok(ClaudeRead::Stderr(bytes))
@@ -66,6 +68,10 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
   let mut pauses = 0
   while !host_runtime::cancelled(input.stop) {
     match self.scanner.claude_read(self.io.read)? {
+      Exited(detail) => {
+        self.scanner.flush_ack(self.io.consumed)
+        return Err(if detail != "" { "agent exited (" + detail + ")" } else { "agent exited" })
+      }
       Disconnected => {
         self.scanner.flush_ack(self.io.consumed)
         return Err("agent disconnected")

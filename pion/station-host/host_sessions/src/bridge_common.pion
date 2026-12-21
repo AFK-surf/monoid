@@ -128,7 +128,7 @@ fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
   match (self.io.read)()? {
     Out(bytes) => { let (lines, taken) = self.scanner.push(bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
     ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
-    Closed => Ok(BridgeRead::BridgeGone)
+    Exited(_) | Closed => Ok(BridgeRead::BridgeGone)
     Idle => Ok(BridgeRead::BridgeNothing)
   }
 }

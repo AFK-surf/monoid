@@ -396,7 +396,7 @@ fn SupHandle::wait_event(self : SupHandle, w : Option[World], link : SupLink) ->
           Ok(AgentOutput::Idle) => continue
           Ok(AgentOutput::Out(b)) => sock.consumed(b.length().to_int64())
           Ok(AgentOutput::ErrorStream(b)) => self.errs.with_lock(fn(e) { e[0] = append_server_error_tail(e[0], b.to_string()) })
-          Ok(AgentOutput::Closed) => { exited_clean = true; break }
+          Ok(AgentOutput::Closed) | Ok(AgentOutput::Exited(_)) => { exited_clean = true; break }
           Err(_) => break
         }
       }

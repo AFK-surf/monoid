@@ -1061,12 +1061,7 @@ fn handle_turn_ended_failover_with(
   }
   // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
   if upstream_failed(fail_kind, error_msg) { return false }
-  let reason = match fail_kind {
-    TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
-    TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit
-    TurnFailKind::Auth => station_drivers::FailureReason::Auth
-    _ => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
-  }
+  let reason = turn_fail_reason(fail_kind, error_msg)
   match reason {
     station_drivers::FailureReason::Model => {
       return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)

@@ -321,6 +321,20 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           ls
         }
         ErrorStream(_) | Idle => continue
+        Exited(detail) => {
+          if spec.runtime is Agy && o.stage < 4 {
+            match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
+          }
+          if asked_stop < 0L && spec.runtime is Agy {
+            match acp_agy_terminal_error(w, p, fail_kind, on_exit=true) {
+              Some(msg) => return Err(msg)
+              None => ()
+            }
+          }
+          if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
+          return Err(if detail != "" { "ACP agent exited (" + detail + ")" } else { "ACP agent exited" })
+        }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
             match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
