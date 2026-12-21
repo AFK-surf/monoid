@@ -3533,6 +3533,36 @@ test "claim one station or all stations shown for this workspace" {
   }
 }
 
+test "adoption falls back to a matching workspace name or the translated label" {
+  let a = sample("workspaces", false)
+  a.mine = [json("{\"id\":\"ws_mine\",\"name\":\"Local Studio\"}")]
+  for entry in [("ws_mine", "Local Studio"), ("ws_other", tr(a, "workspace"))] {
+    open_dialog(a, "adoptConfirm", json(obj([("workspace", q(entry.0))])))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+    t.frame(ms=250.0)
+    if !t.find(entry.1).is_some() { panic(entry.1) }
+    t.dispose()
+  }
+}
+
+test "adoption shows the preview name and up to five guest identities at large text sizes" {
+  let guests = "[{\"email\":\"partner@example.org\",\"sub\":\"ignored\"},{},{\"email\":\"\",\"sub\":\"guest-2\"},{\"sub\":\"g3\"},{\"sub\":\"g4\"},{\"sub\":\"g5\"},{\"sub\":\"g6\"}]"
+  for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+    let a = sample("workspaces", false)
+    a.lang = lang
+    a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"deny\"}")
+    open_dialog(a, "adoptConfirm", json(obj([("workspace", q(str(a.mine[0], "id"))), ("workspace_name", q("Acme Studio")), ("guests", guests)])))
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=320.0, h=844.0)
+    t.set_font_scale(1.3)
+    t.frame(ms=250.0)
+    for word in ["Acme Studio", tr(a, "adoptGuests").replace("{n}", "7"), "partner@example.org, guest-2, g3, g4, g5, …"] {
+      if !t.find(word).is_some() { panic(lang + " missing " + word) }
+    }
+    t.assert_ui_craft(label="adoption with guests " + lang)
+    t.dispose()
+  }
+}
+
 test "adoption previews unmanaged stations and only claims them by request" {
   let words = page_words("adopt_preview")
   if !says(words, word("zh", "unclaimedCount").replace("{n}", "2")) || !says(words, "studio-mac") || !says(words, "design-lab") { panic(words.join("|")) }

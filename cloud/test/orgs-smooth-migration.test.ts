@@ -53,10 +53,13 @@ test("adoption previews whole stations, preserves null UI, and revokes only the 
       for (const bad of [null, 1, "false"]) assert.equal((await adam("POST", path, { ...input, [key]: bad })).status, 400);
     }
     const dry = await json(adam("POST", path, { ...input, dry_run: true }));
+    assert.equal(dry.workspace_name, "Legacy");
     assert.deepEqual(dry.unclaimed_stations, [{ id: a, name: "Node a" }, { id: b, name: "Node b" }]);
     assert.deepEqual(await rows(h, "SELECT org, ui_config FROM workspaces WHERE id = ?", workspace), [{ org: null, ui_config: null }]);
     assert.deepEqual(await rows(h, "SELECT station FROM org_stations"), []);
-    assert.equal((await json(adam("POST", path, input))).adopted, true);
+    const adoption = await json(adam("POST", path, input));
+    assert.equal(adoption.adopted, true);
+    assert.equal(adoption.workspace_name, "Legacy");
     const view = (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces[0];
     assert.equal(view.ui_config.chats_mine_only, false);
     for (const key of ORG_DEFAULT_OFF_FEATURES) assert.equal(view.ui_config.features[key], "all");
@@ -132,8 +135,11 @@ test("operator imports, previews, adopts and claims with both audit logs and no 
     const input = { workspace, preserve_ui_config: true, claim_stations: true };
     assert.equal((await olga("POST", `/v1/orgs/${org}/workspaces/adopt`, { ...input, operator: true })).status, 404);
     const dry = await json(operator("POST", admin + "/adopt", { ...input, dry_run: true }));
+    assert.equal(dry.workspace_name, "Outside");
     assert.deepEqual(dry.unclaimed_stations, [{ id: a, name: "Node a" }]);
-    assert.equal((await json(operator("POST", admin + "/adopt", input))).adopted, true);
+    const adoption = await json(operator("POST", admin + "/adopt", input));
+    assert.equal(adoption.adopted, true);
+    assert.equal(adoption.workspace_name, "Outside");
     assert.deepEqual(await rows(h, "SELECT added_by FROM org_members WHERE org = ? AND sub = ?", org, sub.gus), [{ added_by: orgActor(org) }]);
     assert.deepEqual(await rows(h, "SELECT granted_by FROM org_role_bindings WHERE org = ? AND scope_id = ? AND principal_id = ?", org, workspace, sub.gus),
       [{ granted_by: orgActor(org) }]);

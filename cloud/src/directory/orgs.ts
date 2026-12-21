@@ -1888,7 +1888,7 @@ export class DirectoryOrgs {
    * unlocked first (the org's workspaces trust the cloud, a lock's do not); one of another org stays there. `dry_run`
    * says what it would bring (guests and unclaimed stations) and changes nothing.
    */
-  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{ workspace: string; adopted: boolean; unclaimed_stations?: { id: string; name: string }[]; guests: { sub: string | null; email: string; role: Role }[] }> {
+  async adoptWorkspace(sub: string, id: string, input: Record<string, unknown>, operator = false): Promise<{ workspace: string; workspace_name: string; adopted: boolean; unclaimed_stations?: { id: string; name: string }[]; guests: { sub: string | null; email: string; role: Role }[] }> {
     const c = operator ? null : this.#writer(sub, id);
     const row = this.#org(id);
     const rowActor = operator ? orgActor(id) : sub;
@@ -1932,7 +1932,7 @@ export class DirectoryOrgs {
     const seats = this.#db.rows("SELECT u.email_lower AS e FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? UNION SELECT email FROM added WHERE workspace = ?", ws, ws).map((r) => r.e as string);
     if (orgSeats(this.#db, id, seats) > (row.max_seats as number)) fail(429, "org_seats_full");
     const candidates = input.dry_run || input.claim_stations ? this.#wholeStations(id, null, ws).filter((r) => r.org === null && r.claimable === 1) : [];
-    if (input.dry_run === true) return { workspace: ws, adopted: false, guests,
+    if (input.dry_run === true) return { workspace: ws, workspace_name: w.name as string, adopted: false, guests,
       unclaimed_stations: candidates.map((r) => ({ id: r.station as string, name: r.name as string })) };
     if (guests.length > 0 && row.guests_policy === "deny") fail(409, "workspace_has_external_members");
     const now = nowSeconds();
@@ -1970,7 +1970,7 @@ export class DirectoryOrgs {
     this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces", "stations", "members", "access", "bindings");
     await this.#host.delivered();
-    return { workspace: ws, adopted: true, guests };
+    return { workspace: ws, workspace_name: w.name as string, adopted: true, guests };
   }
 
   // ── who is let into its workspaces (`/access`, as consoles from before RFD v4 read it) ──
