@@ -21,6 +21,11 @@ let nr_offer : Double = 43.52
 
 let nr_merry : Double = 46.6
 
+///| Seconds of the cover-to-film forward glide, and how long `entry_on` stays active so scarf/spark lookbacks never jump.
+let nr_entry_span : Double = 4.55
+
+let nr_entry_hold : Double = 5.55
+
 ///| Frames in a row a native scene may fail to draw or put up after its first before the recap leaves it.
 let nr_fails_max : Int = 3
 
@@ -93,6 +98,9 @@ struct RecapNative {
   mut play_from : Double
   mut play_at : Double
   mut opening : Double
+  mut entry_on : Bool
+  mut entry_idle : Double
+  mut entry_start : Double
   mut oi : Double
   mut gi : Double
   mut leaving_year : Bool
@@ -116,16 +124,25 @@ fn RecapNative::current(self : RecapNative) -> Double {
   self.play_from + (self.now() - self.play_at)
 }
 
-///| `li(t, opening)`: plays from `t`.
-fn RecapNative::play(self : RecapNative, t : Double, opening~ : Bool = false) -> Unit {
+///| `li(t, from_cover, resume)`: plays from `t`.
+fn RecapNative::play(self : RecapNative, t : Double, from_cover~ : Bool = false, resume~ : Bool = false) -> Unit {
   self.oi = 0.0
   self.gi = 0.0
   self.leaving_year = false
-  self.opening = if opening && !ui::reduced_motion() { 0.49 } else { 0.0 }
+  self.opening = 0.0
+  if from_cover {
+    self.entry_on = true
+    self.entry_idle = self.idle
+    self.entry_start = t
+  } else if !resume {
+    self.entry_on = false
+    self.entry_idle = 0.0
+    self.entry_start = 0.0
+  }
   self.film = t
-  self.play_from = t - self.opening
+  self.play_from = t
   self.play_at = self.now()
-  self.mode.set(if self.opening > 0.0 { "opening" } else { "playing" })
+  self.mode.set("playing")
   self.nav_shown.set(false)
 }
 
@@ -141,9 +158,9 @@ fn RecapNative::pause(self : RecapNative) -> Unit {
 ///| `ya()`: Space, Enter, a press on the scene.
 fn RecapNative::toggle(self : RecapNative) -> Unit {
   match self.mode.untracked() {
-    "card" => self.play(0.0, opening=true)
+    "card" => self.play(0.0, from_cover=true)
     "finished" => self.play(0.0)
-    "paused" => self.play(self.film)
+    "paused" => self.play(self.film, resume=true)
     "playing" => self.pause()
     _ => ()
   }
@@ -160,6 +177,9 @@ fn RecapNative::seek(self : RecapNative, d : Double) -> Unit {
   if m == "playing" {
     self.play(e)
   } else {
+    self.entry_on = false
+    self.entry_idle = 0.0
+    self.entry_start = 0.0
     self.film = e
     self.mode.set("paused")
   }
@@ -171,6 +191,9 @@ fn RecapNative::open_year(self : RecapNative) -> Unit {
   if m != "card" && m != "finished" {
     return
   }
+  self.entry_on = false
+  self.entry_idle = 0.0
+  self.entry_start = 0.0
   self.year_from_card = m == "card"
   self.leaving_year = false
   self.year_at = self.now()
@@ -235,8 +258,12 @@ fn RecapNative::step(self : RecapNative, dt0 : Double) -> (Double, Bool, Double)
           self.mode.set("playing")
         }
         self.film = n.max(0.0)
+        if self.entry_on && self.film >= self.entry_start + nr_entry_hold {
+          self.entry_on = false
+        }
         (self.film, false, 1.0)
       } else {
+        self.entry_on = false
         self.mode.set("finished")
         self.film = nr_end
         self.after = nr_end
@@ -263,6 +290,7 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   if !(p.resize)(self.handle, w.to_int().max(1), h.to_int().max(1), dpr) {
     return false
   }
+  let has_entry = !cover && self.entry_on
   let frame = Recap3dFrame::{
     cover,
     embedded: true,
@@ -270,9 +298,9 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
     opacity,
     wind: self.wind,
     reduced: ui::reduced_motion(),
-    has_entry: false,
-    entry_idle: 0.0,
-    entry_start: 0.0,
+    has_entry,
+    entry_idle: if has_entry { self.entry_idle } else { 0.0 },
+    entry_start: if has_entry { self.entry_start } else { 0.0 },
   }
   match (p.render_to_rgba)(self.handle, t, frame) {
     Some((pw, ph, px)) => {
@@ -303,6 +331,7 @@ fn RecapNative::draw_step(
     Some(tg) if self.handle > 0 => tg
     _ => return .Failed
   }
+  let has_entry = !cover && self.entry_on
   let frame = Recap3dFrame::{
     cover,
     embedded: true,
@@ -310,9 +339,9 @@ fn RecapNative::draw_step(
     opacity,
     wind: self.wind,
     reduced: ui::reduced_motion(),
-    has_entry: false,
-    entry_idle: 0.0,
-    entry_start: 0.0,
+    has_entry,
+    entry_idle: if has_entry { self.entry_idle } else { 0.0 },
+    entry_start: if has_entry { self.entry_start } else { 0.0 },
   }
   match step_fn(self.handle, w.to_int().max(1), h.to_int().max(1), dpr, t, frame) {
     .Ready(pw, ph, px) => {
@@ -417,6 +446,9 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     play_from: 0.0,
     play_at: 0.0,
     opening: 0.0,
+    entry_on: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
     oi: 0.0,
     gi: 0.0,
     leaving_year: false,
@@ -977,7 +1009,7 @@ fn recap_native_key(nat : RecapNative, k : view::Key, close : () -> Unit) -> Boo
   }
   match ch {
     114 | 82 => {
-      nat.play(0.0, opening=m == "card")
+      nat.play(0.0, from_cover=m == "card")
       true
     }
     99 | 67 => {

@@ -494,15 +494,16 @@ fn Mascot::update(self : Mascot, e : Map[String, threep::Uniform], n : LightStri
   let b = uf(uni(e, "uMotion"))
   let aspect = cam_of(d).aspect
   let s = self.root
-  s.visible = f || h > 1.05
+  let from_cover = u.entry is Some(_)
+  s.visible = f || from_cover || h > 1.05
   s.position = u.pos
-  set_scalar(s, u.size * (if f { 1.0 } else { kk(1.05, 1.92, h) }))
+  set_scalar(s, u.size * (if f || from_cover { 1.0 } else { kk(1.05, 1.92, h) }))
   s.set_rotation(threep::Euler::new(u.pitch, u.yaw + uf(uni(e, "uAngle")), u.bank, order=threep::EulerOrder::YXZ))
   (self.hat)(h, u, aspect, f)
   let g = if f { 1.0 - kk(0.21, 0.96, p) } else { 1.0 - kk(-1.25, -0.06, h - oe_) }
   set_scalar(self.collar, g.max(0.001))
   self.collar.visible = g > 0.001
-  self.scarf.update(e, n, h, u, s.quaternion(), if h < 1.1 && !f { 0.0 } else { g }, aspect, b, f)
+  self.scarf.update(e, n, h, u, s.quaternion(), if h < 1.1 && !f && !from_cover { 0.0 } else { g }, aspect, b, f)
   let mut m = 0.0
   let list = if f { [1.48, 4.92] } else { blink_film }
   for pp in list {
