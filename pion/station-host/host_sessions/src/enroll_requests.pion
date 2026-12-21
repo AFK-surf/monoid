@@ -821,6 +821,9 @@ fn enroll_validate_decision(
     }
     return Err((422, "station.refused.enroll.gone", "enrollment request's chat has been archived"))
   }
+  if row.mode == "full" && viewer.managed_by_org {
+    return Err((403, ORG_MANAGED_STATION, "this station is managed by an organization; manage enrollment in the organization console"))
+  }
   if viewer.read_only() {
     return Err((403, "station.refused.enroll.viewersCannot", "workspace viewers cannot approve or deny station enrollment"))
   }

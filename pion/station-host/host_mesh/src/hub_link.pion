@@ -519,7 +519,9 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     self.hub_disconnect(now, secs, h.dscp_refused)
     return
   }
-  h.opening = self.call("ws.open", hub_ws_open_args(cfg.url, h.dscp))
+  let fields = hub_ws_open_args(cfg.url, h.dscp)
+  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return }
+  h.opening = self.call("ws.open", fields)
 }
 
 fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {
@@ -585,6 +587,7 @@ fn Plane::hub_challenge(self : Plane, nonce : String, now : Int64, secs : Int64)
     ("timeoutMs", base_codec::json_int(10000)),
   ]
   match self.cloud_entry.read() { Ok(Some(ce)) => { for f in ce.race_fields(url) { args.push(f) } }; _ => () }
+  if let Err(ca_err) = add_env_ca(args) { self.hub_disconnect(now, secs, ca_err); return }
   h.obtaining = self.hub_issue("fetch", args, Some(body.to_bytes()))
 }
 

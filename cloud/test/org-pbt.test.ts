@@ -3,6 +3,7 @@ import test from "node:test";
 import { fork } from "node:child_process";
 import { DUAL_SEEDS, GleamClient, fixture, generateDualStream, memory, property, random, shrink, type DualCmd, type Fixture, type Rng, type Tenant } from "./_org-pbt-harness.ts";
 import { harness } from "./harness.ts";
+import { parseCsvRows } from "./org-fixture.ts";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, can, controlOf, maxExpiry, permissionsOf, type Control, type Grant } from "../src/directory/org-iam.ts";
 import { DirectoryError, parseUiPolicy, policyWithoutTeam, policyWithoutUsers, resolveUiConfig, validateOrgUiPatch, validateUiConfigPatch } from "../src/directory/types.ts";
 import { orgAdmits } from "../src/directory/orgs.ts";
@@ -892,47 +893,6 @@ function normalizeAuditTuple(
   const tId = String(e.target_id ?? "");
   const target = tKind === "org" ? "org" : userKey.get(tId) ?? entityNames.get(tId) ?? (String(e.target_label ?? "") || tKind);
   return `${String(e.action)}|${actor}|${tKind}:${target}`;
-}
-
-function parseCsvRows(csv: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let inQuotes = false;
-  for (let i = 0; i < csv.length; i++) {
-    const ch = csv[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (csv[i + 1] === '"') { cell += '"'; i++; }
-        else inQuotes = false;
-      } else {
-        cell += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (ch === "\r" && csv[i + 1] === "\n") {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      i++;
-    } else if (ch === "\n") {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows;
 }
 
 const EXPECTED_AUDIT_COLS = ["id", "created_at", "actor_sub", "actor_email", "action", "target_kind", "target_id", "target_label", "detail"];

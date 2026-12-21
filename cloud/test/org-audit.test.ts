@@ -4,7 +4,76 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { json, orgSetUp, orgWorkspace, refused, rows } from "./org-fixture.ts";
+import { json, later, orgSetUp, orgWorkspace, parseCsvRows, refused, rows, team } from "./org-fixture.ts";
+
+test("grant and removal labels name the role and team while details retain their IDs", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, sub } = await orgSetUp(h);
+    const root = `/v1/orgs/${org}`;
+    const ops = await team(olga, org, "Fleet, Ops");
+    const custom = await json(olga("POST", root + "/roles", { name: "Fleet manager", permissions: ["infra.manage"], scope_kinds: ["team"] }));
+    for (const [role_id, scope_type, scope_id, label] of [
+      ["infra_admin", "org", org, "Infrastructure admin"],
+      [custom.id, "team", ops, "Fleet manager (Fleet, Ops)"],
+    ] as const) {
+      const input = { principal_type: "user", principal_id: sub.mia, role_id, scope_type, scope_id };
+      const { id } = await json(olga("POST", root + "/bindings", input));
+      await json(olga("DELETE", root + "/bindings/" + id));
+      await h.settled();
+      const { events } = await json(olga("GET", root + "/audit?target=" + id));
+      assert.deepEqual(events.map((e: { action: string }) => e.action).sort(), ["org.grant.add", "org.grant.remove"]);
+      for (const event of events) {
+        assert.equal(event.target_label, label);
+        assert.deepEqual(JSON.parse(event.detail), { binding: id, ...input, ...(event.action === "org.grant.add" ? { expires_at: null } : {}) });
+      }
+      const csv = await olga("GET", root + "/audit/export?format=csv&target=" + id);
+      assert.equal(csv.status, 200);
+      const [header, ...records] = parseCsvRows(await csv.text());
+      assert.deepEqual(header!.slice(6), ["target_id", "target_label", "detail"]);
+      assert.equal(records.length, events.length);
+      for (const [i, record] of records.entries()) {
+        assert.deepEqual(record.slice(6), [id, label, events[i].detail]);
+      }
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("expired grants keep the same role and team labels and the original binding details", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, sub } = await orgSetUp(h);
+    const root = `/v1/orgs/${org}`;
+    const ops = await team(olga, org, "Operations");
+    const custom = await json(olga("POST", root + "/roles", { name: "Fleet manager", permissions: ["infra.manage"], scope_kinds: ["team"] }));
+    const expires_at = (await later(h, 0)) + 60;
+    const grants = [
+      { role_id: "infra_admin", scope_type: "org", scope_id: org, label: "Infrastructure admin" },
+      { role_id: custom.id, scope_type: "team", scope_id: ops, label: "Fleet manager (Operations)" },
+    ];
+    const expected = [];
+    for (const { label, ...scope } of grants) {
+      const input = { ...scope, principal_type: "user", principal_id: sub.mia, expires_at };
+      const { id } = await json(olga("POST", root + "/bindings", input));
+      expected.push({ label, detail: { binding: id, ...input } });
+    }
+    const now = await later(h, 61);
+    await (await h.object("DIRECTORY", "primary")).sweepAt(now * 1000);
+    await h.settled();
+    for (const { label, detail } of expected) {
+      const { events } = await json(olga("GET", root + "/audit?target=" + detail.binding));
+      assert.deepEqual(events.map((e: { action: string }) => e.action).sort(), ["binding.expired", "org.grant.add"]);
+      for (const event of events) {
+        assert.equal(event.target_label, label);
+        assert.deepEqual(JSON.parse(event.detail), detail);
+      }
+    }
+  } finally {
+    await h.close();
+  }
+});
 
 test("each change reaches the org's own log once, by the outbox, and leaves nothing waiting there", async () => {
   const h = await harness();

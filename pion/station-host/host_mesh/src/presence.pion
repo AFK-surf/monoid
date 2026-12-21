@@ -569,6 +569,12 @@ fn Plane::rosters_changed(self : Plane) -> Unit {
   for to in self.watchers { to.tell(Ok(PeerAnswer::of(base_codec::json_obj([("changed",base_codec::json_bool(true))]),None))) }
 }
 
+// Direct shell calls bypass the HTTP adapter. Use the same CA selection and read errors.
+fn add_env_ca(fields : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+  if let Some(pem) = host_native::env_ca_pem()? { fields.push(("caPem", base_codec::json_str(pem))) }
+  Ok(())
+}
+
 fn Plane::call(self : Plane,op : String,fields : Array[(String,base_codec::Json)]) -> Int64 {
   self.serial -= 1L
   host_shim::shell_call(self.serial,op,base_codec::json_stringify(base_codec::json_obj(fields)),None)
@@ -641,6 +647,11 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
           let fields=[("url",base_codec::json_str(url)),("headers",base_codec::json_arr(pairs)),("timeoutMs",base_codec::json_int(station_cloud::CONNECT_TIMEOUT_MS))]
           // (still.fail's cloud alone through its entry: Comma's plane keeps its direct route, presence.ts `regional`)
           match entry { Some(ce) if station_cloud::provider_eq(provider,station_cloud::Provider::Stillfail) => { for f in ce.race_fields(url) { fields.push(f) } }; _ => () }
+          if let Err(ca_err) = add_env_ca(fields) {
+            self.client.last_presence_json = station_cloud::format_presence_json(false, secs, Some(ca_err), false)
+            self.next = now + 5000L
+            return
+          }
           self.opening=self.call("ws.open",fields)
         }
       }
