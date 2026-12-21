@@ -46,7 +46,7 @@ fn profiles_in(data : String, home : String, ws : String) -> Result[Array[String
   let out : Array[String] = []
   let mut after = ""
   while true {
-    let rows = match db.all("SELECT key, profile FROM sessions WHERE key>?1 AND archived_at IS NULL AND (ws=?2 OR ws='handed:' || ?2 OR (?2=?3 AND ws IS NULL)) ORDER BY key LIMIT 500",[base_codec::json_str(after),base_codec::json_str(ws),base_codec::json_str(home)]) { Ok(r) => r; Err(e) => { db.close(); return Err(e.message) } }
+    let rows = match db.all("SELECT key, profile FROM sessions WHERE key>?1 AND (ws=?2 OR ws='handed:' || ?2 OR (?2=?3 AND COALESCE(ws,'')='')) ORDER BY key LIMIT 500",[base_codec::json_str(after),base_codec::json_str(ws),base_codec::json_str(home)]) { Ok(r) => r; Err(e) => { db.close(); return Err(e.message) } }
     for r in rows {
       after = text_column(r,"key")
       let p = text_column(r,"profile")
@@ -112,12 +112,15 @@ fn ensure_connect_peer_accounts(
 }
 
 fn connect_has_unmoved_chats(data : String, home : String, ws : String, connect_id : String) -> Result[Bool, String] {
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok(false)
+  }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
   let r = db.first(
-    "SELECT 1 FROM sessions s WHERE s.connect=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",
+    "SELECT 1 FROM sessions s WHERE s.connect=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",
     [base_codec::json_str(connect_id), base_codec::json_str(home), base_codec::json_str(ws)],
   )
   db.close()
@@ -383,7 +386,7 @@ fn platform_refusal(w : World, data : String, here : String, home : String, ws :
 fn platform_chats(data : String, home : String, ws : String) -> base_codec::Json {
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
-      let r = db.all("SELECT ts.connect, MIN(s.key) AS skey FROM sessions s JOIN thread_sessions ts ON ts.session=s.key JOIN threads t ON t.id=ts.thread WHERE (s.ws=?1 OR (?1=?2 AND s.ws IS NULL)) AND t.surface NOT IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) GROUP BY ts.connect ORDER BY skey LIMIT 1001",[base_codec::json_str(ws),base_codec::json_str(home)])
+      let r = db.all("SELECT ts.connect, MIN(s.key) AS skey FROM sessions s JOIN thread_sessions ts ON ts.session=s.key JOIN threads t ON t.id=ts.thread WHERE (s.ws=?1 OR (?1=?2 AND COALESCE(s.ws,'')='')) AND t.surface NOT IN ('chat','stillfail','ember') AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) GROUP BY ts.connect ORDER BY skey LIMIT 1001",[base_codec::json_str(ws),base_codec::json_str(home)])
       db.close()
       match r {
         Ok(rows) => {
@@ -509,7 +512,7 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
     Err(e) => return move_error(500,e)
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
-  let in_ws = if ws == home { "(s.ws=?1 OR s.ws IS NULL)" } else { "s.ws=?1" }
+  let in_ws = if ws == home { "(s.ws=?1 OR COALESCE(s.ws,'')='')" } else { "s.ws=?1" }
   // (every job up of the workspace's chats, the latest first as `jobsUp` gives them, a page at a time by its start and id)
   let jobs : Array[upkeep_move_wire::NamedJob] = []
   let mut at = base_codec::json_null()

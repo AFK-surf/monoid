@@ -375,7 +375,7 @@ fn job_items(
   let mut after = ""
   while true {
     let rows = match db.all(
-      "SELECT j.id, j.session_key, j.name, j.command, COALESCE(j.kind, '') AS kind FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND (j.state IN ('running','starting') OR (j.state = 'paused' AND j.kind = 'schedule')) AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND s.ws IS NULL)) ORDER BY j.id LIMIT 200",
+      "SELECT j.id, j.session_key, j.name, j.command, COALESCE(j.kind, '') AS kind FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND (j.state IN ('running','starting') OR (j.state = 'paused' AND j.kind = 'schedule')) AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND COALESCE(s.ws,'')='')) ORDER BY j.id LIMIT 200",
       [base_codec::json_str(after), base_codec::json_str(ws), base_codec::json_str(home)],
     ) {
       Ok(r) => r

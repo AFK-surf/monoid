@@ -21,7 +21,7 @@ fn accept_move_result(db : sql_db::Db, owner : TurnOwner, ws : String, home : St
   let turn = field(req, "turn")
   let text = field(req, "text")
   if ws == "" || ws != field(req, "workspace") || key == "" || turn == "" || text == "" { return false }
-  match db.first("SELECT 1 FROM sessions s JOIN moved_notes n ON n.session=s.key WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND n.told_at IS NULL AND (SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)=?4 AND " + INBOX_SESSION_LIVE, [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws), base_codec::json_str(turn)]) {
+  match db.first("SELECT 1 FROM sessions s JOIN moved_notes n ON n.session=s.key WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND n.told_at IS NULL AND (SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)=?4 AND " + INBOX_SESSION_LIVE, [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws), base_codec::json_str(turn)]) {
     Ok(Some(_)) => ()
     _ => return false
   }
@@ -41,7 +41,7 @@ fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane :
     Ok(d) => d
     Err(e) => { io_eprintln(w, e.message); return }
   }
-  let route = db.first("SELECT h.station, (SELECT id FROM turns WHERE session_key=h.session ORDER BY started_at DESC, rowid DESC LIMIT 1) AS turn FROM handed_over h WHERE h.session=?1 AND COALESCE(h.ws,?2)=?3", [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)])
+  let route = db.first("SELECT h.station, (SELECT id FROM turns WHERE session_key=h.session ORDER BY started_at DESC, rowid DESC LIMIT 1) AS turn FROM handed_over h WHERE h.session=?1 AND COALESCE(NULLIF(h.ws,''),?2)=?3", [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)])
   db.close()
   match route {
     Ok(Some(r)) => {

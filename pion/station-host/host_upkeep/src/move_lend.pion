@@ -351,9 +351,12 @@ pub fn hand_end(db : sql_db::Db, key : String, to : String) -> HandEnd {
 }
 
 // Whether chat `key` is this station's to move in workspace `ws` (`home`: the one a chat of no workspace is of): in
-// sight here, of that workspace, not handed away, not archived. Asked before anything is lent for it.
+// sight here, of that workspace, not handed away. Asked before anything is lent for it.
 pub fn chat_movable(db : sql_db::Db, home : String, ws : String, key : String) -> Result[Unit,String] {
-  match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Err("no chat " + key + " of this workspace here to move")
+  }
+  match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(ws)]) {
     Ok(Some(_)) => Ok(())
     Ok(None) => Err("no chat " + key + " of this workspace here to move")
     Err(e) => Err(e.message)

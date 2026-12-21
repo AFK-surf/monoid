@@ -673,26 +673,36 @@ fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String, q : 
 }
 
 fn moved_rows(db : sql_db::Db, ws : String, home : String, after : String, limit : Int) -> Result[Array[base_codec::Json], String] {
-  let rows = match db.all("SELECT h.session, h.station, h.thread, h.there, h.at FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session>?3 AND COALESCE(h.ws,?2)=?1 AND s.ws LIKE 'handed:%' ORDER BY h.session LIMIT ?4", [base_codec::json_str(ws), base_codec::json_str(home), base_codec::json_str(after), base_codec::json_int(limit)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  let rows = match db.all("SELECT h.session, h.station, h.thread, h.there, h.at FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session>?3 AND COALESCE(NULLIF(h.ws,''),?2)=?1 AND s.ws LIKE 'handed:%' ORDER BY h.session LIMIT ?4", [base_codec::json_str(ws), base_codec::json_str(home), base_codec::json_str(after), base_codec::json_int(limit)]) { Ok(r) => r; Err(e) => return Err(e.message) }
   let out : Array[base_codec::Json] = []
   for r in rows { out.push(base_codec::json_obj([("session", sql_db::row_val(r, "session")), ("station", sql_db::row_val(r, "station")), ("thread", sql_db::row_val(r, "thread")), ("there", sql_db::row_val(r, "there")), ("at", sql_db::row_val(r, "at"))])) }
   Ok(out)
 }
 
 // Every chat of `ws` here, in sight and not handed away, a page at a time (a whole move).
-fn chats_here(data : String, home : String, ws : String) -> Array[String] {
-  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(db) => { let out = chats_in(db, home, ws); db.close(); out }; Err(_) => [] }
+fn chats_here(data : String, home : String, ws : String) -> Result[Array[String], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let out = chats_in(db, home, ws)
+  db.close()
+  out
 }
 
-// The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of),
-// deduplicated by multi-session conversation group (`handover_together`) so whole-station moves never schedule
-// two members of the same group twice.
-fn chats_in(db : sql_db::Db, home : String, ws : String) -> Array[String] {
+fn chats_in_pages(
+  db : sql_db::Db,
+  page_limit : Int,
+  fetch_page : (String, Int) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
+) -> Result[Array[String], String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   let mut after = ""
   while true {
-    let rows = match station_store::live_sessions_page_of_ws(db, home, ws, after, 200) { Ok(r) => r; Err(_) => break }
+    let rows = match fetch_page(after, page_limit) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
     for r in rows {
       after = text_column(r, "key")
       if after == "" || seen.contains(after) { continue }
@@ -700,9 +710,18 @@ fn chats_in(db : sql_db::Db, home : String, ws : String) -> Array[String] {
       for m in group { seen.set(m, true) }
       out.push(if group.length() > 0 { group[0] } else { after })
     }
-    if rows.length() < 200 { break }
+    if rows.length() < page_limit { break }
   }
-  out
+  Ok(out)
+}
+
+// The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of),
+// deduplicated by multi-session conversation group (`handover_together`) so whole-station moves never schedule
+// two members of the same group twice.
+fn chats_in(db : sql_db::Db, home : String, ws : String) -> Result[Array[String], String] {
+  chats_in_pages(db, 200, fn(after : String, limit : Int) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    station_store::owned_sessions_page_of_ws(db, home, ws, after, limit)
+  })
 }
 
 fn hold_stopped_for(box : host_runtime::Mailbox[Request]) -> (String) -> Bool {
