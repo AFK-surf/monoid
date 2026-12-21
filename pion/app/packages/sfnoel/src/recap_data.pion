@@ -1,18 +1,18 @@
 import "codec"
 import "collections"
 import "dmath"
-import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
 import "utf16"
 import "words"
 
-// Real-data aggregation for the 2026 Christmas Recap overlay.
-// Reads existing client-core topics (`me`, `stations`, 30-day `usage`, 30-day `usageWorkload`,
-// `chats`, `archive`) without introducing new network calls or hardcoded accounts, and never
-// extrapolates viewport chat rows into annual totals.
-// When the workspace has no real activity yet, returns `is_example: true` so the scene and the card
+// Real-data aggregation for the 2026 Christmas Recap overlay (personal 30-day scope).
+// Reads only existing client-core topics (`workspaces`/`accounts` for viewer identity and
+// personal 30-day `usage` filtered by viewer) without introducing new network calls or
+// hardcoded accounts, and never extrapolates viewport chat rows into annual totals or
+// falls back to team-wide totals.
+// When the viewer has no real activity yet, returns `is_example: true` so the scene and the card
 // show their built-in example data.
 
 ///|
@@ -41,7 +41,17 @@ pub struct RecapSummary {
   pub longest_meta : String
   pub has_usage : Bool
   pub is_example : Bool
+  pub viewer_scope_key : String
+  pub usage_reading : Bool
+  pub usage_partial : Bool
+  pub first_day_label : String
   pub json : String
+  pub render_sig : String
+}
+
+///|
+fn recap_ascii_lower(raw : String) -> String {
+  utf16::to_lower(raw)
 }
 
 ///|
@@ -58,134 +68,186 @@ fn recap_clean_label(raw : String, limit : Int) -> String {
 }
 
 ///|
+fn recap_email_local_label(raw : String, limit : Int) -> String {
+  let s = words::js_space_trim(raw)
+  if s == "" {
+    return ""
+  }
+  let n = utf16::len(s)
+  let mut at_idx = -1
+  for i in 0..<n {
+    if s[i].to_int() == 64 {
+      at_idx = i
+      break
+    }
+  }
+  if at_idx <= 0 {
+    return ""
+  }
+  recap_clean_label(utf16::clamped_view(s, end=at_idx), limit)
+}
+
+///|
 fn recap_round1(v : Double) -> Double {
   (v * 10.0 + 0.5).floor() / 10.0
 }
 
 ///|
-fn recap_format_work_hours(hours : Double) -> String {
-  if hours < 0.5 {
-    return ""
+fn recap_build_render_sig(
+  is_example : Bool,
+  viewer_scope_key : String,
+  usage_reading : Bool,
+  usage_partial : Bool,
+  first_day_label : String,
+  name : String,
+  workspace_name : String,
+  estimated_cost : String,
+  total_tokens_label : String,
+  total_calls_label : String,
+  active_days : Int,
+  streak_days : Int,
+  top_model : String,
+  top_model_pct : Double,
+  busiest_date : String,
+  busiest_cost : String,
+  longest_title : String,
+  longest_meta : String,
+  models : Array[(String, Double, String)],
+  top_chats : Array[(String, String)],
+  daily_bars : Array[Double],
+  json : String,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(if is_example { "1" } else { "0" })
+  sb.write_string(if usage_reading { "1" } else { "0" })
+  sb.write_string(if usage_partial { "1" } else { "0" })
+  for s in [
+    viewer_scope_key,
+    first_day_label,
+    name,
+    workspace_name,
+    estimated_cost,
+    total_tokens_label,
+    total_calls_label,
+    recap_format_count(active_days),
+    recap_format_count(streak_days),
+    top_model,
+    dmath::format_double_shortest(top_model_pct),
+    busiest_date,
+    busiest_cost,
+    longest_title,
+    longest_meta,
+  ] {
+    sb.write_char('\u{1}')
+    sb.write_string(s)
   }
-  let n_str = if hours >= 10.0 {
-    recap_format_count((hours + 0.5).floor().to_int())
-  } else {
-    dmath::format_double_shortest(recap_round1(hours))
+  sb.write_char('\u{2}')
+  for m in models {
+    sb.write_string(m.0)
+    sb.write_char('\u{3}')
+    sb.write_string(dmath::format_double_shortest(m.1))
+    sb.write_char('\u{3}')
+    sb.write_string(m.2)
+    sb.write_char('\u{1}')
   }
-  sf::t("web-main.recap.workHours", args=[("n", n_str)])
+  sb.write_char('\u{2}')
+  for c in top_chats {
+    sb.write_string(c.0)
+    sb.write_char('\u{3}')
+    sb.write_string(c.1)
+    sb.write_char('\u{1}')
+  }
+  sb.write_char('\u{2}')
+  for b in daily_bars {
+    sb.write_string(recap_format_count((b * 100.0 + 0.5).floor().to_int()))
+    sb.write_char(',')
+  }
+  sb.write_char('\u{2}')
+  sb.write_string(json)
+  sb.to_string()
 }
 
 ///|
-fn recap_format_hhmm(min_of_day : Int) -> String {
-  let m = (min_of_day % 1440 + 1440) % 1440
-  let hh = m / 60
-  let mm = m % 60
-  let hs = (if hh < 10 { "0" } else { "" }) + recap_format_count(hh)
-  let ms = (if mm < 10 { "0" } else { "" }) + recap_format_count(mm)
-  hs + ":" + ms
-}
-
-///|
-fn recap_push_valid_ms(v : Double, out : Array[Double]) -> Unit {
-  if v > 1000000000000.0 {
-    out.push(v)
+/// Resolves the active viewer account (`{ sub, id?, email, name }`) from client-core's
+/// `workspaces` and `accounts` topics for the workspace in view.
+/// Strict multi-account guard: returns `Option::None` whenever `ws_id == ""` (never borrows
+/// a sole signed-in account), and otherwise only matches the group owning `ws_id` or an account
+/// matching `ws_email`.
+fn recap_viewer_account(src : sfbase::Source, ws_id : String, ws_email : String) -> Option[codec::Json] {
+  if ws_id == "" {
+    return Option::None
   }
-}
-
-///|
-fn recap_collect_item_ms(item : codec::Json, out : Array[Double]) -> Unit {
-  recap_push_valid_ms(settings::number(Some(item), "createdAt"), out)
-  recap_push_valid_ms(settings::number(Some(item), "lastActiveAt"), out)
-  recap_push_valid_ms(settings::number(Some(item), "at"), out)
-  match settings::field(Some(item), "time") {
-    Some(tm) => {
-      match settings::field(Some(tm), "createdAt") {
-        Some(ca) => recap_push_valid_ms(settings::number(Some(ca), "at"), out)
-        Option::None => ()
-      }
-      match settings::field(Some(tm), "lastActiveAt") {
-        Some(la) => recap_push_valid_ms(settings::number(Some(la), "at"), out)
-        Option::None => ()
-      }
-    }
-    Option::None => ()
-  }
-}
-
-///|
-fn recap_collect_topic_ms(topic_val : Option[codec::Json], out : Array[Double]) -> Unit {
-  match topic_val {
-    Some(codec::Json::Array(arr)) => {
-      for item in arr {
-        recap_collect_item_ms(item, out)
-      }
-    }
-    Some(v) => {
-      if sfbase::archive_typed_of(v) is Some(snap) {
-        for day in snap.days {
-          for item in day.items { recap_push_valid_ms(item.at, out) }
+  let empty_args = collections::ordered_map_new()
+  match src.topic("workspaces", empty_args).get().value {
+    Some(codec::Json::Array(groups)) => {
+      for g in groups {
+        let acct = settings::field(Some(g), "account")
+        if acct is Some(_) {
+          for w in settings::items(Some(g), "workspaces") {
+            if settings::text(Some(w), "id") == ws_id {
+              return acct
+            }
+          }
         }
       }
-      for item in settings::items(topic_val, "items") {
-        recap_collect_item_ms(item, out)
-      }
-      for day in settings::items(topic_val, "days") {
-        for item in settings::items(Some(day), "items") {
-          recap_collect_item_ms(item, out)
-        }
-      }
-      for group in settings::items(topic_val, "groups") {
-        for item in settings::items(Some(group), "items") {
-          recap_collect_item_ms(item, out)
-        }
-      }
     }
-    Option::None => ()
+    _ => ()
   }
+  let want_email = recap_ascii_lower(words::js_space_trim(ws_email))
+  if want_email != "" {
+    match src.topic("accounts", empty_args).get().value {
+      Some(codec::Json::Array(accts)) => {
+        for a in accts {
+          if recap_ascii_lower(words::js_space_trim(settings::text(Some(a), "email"))) == want_email {
+            return Some(a)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Option::None
 }
 
 ///|
-/// Computes `(earliest_prompt, latest_prompt)` in local `HH:MM` using a 05:00 day boundary
-/// so late-night prompts (e.g. `02:38`) rank later than evening prompts (e.g. `23:40`).
-pub fn recap_prompt_window_of_ms(timestamps : Array[Double]) -> (String, String) {
-  let mut min_shifted = 999999
-  let mut max_shifted = -1
-  for ms in timestamps {
-    if ms <= 1000000000000.0 {
-      continue
-    }
-    let off = hostapi::utc_offset_min(ms).to_double()
-    let local_min = (ms / 60000.0 + off).floor()
-    let day_min = (local_min - (local_min / 1440.0).floor() * 1440.0).to_int()
-    let min_of_day = (day_min % 1440 + 1440) % 1440
-    let shifted = if min_of_day < 300 { min_of_day + 1440 } else { min_of_day }
-    if shifted < min_shifted {
-      min_shifted = shifted
-    }
-    if shifted > max_shifted {
-      max_shifted = shifted
-    }
-  }
-  if max_shifted < 0 {
-    ("", "")
-  } else {
-    (recap_format_hhmm(min_shifted), recap_format_hhmm(max_shifted % 1440))
-  }
-}
-
-///|
-/// Collects a snapshot of real workspace & account statistics from `src` for the 2026 Christmas Recap.
+/// Collects a snapshot of personal 30-day statistics from `src` for the 2026 Christmas Recap.
 pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
-  let me = src.topic("me", collections::ordered_map_new()).get().value
-  let name = recap_clean_label(settings::text(me, "name"), 40)
-
-  let (ws_id, workspace_name) = match sfbase::workspace_in_view(src).0 {
-    Some(w) => (w.id, recap_clean_label(w.name, 36))
-    Option::None => ("", "")
+  let (ws_opt, _, ws_answered, _) = sfbase::workspace_in_view(src)
+  let (ws_id, workspace_name, ws_email) = match ws_opt {
+    Some(w) => (w.id, recap_clean_label(w.name, 36), words::js_space_trim(w.email))
+    Option::None => ("", "", "")
+  }
+  let empty_args = collections::ordered_map_new()
+  let prefs_t = src.topic("prefs", empty_args).get()
+  let ws_t = src.topic("workspaces", empty_args).get()
+  let prefs_pending = prefs_t.value is Option::None && prefs_t.error is Option::None
+  let ws_topic_pending = ws_t.value is Option::None && ws_t.error is Option::None
+  let ws_confirmed_empty = match ws_t.value {
+    Some(codec::Json::Array(arr)) => arr.is_empty()
+    _ => false
+  }
+  let workspace_pending = ws_id == "" && (prefs_pending || ws_topic_pending || (!ws_answered && !ws_confirmed_empty) || sfbase::window_workspace_pin() != "")
+  let me = recap_viewer_account(src, ws_id, ws_email)
+  let raw_me_name = settings::text(me, "name")
+  let acct_email = words::js_space_trim(settings::text(me, "email"))
+  let trimmed_email = if acct_email != "" { acct_email } else { ws_email }
+  let raw_id = words::js_space_trim(settings::text(me, "id"))
+  let trimmed_id = if raw_id != "" { raw_id } else { words::js_space_trim(settings::text(me, "sub")) }
+  let me_key = if trimmed_email != "" {
+    recap_ascii_lower(trimmed_email)
+  } else {
+    recap_ascii_lower(trimmed_id)
+  }
+  let name = {
+    let cleaned = recap_clean_label(raw_me_name, 40)
+    if cleaned != "" {
+      cleaned
+    } else {
+      let from_name = recap_email_local_label(raw_me_name, 40)
+      if from_name != "" { from_name } else { recap_email_local_label(trimmed_email, 40) }
+    }
   }
 
-  let mut machines_online = 0
-  let mut machines_total = 0
   let mut top_model = ""
   let mut top_model_pct = 0.0
   let mut total_tokens_label = ""
@@ -193,77 +255,79 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   let mut estimated_cost = ""
   let mut busiest_date = ""
   let mut busiest_cost = ""
-  let mut work_hours_label = ""
-  let mut earliest_prompt = ""
-  let mut latest_prompt = ""
   let mut longest_title = ""
   let mut longest_meta = ""
   let models : Array[(String, Double, String)] = []
   let top_chats : Array[(String, String)] = []
   let daily_costs : Array[Double] = []
+  let daily_calls : Array[Double] = []
   let mut active_days = 0
   let mut streak_days = 0
   let mut cur_streak = 0
-  let mut people_count = 0
   let mut best_cost = 0.0
+  let mut best_calls = 0.0
+  let mut best_calls_date = ""
+  let mut best_calls_text = ""
+  let mut first_day_label = ""
 
-  if ws_id != "" {
-    // Stations online / total
-    let st_args = collections::ordered_map_from_array([("scope", codec::Json::String(ws_id))])
-    match src.topic("stations", st_args).get().value {
-      Some(codec::Json::Array(arr)) => {
-        machines_total = arr.length()
-        for s in arr {
-          if settings::flag(Some(s), "online") {
-            machines_online += 1
-          }
-        }
-      }
-      _ => ()
-    }
+  let viewer_scope_key = if ws_id != "" && me_key != "" { ws_id + "\u{1}" + me_key } else { "" }
+  let identity_pending = workspace_pending || (ws_id != "" && me_key == "")
+  let mut usage_reading = identity_pending
+  let mut usage_partial = false
 
-    // 30-day workspace usage (reported honestly with `usagePeriod: "30d"`)
+  // Hard anti-leak gate: never subscribe to unfiltered workspace usage before `me_key` arrives.
+  if ws_id != "" && me_key != "" {
     let usage_args = collections::ordered_map_from_array([
       ("scope", codec::Json::String(ws_id)),
       ("days", codec::Json::Number(30.0, Option::None)),
+      (
+        "only",
+        codec::Json::Object(
+          collections::ordered_map_from_array([
+            ("list", codec::Json::String("people")),
+            ("key", codec::Json::String(me_key)),
+          ]),
+        ),
+      ),
+      ("autoToOwner", codec::Json::True),
     ])
     let usage = src.topic("usage", usage_args).get().value
-    if usage is Some(_) && !settings::flag(usage, "empty") {
-      // Summary figures: real total tokens (e.g. "18.3 亿")
-      match settings::field(usage, "summary") {
-        Some(sum) => {
-          let figs = settings::items(Some(sum), "figures")
-          if !figs.is_empty() {
-            let v0 = words::js_space_trim(settings::text(Some(figs[0]), "value"))
-            if v0 != "" && v0 != "0" {
-              total_tokens_label = recap_clean_label(v0, 32)
-            }
-          }
-        }
-        Option::None => ()
-      }
-
-      // Tiles: estimated cost, optional token tile fallback, and model call count (e.g. "5,830 次")
-      let tiles = settings::items(usage, "tiles")
-      for tile in tiles {
-        let tv = words::js_space_trim(settings::text(Some(tile), "value"))
-        let tl = words::js_space_trim(settings::text(Some(tile), "label"))
-        let is_token_tile = tl.contains("token") || tl.contains("Token") || tl.contains("TOKEN")
-        if tv != "" && tv != "$0" && tv != "0" {
-          if estimated_cost == "" && (tv.contains("$") || tv.contains("¥")) {
-            estimated_cost = recap_clean_label(tv, 24)
-          } else if is_token_tile && total_tokens_label == "" {
-            total_tokens_label = recap_clean_label(tv, 32)
-          } else if !is_token_tile && total_calls_label == "" && !tv.contains("$") && !tv.contains("¥") && !tv.contains("%") {
-            total_calls_label = recap_clean_label(tv, 32)
-          }
-        }
-      }
-
-      // Lists: models, top chats (top 3 valid non-deleted), and people count
+    let wait = settings::field(usage, "wait")
+    let wait_reading = settings::flag(wait, "reading")
+    let wait_failing = !settings::items(wait, "failing").is_empty()
+    let details_preparing = settings::flag(usage, "detailsPreparing")
+    let history_reading = settings::flag(usage, "historyReading")
+    let view_partial = settings::flag(usage, "partial")
+    usage_reading = identity_pending || usage is Option::None || details_preparing || wait_reading || history_reading
+    usage_partial = !usage_reading && (wait_failing || view_partial)
+    if !usage_reading && usage is Some(_) && !settings::flag(usage, "empty") {
+      // Lists: personal total tokens (from filtered `people`), top 5 models, and top 3 non-deleted chats
       for list in settings::items(usage, "lists") {
         let key = settings::text(Some(list), "key")
-        if key == "models" {
+        if key == "people" {
+          let items = settings::items(Some(list), "items")
+          let mut matched : Option[codec::Json] = Option::None
+          for item in items {
+            let ik = recap_ascii_lower(words::js_space_trim(settings::text(Some(item), "key")))
+            if ik == me_key {
+              matched = Some(item)
+              break
+            }
+          }
+          let chosen = match matched {
+            Some(it) => Some(it)
+            Option::None => if items.length() == 1 { Some(items[0]) } else { Option::None }
+          }
+          match chosen {
+            Some(it) => {
+              let tt = words::js_space_trim(settings::text(Some(it), "tokensText"))
+              if tt != "" && tt != "0" {
+                total_tokens_label = recap_clean_label(tt, 32)
+              }
+            }
+            Option::None => ()
+          }
+        } else if key == "models" {
           for item in settings::items(Some(list), "items") {
             if models.length() >= 5 {
               break
@@ -306,17 +370,38 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
               }
             }
           }
-        } else if key == "people" {
-          people_count = settings::items(Some(list), "items").length()
         }
       }
 
-      // Daily: busiest date + costText, active days, longest streak, and normalized bars
+      // Tiles strictly by index: [0] estimated cost (only currency values; never write
+      // "未计价"/"Unpriced" into `total_calls_label`), [1] model calls, [2..] token tiles (ignored;
+      // total tokens come exclusively from the filtered personal `people` item).
+      let tiles = settings::items(usage, "tiles")
+      let mut tile_idx = 0
+      for tile in tiles {
+        let tv = words::js_space_trim(settings::text(Some(tile), "value"))
+        if tile_idx == 0 {
+          if tv != "" && tv != "$0" && tv != "0" && (tv.contains("$") || tv.contains("¥")) {
+            estimated_cost = recap_clean_label(tv, 24)
+          }
+        } else if tile_idx == 1 {
+          if tv != "" && tv != "0" && !tv.contains("$") && !tv.contains("¥") && !tv.contains("%") {
+            total_calls_label = recap_clean_label(tv, 32)
+          }
+        }
+        tile_idx += 1
+      }
+
+      // Daily: busiest date + costText/callsText, active days (cost > 0 || calls > 0), longest streak
       for day in settings::items(usage, "daily") {
+        let raw_day = words::js_space_trim(settings::text(Some(day), "day"))
         let cost = settings::number(Some(day), "cost")
+        let calls = settings::number(Some(day), "calls")
         let c = if cost > 0.0 { cost } else { 0.0 }
+        let k = if calls > 0.0 { calls } else { 0.0 }
         daily_costs.push(c)
-        if c > 0.0 {
+        daily_calls.push(k)
+        if c > 0.0 || k > 0.0 {
           active_days += 1
           cur_streak += 1
           if cur_streak > streak_days {
@@ -325,68 +410,78 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
         } else {
           cur_streak = 0
         }
+        let lbl = words::js_space_trim(settings::text(Some(day), "label"))
+        let day_label = if lbl != "" { lbl } else { raw_day }
+        if first_day_label == "" && day_label != "" {
+          first_day_label = day_label
+        }
         if c > best_cost {
           best_cost = c
-          let lbl = words::js_space_trim(settings::text(Some(day), "label"))
-          let raw_day = words::js_space_trim(settings::text(Some(day), "day"))
-          busiest_date = if lbl != "" { lbl } else { raw_day }
+          busiest_date = day_label
           busiest_cost = words::js_space_trim(settings::text(Some(day), "costText"))
         }
+        if k > best_calls {
+          best_calls = k
+          best_calls_date = day_label
+          let ct = words::js_space_trim(settings::text(Some(day), "callsText"))
+          best_calls_text = if ct != "" { ct } else { recap_format_count(k.to_int()) }
+        }
+      }
+      if best_cost <= 0.0 && best_calls > 0.0 {
+        busiest_date = best_calls_date
+        busiest_cost = best_calls_text
       }
     }
-
-    // 30-day workspace workload -> total agent work hours
-    let workload = src.topic("usageWorkload", usage_args).get().value
-    if workload is Some(_) && !settings::flag(workload, "empty") {
-      let buckets = sfbase::workload_buckets_of(workload)
-      if !buckets.is_empty() {
-        let mut step_h = 6.0
-        if buckets.length() >= 2 {
-          let t0 = buckets[0].at
-          let t1 = buckets[1].at
-          if t1 > t0 {
-            let dh = (t1 - t0) / 3600000.0
-            step_h = if dh < 0.25 { 0.25 } else if dh > 24.0 { 24.0 } else { dh }
-          }
-        }
-        let mut agent_hours = 0.0
-        let mut total_hours = 0.0
-        for b in buckets {
-          let a = b.agent
-          let j = b.job
-          let t = b.task
-          let a_pos = if a > 0.0 { a } else { 0.0 }
-          let j_pos = if j > 0.0 { j } else { 0.0 }
-          let t_pos = if t > 0.0 { t } else { 0.0 }
-          agent_hours += a_pos / 1000.0 * step_h
-          total_hours += (a_pos + j_pos + t_pos) / 1000.0 * step_h
-        }
-        let raw_hours = if agent_hours > 0.0 { agent_hours } else { total_hours }
-        work_hours_label = recap_format_work_hours(raw_hours)
-      }
-    }
-
-    // Earliest / latest local prompt time from existing chats & archive topics (05:00 day boundary)
-    let prompt_ts : Array[Double] = []
-    recap_collect_topic_ms(src.topic("chats", st_args).get().value, prompt_ts)
-    recap_collect_topic_ms(src.topic("archive", st_args).get().value, prompt_ts)
-    let (ep, lp) = recap_prompt_window_of_ms(prompt_ts)
-    earliest_prompt = ep
-    latest_prompt = lp
   }
 
   let daily_bars : Array[Double] = []
-  for c in daily_costs {
-    if best_cost > 0.0 {
-      daily_bars.push(c / best_cost)
-    } else {
+  if best_cost > 0.0 {
+    for i in 0..<daily_costs.length() {
+      let c = daily_costs[i]
+      if c > 0.0 {
+        daily_bars.push(sf::dmax(0.05, c / best_cost))
+      } else if i < daily_calls.length() && daily_calls[i] > 0.0 {
+        daily_bars.push(sf::dmax(0.05, if best_calls > 0.0 { daily_calls[i] / best_calls * 0.25 } else { 0.05 }))
+      } else {
+        daily_bars.push(0.0)
+      }
+    }
+  } else if best_calls > 0.0 {
+    for k in daily_calls {
+      daily_bars.push(if k > 0.0 { sf::dmax(0.05, k / best_calls) } else { 0.0 })
+    }
+  } else {
+    for _ in daily_costs {
       daily_bars.push(0.0)
     }
   }
 
-  let has_usage = !models.is_empty() || estimated_cost != "" || total_tokens_label != "" || busiest_date != "" || longest_title != "" || active_days > 0 || work_hours_label != ""
-  let has_real = machines_total > 0 || has_usage || earliest_prompt != "" || latest_prompt != ""
-  if !has_real {
+  let has_usage = !models.is_empty() || estimated_cost != "" || total_tokens_label != "" || busiest_date != "" || longest_title != "" || active_days > 0
+  if !has_usage {
+    let sig = recap_build_render_sig(
+      true,
+      viewer_scope_key,
+      usage_reading,
+      usage_partial,
+      first_day_label,
+      name,
+      workspace_name,
+      "",
+      "",
+      "",
+      0,
+      0,
+      "",
+      0.0,
+      "",
+      "",
+      "",
+      "",
+      [],
+      [],
+      [],
+      "",
+    )
     return RecapSummary::{
       name: name,
       workspace_name: workspace_name,
@@ -412,7 +507,12 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       longest_meta: "",
       has_usage: false,
       is_example: true,
+      viewer_scope_key: viewer_scope_key,
+      usage_reading: usage_reading,
+      usage_partial: usage_partial,
+      first_day_label: first_day_label,
       json: "",
+      render_sig: sig,
     }
   }
 
@@ -423,17 +523,11 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   if has_usage {
     fields.push(("usagePeriod", codec::Json::String("30d")))
   }
+  if usage_partial {
+    fields.push(("partial", codec::Json::True))
+  }
   if busiest_date != "" {
     fields.push(("busiestDate", codec::Json::String(busiest_date)))
-  }
-  if work_hours_label != "" {
-    fields.push(("workHours", codec::Json::String(work_hours_label)))
-  }
-  if earliest_prompt != "" {
-    fields.push(("earliestPrompt", codec::Json::String(earliest_prompt)))
-  }
-  if latest_prompt != "" {
-    fields.push(("latestPrompt", codec::Json::String(latest_prompt)))
   }
   if !models.is_empty() {
     let arr : Array[codec::Json] = []
@@ -462,13 +556,6 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     }
     fields.push(("usage", codec::Json::Object(collections::ordered_map_from_array(uf))))
   }
-  if machines_total > 0 || machines_online > 0 {
-    let cf : Array[(String, codec::Json)] = [
-      ("machinesOnline", codec::Json::Number(machines_online.to_double(), Option::None)),
-      ("machinesUsed", codec::Json::Number(machines_total.to_double(), Option::None)),
-    ]
-    fields.push(("compute", codec::Json::Object(collections::ordered_map_from_array(cf))))
-  }
   if longest_title != "" {
     let hf : Array[(String, codec::Json)] = [
       (
@@ -485,11 +572,35 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   }
 
   let json = codec::Json::Object(collections::ordered_map_from_array(fields)).stringify()
+  let render_sig = recap_build_render_sig(
+    false,
+    viewer_scope_key,
+    usage_reading,
+    usage_partial,
+    first_day_label,
+    name,
+    workspace_name,
+    estimated_cost,
+    total_tokens_label,
+    total_calls_label,
+    active_days,
+    streak_days,
+    top_model,
+    top_model_pct,
+    busiest_date,
+    busiest_cost,
+    longest_title,
+    longest_meta,
+    models,
+    top_chats,
+    daily_bars,
+    json,
+  )
   RecapSummary::{
     name: name,
     workspace_name: workspace_name,
-    machines_online: machines_online,
-    machines_total: machines_total,
+    machines_online: 0,
+    machines_total: 0,
     top_model: top_model,
     top_model_pct: top_model_pct,
     total_tokens_label: total_tokens_label,
@@ -497,20 +608,25 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     estimated_cost: estimated_cost,
     busiest_date: busiest_date,
     busiest_cost: busiest_cost,
-    work_hours_label: work_hours_label,
-    earliest_prompt: earliest_prompt,
-    latest_prompt: latest_prompt,
+    work_hours_label: "",
+    earliest_prompt: "",
+    latest_prompt: "",
     models: models,
     top_chats: top_chats,
     daily_bars: daily_bars,
     active_days: active_days,
     streak_days: streak_days,
-    people_count: people_count,
+    people_count: 0,
     longest_title: longest_title,
     longest_meta: longest_meta,
     has_usage: has_usage,
     is_example: false,
+    viewer_scope_key: viewer_scope_key,
+    usage_reading: usage_reading,
+    usage_partial: usage_partial,
+    first_day_label: first_day_label,
     json: json,
+    render_sig: render_sig,
   }
 }
 

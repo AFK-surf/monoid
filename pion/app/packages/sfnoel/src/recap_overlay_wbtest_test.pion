@@ -233,42 +233,29 @@ test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
   recap_reset()
 }
 
-test "recap: usageWorkload aggregates work_hours_label and 05:00 boundary picks earliest/latest prompt" {
+test "recap: personal 30d usage excludes team workload/stations/summary figures and prompt times" {
   recap_reset()
   sf::set_words(sfbase::fill)
   let calls : Array[(String, codec::Json)] = []
   let src = recap_test_source(calls)
   let summary = recap_data_of(src)
-  if summary.total_tokens_label != "18.3 亿" {
-    panic("expected total_tokens_label == \"18.3 亿\" from usage.summary.figures[0], got: \{summary.total_tokens_label}")
+  if summary.total_tokens_label != "988 万" {
+    panic("expected personal total_tokens_label == \"988 万\" from filtered people list, got: \{summary.total_tokens_label}")
   }
-  if summary.total_calls_label != "5,830 次" {
-    panic("expected total_calls_label == \"5,830 次\" from usage.tiles, got: \{summary.total_calls_label}")
+  if summary.total_calls_label != "595 次" {
+    panic("expected personal total_calls_label == \"595 次\" from filtered usage.tiles, got: \{summary.total_calls_label}")
   }
-  if summary.work_hours_label == "" {
-    panic("expected non-empty work_hours_label from usageWorkload(30d) fixture")
+  if summary.work_hours_label != "" {
+    panic("expected empty work_hours_label in personal-only recap, got: \{summary.work_hours_label}")
   }
-  if !summary.json.contains("\"workHours\"") {
-    panic("expected RecapSummary.json to include workHours, got: \{summary.json}")
+  if summary.machines_total != 0 || summary.machines_online != 0 || summary.people_count != 0 {
+    panic("expected zero team machines/people_count in personal-only recap")
   }
-  // Verify 05:00 day boundary: 06:24 beats 09:10 as earliest, and 02:38 beats 23:40 as latest
-  let base_ms = 1765756800000.0
-  let off_ms = hostapi::utc_offset_min(base_ms).to_double() * 60000.0
-  let mk_local = fn(hh : Int, mm : Int) -> Double {
-    base_ms - off_ms + (hh * 60 + mm).to_double() * 60000.0
+  if summary.json.contains("\"workHours\"") || summary.json.contains("\"compute\"") || summary.json.contains("\"earliestPrompt\"") || summary.json.contains("\"latestPrompt\"") {
+    panic("RecapSummary.json must not include team workHours/compute or prompt times, got: \{summary.json}")
   }
-  let (earliest, latest) = recap_prompt_window_of_ms([
-    0.0,
-    mk_local(9, 10),
-    mk_local(6, 24),
-    mk_local(23, 40),
-    mk_local(2, 38),
-  ])
-  if earliest != "06:24" {
-    panic("expected earliest prompt 06:24, got \{earliest}")
-  }
-  if latest != "02:38" {
-    panic("expected latest prompt 02:38 (post-midnight > 23:40), got \{latest}")
+  if summary.earliest_prompt != "" || summary.latest_prompt != "" {
+    panic("expected empty earliest_prompt/latest_prompt, got \{summary.earliest_prompt}..\{summary.latest_prompt}")
   }
   recap_reset()
 }
@@ -1585,5 +1572,1374 @@ test "recap: cover card pills fit inside 320x568 with zero overlap and dark seco
       panic("\{tag}: cover This year pill must use dark translucent ground 0x0A10226B")
     }
     recap_cleanup(prev_host)
+  }
+}
+
+test "recap: personal isolation subscribes only to personal usage, never chats/workload/archive/stations, and hides emails" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let asked : Array[(String, collections::OrderedMap[String, codec::Json])] = []
+  let me_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin@Example.com")),
+    ("email", codec::Json::String("Lin@Example.com")),
+  ]))
+  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("summary", codec::Json::Object(collections::ordered_map_from_array([
+      ("figures", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("label", codec::Json::String("累计 token")),
+          ("value", codec::Json::String("99.9 亿")),
+        ])),
+      ])),
+    ]))),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("320 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("810 万"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输出 token")), ("value", codec::Json::String("40 万"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("title", codec::Json::String("Lin")),
+            ("tokensText", codec::Json::String("850 万")),
+          ])),
+        ])),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("models")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("title", codec::Json::String("Opus 5.5")),
+            ("share", codec::Json::Number(0.8, Option::None)),
+            ("costText", codec::Json::String("$34")),
+          ])),
+        ])),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("chats")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("title", codec::Json::String("Lin Personal Chat")),
+            ("costText", codec::Json::String("$20")),
+            ("tokensText", codec::Json::String("400 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-01")),
+        ("label", codec::Json::String("10/1")),
+        ("cost", codec::Json::Number(12.0, Option::None)),
+        ("costText", codec::Json::String("$12")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-30")),
+        ("label", codec::Json::String("10/30")),
+        ("cost", codec::Json::Number(30.0, Option::None)),
+        ("costText", codec::Json::String("$30")),
+      ])),
+    ])),
+  ]))
+  let ws_val = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", me_val),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      asked.push((name, params))
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([me_val])), error: Option::None, version: 1 }
+      } else if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      } else if name == "chats" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([]))]))), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  let mut saw_usage = false
+  for a in asked {
+    if a.0 == "usageWorkload" || a.0 == "archive" || a.0 == "stations" || a.0 == "chats" {
+      panic("personal recap must never subscribe to \{a.0}")
+    }
+    if a.0 == "usage" {
+      saw_usage = true
+      if a.1.get("autoToOwner") != Some(codec::Json::True) {
+        panic("usage subscription must set autoToOwner: true")
+      }
+      match a.1.get("only") {
+        Some(codec::Json::Object(om)) => {
+          if om.get("list") != Some(codec::Json::String("people")) || om.get("key") != Some(codec::Json::String("lin@example.com")) {
+            panic("usage only filter mismatch")
+          }
+        }
+        _ => panic("usage subscription must pass only: {list: people, key: lin@example.com}")
+      }
+    }
+  }
+  if !saw_usage {
+    panic("expected usage subscription")
+  }
+  if summary.earliest_prompt != "" || summary.latest_prompt != "" || summary.json.contains("\"earliestPrompt\"") || summary.json.contains("\"latestPrompt\"") {
+    panic("expected no earliest/latest prompt in summary or json, got: \{summary.json}")
+  }
+  if summary.name != "Lin" || summary.name.contains("@") {
+    panic("expected email local part \"Lin\" without domain, got \"\{summary.name}\"")
+  }
+  if summary.total_tokens_label != "850 万" {
+    panic("expected personal 30d tokens \"850 万\", not summary figure \"99.9 亿\", got \"\{summary.total_tokens_label}\"")
+  }
+  if summary.work_hours_label != "" || summary.people_count != 0 {
+    panic("expected empty work_hours_label and zero people_count")
+  }
+  // Verify rendered poster shows Lin and never shows @example.com or member count
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1695@stillfail",
+  )
+  t.draw()
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains("Lin") || txt.contains("@example.com") || txt.contains("位成员") {
+    panic("poster must show Lin without email domain or member count, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: anti-leak gate skips usage until me arrives, then fallback card refreshes reactively" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let me_arrived = signals::signal(false, same=fn(a, b) { a == b })
+  let usage_asked_before_me = [0]
+  let ws_no_acct = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaces" {
+        if me_arrived.get() {
+          (base.topic_read)(name, params)
+        } else {
+          sfbase::Topic::{ value: Some(ws_no_acct), error: Option::None, version: 1 }
+        }
+      } else if name == "accounts" {
+        if me_arrived.get() {
+          (base.topic_read)(name, params)
+        } else {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+      } else if name == "usage" {
+        if !me_arrived.untracked() {
+          usage_asked_before_me[0] += 1
+        }
+        (base.topic_read)(name, params)
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1735@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if usage_asked_before_me[0] != 0 {
+    panic("must never subscribe to usage before me arrives, got \{usage_asked_before_me[0]} calls")
+  }
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected fallback recap open")
+  }
+  if !sess.summary.is_example {
+    panic("expected example summary while me is pending")
+  }
+  let before_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  me_arrived.set(true)
+  t.frames(3)
+  if sess.summary.is_example {
+    panic("expected fallback card summary to refresh once me arrives")
+  }
+  let after_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if after_txt == before_txt || !after_txt.contains("988 万") {
+    panic("expected fallback card UI to re-render with personal data (988 万), got: \{after_txt}")
+  }
+  recap_reset()
+}
+
+test "recap: multi-account isolation never falls back to another account when active ws_id is unready" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let asked : Array[(String, collections::OrderedMap[String, codec::Json])] = []
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let acct_b = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+    ("email", codec::Json::String("lin@example.com")),
+  ]))
+  // Account A has ws-a loaded; ws-b belongs to an unready group without an account object yet
+  let ws_multi = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws-a")),
+          ("name", codec::Json::String("TeamA")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws-b")),
+          ("name", codec::Json::String("TeamB")),
+        ])),
+      ])),
+      ("loaded", codec::Json::False),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      asked.push((name, params))
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_multi), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a, acct_b])), error: Option::None, version: 1 }
+      } else if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-b"))]))), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  for a in asked {
+    if a.0 == "usage" {
+      panic("must never subscribe to usage using another account when ws-b is unready")
+    }
+  }
+  if !summary.is_example || summary.name == "Alex" {
+    panic("must not leak account A (Alex) into unready workspace ws-b, got name=\{summary.name}")
+  }
+  recap_reset()
+}
+
+test "recap: total_tokens_label never falls back to input-only tile when people item lacks tokensText" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$20"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("120 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("400 万"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(20.0, Option::None)), ("costText", codec::Json::String("$20"))])),
+    ])),
+  ]))
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.total_tokens_label != "" {
+    panic("total_tokens_label must not fall back to input-only tile, got \{summary.total_tokens_label}")
+  }
+  if summary.total_calls_label != "120 次" {
+    panic("expected total_calls_label 120 次, got \{summary.total_calls_label}")
+  }
+  recap_reset()
+}
+
+test "recap: zero-cost unpriced models still count active_days, streak_days, and busiest_date by calls" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$0"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("95 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("120 万"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("tokensText", codec::Json::String("135 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-01")), ("label", codec::Json::String("10/1")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(20.0, Option::None)), ("callsText", codec::Json::String("20 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-02")), ("label", codec::Json::String("10/2")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(55.0, Option::None)), ("callsText", codec::Json::String("55 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-03")), ("label", codec::Json::String("10/3")), ("cost", codec::Json::Number(0.0, Option::None)), ("calls", codec::Json::Number(20.0, Option::None)), ("callsText", codec::Json::String("20 次"))])),
+    ])),
+  ]))
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.is_example || summary.active_days != 3 || summary.streak_days != 3 {
+    panic("expected active_days=3 streak_days=3 for unpriced calls, got active=\{summary.active_days} streak=\{summary.streak_days}")
+  }
+  if summary.busiest_date != "10/2" || summary.busiest_cost != "55 次" {
+    panic("expected busiest 10/2 (55 次), got \{summary.busiest_date} (\{summary.busiest_cost})")
+  }
+  if summary.total_calls_label != "95 次" || summary.total_tokens_label != "135 万" {
+    panic("expected calls 95 次 & tokens 135 万, got \{summary.total_calls_label} / \{summary.total_tokens_label}")
+  }
+  recap_reset()
+}
+
+test "recap: personal poster renders cleanly across desktop, mobile, and 320x568 at 1.3x font scale" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let cases : Array[(Double, Double, Int, Double)] = [
+    (1280.0, 800.0, 0, 1.0),
+    (390.0, 844.0, 2, 1.0),
+    (320.0, 568.0, 2, 1.3),
+  ]
+  for c in cases {
+    let (w, h, platform, fs) = c
+    recap_reset()
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=w,
+      h=h,
+      platform=platform,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1865@stillfail",
+    )
+    t.set_font_scale(fs)
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.frames(2)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      recap_reset()
+      panic("poster \{w}x\{h}@\{fs} words_over_now: \{msg}")
+    }
+    if w == 320.0 {
+      let words = t.words()
+      let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+      if !txt.contains("Token 总量") || !txt.contains("Opus 5.5") {
+        recap_reset()
+        panic("poster 320x568@1.3x truncated compact tile labels/values: \{txt}")
+      }
+      for it in words {
+        let (lbl, rx, ry, rw, rh, _) = it
+        if rx < -0.5 || rx + rw > 320.5 {
+          recap_reset()
+          panic("poster 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+        }
+        if ry < -0.5 || ry + rh > 568.5 {
+          recap_reset()
+          panic("poster 320x568@1.3x vertical overflow on \{lbl}: y=\{ry} h=\{rh}")
+        }
+      }
+    }
+    recap_reset()
+  }
+}
+
+test "recap: identity switch A -> B pending -> B zero-usage clears A snapshot and blocks export on fallback and native year views" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let acct_b = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+    ("email", codec::Json::String("lin@example.com")),
+  ]))
+  let usage_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$88"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("400 次"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("alex@example.com")),
+            ("tokensText", codec::Json::String("600 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-01")),
+        ("label", codec::Json::String("10/1")),
+        ("cost", codec::Json::Number(88.0, Option::None)),
+        ("costText", codec::Json::String("$88")),
+      ])),
+    ])),
+  ]))
+  let usage_empty = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::True),
+    ("detailsPreparing", codec::Json::False),
+  ]))
+  // mode: 0 = A real, 1 = B pending (ws-b without account), 2 = B zero-usage
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    let log : Array[String] = []
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player(log))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let stage = signals::signal(0, same=fn(a, b) { a == b })
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let st = stage.get()
+        if name == "prefs" {
+          let ws = if st == 0 { "ws-a" } else { "ws-b" }
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))]))), error: Option::None, version: st + 1 }
+        } else if name == "workspaces" {
+          let ws_val = if st == 0 {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_a),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+            ])
+          } else if st == 1 {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_a),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-b")), ("name", codec::Json::String("Beta"))]))])),
+                ("loaded", codec::Json::False),
+              ])),
+            ])
+          } else {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_b),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-b")), ("name", codec::Json::String("Beta"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+            ])
+          }
+          sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: st + 1 }
+        } else if name == "accounts" {
+          let av = if st == 2 { codec::Json::Array([acct_a, acct_b]) } else { codec::Json::Array([acct_a]) }
+          sfbase::Topic::{ value: Some(av), error: Option::None, version: st + 1 }
+        } else if name == "usage" {
+          if st == 0 {
+            sfbase::Topic::{ value: Some(usage_a), error: Option::None, version: 1 }
+          } else {
+            sfbase::Topic::{ value: Some(usage_empty), error: Option::None, version: st + 1 }
+          }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1960@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    let sess = match recap_session.untracked() {
+      Some(s) => s
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("expected recap open")
+      }
+    }
+    if is_native {
+      match sess.native {
+        Some(nat) => {
+          nat.open_year()
+          t.run_for(ui::move_most_ms)
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected native playback")
+        }
+      }
+    }
+    if sess.summary.is_example || sess.summary.estimated_cost != "$88" || sess.summary.name != "Alex" {
+      recap_cleanup(prev_host)
+      panic("expected A real data ($88, Alex), got cost=\{sess.summary.estimated_cost} name=\{sess.summary.name}")
+    }
+    // Switch to B pending: A's snapshot must be cleared immediately and export blocked
+    stage.set(1)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || !sess.summary.usage_reading || sess.summary.estimated_cost != "" || sess.summary.name == "Alex" {
+      recap_cleanup(prev_host)
+      panic("identity switch to B pending must clear A immediately, got cost=\{sess.summary.estimated_cost} reading=\{sess.summary.usage_reading} name=\{sess.summary.name}")
+    }
+    let pending_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if !pending_txt.contains(sf::t("web-main.recap.loading")) {
+      recap_cleanup(prev_host)
+      panic("expected loading copy while usage_reading is true during identity switch, got: \{pending_txt}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("recap_export_poster_3x must be blocked while usage_reading is true")
+    }
+    // Transition to B zero-usage: must show Lin empty state and never retain A
+    stage.set(2)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || sess.summary.usage_reading || sess.summary.name != "Lin" || sess.summary.json.contains("Alex") || sess.summary.json.contains("$88") {
+      recap_cleanup(prev_host)
+      panic("B zero-usage must show Lin empty state without A data, got name=\{sess.summary.name} json=\{sess.summary.json}")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: multi-station wait.reading blocks partial totals and export; wait.failing shows partial badge without leaking station names" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let reading_phase = signals::signal(true, same=fn(a, b) { a == b })
+  let make_usage = fn(reading : Bool) -> codec::Json {
+    let failing = if reading {
+      codec::Json::Array([])
+    } else {
+      codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("station", codec::Json::String("secret-station-9")),
+          ("error", codec::Json::String("ECONNREFUSED 10.0.0.9")),
+        ])),
+      ])
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("empty", codec::Json::False),
+      ("detailsPreparing", codec::Json::False),
+      ("wait", codec::Json::Object(collections::ordered_map_from_array([
+        ("reading", if reading { codec::Json::True } else { codec::Json::False }),
+        ("failing", failing),
+      ]))),
+      ("tiles", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("210 次"))])),
+      ])),
+      ("lists", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("people")),
+          ("items", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([
+              ("key", codec::Json::String("lin@example.com")),
+              ("tokensText", codec::Json::String("500 万")),
+            ])),
+          ])),
+        ])),
+      ])),
+      ("daily", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("day", codec::Json::String("2026-10-05")),
+          ("label", codec::Json::String("10/5")),
+          ("cost", codec::Json::Number(42.0, Option::None)),
+          ("costText", codec::Json::String("$42")),
+        ])),
+      ])),
+    ]))
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        let r = reading_phase.get()
+        sfbase::Topic::{ value: Some(make_usage(r)), error: Option::None, version: if r { 1 } else { 2 } }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2050@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
+    recap_reset()
+    panic("wait.reading must suppress partial totals, got reading=\{sess.summary.usage_reading} cost=\{sess.summary.estimated_cost}")
+  }
+  let reading_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !reading_txt.contains(sf::t("web-main.recap.loading")) {
+    recap_reset()
+    panic("expected loading copy while wait.reading is true, got: \{reading_txt}")
+  }
+  recap_export_poster_3x(sess, false)
+  if sess.exporting.untracked() {
+    recap_reset()
+    panic("export must be blocked while wait.reading is true")
+  }
+  reading_phase.set(false)
+  t.frames(3)
+  if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
+    recap_reset()
+    panic("wait.failing after reading must set usage_partial=true with $42, got partial=\{sess.summary.usage_partial} cost=\{sess.summary.estimated_cost}")
+  }
+  if !sess.summary.json.contains("\"partial\":true") {
+    recap_reset()
+    panic("expected partial:true in RecapSummary.json, got \{sess.summary.json}")
+  }
+  if sess.summary.first_day_label != "10/5" {
+    recap_reset()
+    panic("expected first_day_label == 10/5, got \{sess.summary.first_day_label}")
+  }
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains(sf::t("web-main.recap.window30dPartial")) || !txt.contains("10/5") {
+    recap_reset()
+    panic("expected partial window label and first_day_label 10/5 in poster, got: \{txt}")
+  }
+  if txt.contains("secret-station-9") || txt.contains("ECONNREFUSED") {
+    recap_reset()
+    panic("poster must never leak station names or raw error messages, got: \{txt}")
+  }
+  // Narrow 320x568 @ 1.3x with usage_partial=true must fit without overflow or station leak
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  let tn = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=320.0,
+    h=568.0,
+    platform=2,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2095@stillfail",
+  )
+  tn.set_font_scale(1.3)
+  tn.draw()
+  recap_open_manual(src=Some(src))
+  tn.run_for(ui::move_most_ms)
+  if !tn.words_over_now().is_empty() {
+    let msg = tn.words_over_now().join("; ")
+    recap_reset()
+    panic("partial 320x568@1.3x words_over_now: \{msg}")
+  }
+  let nwords = tn.words()
+  let ntxt = collections::arr_map(nwords, fn(w) { w.0 }).join("|")
+  if !ntxt.contains(sf::t("web-main.recap.window30dPartial")) {
+    recap_reset()
+    panic("partial 320x568@1.3x missing window30dPartial, got: \{ntxt}")
+  }
+  if ntxt.contains("secret-station-9") || ntxt.contains("ECONNREFUSED") {
+    recap_reset()
+    panic("partial 320x568@1.3x leaked station name or raw error: \{ntxt}")
+  }
+  for it in nwords {
+    let (lbl, rx, _, rw, _, alpha) = it
+    if alpha > 0.05 && (rx < -0.5 || rx + rw > 320.5) {
+      recap_reset()
+      panic("partial 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+    }
+  }
+  recap_reset()
+}
+
+test "recap: real unpriced cost null keeps estimated_cost empty, reads calls from tiles[1], and keeps Hero 1 calls subtitle" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let usage_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("未计价"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("55 次"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String("100 万"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("tokensText", codec::Json::String("135 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-02")),
+        ("label", codec::Json::String("10/2")),
+        ("cost", codec::Json::Number(0.0, Option::None)),
+        ("calls", codec::Json::Number(55.0, Option::None)),
+        ("callsText", codec::Json::String("55 次调用")),
+      ])),
+    ])),
+  ]))
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.estimated_cost != "" {
+    panic("unpriced tiles[0] must keep estimated_cost empty, got \{summary.estimated_cost}")
+  }
+  if summary.total_calls_label != "55 次" {
+    panic("expected total_calls_label == 55 次 from tiles[1], got \{summary.total_calls_label}")
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2135@stillfail",
+  )
+  t.draw()
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains("135 万") || !txt.contains("55 次") || txt.contains("未计价") {
+    panic("unpriced Hero 1 must show tokens (135 万) and calls subtitle (55 次) without 未计价, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: native 3D year view fits 320x568@1.3x and 768x800@1.0x with zero overflow and visible action pills" {
+  let cases : Array[(Double, Double, Int, Double)] = [
+    (320.0, 568.0, 2, 1.3),
+    (768.0, 800.0, 0, 1.0),
+  ]
+  for c in cases {
+    let (w, h, platform, fs) = c
+    let tag = "native-year-\{w.to_int()}x\{h.to_int()}@\{fs}"
+    let (t, nat, prev_host) = recap_open_native_at(w, h, platform, fs, 2155)
+    nat.open_year()
+    t.frames(4)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      recap_cleanup(prev_host)
+      panic("\{tag}: words_over_now: \{msg}")
+    }
+    let panel_left = if w < 720.0 { 0.0 } else { w - sf::dmin(560.0, w * 0.46) }
+    for it in t.words() {
+      let (lbl, rx, _, rw, _, alpha) = it
+      if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: horizontal overflow on \{lbl}: x=\{rx} w=\{rw} (viewport \{w})")
+      }
+      if w == 768.0 && alpha > 0.05 && (rx < panel_left - 0.5 || rx + rw > 768.5) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: word \{lbl} outside right panel bounds [\{panel_left}, 768]: x=\{rx} w=\{rw}")
+      }
+    }
+    let mut txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    for want in ["$50", "988 万", "林"] {
+      if !txt.contains(want) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: expected personal data word \"\{want}\" in year view, got: \{txt}")
+      }
+    }
+    let back_btn = match recap_find_button(t, sf::t("web-main.recap.yearBack")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: yearBack button missing")
+      }
+    }
+    let save_btn = match recap_find_button(t, sf::t("web-main.recap.savePoster3x")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: savePoster3x button missing")
+      }
+    }
+    if !recap_rect_in_viewport(back_btn, w, h) || !recap_rect_in_viewport(save_btn, w, h) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: year action pills outside viewport (\{w}x\{h}): back=(\{back_btn.0},\{back_btn.1},\{back_btn.2},\{back_btn.3}) save=(\{save_btn.0},\{save_btn.1},\{save_btn.2},\{save_btn.3})")
+    }
+    let ticks_in_clip = fn(tester : ui::Tester) -> Bool {
+      for tick_lbl in ["10/1", sf::t("web-main.recap.today")] {
+        let mut ok = false
+        for it in tester.words() {
+          let (lbl, _, ry, _, rh, alpha) = it
+          if alpha > 0.05 && lbl == tick_lbl && ry >= 40.0 && ry + rh <= back_btn.1 + 0.5 {
+            ok = true
+          }
+        }
+        if !ok {
+          return false
+        }
+      }
+      true
+    }
+    if w == 320.0 && !ticks_in_clip(t) {
+      t.wheel(160.0, 260.0, 600.0)
+      t.frames(4)
+      txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    }
+    if !txt.contains("10/1") || !txt.contains(sf::t("web-main.recap.today")) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: expected bottom heatmap ticks (10/1 & today) reachable in year view, got: \{txt}")
+    }
+    if w == 320.0 && !ticks_in_clip(t) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: scrolled bottom ticks (10/1 & today) not inside visible clip [40.0, \{back_btn.1 + 0.5}]")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: same-account reload real -> wait.reading -> confirmed empty clears stale poster and blocks save & copy" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let ws_a = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let usage_real = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$88"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("400 次"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("alex@example.com")),
+            ("tokensText", codec::Json::String("600 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-01")),
+        ("label", codec::Json::String("10/1")),
+        ("cost", codec::Json::Number(88.0, Option::None)),
+        ("costText", codec::Json::String("$88")),
+      ])),
+    ])),
+  ]))
+  let usage_wait = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True), ("failing", codec::Json::Array([]))]))),
+  ]))
+  let usage_empty = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::True),
+    ("detailsPreparing", codec::Json::False),
+  ]))
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    let log : Array[String] = []
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player(log))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let stage = signals::signal(0, same=fn(a, b) { a == b })
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let st = stage.get()
+        if name == "prefs" {
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-a"))]))), error: Option::None, version: 1 }
+        } else if name == "workspaces" {
+          sfbase::Topic::{ value: Some(ws_a), error: Option::None, version: 1 }
+        } else if name == "accounts" {
+          sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+        } else if name == "usage" {
+          let v = if st == 0 { usage_real } else if st == 1 { usage_wait } else { usage_empty }
+          sfbase::Topic::{ value: Some(v), error: Option::None, version: st + 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:2260@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    let sess = match recap_session.untracked() {
+      Some(s) => s
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("expected recap open")
+      }
+    }
+    if is_native {
+      match sess.native {
+        Some(nat) => {
+          nat.open_year()
+          t.run_for(ui::move_most_ms)
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected native playback")
+        }
+      }
+    }
+    if sess.summary.is_example || sess.summary.estimated_cost != "$88" {
+      recap_cleanup(prev_host)
+      panic("expected initial $88 real summary, got cost=\{sess.summary.estimated_cost}")
+    }
+    // Same account enters wait.reading: must clear $88 and block both save and copy
+    stage.set(1)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || !sess.summary.usage_reading || sess.summary.estimated_cost != "" {
+      recap_cleanup(prev_host)
+      panic("same-account wait.reading must clear stale $88, got cost=\{sess.summary.estimated_cost} reading=\{sess.summary.usage_reading}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("save must be blocked during wait.reading")
+    }
+    recap_export_poster_3x(sess, true)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("copy must be blocked during wait.reading")
+    }
+    // Same account confirmed empty: must stay empty (no stale $88) and block both save and copy
+    stage.set(2)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || sess.summary.usage_reading || sess.summary.estimated_cost != "" {
+      recap_cleanup(prev_host)
+      panic("same-account confirmed empty must stay empty without stale $88, got cost=\{sess.summary.estimated_cost}")
+    }
+    let empty_words = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    if !empty_words.contains(sf::t("web-main.recap.noPersonalUsage")) {
+      recap_cleanup(prev_host)
+      panic("confirmed empty state must display noPersonalUsage copy, got: \{empty_words}")
+    }
+    if empty_words.contains(sf::t("web-main.recap.exampleNote")) || empty_words.contains(sf::t("web-main.recap.loading")) {
+      recap_cleanup(prev_host)
+      panic("confirmed empty state must not display exampleNote or loading copy, got: \{empty_words}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("save must be blocked on confirmed empty summary")
+    }
+    recap_export_poster_3x(sess, true)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("copy must be blocked on confirmed empty summary")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: missing pinned workspace or pending prefs/workspaces never borrows sole account A, and confirmed empty workspaces stays non-reading and blocks export" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let ws_only_a = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  // Case 1: pinned to ws-b while only account A's ws-a is in workspaces -> never borrows Alex, usage_reading=true, export blocked
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src_pinned = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-a"))]))), error: Option::None, version: 1 }
+      } else if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_only_a), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t1 = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      sfbase::pin_window_workspace("ws-b")
+      recap_overlay_node(root, src_pinned, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2350@stillfail",
+  )
+  t1.draw()
+  recap_open_manual(src=Some(src_pinned))
+  t1.run_for(ui::move_most_ms)
+  let s1 = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if s1.summary.name != "" || !s1.summary.usage_reading || !s1.summary.is_example {
+    sfbase::window_shells_reset()
+    sfbase::app.picked.set("")
+    recap_reset()
+    panic("missing pinned workspace must not borrow sole account A, got name=\{s1.summary.name} reading=\{s1.summary.usage_reading}")
+  }
+  recap_export_poster_3x(s1, false)
+  recap_export_poster_3x(s1, true)
+  if s1.exporting.untracked() {
+    sfbase::window_shells_reset()
+    sfbase::app.picked.set("")
+    recap_reset()
+    panic("missing pinned workspace must block export")
+  }
+  sfbase::window_shells_reset()
+  sfbase::app.picked.set("")
+  recap_reset()
+
+  // Case 2: confirmed empty workspaces (prefs loaded, workspaces: [], no pin) -> usage_reading=false, is_example=true, name="", export blocked
+  let src_empty_ws = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([]))), error: Option::None, version: 1 }
+      } else if name == "workspaces" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t2 = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src_empty_ws, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2390@stillfail",
+  )
+  t2.draw()
+  recap_open_manual(src=Some(src_empty_ws))
+  t2.run_for(ui::move_most_ms)
+  let s2 = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if s2.summary.usage_reading || !s2.summary.is_example || s2.summary.name != "" {
+    recap_reset()
+    panic("confirmed empty workspaces must have usage_reading=false, is_example=true, name=\"\", got reading=\{s2.summary.usage_reading} ex=\{s2.summary.is_example} name=\{s2.summary.name}")
+  }
+  let empty_ws_words = collections::arr_map(t2.words(), fn(it) { it.0 }).join("|")
+  if !empty_ws_words.contains(sf::t("web-main.recap.noPersonalUsage")) {
+    recap_reset()
+    panic("confirmed empty workspaces must display noPersonalUsage copy, got: \{empty_ws_words}")
+  }
+  if empty_ws_words.contains(sf::t("web-main.recap.exampleNote")) || empty_ws_words.contains(sf::t("web-main.recap.loading")) {
+    recap_reset()
+    panic("confirmed empty workspaces must not display exampleNote or loading copy, got: \{empty_ws_words}")
+  }
+  recap_export_poster_3x(s2, false)
+  recap_export_poster_3x(s2, true)
+  if s2.exporting.untracked() {
+    recap_reset()
+    panic("confirmed empty workspaces must still block export")
+  }
+  recap_reset()
+}
+
+test "recap: structured usage.partial with empty wait.failing shows partial badge without station names, and usage.historyReading blocks export" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let hist_reading = signals::signal(true, same=fn(a, b) { a == b })
+  let make_usage = fn(hr : Bool) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("empty", codec::Json::False),
+      ("detailsPreparing", codec::Json::False),
+      ("historyReading", if hr { codec::Json::True } else { codec::Json::False }),
+      ("partial", codec::Json::True),
+      ("wait", codec::Json::Object(collections::ordered_map_from_array([
+        ("reading", codec::Json::False),
+        ("failing", codec::Json::Array([])),
+      ]))),
+      ("notes", codec::Json::Array([codec::Json::String("secret-offline-station 离线")])),
+      ("tiles", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$42"))])),
+        codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("模型调用")), ("value", codec::Json::String("210 次"))])),
+      ])),
+      ("lists", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("people")),
+          ("items", codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([
+              ("key", codec::Json::String("lin@example.com")),
+              ("tokensText", codec::Json::String("500 万")),
+            ])),
+          ])),
+        ])),
+      ])),
+      ("daily", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("day", codec::Json::String("2026-10-05")),
+          ("label", codec::Json::String("10/5")),
+          ("cost", codec::Json::Number(42.0, Option::None)),
+          ("costText", codec::Json::String("$42")),
+        ])),
+      ])),
+    ]))
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        let hr = hist_reading.get()
+        sfbase::Topic::{ value: Some(make_usage(hr)), error: Option::None, version: if hr { 1 } else { 2 } }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2465@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
+    recap_reset()
+    panic("historyReading: true must set usage_reading=true and suppress totals")
+  }
+  recap_export_poster_3x(sess, false)
+  recap_export_poster_3x(sess, true)
+  if sess.exporting.untracked() {
+    recap_reset()
+    panic("historyReading: true must block save and copy")
+  }
+  hist_reading.set(false)
+  t.run_for(ui::move_most_ms)
+  if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
+    recap_reset()
+    panic("usage.partial with empty wait.failing must set usage_partial=true with $42")
+  }
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains(sf::t("web-main.recap.window30dPartial")) || txt.contains("secret-offline-station") {
+    recap_reset()
+    panic("expected window30dPartial without station name leak, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: unpriced active day (cost=0, calls>0) stays lit (>= 0.05) alongside priced peak day while inactive day stays 0.0" {
+  let base = recap_test_source([])
+  let usage_mixed = codec::Json::Object(collections::ordered_map_from_array([
+    ("empty", codec::Json::False),
+    ("detailsPreparing", codec::Json::False),
+    ("tiles", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::String("$100"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::String("200 次"))])),
+    ])),
+    ("lists", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("people")),
+        ("items", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("tokensText", codec::Json::String("120 万")),
+          ])),
+        ])),
+      ])),
+    ])),
+    ("daily", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-01")),
+        ("label", codec::Json::String("10/1")),
+        ("cost", codec::Json::Number(100.0, Option::None)),
+        ("calls", codec::Json::Number(185.0, Option::None)),
+        ("costText", codec::Json::String("$100")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-02")),
+        ("label", codec::Json::String("10/2")),
+        ("cost", codec::Json::Number(0.0, Option::None)),
+        ("calls", codec::Json::Number(15.0, Option::None)),
+        ("callsText", codec::Json::String("15 次")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-03")),
+        ("label", codec::Json::String("10/3")),
+        ("cost", codec::Json::Number(0.0, Option::None)),
+        ("calls", codec::Json::Number(0.0, Option::None)),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("day", codec::Json::String("2026-10-04")),
+        ("label", codec::Json::String("10/4")),
+        ("cost", codec::Json::Number(0.01, Option::None)),
+        ("calls", codec::Json::Number(2.0, Option::None)),
+        ("costText", codec::Json::String("$0.01")),
+      ])),
+    ])),
+  ]))
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usage" {
+        sfbase::Topic::{ value: Some(usage_mixed), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let s = recap_data_of(src)
+  if s.daily_bars.length() != 4 {
+    panic("expected 4 daily_bars, got \{s.daily_bars.length()}")
+  }
+  if s.daily_bars[0] != 1.0 {
+    panic("expected peak priced day bar == 1.0, got \{s.daily_bars[0]}")
+  }
+  if s.daily_bars[1] < 0.05 {
+    panic("expected unpriced active day (cost=0, calls=15) bar >= 0.05, got \{s.daily_bars[1]}")
+  }
+  if s.daily_bars[2] != 0.0 {
+    panic("expected inactive day (cost=0, calls=0) bar == 0.0, got \{s.daily_bars[2]}")
+  }
+  if s.daily_bars[3] < 0.05 {
+    panic("expected tiny priced day (cost=0.01) bar >= 0.05, got \{s.daily_bars[3]}")
+  }
+  if s.active_days != 3 {
+    panic("expected active_days == 3, got \{s.active_days}")
   }
 }

@@ -102,6 +102,7 @@ pub fn usage_view_core(
   }
   let several = counted_n > 1
   let mut reading = false
+  let mut partial = false
   let mut details_preparing = false
   let mut has_auto_owner = false
   let waiting : Array[String] = []
@@ -274,6 +275,7 @@ pub fn usage_view_core(
         i18n::tr(lang, "core-views.usage.note.offline", [("name", s.name)])
       })
       if !held {
+        partial = true
         continue
       }
     }
@@ -283,6 +285,7 @@ pub fn usage_view_core(
         continue
       }
       UsageRead::Refused(status, msg) => {
+        partial = true
         if status != 404 {
           failing.push((s.address, s.name, msg))
         }
@@ -301,7 +304,11 @@ pub fn usage_view_core(
       continue
     }
     if cj_true(v_doc, "reading") {
-      reading = true
+      if s.online {
+        reading = true
+      } else {
+        partial = true
+      }
     }
     match cj_num(v_doc, "from") {
       Some(from_n) => {
@@ -338,6 +345,7 @@ pub fn usage_view_core(
     match first_detail_day {
       Some(fdd) => {
         if protocol::compare_utf16(fdd, first) > 0 {
+          partial = true
           let (mm, dd) = usage_day_month_day(fdd)
           notes.push(i18n::tr(lang, "core-views.usage.note.partial", [("name", s.name), ("month", mm.to_string()), ("day", dd.to_string())]))
         }
@@ -360,14 +368,8 @@ pub fn usage_view_core(
         ])
       }
       let person = uv_person_shown(raw, me, member_index, lang)
-      let key = match cj_text(person, "email") {
-        Some(em) => em
-        None => match reference {
-          Some(r) => usage_person_ref(r)
-          None => cj_text(person, "id").unwrap_or("")
-        }
-      }
-      (known.is_some(), person, mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+      let key = uv_person_key(person, reference, me)
+      (known.is_some(), person, key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
     let station_profiles_seen : Map[String, Bool] = Map::new()
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
@@ -1428,6 +1430,7 @@ pub fn usage_view_core(
     Some(sn) => {
       let sday = usage_local_day(sn, offset_min)
       if protocol::compare_utf16(sday, first) > 0 {
+        partial = true
         let (mm, dd) = usage_day_month_day(sday)
         final_notes.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.note.since", [("month", mm.to_string()), ("day", dd.to_string())])))
       }
@@ -1474,6 +1477,8 @@ pub fn usage_view_core(
   if details_preparing {
     out.push(("detailsPreparing", base_codec::json_bool(true)))
   }
+  if reading { out.push(("historyReading", base_codec::json_bool(true))) }
+  if partial { out.push(("partial", base_codec::json_bool(true))) }
   if has_auto_owner { out.push(("hasAutoOwner", base_codec::json_bool(true))) }
   match cost_split_opt { Some(cs) => out.push(("costSplit", cs)); None => () }
   out.push(("tiles", base_codec::json_arr(tiles)))
