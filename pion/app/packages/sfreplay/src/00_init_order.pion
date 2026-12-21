@@ -195,6 +195,12 @@ let init_source_3 : Unit = {
     })
   })
   |> ignore
+  core::client.on_topic_delivered(fn(name, value, has_err) {
+    if name == "workspaces" && !has_err {
+      sfbase::workspace_owners_sync_json(value)
+    }
+  })
+  |> ignore
   core::auth_stale_message.v = fn() { sf::t("core-misc.auth.stale") }
   sfbase::mask_vault_all.v = fn() { core::client.mask_scope(core::AuthScope::VaultAll) }
   sfbase::mask_global.v = fn() { core::client.mask_scope(core::AuthScope::Global) }

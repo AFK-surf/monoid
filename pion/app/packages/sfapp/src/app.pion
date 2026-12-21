@@ -1536,6 +1536,9 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           sfbase::workspace_owners_sync_json(ws.0)
           if sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
         })
+        v.reacts(at_start=false, fn() { sfbase::workspace_owners_sync_seq.get() }, fn(_) {
+          if sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
+        })
         // A notification can precede this device's preferences. Resume when their availability changes.
         v.reacts(fn() {
           let prefs = src.topic("prefs", collections::ordered_map_new()).get()
@@ -1706,8 +1709,8 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
         sfpages::screen_node(q, src, at, fn() { sf::PageFrame::{ back: Option::None, top: ui::system_bars().top, foot: nav_foot(), named: false } }, on_close=fn() { lone_closed(q) }, loc="src/sfapp/app.pion@stillfail")
       }
       Some((sfbase::Page::Screen(_), 1)) => {
-        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
-        sf::waiting_node(q, fn(_) { }, loc="src/sfapp/app.pion@stillfail")
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail") |> ignore
+        sf::spinner_node(q, size=18.0, loc="src/sfapp/app.pion@stillfail") |> ignore
       }
       Some((sfbase::Page::Screen(_), _)) => {
         q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
@@ -1748,8 +1751,8 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
         sfdesk::chat_window_node(q, src, r, wid)
       }
       Some((.Chat(_), 1)) => {
-        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
-        sf::waiting_node(q, fn(_) { })
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail") |> ignore
+        sf::spinner_node(q, size=18.0, loc="src/sfapp/app.pion@stillfail") |> ignore
       }
       Some((.Chat(_), _)) => {
         q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore

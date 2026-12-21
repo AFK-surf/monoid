@@ -349,6 +349,101 @@ pub fn screen_node(v : view::View, src : sfbase::Source, at : sfbase::ScreenAt, 
 /// what its 关闭 does where it is not a page of the shell's (a window of its own, a chat's tab); `in_tab`: a tab beside
 /// its chat, `own_bar` the bar's style of a panel it is alone in.
 
+fn screen_blocked_node(root : view::View, at : sfbase::ScreenAt, frame : () -> sf::PageFrame, on_close : Option[() -> Unit], in_tab : Bool, pending : Bool) -> Unit {
+  let lone = on_close is Some(_) && !in_tab
+  let close = fn() {
+    match on_close {
+      Some(f) => f()
+      Option::None => sfbase::close_page(.Screen(at)) |> ignore
+    }
+  }
+  let title = fn() {
+    if at.title != "" { at.title } else { sf::t("android-misc.screen.title") }
+  }
+  root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").clips(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+  root.box(fn(g) {
+    g.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(.Bg) }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+  }, loc="src/sfpages/screen_view.pion@stillfail")
+  |> ignore
+  if !in_tab && !lone {
+    root.on_key(fn(k) {
+      if k.code == ui::key_escape && k.mods == 0 {
+        close()
+        true
+      } else {
+        false
+      }
+    })
+    |> ignore
+  }
+  if !in_tab {
+    let alive = fn() { lone || sfbase::app.nav.top() == .Screen(at) }
+    root.reacts(fn() {
+      guard sf::native_on() else { return Option::None }
+      Some(title())
+    }, fn(now) {
+      guard now is Some(t) else { return }
+      if !sf::native_over_up(t, alive=alive) {
+        return
+      }
+      sf::native_over_act("screen-close", sf::t("android-misc.screen.close"), "close", close, lead=true)
+    })
+  }
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  root.box(fn(p) {
+    p.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").padding(.By(fn() {
+      let f = frame()
+      let end = if !in_tab && sf::native_on() { sf::native_clear() } else { 0.0 }
+      (0.0, f.top, end, f.foot)
+    }), loc="src/sfpages/screen_view.pion@stillfail")
+    |> ignore
+    if !in_tab {
+      p.show(at_once=true, fn() { !sf::native_on() }, fn(bar_wrap) {
+        bar_wrap.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+        sf::viewer_bar_node(
+          bar_wrap,
+          fn() { if lone { "" } else { sf::t("common.back") } },
+          title,
+          fn() { "" },
+          fn() { "" },
+          fn() { false },
+          fn(_) { 1.0 },
+          fn() { 0.0 },
+          fn() { p.window_w() },
+          fn() { sf::page_viewer_ink() },
+          fn(_, _) { },
+          close,
+          tips,
+          loc="src/sfpages/screen_view.pion@stillfail",
+        )
+        |> ignore
+      }, loc="src/sfpages/screen_view.pion@stillfail")
+    }
+    p.box(fn(body) {
+      body.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      if pending {
+        body.box(fn(pill) {
+          sf::style_node(pill, fn() { wait_pill_box() }, in_row=true, loc="src/sfpages/screen_view.pion@stillfail")
+          sf::spinner_node(pill, size=wait_spinner, loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+          sf::words_node(pill, fn() { sf::t("common.connecting") }, fn() { wait_pill_words }, loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+        }, loc="src/sfpages/screen_view.pion@stillfail")
+        |> ignore
+      } else {
+        body.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfpages/screen_view.pion@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/screen_view.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/screen_view.pion@stillfail")
+  |> ignore
+  root.box(fn(t) {
+    t.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+    tips_at.v = Some(t)
+  }, loc="src/sfpages/screen_view.pion@stillfail")
+  |> ignore
+}
+
+///|
 pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::ScreenAt, frame : () -> sf::PageFrame, on_close? : () -> Unit, in_tab? : Bool, own_bar? : Option[() -> ui::Style], tab_pads? : sf::BarEnds, pane_width? : () -> Double, on_window? : () -> Unit, shown? : () -> Bool, loc~ : String = "") -> Unit {
   let in_tab = match in_tab { Some(x) => x, None => false }
   let own_bar = match own_bar { Some(x) => x, None => Option::None }
@@ -364,13 +459,11 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
     let (ws, _) = screen_workspace_and_station(station)
     let owner = sfbase::workspace_owner_of(ws)
     if owner == "\u{3}pending" {
-      root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-      sf::waiting_node(root, fn(_) { }, loc="src/sfpages/screen_view.pion@stillfail")
+      screen_blocked_node(root, at, frame, on_close, in_tab, true)
       return
     }
     if owner == "\u{3}revoked" {
-      root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-      root.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfpages/screen_view.pion@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      screen_blocked_node(root, at, frame, on_close, in_tab, false)
       return
     }
     let s = screen_sess(src, station, screen)
