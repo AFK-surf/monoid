@@ -177,12 +177,12 @@ export function wholeFiles(old: Uint8Array, files: Range[], made: Uint8Array): R
   return out;
 }
 
-/** The blocks old bytes are found by where no whole file was: a run found is at least this long. */
+/** The blocks old bytes are found by where no whole file was: the first match needs a full block. */
 export const BLOCK = 64;
 
 /**
  * `runs` (sorted by `made`, not overlapping) with the stretches of `made` between them that are old bytes as they were,
- * a BLOCK at least, put in: the old blob's BLOCK-aligned blocks are indexed by a rolling hash, which is rolled over each
+ * put in: the old blob's BLOCK-aligned blocks are indexed by a rolling hash, which is rolled over each
  * stretch; a block found there is followed back and forward as far as the bytes agree. What a build changed in a big
  * binary leaves most of it as it was, shifted: those bytes need no search, nor to be sorted for one.
  */
@@ -222,7 +222,29 @@ export function sameBlocks(old: Uint8Array, made: Uint8Array, runs: Run[]): Run[
         const ahead = Math.min(to - p, old.length - o);
         while (len < ahead && made[p + len] === old[o + len]) len++;
         out.push({ made: p - back, old: o - back, len: back + len });
+        // Follow the offset across relocations. Resume hashing at the last exact end (p), even if
+        // the probe went farther: a different offset may match immediately after that end.
+        const off = o - p, limit = p + ahead;
         p += len;
+        let cur = p, bad = 0;
+        while (cur + 16 <= limit && bad < 4) {
+          let eq = 0;
+          for (let k = 0; k < 16; k++) if (old[cur + off + k] === made[cur + k]) eq++;
+          if (eq === 16) {
+            bad = 0;
+            let s = cur, e = cur + 16;
+            while (s > p && made[s - 1] === old[s - 1 + off]) s--;
+            while (e < limit && made[e] === old[e + off]) e++;
+            out.push({ made: s, old: s + off, len: e - s });
+            p = cur = e;
+          } else if (eq >= 8) {
+            bad = 0;
+            cur += 8;
+          } else {
+            bad++;
+            cur += 16;
+          }
+        }
         if (p + B > to) return;
         h = hash(made, p);
       } else {
@@ -242,9 +264,17 @@ export function sameBlocks(old: Uint8Array, made: Uint8Array, runs: Run[]): Run[
   return out;
 }
 
-/** The ranges of an old blob of `size` bytes outside `runs`' files, and how many bytes they hold. */
+/** The ranges to sort. Leave short gaps between runs at the same offset to bsdiff's diff bytes. */
 function outside(size: number, runs: Run[]) {
-  const taken = runs.map((r) => [r.old, r.old + r.len] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const taken = runs.map((r, i) => {
+    let end = r.old + r.len;
+    const next = runs[i + 1];
+    if (next && next.old - next.made === r.old - r.made) {
+      const gap = next.old - end;
+      if (gap > 0 && gap <= 1024) end = next.old;
+    }
+    return [r.old, end] as const;
+  }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const gaps: [number, number][] = [];
   let o = 0, m = 0;
   for (const [start, end] of [...taken, [size, size] as const]) {
@@ -255,7 +285,7 @@ function outside(size: number, runs: Run[]) {
 }
 
 /**
- * The suffix array of the old bytes outside `runs`' files, each suffix by its offset in `old`, I[0] = old.length (the
+ * The suffix array of the old bytes left by `outside`, each suffix by its offset in `old`, I[0] = old.length (the
  * empty suffix), as bsdiff searches it.
  */
 export function sparseSuffixArray(old: Uint8Array, runs: Run[]): Int32Array {
@@ -364,10 +394,10 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
             }
             if (len === oldscore) break;
           } else {
-            // Relocations change a few bytes per instruction group. Keep the offset and recheck halfway through.
+            // Two relocations in four ARM64 instructions can change six bytes. Recheck halfway through.
             let eq = 0;
             for (let k = 0; k < 16; k++) if (old[cur + k] === made[scan + k]) eq++;
-            if (eq >= 12) {
+            if (eq >= 10) {
               misses = 0;
               let step = 8;
               if (run && run.made > scan && run.made - scan < step) step = run.made - scan;

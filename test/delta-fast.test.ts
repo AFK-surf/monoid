@@ -81,11 +81,11 @@ const blobOf = (parts: Buffer[]) => {
 
 test("ARM64-style relocations give the same records and bytes in C and JS", { skip }, () => {
   const old = random(prng(6416), 64 * 1024);
-  for (let changes = 1; changes <= 4; changes++) {
+  for (let changes = 1; changes <= 6; changes++) {
     const made = Buffer.from(old);
     for (let at = 0; at < made.length; at += 16) {
       for (let i = 0; i < changes; i++) {
-        const byte = at + 4 * i;
+        const byte = at + (i < 4 ? 4 * i : 4 * (i - 4) + 1);
         made[byte] = made[byte]! ^ 0x40;
       }
     }
@@ -273,6 +273,32 @@ test("delta-fast --files matches JS wholeFiles + sameBlocks + 4-arg delta-fast b
     const b4 = readFileSync(out4), bf = readFileSync(outFiles);
     assert.ok(bf.equals(b4), `${what}: --files output (${bf.length} B) must match 4-arg output (${b4.length} B) byte for byte`);
   };
+
+  // Follow a negative offset past short edits, then find a new offset within the failed probe.
+  const code = random(prng(170), 1024);
+  const changed = Buffer.from(code.subarray(0, 448));
+  const expected = [{ made: 7, old: 0, len: 64 }];
+  for (let at = 64; at < changed.length; at += 48) {
+    const n = 2 + ((at - 64) / 48) % 3;
+    for (let i = 0; i < n; i++) changed[at + i] = changed[at + i]! ^ 255;
+    expected.push({ made: 7 + at + n, old: at + n, len: 48 - n });
+  }
+  const shifted = Buffer.concat([Buffer.alloc(7), changed, code.subarray(768), Buffer.alloc(90)]);
+  expected.push({ made: 455, old: 768, len: 256 });
+  assert.deepEqual(sameBlocks(code, shifted, []), expected);
+  runBoth("relocations and a new offset", code, shifted, []);
+  checkRecords("relocations and a new offset", code, shifted);
+
+  for (const [gap, shift, sorted] of [[1024, 0, 0], [1025, 0, 1025], [1024, 1, 1024]] as const) {
+    const old = random(prng(170 + gap), 512 + gap);
+    const middle = old.subarray(256, 256 + gap).map((b) => b ^ 255);
+    const made = Buffer.concat([old.subarray(0, 256), middle, Buffer.alloc(shift), old.subarray(256 + gap)]);
+    const runs = sameBlocks(old, made, []);
+    const what = `gap ${gap}, shift ${shift}`;
+    assert.equal(delta.sparseSuffixArray(old, runs).length - 1, sorted, what);
+    runBoth(what, old, made, []);
+    checkRecords(what, old, made);
+  }
 
   const rand = prng(314159);
   // 1) Multi-file with same-prefix tie-breaking (len DESC, at ASC), short files, flat/zero blocks, and shifted large blocks

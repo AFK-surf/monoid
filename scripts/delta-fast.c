@@ -1931,7 +1931,30 @@ static void look_gap(const uint8_t *old, int64_t oldsize, const uint8_t *made, i
       int64_t ahead = (to - p) < (oldsize - o) ? (to - p) : (oldsize - o);
       while (len < ahead && made[p + len] == old[o + len]) len++;
       runs_push(out, (Run){ p - back, o - back, back + len });
+      // Follow the offset across relocations. Resume hashing at the last exact end (p), even if
+      // the probe went farther: a different offset may match immediately after that end.
+      int64_t off = o - p, limit = p + ahead;
       p += len;
+      int64_t cur = p;
+      int bad = 0;
+      while (cur + 16 <= limit && bad < 4) {
+        int eq = 0;
+        for (int k = 0; k < 16; k++) if (old[cur + off + k] == made[cur + k]) eq++;
+        if (eq == 16) {
+          bad = 0;
+          int64_t s = cur, e = cur + 16;
+          while (s > p && made[s - 1] == old[s - 1 + off]) s--;
+          while (e < limit && made[e] == old[e + off]) e++;
+          runs_push(out, (Run){ s, s + off, e - s });
+          p = cur = e;
+        } else if (eq >= 8) {
+          bad = 0;
+          cur += 8;
+        } else {
+          bad++;
+          cur += 16;
+        }
+      }
       if (p + BLOCK > to) return;
       h = roll_hash(made + p, BLOCK);
     } else {
@@ -2161,10 +2184,10 @@ static void bsdiff(Search *S, Chunker *out) {
             }
             if (len == oldscore) break;
           } else {
-            // Relocations change a few bytes per instruction group. Keep the offset and recheck halfway through.
+            // Two relocations in four ARM64 instructions can change six bytes. Recheck halfway through.
             int eq = 0;
             for (int k = 0; k < 16; k++) if (old[cur + k] == made[scan + k]) eq++;
-            if (eq >= 12) {
+            if (eq >= 10) {
               misses = 0;
               int64_t step = 8;
               if (run && run->made > scan && run->made - scan < step) step = run->made - scan;
@@ -2506,7 +2529,15 @@ int main(int argc, char **argv) {
 
   // what of the old blob is outside the runs, and whether that is sorted alone (delta.ts's makeDelta, WHOLE_ENOUGH)
   Span *taken = alloc((size_t)(nruns + 1) * sizeof(Span));
-  for (int64_t i = 0; i < nruns; i++) taken[i] = (Span){ runs[i].old, runs[i].old + runs[i].len };
+  // Leave short gaps between runs at the same offset to bsdiff's diff bytes.
+  for (int64_t i = 0; i < nruns; i++) {
+    int64_t end = runs[i].old + runs[i].len;
+    if (i + 1 < nruns && runs[i + 1].old - runs[i + 1].made == runs[i].old - runs[i].made) {
+      int64_t gap = runs[i + 1].old - end;
+      if (gap > 0 && gap <= 1024) end = runs[i + 1].old;
+    }
+    taken[i] = (Span){ runs[i].old, end };
+  }
   qsort(taken, (size_t)nruns, sizeof(Span), by_start);
   taken[nruns] = (Span){ oldsize, oldsize };
   int64_t o = 0, m = 0;
