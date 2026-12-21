@@ -747,9 +747,13 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if !ci_core && !core_a {
     if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
   }
-  if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
+  // On macOS the read lane runs --feishu-wsr and --r2-parity after its own cases.
+  let on_read_lane = core_a && args.length() == 3 && args[2] == "--without-feishu-group-r2"
+  if !on_read_lane {
+    if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
+  }
   if let Err(e) = run_e2e_step(w, "agent_env_connect_proxy_e2e", test_agent_env_connect_proxy_e2e(w)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "win_native_screen_frames_exit_release_coords", test_win_native_screen_frames_exit_release_coords(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "wave11_signin_interleaved_waitpool_e2e", test_wave11_signin_interleaved_waitpool_e2e(w, base)) { return fail(w, e) }

@@ -1208,12 +1208,22 @@ test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve
 test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and --terminal-hub-tail once, as four parts", () => {
   const build = jobBlock(pipeline, "station-host-macos-build");
   const count = (re: RegExp) => build.split("\n").filter((l) => re.test(l)).length;
-  // (-a and -b are --terminal-hub-core's cases; --read-lane, --linux-desktop-media and --tail-only --terminal-hub-tail's)
-  for (const flag of ["--terminal-hub-core-a", "--terminal-hub-core-b", "--read-lane", "--linux-desktop-media", "--tail-only"]) {
+  for (const flag of ["--terminal-hub-core-a", "--terminal-hub-core-b", "--read-lane", "--linux-desktop-media", "--tail-only", "--feishu-wsr", "--r2-parity"]) {
     assert.equal(count(new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} once`);
   }
   assert.equal(count(/"\$hc_bin" --terminal-hub-(core|tail)( |$)/), 0, "the whole core or tail is not run beside its parts");
   const main = readFileSync(new URL("../pion/station-host/host_connects/tests/src/main.pion", import.meta.url), "utf8");
+  assert.match(build, /TMPDIR="\$hc_a_tmp" "\$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 & p_hc_a=/);
+  const fast = build.slice(build.indexOf("rc_fast=0"), build.indexOf('exit "$rc_fast"'));
+  const flags = [...fast.matchAll(/TMPDIR="\$hc_lane_tmp" "\$hc_bin" (--[\w-]+) \|\| .*rc_fast=1/g)].map((m) => m[1]);
+  assert.deepEqual(flags, ["--read-lane", "--linux-desktop-media", "--feishu-wsr", "--r2-parity"]);
+  const moved = ["feishu_ws_reliability_e2e", "group_connect_parity_e2e", "r2_parity_e2e_all"];
+  const standalone = main.slice(main.indexOf('args[1] == "--feishu-wsr"'), main.indexOf('args[1] == "--wave10b"'));
+  assert.deepEqual([...standalone.matchAll(/match test_(\w+)\(w, base\)/g)].map((m) => m[1]), moved);
+  assert.ok(main.includes('let on_read_lane = core_a && args.length() == 3 && args[2] == "--without-feishu-group-r2"'));
+  const guarded = main.match(/  if !on_read_lane \{\n([\s\S]*?)\n  \}/)?.[1];
+  assert.ok(guarded, "core A leaves the read lane cases out only when requested");
+  assert.deepEqual([...guarded.matchAll(/run_e2e_step\(w, "(\w+)"/g)].map((m) => m[1]), moved);
   const b = main.slice(main.indexOf("fn run_terminal_hub_core_b("), main.indexOf("fn run_terminal_hub_tail("));
   const bCases = [...b.matchAll(/run_e2e_step\(w, "([a-z0-9_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(bCases, ["comma_ws_inflight_and_surface_scope", "wave7b_cc_feishu_failover_e2e", "account_profile_e2e"]);
