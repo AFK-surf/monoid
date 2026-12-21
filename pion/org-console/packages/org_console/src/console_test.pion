@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team", "adopt_preview", "adopt_import", "none_member"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "security", "infra_keys", "accessPromote", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset", "loading", "none", "enroll_ws", "enroll_agents", "enroll_any", "bind_pool", "bind_ws", "team_sub", "binding_member", "binding_team", "binding_role", "binding_owner", "adopt_team", "adopt_preview", "adopt_import", "none_member"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -211,12 +211,12 @@ test "every page, drawer and dialog fits both screens, both themes and every lan
   }
 }
 
-test "the sidebar groups the six pages and the settings, an auditor's without the writes" {
+test "the sidebar groups the seven pages and the settings, an auditor's without the writes" {
   let a = sample("overview", false)
   a.lang = "zh"
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.frame(ms=16.0)
-  for key in ["group.org", "group.infra", "group.governance", "overview", "teams", "workspaces", "infra", "policies", "audit", "settings"] {
+  for key in ["group.org", "security", "group.governance", "overview", "teams", "workspaces", "infra", "policies", "audit", "settings"] {
     if !t.find(tr(a, key)).is_some() { panic("missing " + key) }
   }
   for p in pages {
@@ -869,8 +869,8 @@ test "keys and enrollments point at one workspace or one pool" {
   submit(a)
   let body = get(last(sent), "body")
   if str(body, "mode") != "agent" || str(body, "workspace") != "ws3" || str(body, "days") != "30" || str(body, "pool") != "" { panic(body.stringify()) }
-  ok(a, "{\"key\":\"sfopk_x\",\"id\":\"opk_9\"}")
-  if a.dialog != "once" || str(a.item, "key") != "sfopk_x" { panic("key shown once") }
+  ok(a, "{\"key\":\"demo-key\",\"id\":\"opk_9\"}")
+  if a.dialog != "once" || str(a.item, "key") != "demo-key" { panic("key shown once") }
 }
 
 test "an export cut short says so, and goes on from where it stopped in the same format" {
@@ -1015,8 +1015,9 @@ test "the overview's first steps follow what the organization has, and its quota
   let a = sample("overview_empty", false)
   if !setup_open(a) || first_open(a) != "stepPeople" { panic("day zero") }
   let b = sample("overview", false)
-  if setup_open(b) { panic("set up already") }
-  if quota_page("seats") != "teams" || quota_page("stations") != "infra" || quota_page("rigs") != "policies" { panic("quota pages") }
+  if setup_open(b) || overview_primary(a,true) || overview_primary(a,false) || !overview_primary(b,true) { panic("setup primary action") }
+  if quota_note(b,"stations")!=tr(b,"stationNote").replace("{a}","5").replace("{c}","4").replace("{n}","9").replace("{p}","2") {panic("station counts")}
+  if quota_page("seats") != "teams" || quota_page("stations") != "infra" || quota_page("rigs") != "security" { panic("quota pages") }
   let t = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
   t.frame(ms=16.0)
   t.click(view::Role::Button, label=tr(b, "quota.workspaces") + " 6")
@@ -1159,10 +1160,18 @@ test "the org tree in a workspace grants a department with one check, and change
   a.rules = s.rules
   a.teams = s.teams
   a.spaces = s.spaces
-  // An inherited department checked is raised to admin; a checked one asks before it goes.
+  // An inherited department requires a separate, confirmed promotion.
   let n = sent.length()
   tree_press(a, "ws1", team(a, "t_client"))
-  if str(get(last(sent), "body"), "role_id") != "ws_admin" || sent.length() != n + 1 { panic("raise") }
+  if sent.length()!=n || a.dialog!="" {panic("inherited check wrote")}
+  a.subview="ws"
+  a.sub_id="ws1"
+  open_dialog(a,"accessPromote",json(obj([("id",q("t_client")),("workspace",q("ws1"))])))
+  submit(a)
+  if sent.length()!=n {panic("unconfirmed promotion")}
+  a.checked=true
+  submit(a)
+  if str(last(sent),"method")!="POST" || str(last(sent),"path")!="/v1/orgs/org_demo/bindings" || str(get(last(sent),"body"),"principal_id")!="t_client" || str(get(last(sent), "body"), "role_id") != "ws_admin" || sent.length() != n + 1 { panic("raise") }
   ok(a, "{}")
   ok(a, owner_info)
   for _ in 0..<5 { ok(a, "{}") }
@@ -1398,7 +1407,7 @@ test "what a new organization's first steps and an empty key list offer follows 
   au.info = json("{\"roles\":[\"auditor\"],\"my_permissions\":{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}},\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0}}")
   if setup_open(au) { panic("an auditor's setup") }
   let k = sample("hrView", false)
-  k.page = "settings"
+  stage(k,"infra_keys")
   k.keys = []
   let u = ui::Tester::tree(fn(root) { render(root, k) }, w=1440.0, h=900.0)
   u.frame(ms=250.0)
@@ -1556,15 +1565,15 @@ test "org tree collapses and expands a subtree without changing the selected dep
   a.team_filter = "t_staff"
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.frame(ms=250.0)
-  if !t.query(view::Role::Button, label="客户端").is_some() || !t.query(view::Role::Button, label="基础设施").is_some() { panic("children missing before collapse") }
+  if !t.query(view::Role::Button, label="客户端").is_some() || !(t.all(view::Role::Button, label=team_name(a,"t_infra")).length()>1) { panic("children missing before collapse") }
   t.click(view::Role::Button, label=tr(a, "collapse") + " 研发部")
   t.frame(ms=100.0)
   if a.team_filter != "t_staff" { panic("collapse changed selection: " + a.team_filter) }
-  if t.query(view::Role::Button, label="客户端").is_some() || t.query(view::Role::Button, label="基础设施").is_some() { panic("children still visible after collapse") }
+  if t.query(view::Role::Button, label="客户端").is_some() || (t.all(view::Role::Button, label=team_name(a,"t_infra")).length()>1) { panic("children still visible after collapse") }
   t.click(view::Role::Button, label=tr(a, "expand") + " 研发部")
   t.frame(ms=100.0)
   if a.team_filter != "t_staff" { panic("expand changed selection: " + a.team_filter) }
-  if !t.query(view::Role::Button, label="客户端").is_some() || !t.query(view::Role::Button, label="基础设施").is_some() { panic("children did not reappear after expand") }
+  if !t.query(view::Role::Button, label="客户端").is_some() || !(t.all(view::Role::Button, label=team_name(a,"t_infra")).length()>1) { panic("children did not reappear after expand") }
   t.dispose()
 }
 
@@ -1843,6 +1852,7 @@ test "an answer of as many rows as before draws its rows again: an audit filtere
   // A key revoked keeps its row, now said revoked.
   let keys_sent : Array[String] = []
   let b = sample("settings", false, send=fn(x) { keys_sent.push(x) })
+  stage(b,"infra_keys")
   b.demo_mode = false
   b.lang = "zh"
   let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
@@ -1854,11 +1864,10 @@ test "an answer of as many rows as before draws its rows again: an audit filtere
   if str(last(keys_sent), "method") != "DELETE" { panic("revoke not sent") }
   ok(b, "{}")
   ok(b, b.info.stringify())
-  let ts : Array[String] = []
-  for x in b.teams { ts.push(x.stringify()) }
-  ok(b, obj([("teams", list_of(ts))]))
-  ok(b, "{\"workspaces\":[]}")
   ok(b, "{\"pools\":[]}")
+  ok(b, "{\"stations\":[]}")
+  ok(b, "{\"workspaces\":[]}")
+  ok(b, "{\"teams\":[]}")
   let ks : Array[String] = []
   for k in b.keys { ks.push(k.stringify()) }
   ks[0] = ks[0].replace("\"created_at\"", "\"revoked_at\":" + demo_now.to_string() + ",\"created_at\"")
@@ -2110,7 +2119,7 @@ test "a role taken or the organization suspended changes the bar, the page and t
   let s = teams_sig(w)
   w.teams[0] = json(w.teams[0].stringify().replace("\"path\":\"", "\"path\":\"/moved"))
   if teams_sig(w) == s { panic("a department moved left the tree's key as it was") }
-  if !has(page_lists(sample("infra", false)), "teams") || !has(page_lists(sample("settings", false)), "teams") { panic("a department moved unheard") }
+  if !has(page_lists(sample("infra", false)), "teams") || !has(page_lists(sample("security", false)), "keys") { panic("a department moved unheard") }
 }
 
 test "the audit log left as reading it is lost, what it read let go" {
@@ -3053,7 +3062,7 @@ test "an address opens the console at the workspace, pool or inner tab it names"
   // (a pool gone: its list instead)
   ok(b, "{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":true,\"org\":[],\"teams\":{}}}")
   ok(b, "{\"pools\":[]}")
-  for _ in 0..<3 { ok(b, "{}") }
+  for _ in 0..<4 { ok(b, "{}") }
   if b.subview != "" { panic("a pool gone stayed open") }
   expect_at(sent, "replace|org_demo|infra|||pools||", "the pool gone")
   let c = deep_link(sent, "{\"signed\":true,\"org\":\"org_demo\",\"tab\":\"policies\",\"sub\":\"bindings\"}")
@@ -3723,7 +3732,7 @@ test "English quota notes count pools and agent stations separately" {
   a.lang = "en"
   let one = a.stations[0]
   let pool = a.pools[0]
-  for spec in [(0, 1, "0 agent stations, 1 pool"), (1, 1, "1 agent station, 1 pool"), (1, 0, "1 agent station, 0 pools"), (2, 2, "2 agent stations, 2 pools")] {
+  for spec in [(0, 1, "Dedicated stations 0, compute nodes 0 (0 total), pools 1"), (1, 1, "Dedicated stations 1, compute nodes 0 (1 total), pools 1"), (1, 0, "Dedicated stations 1, compute nodes 0 (1 total), pools 0"), (2, 2, "Dedicated stations 2, compute nodes 0 (2 total), pools 2")] {
     a.stations = []
     a.pools = []
     for i in 0..<spec.0 { a.stations.push(one) }
@@ -3742,7 +3751,7 @@ test "grant targets resolve roles and scopes for old and new event details" {
     for action in ["org.grant.add", "org.grant.remove", "binding.expired"] {
       for role in [id, "infra_admin"] {
         let detail = obj([("role_id", q(role)), ("scope_type", q(if role == id { "team" } else { "org" })), ("scope_id", q("t_client"))])
-        let expected = if role == id { "Operations · " + lineage_of(a, "t_client") } else { tr(a, "rbac.role.infra_admin") + " · " + tr(a, "wholeOrg") }
+        let expected = if role == id { "Operations  " + lineage_of(a, "t_client") } else { tr(a, "rbac.role.infra_admin") + "  " + tr(a, "wholeOrg") }
         for raw in [detail, q(detail)] {
           let event = json(obj([("action", q(action)), ("kind", q("grant")), ("target_label", q(role + ":org")), ("detail", raw)]))
           if value_of(a, event, "target") != expected { panic(event_target(a, event)) }
@@ -3787,7 +3796,7 @@ test "a direct audit visit reads names before showing custom grants" {
   ok(a, obj([("events", list_of([grant]))]))
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.frame(ms=250.0)
-  if !t.find("Operations · Field").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
+  if !t.find("Operations  Field").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
   t.dispose()
 }
 
@@ -3883,27 +3892,21 @@ test "the audit list and drawer identify platform operators without an email" {
   t.dispose()
 }
 
-test "support settings use one key action and restrict changes to settings editors" {
+test "infrastructure shows one key action and keeps support controls visible while scrolling" {
   for width in [1440.0, 390.0] {
     for page in ["settings", "settingsActive", "settingsSupport", "readOnly", "emptyKeys", "busyKeys", "loadingKeys"] {
-      let a = sample(if page == "readOnly" { page } else { "settings" }, false)
-      a.page = "settings"
+      let a = sample(page, false)
       a.lang = "zh"
-      stage(a, if page == "settingsSupport" || page == "settingsActive" { page } else { "settings" })
+      if page == "settingsSupport" || page == "settingsActive" { stage(a, page) }
+      stage(a, "infra_keys")
       if page == "emptyKeys" || page == "loadingKeys" { a.keys = [] }
       a.busy = page == "busyKeys" || page == "loadingKeys"
       let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=if width == 390.0 { 844.0 } else { 900.0 })
       t.frame(ms=250.0)
-      let restricted = page == "readOnly" || page == "settingsSupport"
+      if a.page != "infra" || infra_tab(a) != "keys" || t.find(tr(a, "keysHint")) is None { panic("missing keys tab " + page) }
       let expected = if page == "readOnly" || a.busy { 0 } else { 1 }
       if said_count(t, tr(a, "newKey")) != expected { panic("key actions " + page + width.to_string()) }
-      if restricted {
-        for label in ["platformEnable", "platformRevoke", "platformDisableKeys", "save"] {
-          if t.query(view::Role::Button, label=tr(a, label)).is_some() { panic("unexpected " + label) }
-        }
-      }
       if page == "settingsSupport" {
-        if t.find(tr(a, "ownerOnly")).is_some() || !t.find(access_deadline(a, a.support_expires, key="supportSessionUntil")).is_some() { panic("support session context") }
         for scroll in [false, true] {
           if scroll { t.wheel(width / 2.0, 500.0, 720.0); t.frame(ms=250.0) }
           for label in ["supportBanner", "supportAudit", "supportExit"] {
@@ -3918,6 +3921,50 @@ test "support settings use one key action and restrict changes to settings edito
         t.frame(ms=250.0)
         if a.page != "login" || is_support(a) || a.support_until != 0 || a.support_expires != 0 { panic("support survived logout") }
       }
+      t.dispose()
+    }
+  }
+}
+
+test "security shows active support controls only to settings editors" {
+  for width in [1440.0, 390.0] {
+    for page in ["settingsActive", "settingsSupport", "readOnly"] {
+      let a = sample(page, false)
+      a.lang = "zh"
+      stage(a, page)
+      go(a, "security")
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=if width == 390.0 { 844.0 } else { 900.0 })
+      t.frame(ms=250.0)
+      if width == 390.0 { t.wheel(195.0, 500.0, 540.0); t.frame(ms=250.0) }
+      if a.page != "security" || t.find(tr(a, "platformAccess")) is None { panic("missing support section " + page) }
+      if page == "settingsActive" {
+        if t.query(view::Role::Button, label=tr(a, "platformRevoke"), disabled=false) is None { panic("missing revoke action") }
+      } else {
+        for label in ["platformEnable", "platformRevoke", "platformDisableKeys"] {
+          if t.query(view::Role::Button, label=tr(a, label)) is Some(_) { panic("unexpected " + label + " for " + page) }
+        }
+      }
+      if page == "settingsSupport" {
+        if t.find(tr(a, "ownerOnly")) is Some(_) || t.find(tr(a, "platformPermission")) is Some(_) { panic("support shown an editor hint") }
+        if t.find(access_deadline(a, a.support_expires, key="supportSessionUntil")) is None { panic("missing support deadline") }
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "organization settings are read only for readers and support sessions" {
+  for width in [1440.0, 390.0] {
+    for page in ["readOnly", "settingsSupport"] {
+      let a = sample(page, false)
+      a.lang = "zh"
+      stage(a, page)
+      go(a, "settings")
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=if width == 390.0 { 844.0 } else { 900.0 })
+      t.frame(ms=250.0)
+      if a.page != "settings" || t.find(tr(a, "orgName")) is None { panic("missing organization settings " + page) }
+      if t.query(view::Role::Button, label=tr(a, "save")) is Some(_) { panic("unexpected save for " + page) }
+      if page == "settingsSupport" && t.find(tr(a, "ownerOnly")) is Some(_) { panic("support shown an owner hint") }
       t.dispose()
     }
   }
@@ -4042,7 +4089,7 @@ test "suspended settings editors can end support or disable remaining keys but c
   for active in [true, false] {
     let sent : Array[String] = []
     let a = sample("settings", false, send=fn(x) { sent.push(x) })
-    stage(a, if active { "settingsActive" } else { "settings" })
+    stage(a, if active { "settingsActive" } else { "security" })
     let fields = [("status", q("suspended")), ("roles", "[]"), ("my_permissions", "{\"owner\":false,\"org\":[\"org.settings.write\"],\"teams\":{}}")]
     for pair in pairs(a.info) {
       if !has(["status", "roles", "my_permissions"], pair.0) { fields.push((pair.0, pair.1.stringify())) }
@@ -4227,5 +4274,85 @@ test "a successful guest import keeps its receipt when the next preview fails" {
   receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", obj([("error", q("org_byod_required"))]))]))
   t.frame(ms=500.0)
   if a.dialog != "adoptConfirm" || a.adopt_note != note || !t.find(note).is_some() || a.error != tr(a, "err.org_byod_required") || !t.find(a.error).is_some() { panic("missing receipt or preview refusal") }
+  t.dispose()
+}
+
+test "security owns guardrails and assistance, infrastructure owns keys" {
+  if nav_groups.length()!=3 || nav_groups[1].1.join(",")!="teams,workspaces,infra" || nav_groups[2].1.join(",")!="policies,security,audit" {panic("navigation groups")}
+  let a=sample("policies",false)
+  apply_popstate(a,json(obj([("tab",q("policies")),("sub",q("guardrails"))])))
+  if a.page!="security" || a.tab!="" || current_sub(a)!="" || !has(page_lists(a),"keys") {panic("legacy route")}
+  a.page="policies"
+  place(a,"","","guardrails")
+  if a.page!="security" || current_sub(a)!="" {panic("deep link")}
+  apply_popstate(a,json(obj([("tab",q("infra")),("sub",q("keys"))])))
+  if section(a)!="keys" || current_sub(a)!="keys" || !has(page_lists(a),"keys") {panic("keys route")}
+  for spec in [("settings","general","platformAccess"),("security","platformAccess","general"),("infra_keys","newKey","platformAccess")] {
+    let b=sample(spec.0,false)
+    stage(b,spec.0)
+    let t=ui::Tester::tree(fn(root){render(root,b)},w=1440.0,h=900.0)
+    t.frame(ms=250.0)
+    if t.find(tr(b,spec.1)) is None || t.find(tr(b,spec.2)) is Some(_) {panic("wrong page "+spec.0)}
+    t.dispose()
+  }
+}
+
+test "the inherited checkbox is disabled and cannot change a role" {
+  let sent : Array[String]=[]
+  let a=sample("workspace_detail",false,send=fn(s){sent.push(s)})
+  stage(a,"workspace_detail")
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.frame(ms=250.0)
+  let name=team_name(a,"t_client")
+  let count=sent.length()
+  t.click(view::Role::Checkbox,label=name,disabled=true)
+  t.frame(ms=250.0)
+  if sent.length()!=count || a.dialog!="" || a.writing {panic("inherited click")}
+  let y=centre(t.get(view::Role::Checkbox,label=name).rect).1
+  for control in t.all(view::Role::Button,label=tr(a,"ws.member")) {
+    let pos=centre(control.rect)
+    if (pos.1-y).abs()<10.0 {t.tap(pos.0,pos.1)}
+  }
+  t.frame(ms=250.0)
+  t.click(view::Role::MenuItem,label=tr(a,"promoteMenu"))
+  t.frame(ms=250.0)
+  if sent.length()!=count || a.dialog!="accessPromote" || allowed(a) {panic("promotion must wait for confirmation")}
+  t.click(view::Role::Checkbox,label=tr(a,"confirm"))
+  t.frame(ms=250.0)
+  if sent.length()!=count || !allowed(a) {panic("confirmation is not submission")}
+  t.click(view::Role::Button,label=tr(a,"accessPromote"))
+  t.frame(ms=250.0)
+  if sent.length()!=count+1 || str(last(sent),"method")!="POST" || str(last(sent),"path")!="/v1/orgs/"+a.org+"/bindings" || str(get(last(sent),"body"),"role_id")!="ws_admin" {panic("confirmed promotion")}
+  t.dispose()
+}
+
+test "built in roles appear first and organization admins have a specific summary" {
+  let a=sample("policies",false)
+  if policy_tabs.join(",")!="roles,bindings" || perms_words(a,role_of(a,"org_admin"))!=tr(a,"adminPerms") {panic("admin summary")}
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.frame(ms=250.0)
+  match (t.find(tr(a,"builtinRoles")),t.find(tr(a,"customRoles"))) { (Some(b),Some(c))=>if b.1>=c.1 {panic("custom roles first")}, _=>panic("missing roles") }
+  t.dispose()
+}
+
+test "audit uses readable dates and reveals technical details only on request" {
+  let a=sample("audit_drawer",false)
+  stage(a,"audit_drawer")
+  for lang in org_langs {
+    a.lang=lang
+    for key in ["workspace_id","role_id","duration_sec","revoke_keys","platform_access_until","expires_at"] {
+      if audit_label(a,key)==key.replace("_"," ") {panic("untranslated "+lang+key)}
+    }
+  }
+  let seconds=json("{\"expires_at\":1893499230}")
+  let millis=json("{\"expires_at\":1893499230000}")
+  let date=audit_value(a,seconds,"expires_at")
+  if date.to_bytes().length()!=16 || date!=audit_value(a,millis,"expires_at") {panic("timestamp "+date)}
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.frame(ms=250.0)
+  if t.find(tr(a,"eventCode")) is Some(_) {panic("code shown initially")}
+  t.click(view::Role::Button,label=tr(a,"showTech"))
+  t.frame(ms=250.0)
+  if t.find(tr(a,"eventCode")) is None || t.find(tr(a,"hideTech")) is None {panic("technical details hidden")}
   t.dispose()
 }

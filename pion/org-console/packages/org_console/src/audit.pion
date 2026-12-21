@@ -101,7 +101,7 @@ fn event_target(a : App,x : codec::Json) -> String {
   if action=="org.grant.add" || action=="org.grant.remove" || action=="binding.expired" {
     let detail=detail_object(x)
     let role=str(detail,"role_id")
-    if role!="" {return role_name(a,role)+" · "+scope_words(a,detail)}
+    if role!="" {return role_name(a,role)+"  "+scope_words(a,detail)}
   }
   str(x,"target_label")
 }
@@ -125,28 +125,65 @@ fn event_body(p : view::View,a : App,x : codec::Json) -> Unit {
     props.rigid().gap(10.0)
     prop(props,tr(a,"actor"),audit_actor(a,x))
     prop(props,tr(a,"target"),event_target(a,x))
-    props.box(fn(row){
-      row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
-      row.box(fn(b){b.width(104.0).rigid().margin((0.0,2.0,0.0,0.0));text(b,tr(a,"eventCode"),c.text_tertiary,role=small_type)})
-      row.box(fn(v){v.fill().margin((0.0,2.0,0.0,0.0));mono(v,a,str(x,"action"))})
-    })
   })
   let detail=raw_detail(x)
-  if detail!="" {
+  let data=detail_object(x)
+  let fields=pairs(data)
+  if fields.length()>0 {
     p.box(fn(sec){
       sec.rigid().gap(10.0)
       text(sec,tr(a,"changes"),c.text_primary,weight=500)
-      let fields=pairs(detail_object(x))
-      if fields.length()>0 {
-        sec.box(fn(list){
-          list.rigid().gap(10.0)
-          for f in fields {prop(list,f.0,said(a,f.1))}
-        })
+      for f in fields {
+        prop(sec,audit_label(a,f.0),audit_value(a,data,f.0))
       }
-      sec.box(fn(raw){
-        raw.rigid().pad_xy(14.0,12.0).radius(comma_tokens::radius_md).ground(if a.dark {c.bg_primary} else {c.bg_secondary}).edge((0.5,c.border_primary))
-        mono(raw,a,detail)
-      })
     })
   }
+  let expanded=signals::signal(false)
+  p.pick(fn(){expanded.get()},fn(sec,open){
+    sec.rigid().gap(10.0)
+    sec.box(fn(btn){
+      btn.row(true)
+      command(btn,a,tr(a,if open {"hideTech"} else {"showTech"}),fn(){expanded.set(!open)},quiet=true)
+    })
+    if open {
+      prop(sec,tr(a,"eventCode"),str(x,"action"))
+      if detail!="" {
+        sec.box(fn(raw){
+          raw.rigid().pad_xy(14.0,12.0).radius(comma_tokens::radius_md).ground(if a.dark {c.bg_primary} else {c.bg_secondary}).edge((0.5,c.border_primary))
+          mono(raw,a,detail)
+        })
+      }
+    }
+  })
+}
+
+fn audit_label(a : App,key : String) -> String {
+  let label=tr(a,"field."+key)
+  if label!="field."+key {return label}
+  match key {
+    "workspace" => tr(a,"workspace")
+    "expires_at" => tr(a,"col.expires")
+    "timestamp" => tr(a,"time")
+    "name" | "status" | "reason" => tr(a,key)
+    "role" => tr(a,"col.role")
+    "team" => tr(a,"col.team")
+    _ => key.replace("_"," ")
+  }
+}
+
+fn audit_value(a : App,data : codec::Json,key : String) -> String {
+  let value=get(data,key)
+  if key.ends_with("_at") || key.ends_with("_until") || key=="timestamp" {
+    match value {
+      codec::Json::Number(_,_) => return timestamp(data,key)
+      codec::Json::String(s) => if json(s) is codec::Json::Number(_,_) {return timestamp(json(obj([("at",s)])),"at")}
+      _ => ()
+    }
+  }
+  let raw=said(a,value)
+  if key=="role_id" {return role_name(a,raw)}
+  if key=="role" && has(["member","admin"],raw) {return tr(a,"ws."+raw)}
+  if key=="principal_type" && has(["team","user"],raw) {return tr(a,"principal."+raw)}
+  if key=="scope_type" && has(["org","team","workspace"],raw) {return tr(a,if raw=="workspace" {"scope.workspace"} else {"roleScope."+raw})}
+  raw
 }

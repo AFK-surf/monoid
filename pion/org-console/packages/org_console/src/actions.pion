@@ -417,6 +417,10 @@ fn allowed(a : App) -> Bool {
     "stationMove" => a.option != "" && a.option != str(a.item, "pool_id")
     "adoptConfirm" => a.checked && !adopt_blocked(a)
     "roleEdit" => named && a.selected.length() > 0 && role_edit_refusal(a) == ""
+    "accessPromote" => {
+      let id=str(a.item,"id")
+      a.checked && a.subview=="ws" && a.sub_id!="" && a.sub_id==str(a.item,"workspace") && manages_space(a,current_space(a)) && direct_rule(a,id) is None && (match inherited_from(a,id) {Some((_,rule)) => str(rule,"role")=="member",None => false})
+    }
     "accessAdd" => a.option != "" && has(dialog_spans(a), a.span)
     "bindingAdd" => a.option != "" && a.role != "" && a.reach != "" && (a.role == "owner" || has(dialog_spans(a), a.span))
     "roleNew" => named && a.selected.length() > 0
@@ -552,6 +556,10 @@ fn submit(a : App) -> Unit {
     }
     "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + codec::encode_uri_component(sub), "")
     // (a workspace's access is a binding of one of its two roles over it, as every other: RFD v4.1 §1.2)
+    "accessPromote" => {
+      let ends=binding_cap(a,"ws_admin","workspace",a.sub_id)
+      write(a,"POST","/bindings",ws_binding("team",id,a.sub_id,"admin",expires=match ends {Some(cap)=>cap.to_string(),None=>"null"}))
+    }
     "accessAdd" => write(a, "POST", "/bindings", ws_binding(a.mode, a.option, id, a.role, expires=expiry(a)))
     "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=reason_text))
     "accessRemove" | "bindingRemove" => write(a, "DELETE", "/bindings/" + id, "")

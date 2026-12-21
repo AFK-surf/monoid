@@ -52,8 +52,8 @@ fn demo_roles() -> Array[String] {
     role_row("auditor", "Auditor", "control", ["org"], ["audit.read"], ""),
     role_row("ws_admin", "Workspace admin", "workspace", ["workspace"], [], ""),
     role_row("ws_member", "Workspace member", "workspace", ["workspace"], [], ""),
-    role_row("r_rd_director", "研发总监", "control", ["team"], ["people.manage", "workspaces.manage"], "带一个业务线：管人和工作区，碰不到算力与授权", own=true),
-    role_row("r_compliance", "安全合规官", "control", ["org"], ["org.settings.write", "audit.read"], "守全局护栏、查审计，不管人也不管机器", own=true),
+    role_row("r_rd_director", "研发总监", "control", ["team"], ["people.manage", "workspaces.manage"], "管理部门成员和工作区，无权调整算力或角色授权", own=true),
+    role_row("r_compliance", "安全合规官", "control", ["org"], ["org.settings.write", "audit.read"], "管理安全策略并查看审计日志", own=true),
   ]
 }
 
@@ -224,12 +224,13 @@ pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en"
 fn stage(a : App, page : String) -> Unit {
   if page == "adopt_byod" || page == "audit_operator" { a.me = json(obj([("name", q("Demo Admin"))])) }
   match page {
-    "workspace_detail" | "workspace_infra" | "workspace_settings" | "accessAdd" | "intervene" | "workspace_client" | "workspace_client_daily" | "workspace_client_auditor" | "clientAudience" | "clientReset" => {
+    "accessPromote" | "workspace_detail" | "workspace_infra" | "workspace_settings" | "accessAdd" | "intervene" | "workspace_client" | "workspace_client_daily" | "workspace_client_auditor" | "clientAudience" | "clientReset" => {
       a.page = "workspaces"
       a.subview = "ws"
       a.sub_id = "ws1"
       a.sub_tab = match page { "workspace_infra" => "infra", "workspace_settings" => "settings", "workspace_client" | "workspace_client_daily" | "workspace_client_auditor" | "clientAudience" | "clientReset" => "client", _ => "access" }
       a.edit.set("客户端研发")
+      if page == "accessPromote" { open_dialog(a,page,json(obj([("id",q("t_client")),("workspace",q("ws1"))]))) }
       if page == "accessAdd" || page == "intervene" { open_dialog(a, page, a.spaces[0]) }
       if page == "clientAudience" { open_audience(a, a.spaces[0], "usage") }
       if page == "clientReset" { open_dialog(a, "clientReset", a.spaces[0]) }
@@ -272,7 +273,7 @@ fn stage(a : App, page : String) -> Unit {
     "infraView" => { a.page = "infra"; a.tab = "pools" }
     "rbac_roles" => a.page = "policies"
     "rbac_bindings" => { a.page = "policies"; a.tab = "bindings" }
-    "rbac_guardrails" => { a.page = "policies"; a.tab = "guardrails" }
+    "security" | "rbac_guardrails" => a.page = "security"
     "rbac_role_drawer" => { a.page = "policies"; inspect(a, role_of(a, "people_admin")) }
     "rbac_custom_drawer" => { a.page = "policies"; inspect(a, role_of(a, "r_rd_director")) }
     "rbac_role_new" => {
@@ -384,10 +385,11 @@ fn stage(a : App, page : String) -> Unit {
     }
     "adopt_preview" => { a.page = "workspaces"; open_dialog(a, "adoptConfirm", json(obj([("workspace", q("ws_studio")), ("guests", "[]"), ("unclaimed_stations", demo_unclaimed())]))) }
     "adopt_team" => { a.page = "workspaces"; a.team_filter = "t_client"; open_dialog(a, "adopt", a.info) }
-    "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
+    "infra_keys" => {a.page="infra";a.tab="keys"}
+    "newKey" => { a.page = "infra"; a.tab="keys"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"
     "settingsActive" | "settingsSupport" | "enablePlatformAccess" | "revokePlatformAccess" | "revokeOperatorKeys" => {
-      a.page = "settings"
+      a.page = "security"
       a.edit.set(str(a.info, "name"))
       let until = demo_now + 604800
       if page == "settingsActive" || page == "revokePlatformAccess" || page == "settingsSupport" {
@@ -416,3 +418,5 @@ fn stage(a : App, page : String) -> Unit {
 pub fn binding_script() -> String {
   "wait 500\ntap =团队与成员\nwait 700\ntap =研发部\nwait 700\ntap =Chen Wei\nwait 900\nexit"
 }
+
+pub fn technical_label(lang : String) -> String {word(if lang=="" {"zh"} else {lang},"showTech")}

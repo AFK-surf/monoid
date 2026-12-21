@@ -309,7 +309,7 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
         // (its first permission and how many more, as a member's teams are shown)
         "perms" => {
           let ps=words_of(x,"permissions")
-          if str(x,"kind")=="workspace" || ps.length()==0 || ps.length()==org_perms.length() {single(cell,perms_words(a,x),c.text_secondary)}
+          if str(x,"id")=="org_admin" || str(x,"kind")=="workspace" || ps.length()==0 || ps.length()==org_perms.length() {single(cell,perms_words(a,x),c.text_secondary)}
           else {
             cell.box(fn(t){t.min_width(0.0).shrink(1.0);comma_ui::badge_node(t,fn(){perm_name(a,ps[0])},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
             if ps.length()>1 {single(cell,"+"+(ps.length()-1).to_string(),c.text_tertiary,small=true)}
