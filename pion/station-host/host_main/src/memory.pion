@@ -185,7 +185,11 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
 }
 
 fn emit_memory_heartbeat_if_due(w : World, heartbeat : MemoryHeartbeatState, sample : TrendSample) -> Bool {
-  match heartbeat.on_sample(sample) {
+  match heartbeat.on_sample(
+    sample,
+    sample_slab_classes=fn() -> Array[os::SlabClassStats] { os::allocator_slab_class_stats(w) },
+    read_live_count=host_runtime::live_count,
+  ) {
     Some(fields) => {
       host_upkeep::station_log_info(w, "memory", "memory heartbeat", fields)
       true

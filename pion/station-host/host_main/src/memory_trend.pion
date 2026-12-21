@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "os"
 import "sqlite_ffi"
@@ -427,8 +428,58 @@ fn memory_trend_summary_text(run_dir : String, pid : Int) -> String {
 
 // Ten 30 s samples from the governor. Keep peaks between reports without retaining the samples.
 let MEMORY_HEARTBEAT_EVERY_TICKS : Int = 10
+let MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES : Int64 = 128L * 1048576L
+let MEMORY_HEARTBEAT_SLAB_JUMP_BYTES : Int64 = 16L * 1048576L
+let MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES : Int64 = 512L * 1048576L
+let MEMORY_HEARTBEAT_TOP_SLAB_CLASSES : Int = 6
+
+fn memory_heartbeat_is_elevated(sample : TrendSample, slab_delta : Int64, has_prev : Bool) -> Bool {
+  sample.alloc.slab_live_bytes >= MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES ||
+  (has_prev && slab_delta >= MEMORY_HEARTBEAT_SLAB_JUMP_BYTES) ||
+  sample.rss_anon >= MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES ||
+  sample.phys_footprint >= MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES ||
+  sample.pressure != "normal"
+}
+
+fn format_top_slab_classes(classes : Array[os::SlabClassStats], limit : Int) -> String {
+  if limit <= 0 { return "" }
+  // Keep only the largest classes in order. The heartbeat needs at most six.
+  let top : Array[os::SlabClassStats] = []
+  for c in classes {
+    if c.live_bytes <= 0L { continue }
+    let mut i = top.length()
+    while i > 0 {
+      let prev = top[i - 1]
+      if prev.live_bytes > c.live_bytes || (prev.live_bytes == c.live_bytes && prev.class_bytes <= c.class_bytes) { break }
+      i -= 1
+    }
+    if i >= limit { continue }
+    if top.length() < limit { top.push(c) }
+    let mut j = top.length() - 1
+    while j > i {
+      top[j] = top[j - 1]
+      j -= 1
+    }
+    top[i] = c
+  }
+  let parts : Array[String] = []
+  for c in top {
+    parts.push(c.class_bytes.to_string() + ":" + c.live_objects.to_string() + ":" + c.live_bytes.to_string())
+  }
+  parts.join(",")
+}
+
+fn format_live_containers(read_count : (host_runtime::Live) -> Int) -> String {
+  let parts : Array[String] = []
+  for k in host_runtime::LIVE_ALL {
+    let n = read_count(k)
+    if n > 0 { parts.push(host_runtime::live_name(k) + "=" + n.to_string()) }
+  }
+  parts.join(",")
+}
 
 struct MemoryHeartbeatState {
+  mut prev_slab_live : Int64
   mut ticks : Int
   mut window_max_rss_anon : Int64
   mut window_max_phys_footprint : Int64
@@ -437,17 +488,35 @@ struct MemoryHeartbeatState {
 }
 
 fn MemoryHeartbeatState::new() -> MemoryHeartbeatState {
-  MemoryHeartbeatState::{ ticks: 0, window_max_rss_anon: 0L, window_max_phys_footprint: 0L, lag_over_50ms: 0, lag_max_ms: 0L }
+  MemoryHeartbeatState::{ prev_slab_live: -1L, ticks: 0, window_max_rss_anon: 0L, window_max_phys_footprint: 0L, lag_over_50ms: 0, lag_max_ms: 0L }
 }
 
-fn MemoryHeartbeatState::on_sample(self : MemoryHeartbeatState, sample : TrendSample) -> Option[Array[(String, base_codec::Json)]] {
+fn MemoryHeartbeatState::on_sample(
+  self : MemoryHeartbeatState,
+  sample : TrendSample,
+  sample_slab_classes : () -> Array[os::SlabClassStats] = fn() -> Array[os::SlabClassStats] { [] },
+  read_live_count : (host_runtime::Live) -> Int = fn(_ : host_runtime::Live) -> Int { 0 },
+) -> Option[Array[(String, base_codec::Json)]] {
   self.ticks += 1
   if sample.rss_anon > self.window_max_rss_anon { self.window_max_rss_anon = sample.rss_anon }
   if sample.phys_footprint > self.window_max_phys_footprint { self.window_max_phys_footprint = sample.phys_footprint }
   self.lag_over_50ms += sample.loop_lag_over_50ms
   if sample.loop_lag_max_ms > self.lag_max_ms { self.lag_max_ms = sample.loop_lag_max_ms }
   if self.ticks < MEMORY_HEARTBEAT_EVERY_TICKS { return None }
+  // Compare consecutive reports, including those that had no extra fields.
+  let has_prev = self.prev_slab_live >= 0L
+  let slab_delta = if has_prev { sample.alloc.slab_live_bytes - self.prev_slab_live } else { 0L }
+  self.prev_slab_live = sample.alloc.slab_live_bytes
   let fields = memory_heartbeat_fields(sample, self.window_max_rss_anon, self.window_max_phys_footprint, self.lag_over_50ms, self.lag_max_ms)
+  if memory_heartbeat_is_elevated(sample, slab_delta, has_prev) {
+    fields.push(("slabLiveObjects", base_codec::json_int64(sample.alloc.slab_live_objects)))
+    fields.push(("slabMappedPages", base_codec::json_int64(sample.alloc.slab_mapped_pages)))
+    fields.push(("slabAdvisedBytes", base_codec::json_int64(sample.alloc.slab_advised_bytes)))
+    fields.push(("trimPendingThreads", base_codec::json_int64(sample.alloc.trim_pending_threads)))
+    fields.push(("slabDeltaBytes", base_codec::json_int64(slab_delta)))
+    fields.push(("topSlab", base_codec::json_str(format_top_slab_classes(sample_slab_classes(), MEMORY_HEARTBEAT_TOP_SLAB_CLASSES))))
+    fields.push(("liveContainers", base_codec::json_str(format_live_containers(read_live_count))))
+  }
   self.ticks = 0
   self.window_max_rss_anon = 0L
   self.window_max_phys_footprint = 0L
