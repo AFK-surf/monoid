@@ -253,14 +253,12 @@ fn remote_line_row_node(line : view::View, src : sfbase::Source, ws : () -> Stri
     }, icon_now=fn() { item().icon }, end_room=fn() { if doing() { sf::row_keys_room(1) } else { 0.0 } }, shares=true, status=fn() { item().status }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
     row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
     slot.show(doing, fn(o) {
-      o
-      .over(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      .lies_along(.Is(.End), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      .padding(.By(fn() { (0.0, 0.0, rkeys_end_at(at), 0.0) }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      // (its ring a key's face across, in the column a key would stand in: remote_ring_box pads a box of its own)
+      rrow_keys_box(o, at)
+      o.box(fn(k) {
+        sf::spinner_node(remote_ring_box(k), size=row_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
       |> ignore
-      sf::spinner_node(remote_ring_box(o), size=row_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   |> ignore
