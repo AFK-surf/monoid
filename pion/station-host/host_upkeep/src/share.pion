@@ -1030,6 +1030,10 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   let had = match self.state.borrowed.get(id) { Some(h) => h; None => return }
   let given = match jget(got,"profile") { Obj(f) => base_codec::json_obj(f); _ => { self.fetch_failed(w,id,host,"the host sent no profile"); return } }
   let had_obj = base_codec::json_obj(had)
+  let prev_ver = match base_codec::json_obj_get(had, "version") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  let prev_qrev = match base_codec::json_obj_get(had, "quotaRevision") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+  let next_qrev = match num_or0(jget(got, "quotaRevision")) { Num(n, _) => n.to_int(); _ => 0 }
+  let quota_reset = prev_ver >= 0 && next_qrev > prev_qrev
   let homes : Array[String] = []
   let written = AtomicInt::new(0)
   let mut full = false
@@ -1041,7 +1045,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
         let status = match jget(got,"status") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
         for p in out {
           if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) {
-            let item = PlacedStatus::{ id: jstr(p,"id"), status, fresh: out.length() > list.length(), written }
+            let item = PlacedStatus::{ id: jstr(p,"id"), status, fresh: out.length() > list.length(), quota_reset, written }
             if !queue.try_send(item) { full = true; return Err("the profile status queue is full") }
             break
           }

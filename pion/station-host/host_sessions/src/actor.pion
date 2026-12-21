@@ -338,7 +338,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> OverviewBuild {
       let _ = profiles.flush_status_writes(db, owner.mono_ms())
       let cfg = base_codec::json_obj(read_config_obj(w, data))
-      owner.borrow.drain_placed_statuses(w, db)
+      owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
       let batch = overview_batch(w, db, data, cfg, machine_logins, remoting.events.overviews.emails)
       let view = build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer, elevation=ops.elevation, batch=Some(batch))
       if view is Ready(_) { remoting.events.overviews.emails = batch.emails.after_view(viewer.is_none()) }
@@ -679,7 +679,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         for uk in counted { remoting.notify_usage_counted(uk) }
         watch.at_sub(SUB_LOGINS_OVERVIEW)
         let url_changed = profile_logins.drain_login_page_urls()
-        let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
+        let tick_changed = profiles.tick_logins(w, profile_logins, remote_now(), db=Some(db), owner=Some(owner))
         let now_console_only = is_console_only_mode(owner.borrow.share)
         let mode_changed = now_console_only != seen_console_only
         if mode_changed {
@@ -963,7 +963,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
         }
-        if ev is Some(Sys(1L, _)) { owner.borrow.drain_placed_statuses(w, db) }
+        if ev is Some(Sys(1L, _)) { owner.borrow.drain_placed_statuses(w, db, owner=Some(owner)) }
         watch.at(match ev {
           Some(Sys(id, _)) if id == MESH_WAKE => STEP_MESH
           Some(Sys(id, _)) if id != 1L => STEP_SYSTEM
@@ -1117,7 +1117,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
           Some(Sys(id, bytes)) if id != 1L => {
-            let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes)
+            let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes, db=Some(db), owner=Some(owner))
             if handled {
               if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
             } else {
@@ -1241,7 +1241,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Told(name, data_json, to_json, key)) => apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
               Some(MachineProfileFinish(runtime, list_json, done)) => {
                 let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews), elevation=ops.elevation)
-                if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime) }
+                if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime,db=Some(db),owner=Some(owner)) }
                 let _ = done.send(r)
               }
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
@@ -1700,7 +1700,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(MachineLoginsRead) => {
-                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said,owner=Some(owner)) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
                 take_logins()
               }
               Some(Profiled(done)) => {
@@ -1729,7 +1729,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if id != "" {
                   match base_codec::json_parse(initial_check) { Ok(check) => { let _ = keep_profile_check_at(db,id,check,clock_now_ms(w)) }; Err(_) => () }
                   profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live)
-                  if initial_check == "" { profiles.after_machine_made(w,id) }
+                  if initial_check == "" { profiles.after_machine_made(w,id,db=Some(db),owner=Some(owner)) }
                   publish()
                 }
               }

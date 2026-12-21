@@ -570,7 +570,7 @@ fn drain_borrow_wake(
 ) -> Bool {
   owner.borrow.renew(w, s, owner.data, owner)
   let homes = owner.borrow.homes_made(w, owner.data)
-  owner.borrow.drain_placed_statuses(w, db)
+  owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
   if homes || owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
   let changed = owner.borrow.drain(w)
@@ -730,7 +730,7 @@ fn ProfileDoor::probed_early_exit(
 
 // Read the config first at the selection and overview boundaries. A placement can race a request
 // already in progress. Leave publication to the mesh wake even when that request took the snapshot.
-fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db) -> Unit {
+fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db, owner~ : Option[TurnOwner] = None, on_wake~ : () -> Unit = wake) -> Unit {
   let profiles = match self.profile_door { Some(p) => p; None => return }
   let placed = self.placed(w, profiles.data)
   if placed.length() == 0 { return }
@@ -739,6 +739,16 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
   let refresh : Array[String] = []
   for item in placed {
     if !profiles.apply_placed_status(db, item.0, item.1, now) { refresh.push(item.0) }
+    if item.2 {
+      match owner {
+        Some(o) => {
+          let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
+          o.failover.reset_allowance(db, item.0, account_key=acc_key)
+          let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
+        }
+        None => ()
+      }
+    }
   }
   for id in refresh { let _ = profiles.shared_changed(db, id) }
 }

@@ -635,6 +635,10 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
+  if owner.failover.cap_redeliver_pending {
+    owner.failover.cap_redeliver_pending = false
+    freed = true
+  }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
   // (a start that failed for a while, made again with what waited on it: net_retry.pion)
   for item in borrow_due(Some(w), db, owner, BORROW_AUTO_RESUME_QUEUE, now_mono_ms) {
@@ -735,9 +739,17 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let home = home_workspace(w, owner.data)
   let pinned = row_flag(srow, "profile_pinned").unwrap_or(false)
   if refill {
-    // A deferred launch has already left the exhausted profile.
-    if text_column(last, "profile") == "" || text_column(last, "profile") == text_column(srow, "profile") {
-      if resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home~, w_opt=Some(w)).is_none() { return true }
+    let last_id = text_column(last, "id")
+    let confirmed_reset = match owner.failover.allowance_reset_turns.get(key) {
+      Some(tid) if tid == last_id => true
+      Some(_) => { let _ = owner.failover.allowance_reset_turns.remove(key); false }
+      None => false
+    }
+    if !confirmed_reset {
+      // A deferred launch has already left the exhausted profile.
+      if text_column(last, "profile") == "" || text_column(last, "profile") == text_column(srow, "profile") {
+        if resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home~, w_opt=Some(w)).is_none() { return true }
+      }
     }
   } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { return true }
   let borrowing = retrying && text_column(last, "detail").starts_with("borrow_not_lent:")
@@ -783,6 +795,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => { owner.release_slot(key); io_eprintln(w, err); return false }
     _ => ()
   }
+  let _ = owner.failover.allowance_reset_turns.remove(key)
   let body = if refill { station_drivers::GO_ON_AFTER_SPENT } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
