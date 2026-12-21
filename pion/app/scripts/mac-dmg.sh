@@ -155,7 +155,17 @@ detach_image() {
 ATTACHED=""
 ATTACH_DEV=""
 MOUNT_POINT=""
+COMPRESS_SIGNALED=0
+signal_compress_done() {
+  local fifo=${SF_MAC_DMG_COMPRESS_DONE_FIFO:-}
+  if [ "$COMPRESS_SIGNALED" = 0 ] && [ -n "$fifo" ] && [ -p "$fifo" ]; then
+    COMPRESS_SIGNALED=1
+    # Open both ends so even a stale FIFO without a reader cannot block a standalone run.
+    printf 'go\n' 1<>"$fifo" || true
+  fi
+}
 cleanup() {
+  signal_compress_done
   if [ -n "$ATTACHED" ]; then
     detach_image || echo "mac-dmg.sh: $RW_DMG left attached" >&2
   fi
@@ -170,7 +180,10 @@ mkdir -p "$STAGE/.background"
 cp "$BG_CACHE" "$STAGE/.background/background.tiff"
 
 # 2. Stage signed .app bundle, /Applications symlink, and volume icon.
-ditto "$APP_PATH" "$STAGE/$APP_BASENAME"
+if ! cp -cR "$APP_PATH" "$STAGE/$APP_BASENAME" 2>/dev/null; then
+  rm -rf "$STAGE/$APP_BASENAME"
+  ditto "$APP_PATH" "$STAGE/$APP_BASENAME"
+fi
 ln -s /Applications "$STAGE/Applications"
 # (Spotlight never indexes the volume, read-write or read-only: mds scanning it as it is attached held diskimagesiod
 # past the detach, and convert answered EAGAIN)
@@ -227,7 +240,6 @@ python3 "$D/mac-dmg-layout.py" \
 
 # Prevent Spotlight/fsevents clutter inside the read-only image.
 rm -rf "$MOUNT_POINT/.fseventsd" "$MOUNT_POINT/.Trashes" 2>/dev/null || true
-sync
 
 detach_image || { echo "mac-dmg.sh: $RW_DMG is still attached after 6 detaches" >&2; exit 1; }
 ATTACHED=""
@@ -251,6 +263,7 @@ case "${MAC_SIGN_IDENTITY:-}" in
 esac
 codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${SIGN_HOW[@]}" "$DMG_OUT"
 codesign --verify --verbose=2 "$DMG_OUT" 2>&1 | sed 's/^/dmg-codesign: /'
+signal_compress_done
 
 case "${MAC_SIGN_IDENTITY:-}" in
   "Developer ID Application:"*)

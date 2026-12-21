@@ -163,19 +163,37 @@ with open(sys.argv[1], "wb") as f:
   codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | sed 's/^/codesign: /'
   codesign -dvv "$APPDIR" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Format)=' | sed 's/^/codesign: /'
   rm -f "$ZIP" "$DMG"
-  # Neither notarization path staples the app. Both readers can start after signing.
-  local zip_pid zip_status=0 dmg_status=0
-  (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$(basename "$ZIP")") &
+  # Keep ZIP compression off the DMG's cores until notarization. Neither path staples the app.
+  local zip_pid zip_status=0 dmg_status=0 zip_gate_dir= zip_gate=
+  if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
+    zip_gate_dir=$(mktemp -d "$OUT/.zip-go.XXXXXX")
+    zip_gate=$zip_gate_dir/go
+    mkfifo "$zip_gate"
+    # Hold both ends so neither the early signal nor the fallback waits for a reader.
+    exec 7<>"$zip_gate"
+  fi
+  (
+    if [ -n "$zip_gate" ]; then
+      IFS= read -r _ <&7 || true
+      exec 7<&-
+    fi
+    cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$(basename "$ZIP")"
+  ) &
   zip_pid=$!
   if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
     # Single-pass Apple notarization: mac-dmg.sh builds, signs, and submits the .dmg (containing the signed .app)
     # to notarytool once, which notarizes both the .dmg and inner .app by CDHash in one round-trip, then staples the .dmg.
-    SF_SRC="$SF_SRC" bash "$D/mac-dmg.sh" "$APPDIR" "$DMG" "$NAME" || dmg_status=$?
+    SF_MAC_DMG_COMPRESS_DONE_FIFO="$zip_gate" SF_SRC="$SF_SRC" bash "$D/mac-dmg.sh" "$APPDIR" "$DMG" "$NAME" || dmg_status=$?
+    printf 'go\n' >&7  # Also release the ZIP if the helper exited before signaling.
   else
     case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) python3 "$SF_SRC/.github/mac_signing.py" notarize "$APPDIR" --no-staple || dmg_status=$? ;; esac
   fi
   spctl --assess --type execute -vv "$APPDIR" 2>&1 | sed 's/^/spctl: /' || true
   wait "$zip_pid" || zip_status=$?
+  if [ -n "$zip_gate" ]; then
+    exec 7<&-
+    rm -rf "$zip_gate_dir"
+  fi
   if [ "$zip_status" != 0 ]; then
     rm -f "$ZIP"
     return "$zip_status"
@@ -211,7 +229,10 @@ if [ -n "${STILLFAIL_MAC_FROM:-}" ]; then
   case $their_id in *.beta) their_face=beta ;; *) their_face=stable ;; esac
   [ "$their_face" = "$FACE" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM ($their_id) has the $their_face face, not $FACE" >&2; exit 1; }
   rm -rf "$APPDIR" "$ZIP" "$DMG"
-  ditto "$from" "$APPDIR"
+  if ! cp -cR "$from" "$APPDIR" 2>/dev/null; then
+    rm -rf "$APPDIR"
+    ditto "$from" "$APPDIR"
+  fi
   rm -rf "$OUT/from" "$APPDIR/Contents/_CodeSignature"
   their_exe=$(plutil -extract CFBundleExecutable raw "$APPDIR/Contents/Info.plist")
   [ "$their_exe" = "$EXE" ] || mv "$APPDIR/Contents/MacOS/$their_exe" "$APPDIR/Contents/MacOS/$EXE"

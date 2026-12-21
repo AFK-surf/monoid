@@ -5684,7 +5684,8 @@ jobs:
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
           # _moonbit_make_string and the like are its C helpers)
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
-          ditto -c -k --sequesterRsrc --keepParent pion/app/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip" &
+          rm -f "$RUNNER_TEMP/mac-unsigned/bundle.zip"
+          (cd pion/app/out/mac && zip -1 -q -r -y "$RUNNER_TEMP/mac-unsigned/bundle.zip" youdid.wtf.app) &
           zip_pid=$!
           (
             syms=$(mktemp)
@@ -5887,8 +5888,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           build=$STILLFAIL_BUILD
-          export STILLFAIL_RELEASE_CACHE_KEY="desktop/stillfail-beta-0.1.$build-arm64-mac.zip"
-          export STILLFAIL_RELEASE_CACHE_SOURCE="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-beta-$build-arm64-mac.zip"
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            export STILLFAIL_RELEASE_CACHE_KEY="desktop/stillfail-beta-0.1.$build-arm64-mac.zip"
+            export STILLFAIL_RELEASE_CACHE_SOURCE="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-beta-$build-arm64-mac.zip"
+          fi
           sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
       # (handed to put through the bucket, not a run artifact: scripts/release-put.sh --hand)
       - id: hand
