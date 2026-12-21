@@ -71,11 +71,11 @@ function option(choice: Choice, several: boolean) {
   const target = choice.target;
   const compute = target.mode === "compute";
   const label = compute ? target.pool_name || target.pool : target.workspace && (target.workspace_name || target.workspace);
-  const parts = compute || target.workspace
+  const parts = (compute || target.workspace
     ? [target.org_name, t(compute ? "web-pages.cloud.connect.provision.computePool" : "web-pages.cloud.connect.provision.agent")]
-    : [t("web-pages.cloud.connect.provision.inventory")];
+    : [t("web-pages.cloud.connect.provision.inventory")]).filter(Boolean);
   if (several && email) parts.push(email);
-  const meta = parts.length === 1 ? parts[0] : <span className={own.metaParts}>{parts.map((part) => <span>{part}</span>)}</span>;
+  const meta = parts.length === 1 ? parts[0] : <span className={own.metaParts}>{parts.map((part, i) => <span key={i}>{part}</span>)}</span>;
   return { value, label: label || target.org_name, meta };
 }
 

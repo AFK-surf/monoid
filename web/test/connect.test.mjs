@@ -128,6 +128,10 @@ test("connect station choices and form_post", async (t) => {
         { provision_key: "sfopk_demo" });
     });
   }
+  await t.test("an empty organization name leaves the mode as plain text", async () => {
+    await open({ workspaces: [], replies: [[{ ...agent, org_name: "" }]] });
+    assert.equal(await page.locator("fieldset label > span > span:last-child").innerHTML(), "Agent 工作区");
+  });
   await t.test("provision choices show the organization, mode and account without middle dots", async () => {
     await open({ workspaces: [], replies: [{ targets: [agent, inventory] }, { targets: [compute] }] });
     const labels = await page.locator("fieldset label").allInnerTexts();
