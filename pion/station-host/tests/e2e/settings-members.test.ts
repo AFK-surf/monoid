@@ -128,7 +128,7 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.equal((await ask(owner, "PUT", "/agent-env", { text: "A=1\n9B=2" })).status, 400);
     const overview = (await ask(owner, "GET", "/overview")).json;
     assert.deepEqual(overview.agentEnv, [{ key: "API_TOKEN", value: "sk-ab…mnop", secret: true }, { key: "NO_PROXY", value: "a,b", secret: false }], "the overview says them");
-    assert.deepEqual(overview.network, { congestion: "cubic" });
+    assert.deepEqual(overview.network, { congestion: "cubic", canEdit: true });
     assert.equal(overview.search.personal, true);
 
     // The cloud origin: only a home's managers, only from a legacy still.fail origin (this one is the test's own).
