@@ -82,4 +82,61 @@ test "mbui validate: accepts valid generative UI primitives and rejects malforme
   // >512 KiB embedded wasm .mbui accepted (under 8 MiB)
   let big_wasm = "{\"wasm\":\"" + mb_core_repeat("A", 600 * 1024) + "\",\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
   mbui_must(validate_mbui_json("wasm.mbui", big_wasm) is Ok(_), ">512 KiB wasm mbui accepted")
+
+  // What the client draws is walked: a container's items/options and a tab's, never a segmented's or a table's data
+  let texts = fn(n : Int) -> String {
+    let parts : Array[String] = []
+    for i in 0..<n {
+      parts.push("{\"type\":\"text\",\"text\":\"t" + i.to_string() + "\"}")
+    }
+    "[" + parts.join(",") + "]"
+  }
+  mbui_must(validate_mbui_json("items.mbui", "{\"root\":{\"type\":\"col\",\"items\":" + texts(501) + "}}") is Err(_), "col.items over 500 nodes")
+  mbui_must(validate_mbui_json("tabitems.mbui", "{\"root\":{\"type\":\"tabs\",\"items\":[{\"id\":\"a\",\"items\":" + texts(501) + "}]}}") is Err(_), "a tab's items over 500 nodes")
+  match validate_mbui_json("opts.mbui", "{\"root\":{\"type\":\"card\",\"options\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":10,\"max\":5}]}}") {
+    Err(e) => mbui_must(e.contains("[field: root.options[0].min]"), "card.options slider checked: " + e)
+    Ok(_) => mbui_must(false, "card.options slider checked")
+  }
+  let opts : Array[String] = []
+  for i in 0..<600 {
+    opts.push("\"o" + i.to_string() + "\"")
+  }
+  mbui_must(validate_mbui_json("seg.mbui", "{\"root\":{\"type\":\"segmented\",\"key\":\"m\",\"options\":[" + opts.join(",") + "]}}") is Ok(_), "a segmented's options are data")
+  let t65 = StringBuilder::new()
+  t65.write_string("{\"root\":{\"type\":\"svg\",\"texts\":[")
+  for i in 0..<65 {
+    if i > 0 { t65.write_string(",") }
+    t65.write_string("{\"x\":0,\"y\":0,\"text\":\"a\"}")
+  }
+  t65.write_string("]}}")
+  mbui_must(validate_mbui_json("texts.mbui", t65.to_string()) is Err(_), "svg.texts over 64")
+  let l65 = StringBuilder::new()
+  l65.write_string("{\"root\":{\"type\":\"range_bar\",\"lanes\":[")
+  for i in 0..<65 {
+    if i > 0 { l65.write_string(",") }
+    l65.write_string("{\"label\":\"L\",\"start\":1,\"end\":2}")
+  }
+  l65.write_string("]}}")
+  mbui_must(validate_mbui_json("lanes.mbui", l65.to_string()) is Err(_), "range lanes over 64")
+
+  // As the client reads it: a node root, a slider's default bounds, a stepper's own, legacy items, wasm:base64
+  mbui_must(validate_mbui_json("rootnull.mbui", "{\"root\":null}") is Err(_), "root null")
+  mbui_must(validate_mbui_json("rootnum.mbui", "{\"root\":20}") is Err(_), "root number")
+  mbui_must(validate_mbui_json("rootarr.mbui", "{\"root\":[{\"type\":\"text\",\"text\":\"ok\"}]}") is Ok(_), "root array")
+  mbui_must(validate_mbui_json("smin.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":150}}") is Err(_), "slider min past the default max")
+  mbui_must(validate_mbui_json("smin2.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":20}}") is Ok(_), "slider min under the default max")
+  mbui_must(validate_mbui_json("st.mbui", "{\"root\":{\"type\":\"stepper\",\"key\":\"x\",\"min\":9,\"max\":3}}") is Err(_), "stepper min > max")
+  mbui_must(validate_mbui_json("st2.mbui", "{\"root\":{\"type\":\"stepper\",\"key\":\"x\",\"min\":500}}") is Ok(_), "stepper one bound")
+  mbui_must(validate_mbui_json("items.mbui", "{\"items\":[{\"type\":\"text\",\"text\":\"legacy\"}]}") is Ok(_), "legacy top-level items")
+  mbui_must(validate_mbui_json("w.mbui", "wasm:base64:AGFzbQEAAAA=") is Ok(_), "wasm:base64: module")
+
+  // Errors never repeat what was written
+  match validate_mbui_json("leak.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"https://user@evil.test/cb?token=SECRET123\"}}") {
+    Err(e) => mbui_must(!e.contains("SECRET123") && !e.contains("evil.test"), "no URL echoed: " + e)
+    Ok(_) => mbui_must(false, "bad link refused")
+  }
+  match validate_mbui_json("leak2.mbui", "{\"root\":{\"type\":\"SECRET123_type\"}}") {
+    Err(e) => mbui_must(!e.contains("SECRET123"), "no type echoed: " + e)
+    Ok(_) => mbui_must(false, "unknown type refused")
+  }
 }

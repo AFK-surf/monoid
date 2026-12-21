@@ -116,6 +116,9 @@ struct VizExprParser {
   chars : Array[Char]
   mut pos : Int
   store : VizWidgetStore
+  // Only whether it is written as an expression: what its numbers come to (a division by zero, a result too big)
+  // does not count.
+  checking : Bool
 }
 
 ///|
@@ -163,7 +166,8 @@ fn VizExprParser::parse_add(self : VizExprParser, depth : Int) -> Option[Double]
       let right = match self.parse_mul(depth + 1) { Some(v) => v, Option::None => return Option::None }
       left = if op == '+' { left + right } else { left - right }
       if !viz_is_finite(left) {
-        return Option::None
+        if !self.checking { return Option::None }
+        left = 0.0
       }
     } else {
       break
@@ -189,14 +193,17 @@ fn VizExprParser::parse_mul(self : VizExprParser, depth : Int) -> Option[Double]
       let right = match self.parse_unary(depth + 1) { Some(v) => v, Option::None => return Option::None }
       if op == '/' {
         if right == 0.0 || right.abs() < 1.0e-300 {
-          return Option::None
+          if !self.checking { return Option::None }
+          left = 0.0
+        } else {
+          left = left / right
         }
-        left = left / right
       } else {
         left = left * right
       }
       if !viz_is_finite(left) {
-        return Option::None
+        if !self.checking { return Option::None }
+        left = 0.0
       }
     } else {
       break
@@ -222,7 +229,7 @@ fn VizExprParser::parse_unary(self : VizExprParser, depth : Int) -> Option[Doubl
   if c == '-' {
     self.pos = self.pos + 1
     match self.parse_unary(depth + 1) {
-      Some(v) => return if viz_is_finite(-v) { Some(-v) } else { Option::None }
+      Some(v) => return if viz_is_finite(-v) { Some(-v) } else if self.checking { Some(0.0) } else { Option::None }
       Option::None => return Option::None
     }
   }
@@ -305,7 +312,8 @@ fn VizExprParser::parse_primary(self : VizExprParser, depth : Int) -> Option[Dou
           return Option::None
         }
       }
-      return viz_eval_func(name, args)
+      // (checking: whether it is a function this app has, given as many as it takes)
+      return viz_eval_func(name, if self.checking { collections::arr_map(args, fn(_) { 1.0 }) } else { args })
     }
     return Some(viz_json_to_num(viz_state_get(self.store, name)))
   }
@@ -365,13 +373,31 @@ pub fn viz_eval_expr(store : VizWidgetStore, expr : String) -> Option[Double] {
   if trimmed == "" || utf16::len(trimmed) > 512 {
     return Option::None
   }
-  let p = VizExprParser::{ chars: utf16::scalars(trimmed), pos: 0, store: store }
+  let p = VizExprParser::{ chars: utf16::scalars(trimmed), pos: 0, store: store, checking: false }
   let v = match p.parse_add(0) { Some(x) => x, Option::None => return Option::None }
   p.skip_ws()
   if p.pos != p.chars.length() || !viz_is_finite(v) {
     return Option::None
   }
   Some(viz_sig12(v))
+}
+
+///|
+/// Whether `expr` is written as an expression this app evaluates (whatever its numbers come to): what is not (a code
+/// block's `{ return x; }`, a style's `{ fill: red; }`) is words, never an expression gone wrong.
+pub fn viz_expr_well_formed(store : VizWidgetStore, expr : String) -> Bool {
+  let trimmed = expr.trim()
+  if trimmed == "" || utf16::len(trimmed) > 512 {
+    return false
+  }
+  let p = VizExprParser::{ chars: utf16::scalars(trimmed), pos: 0, store: store, checking: true }
+  match p.parse_add(0) {
+    Some(_) => {
+      p.skip_ws()
+      p.pos == p.chars.length()
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -391,23 +417,34 @@ fn viz_is_plain_ident(s : String) -> Bool {
 ///|
 /// Resolve `{expr}` / `${expr}` token: exact state key match first (preserving legacy keys with `-` or `.`),
 /// then safe arithmetic expression evaluation with `sig12` float cleanup.
-fn viz_resolve_placeholder(store : VizWidgetStore, raw : String) -> String {
+fn viz_resolve_placeholder(store : VizWidgetStore, raw : String) -> Option[String] {
   if collections::ordered_map_contains_mapkey(store.signals, raw) {
-    return viz_json_val_str(viz_state_get(store, raw))
+    return Some(viz_state_words(viz_state_get(store, raw)))
   }
   let trimmed = raw.trim()
   if trimmed != raw && collections::ordered_map_contains_mapkey(store.signals, trimmed) {
-    return viz_json_val_str(viz_state_get(store, trimmed))
+    return Some(viz_state_words(viz_state_get(store, trimmed)))
   }
   if trimmed == "" {
-    return ""
+    return Some("")
   }
   if viz_is_plain_ident(trimmed) {
-    return viz_json_val_str(viz_state_get(store, trimmed))
+    return Some(viz_state_words(viz_state_get(store, trimmed)))
   }
   match viz_eval_expr(store, trimmed) {
-    Some(v) => viz_fmt_clean_double(v)
-    Option::None => ""
+    Some(v) => Some(viz_fmt_clean_double(v))
+    // (an expression gone wrong, a division by zero, says nothing; braces round what is no expression are words)
+    Option::None => if viz_expr_well_formed(store, trimmed) { Some("") } else { None }
+  }
+}
+
+///|
+/// A state's value as interpolated words: a number as an expression gives it (sig12, `0.001` kept, `0.1 + 0.2` as
+/// `0.3`), so `{x}` and `{x * 1}` read alike.
+fn viz_state_words(v : codec::Json) -> String {
+  match v {
+    codec::Json::Number(n, _) if viz_is_finite(n) => viz_fmt_clean_double(viz_sig12(n))
+    _ => viz_json_val_str(v)
   }
 }
 

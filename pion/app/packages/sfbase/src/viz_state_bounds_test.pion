@@ -1,0 +1,186 @@
+// A widget's state taken whole or not at all, a plugin view's own bounds, the tree drawn counted as it is drawn,
+// braces that are no expression kept as words, ticks that never read alike, and the values said over small charts.
+
+import "codec"
+import "collections"
+import "signals"
+import "utf16"
+
+fn wb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("viz_state_bounds_test failed: " + msg)
+  }
+}
+
+fn wb_store(state_json : String) -> VizWidgetStore {
+  viz_widget_states_clear()
+  let w = match viz_widget_parse("bounds.mbui", "{\"state\":" + state_json + ",\"root\":{\"type\":\"text\",\"text\":\"ok\"}}") {
+    Some(x) => x
+    Option::None => panic("parse failed")
+  }
+  viz_store_of("bounds:test", w, codec::Json::Null)
+}
+
+fn wb_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+fn wb_num(n : Double) -> codec::Json {
+  codec::Json::Number(n, Option::None)
+}
+
+test "viz state: said elsewhere while waiting to be sent, other keys are taken and this view's kept" {
+  let st = wb_store("{\"a\":0,\"b\":0}")
+  wb_must(viz_write(st, Option::None, "a", wb_num(1.0)), "written")
+  st.dirty_persist = true
+  st.sync_state(wb_obj([("a", wb_num(0.0)), ("b", wb_num(5.0))]))
+  wb_must(viz_json_to_num(viz_state_get(st, "a")) == 1.0, "this view's change kept")
+  wb_must(viz_json_to_num(viz_state_get(st, "b")) == 5.0, "the other view's change taken")
+  // (sent: the next snapshot from elsewhere is taken whole)
+  viz_state_flush(st, VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  st.sync_state(wb_obj([("a", wb_num(7.0)), ("b", wb_num(5.0))]))
+  wb_must(viz_json_to_num(viz_state_get(st, "a")) == 7.0, "taken once sent")
+  viz_widget_states_clear()
+}
+
+test "viz state: a snapshot past 16 KiB or 128 keys is taken not at all, the state whole as it was" {
+  let st = wb_store("{\"x\":1}")
+  let big = utf16::str_repeat("z", 9000)
+  st.sync_state(wb_obj([("x", wb_num(2.0)), ("p", codec::Json::String(big)), ("q", codec::Json::String(big))]))
+  wb_must(viz_json_to_num(viz_state_get(st, "x")) == 1.0 && st.signals.length() == 1, "none of an oversized snapshot taken")
+  let many : Array[(String, codec::Json)] = []
+  for i in 0..<130 {
+    many.push(("k" + i.to_string(), wb_num(i.to_double())))
+  }
+  viz_merge_first_read(st, codec::Json::Object(collections::ordered_map_from_array(many)))
+  wb_must(st.signals.length() == 1, "none of 130 keys taken on the first read")
+  // (what fits is taken whole)
+  st.sync_state(wb_obj([("x", wb_num(3.0)), ("p", codec::Json::String(big))]))
+  wb_must(viz_json_to_num(viz_state_get(st, "x")) == 3.0 && st.signals.length() == 2, "a snapshot that fits taken")
+  wb_must(utf16::encode_utf8(viz_state_snapshot(st).stringify()).length() <= viz_max_state, "never past its bounds")
+  viz_widget_states_clear()
+}
+
+test "viz state: a mini-program's tree is held to the node cap and its state taken whole or not at all" {
+  let st = wb_store("{\"n\":1}")
+  let kids : Array[String] = []
+  for i in 0..<600 {
+    kids.push("{\"type\":\"text\",\"text\":\"t" + i.to_string() + "\"}")
+  }
+  let out = "{\"root\":{\"type\":\"col\",\"children\":[" + kids.join(",") + "]}}"
+  let incoming : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  viz_apply_wasm_json_output(st, Option::None, out, incoming)
+  let shown = match st.root_sig.untracked() {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "children") {
+      Some(codec::Json::Array(a)) => a.length()
+      _ => -1
+    }
+    _ => -1
+  }
+  wb_must(shown == viz_max_nodes - 1, "a dynamic root capped at 500 nodes, children \{shown}")
+  let big = utf16::str_repeat("w", 17000)
+  wb_must(!viz_state_apply(st, collections::ordered_map_from_array([("n", wb_num(2.0)), ("blob", codec::Json::String(big))]), fn(_) { false }), "refused whole")
+  wb_must(viz_json_to_num(viz_state_get(st, "n")) == 1.0, "nothing of it taken")
+  viz_widget_states_clear()
+}
+
+test "viz state: a plugin view keeps 64 KiB of state with no count of keys" {
+  viz_widget_states_clear()
+  let st = VizWidgetStore::{
+    key: "bounds:plugin",
+    signals: collections::ordered_map_new(),
+    synced_raw: codec::Json::Null,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
+    wasm: Option::None,
+    wasm_bytes: Option::None,
+    released: false,
+    mounts: 0,
+    gas_limit: viz_wasm_default_gas,
+    root_sig: signals::signal(codec::Json::Null),
+    title_sig: signals::signal(""),
+    subtitle_sig: signals::signal(""),
+    icon_sig: signals::signal(""),
+    tree_ver: signals::signal(0),
+    wasm_error: signals::signal(""),
+    on_event: Option::None,
+  }
+  for k in ["a", "b", "c"] {
+    viz_state_sig(st, k, codec::Json::Null).set(codec::Json::String(utf16::str_repeat("x", 12000)))
+  }
+  for i in 0..<140 {
+    viz_state_sig(st, "k" + i.to_string(), wb_num(i.to_double())) |> ignore
+  }
+  wb_must(st.signals.length() == 143, "every key kept, got \{st.signals.length()}")
+  wb_must(viz_state_snapshot(st).stringify().contains("k139"), "read back")
+}
+
+test "viz tree cap: a container's items and options are its nodes, a segmented's options its data" {
+  let items : Array[codec::Json] = []
+  for i in 0..<600 {
+    items.push(codec::Json::String("i" + i.to_string()))
+  }
+  let capped = viz_cap_tree(wb_obj([("type", codec::Json::String("col")), ("items", codec::Json::Array(items))]), viz_max_nodes)
+  let kept = match capped {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "items") {
+      Some(codec::Json::Array(a)) => a.length()
+      _ => -1
+    }
+    _ => -1
+  }
+  wb_must(kept == viz_max_nodes - 1, "col.items capped, kept \{kept}")
+  let opts : Array[codec::Json] = []
+  for i in 0..<600 {
+    opts.push(codec::Json::String("o" + i.to_string()))
+  }
+  let seg = viz_cap_tree(wb_obj([("type", codec::Json::String("segmented")), ("options", codec::Json::Array(opts))]), viz_max_nodes)
+  wb_must(seg.stringify().contains("o599"), "a segmented's options are data, never cut")
+}
+
+test "viz interp: braces round what is no expression are words, a value said as its expression says it" {
+  let st = wb_store("{\"x\":0.001,\"n\":3}")
+  wb_must(viz_interp(st, "function f() { return x; }") == "function f() { return x; }", "code kept: " + viz_interp(st, "function f() { return x; }"))
+  wb_must(viz_interp(st, ".a { fill: red; }") == ".a { fill: red; }", "css kept")
+  wb_must(viz_interp(st, "<style>.b{fill:#fff}</style>") == "<style>.b{fill:#fff}</style>", "svg css kept")
+  wb_must(viz_interp(st, "{x}") == "0.001" && viz_interp(st, "{x * 1}") == "0.001", "0.001 alike: " + viz_interp(st, "{x}"))
+  wb_must(viz_eval_cond(st, Some(codec::Json::String("x == 0.001"))), "a when compares what is shown")
+  wb_must(viz_interp(st, "{n / 0}") == "" && viz_interp(st, "{missing}") == "", "an expression gone wrong says nothing")
+  viz_widget_states_clear()
+}
+
+test "viz chart: ticks never alike, small bar charts say each value, larger ones their peak" {
+  wb_must(viz_fmt_axis_ticks([1000.0, 1002.0, 1004.0]) == ["1000", "1002", "1004"], "narrow range exact: " + viz_fmt_axis_ticks([1000.0, 1002.0, 1004.0]).join(","))
+  wb_must(viz_fmt_axis_ticks([0.0, 500.0, 1000.0, 1500.0]) == ["0", "0.5K", "1K", "1.5K"], "K with the step's decimals: " + viz_fmt_axis_ticks([0.0, 500.0, 1000.0, 1500.0]).join(","))
+  wb_must(viz_fmt_axis_ticks([11.0, 11.5, 12.0]) == ["11", "11.5", "12"], "halves")
+  let chart = fn(kind : String, n : Int, sc : Int, stacked : Bool) -> VizChart {
+    let labels : Array[String] = []
+    for i in 0..<n {
+      labels.push("c" + i.to_string())
+    }
+    let series : Array[VizSeries] = []
+    for s in 0..<sc {
+      let vals : Array[Double] = []
+      for i in 0..<n {
+        vals.push((i + s + 1).to_double())
+      }
+      series.push(VizSeries::{ name: "s" + s.to_string(), values: vals, xs: [], color: "" })
+    }
+    VizChart::{ kind, title: "", subtitle: "", center: "", labels, series, items: [], slices: [], min: None, max: None, unit: "", height: 160.0, stacked, show_legend: false, show_grid: true, reference: None, reference_label: "" }
+  }
+  wb_must(viz_chart_marks(chart("bar", 5, 2, false), 400.0, 160.0, 0.0, 10.0).length() == 10, "5 × 2 bars each said")
+  wb_must(viz_chart_marks(chart("bar", 6, 2, false), 400.0, 160.0, 0.0, 10.0).length() == 0, "12 grouped bars: none")
+  wb_must(viz_chart_marks(chart("bar", 5, 3, true), 400.0, 160.0, 0.0, 20.0).length() == 5, "a small stack's totals")
+  wb_must(viz_chart_marks(chart("bar", 8, 1, false), 400.0, 160.0, 0.0, 10.0).length() == 8, "8 bars each said")
+  let big = viz_chart_marks(chart("bar", 12, 1, false), 400.0, 160.0, 0.0, 20.0)
+  wb_must(big.length() == 1 && big[0].3, "12 bars: the peak alone")
+  let line = viz_chart_marks(chart("line", 12, 1, false), 400.0, 160.0, 0.0, 20.0)
+  wb_must(line.length() == 1 && line[0].2 == "12", "a line's last reading")
+}

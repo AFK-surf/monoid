@@ -231,7 +231,7 @@ fn viz_head_mark() -> ui::Style {
 ///|
 /// A stat's foot: its change, then its spark, 8 apart, 2 under its number.
 fn viz_stat_foot() -> ui::Style {
-  css_kept("row gap=S2 align=ACenter pt=S0_5")
+  style_kept("viz_stat_foot", fn() { ui::style(row=true, gap=.S2, align=.ACenter, pt=.S0_5) })
 }
 
 ///|
@@ -253,3 +253,11 @@ fn viz_delta_tone(tone : String) -> String {
 fn viz_in_card_corner() -> ui::Radius {
   sf::look_radius(sf::small_radius)
 }
+
+///|
+/// A value said over a bar beside the one read first: the meta's size, muted, tabular.
+let viz_mark_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+
+///|
+/// A grid narrower than this is one column (stillfail-viz.md's).
+let viz_grid_narrow : Double = 480.0

@@ -1,0 +1,191 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A widget's state as people change it: a slider dragged, two views of one widget changed at once, a widget changed
+// before what it keeps was read; its grid as wide and as narrow as it is shown; a scatter's labels under its points.
+
+///|
+fn vs_num(state : codec::Json, k : String) -> Double {
+  match state {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, k) {
+      Some(codec::Json::Number(n, _)) => n
+      _ => -1.0
+    }
+    _ => -1.0
+  }
+}
+
+///|
+fn vs_at(p : (Double, Double)) -> String {
+  "(\{p.0},\{p.1})"
+}
+
+///|
+fn vs_hears(writes : signals::Ref[Int], kept : signals::Signal[codec::Json]) -> sfbase::VizHears {
+  sfbase::VizHears::{
+    keep: Some(fn(s) {
+      writes.v = writes.v + 1
+      kept.set(s)
+    }),
+    failed: Option::None,
+    follow_up: Option::None,
+  }
+}
+
+///|
+test "a slider dragged writes nothing while it moves and once as it is let go" {
+  let raw = "{\"state\":{\"h\":50},\"root\":{\"type\":\"card\",\"children\":[{\"type\":\"slider\",\"key\":\"h\",\"label\":\"Hydration\",\"min\":0,\"max\":100,\"step\":1}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("drag.mbui", raw))
+  let writes = signals::ref_new(0)
+  let kept : signals::Signal[codec::Json] = signals::signal(codec::Json::Null)
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:drag", widget, fn() { kept.get() }, vs_hears(writes, kept))
+  }, w=420.0, h=300.0, loc="src/sfapp/viz_state_wbtest_test.pion:47@stillfail")
+  t.frame()
+  let s = t.get(.Slider, label="Hydration").rect
+  let y = s.1 + s.3 / 2.0
+  t.drag(s.0 + s.2 * 0.5, y, s.0 + s.2 * 0.8, y, steps=6)
+  t.frame()
+  if writes.v != 1 { panic("dragged and let go: one write, got \{writes.v}") }
+  if !(vs_num(kept.get(), "h") > 55.0) { panic("the value let go at is kept: " + kept.get().stringify()) }
+  t.advance(400.0)
+  t.frame()
+  if writes.v != 1 { panic("nothing more after the release's write, got \{writes.v}") }
+}
+
+///|
+test "two views of one widget changed within the debounce both keep what each changed" {
+  let raw = "{\"state\":{\"a\":0,\"b\":0},\"root\":{\"type\":\"card\",\"children\":[{\"type\":\"stepper\",\"key\":\"a\",\"label\":\"A\",\"min\":0,\"max\":9},{\"type\":\"stepper\",\"key\":\"b\",\"label\":\"B\",\"min\":0,\"max\":9}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("two.mbui", raw))
+  let writes = signals::ref_new(0)
+  let kept : signals::Signal[codec::Json] = signals::signal(codec::Json::Null)
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    // (one widget in two places, as a message's and its page's: each its own store, one state kept between them)
+    root.box(fn(v) { sfbase::viz_widget_node(v, "test:state:one", widget, fn() { kept.get() }, vs_hears(writes, kept)) }) |> ignore
+    root.box(fn(v) { sfbase::viz_widget_node(v, "test:state:two", widget, fn() { kept.get() }, vs_hears(writes, kept)) }) |> ignore
+  }, w=420.0, h=600.0, loc="src/sfapp/viz_state_wbtest_test.pion:71@stillfail")
+  t.frame()
+  let plus = t.all(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  if plus.length() != 4 { panic("two steppers in each view, got \{plus.length()}") }
+  let tap = fn(n : ui::SemNode) { t.tap(n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0) }
+  // (the first view's A, then within 160 ms the second view's B)
+  tap(plus[0])
+  t.frame()
+  tap(plus[3])
+  t.frame()
+  t.advance(200.0)
+  t.frame()
+  t.advance(200.0)
+  t.frame()
+  if !(vs_num(kept.get(), "a") == 1.0 && vs_num(kept.get(), "b") == 1.0) { panic("both changes kept: " + kept.get().stringify()) }
+  if !(t.find("1") is Some(_)) { panic("shown") }
+}
+
+///|
+test "a widget changed before what it keeps was read is written once, merged with what was read" {
+  new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("chat-widget")
+  let bytes = utf16::encode_utf8(
+    #|{"title":"计数","state":{"n":0},"root":{"type":"card","children":[{"type":"stepper","key":"n","label":"N","min":0,"max":9}]}}
+  )
+  let states : Array[() -> Unit] = []
+  let sets : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "widget.state" {
+      states.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("other", codec::Json::Number(5.0, Option::None))])))])))) })
+    } else if name == "widget.setState" {
+      sets.push(params)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, read_bytes: fn(name, params, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == "release.mbui" {
+      done(Ok((codec::Json::Null, bytes)))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(dk_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/viz_state_wbtest_test.pion:117@stillfail")
+  t.frame()
+  t.frame()
+  if states.length() != 1 { panic("its state asked once, got \{states.length()}") }
+  t.click(.Button, label=sf::t("web-pages.viz.stepperIncrease"))
+  t.frame()
+  t.advance(200.0)
+  t.frame()
+  if sets.length() != 0 { panic("nothing written before it was read") }
+  ui::answered_from_outside(states[0])
+  t.frame()
+  t.advance(400.0)
+  t.frame()
+  if sets.length() != 1 { panic("written once after the read, got \{sets.length()}") }
+  let state = match sets[0] {
+    codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "state").unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
+  }
+  if !(vs_num(state, "n") == 1.0 && vs_num(state, "other") == 5.0) { panic("merged: " + state.stringify()) }
+}
+
+///|
+test "a grid of stats is one column on a narrow screen, its cells as tall as their row's on a wide one" {
+  let raw = "{\"root\":{\"type\":\"grid\",\"cols\":3,\"children\":[" +
+  "{\"type\":\"stat\",\"label\":\"Alpha\",\"value\":\"1\",\"delta\":\"+2%\",\"tone\":\"ok\"}," +
+  "{\"type\":\"stat\",\"label\":\"Beta\",\"value\":\"2\"}," +
+  "{\"type\":\"stat\",\"label\":\"Gamma\",\"value\":\"3\"}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("grid.mbui", raw))
+  for w in [380.0, 700.0] {
+    new_run()
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      sfbase::viz_widget_node(root, "test:state:grid", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+    }, w=w, h=900.0, loc="src/sfapp/viz_state_wbtest_test.pion:150@stillfail")
+    t.frame()
+    let a = collections::opt_unwrap(t.find("Alpha"))
+    let b = collections::opt_unwrap(t.find("Beta"))
+    let c = collections::opt_unwrap(t.find("Gamma"))
+    if w < 480.0 {
+      if !(b.1 > a.1 + 20.0 && c.1 > b.1 + 20.0 && (b.0 - a.0).abs() < 1.0) { panic("narrow: one column, got " + vs_at(a) + vs_at(b) + vs_at(c)) }
+      // (each its own height: the next starts under the first one's change, never over it)
+      let d = collections::opt_unwrap(t.find("+2%"))
+      if !(b.1 > d.1 + 24.0) { panic("narrow: the next stat under the change, got " + vs_at(d) + vs_at(b)) }
+    } else {
+      if !((b.1 - a.1).abs() < 1.0 && (c.1 - a.1).abs() < 1.0 && b.0 > a.0 && c.0 > b.0) { panic("wide: one row, got " + vs_at(a) + vs_at(b) + vs_at(c)) }
+      // (each stat as tall as the row's tallest: a surface's foot where the one with a change has its)
+      let tall = collections::arr_filter(t.drawn_rects(), fn(r) { r.3 > 60.0 && r.2 > 100.0 && r.2 < 260.0 })
+      let hs = collections::arr_map(tall, fn(r) { r.3 })
+      if hs.length() < 3 { panic("three surfaces, got \{hs.length()}") }
+      for h in hs {
+        if (h - hs[0]).abs() > 0.5 { panic("cells of one row alike in height: " + collections::arr_map(hs, fn(h) { h.to_string() }).join(",")) }
+      }
+    }
+  }
+}
+
+///|
+test "a scatter's labels stand under its points at their own x" {
+  let raw = "{\"root\":{\"type\":\"chart\",\"chart\":\"scatter\",\"labels\":[\"Lx\",\"Mx\",\"Rx\"],\"series\":[{\"name\":\"S\",\"points\":[[0,1],[1,2],[100,3]]}]}}"
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("scatter.mbui", raw))
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sfbase::viz_widget_node(root, "test:state:scatter", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+  }, w=500.0, h=400.0, loc="src/sfapp/viz_state_wbtest_test.pion:178@stillfail")
+  t.frame()
+  let l = collections::opt_unwrap(t.find("Lx"))
+  let m = collections::opt_unwrap(t.find("Mx"))
+  let r = collections::opt_unwrap(t.find("Rx"))
+  // (1 of 0..100 is near 0: its label by the first's, not half way)
+  if !(m.0 - l.0 < (r.0 - l.0) * 0.25) { panic("the middle point's label at its x, got " + vs_at(l) + vs_at(m) + vs_at(r)) }
+}

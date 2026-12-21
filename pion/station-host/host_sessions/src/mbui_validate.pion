@@ -10,6 +10,18 @@ let MBUI_MAX_NODES : Int = 500
 let MBUI_MAX_STATE_KEYS : Int = 128
 let MBUI_MAX_STATE_BYTES : Int = 16384
 let MBUI_MAX_SVG_SHAPES : Int = 64
+let MBUI_MAX_SVG_TEXTS : Int = 64
+let MBUI_MAX_RANGE_LANES : Int = 64
+
+// Types whose `items`/`options` the client draws as child nodes (its viz_children_of): containers, and a node with no
+// type (an implicit column); every other type's are its data (a table's, a chart's, a segmented's).
+fn mbui_is_container(t : String) -> Bool {
+  match t {
+    "" | "show" | "col" | "column" | "widget" | "stack" | "vstack" | "row" | "controls" | "hstack" | "grid" | "card" |
+    "details" | "collapse" | "accordion" => true
+    _ => !mbui_is_known_type(t)
+  }
+}
 
 fn mbui_is_known_type(t : String) -> Bool {
   match t {
@@ -120,6 +132,24 @@ fn mbui_num_field(j : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
+fn mbui_walk_kids(name : String, owner : base_codec::Json, base : String, keys : Array[String], depth : Int, count : Array[Int]) -> Result[Unit, String] {
+  for k in keys {
+    match base_codec::json_get(owner, k) {
+      Some(v) => match v {
+        Arr(ch) => {
+          for i in 0..<ch.length() {
+            mbui_walk(name, ch[i], base + "." + k + "[" + i.to_string() + "]", depth + 1, count)?
+          }
+        }
+        Obj(_) => mbui_walk(name, v, base + "." + k, depth + 1, count)?
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  Ok(())
+}
+
 fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int, count : Array[Int]) -> Result[Unit, String] {
   if depth > MBUI_MAX_DEPTH {
     return Err(mbui_err(name, path, "tree depth exceeds maximum of 24", "Flatten nested layout containers so tree depth stays <= 24."))
@@ -146,7 +176,7 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
       let raw_type = mbui_ascii_lower(raw_type_val.trim())
       let has_compat = mbui_has_key(node, "fallback") || mbui_has_key(node, "minApi") || mbui_has_key(node, "requires") || mbui_has_key(node, "children")
       if raw_type != "" && !mbui_is_known_type(raw_type) && !has_compat {
-        return Err(mbui_err(name, path + ".type", "unknown .mbui node type \"" + raw_type_val + "\"", "Use a supported .mbui primitive type or declare `fallback`/`minApi`/`requires`."))
+        return Err(mbui_err(name, path + ".type", "unknown .mbui node type", "Use a supported .mbui primitive type or declare `fallback`/`minApi`/`requires`."))
       }
       if raw_type == "link" {
         let u = match mbui_str_field(node, "url") {
@@ -154,7 +184,7 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
           None => mbui_str_field(node, "href").unwrap_or("")
         }
         if u == "" || !mbui_is_safe_https_or_template_url(u) {
-          return Err(mbui_err(name, path + ".url", "link URL must be a valid https:// URL (got \"" + u + "\")", "Provide a valid `https://...` URL with a non-empty host and no whitespace."))
+          return Err(mbui_err(name, path + ".url", "link URL must be a valid https:// URL", "Provide a valid `https://...` URL with a non-empty host and no whitespace."))
         }
       }
       if raw_type == "button" || raw_type == "action" || raw_type == "btn" {
@@ -165,7 +195,7 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
           }
           match u_opt {
             Some(u) if !mbui_is_safe_https_or_template_url(u) =>
-            Err(mbui_err(name, bp + ".openUrl", "button openUrl must be a valid https:// URL (got \"" + u + "\")", "Use a valid `https://...` URL for `openUrl`/`open_url`."))
+            Err(mbui_err(name, bp + ".openUrl", "button openUrl must be a valid https:// URL", "Use a valid `https://...` URL for `openUrl`/`open_url`."))
             _ => Ok(())
           }
         }
@@ -178,16 +208,32 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
           None => ()
         }
       }
-      if raw_type == "slider" {
-        match (mbui_num_field(node, "min"), mbui_num_field(node, "max")) {
-          (Some(lo), Some(hi)) if !(lo < hi) =>
-          return Err(mbui_err(name, path + ".min", "slider requires min < max", "Set `max` strictly greater than `min`."))
+      if raw_type == "slider" || raw_type == "stepper" {
+        // (a slider's bound not given is the client's own: 0 and 100; a stepper keeps to the bounds it gives alone)
+        let min = mbui_num_field(node, "min")
+        let max = mbui_num_field(node, "max")
+        let slider = raw_type == "slider"
+        let lo = if slider { Some(min.unwrap_or(0.0)) } else { min }
+        let hi = if slider { Some(max.unwrap_or(100.0)) } else { max }
+        match (lo, hi) {
+          (Some(l), Some(h)) if (if slider { !(l < h) } else { !(l <= h) }) => {
+            let at = if min is Some(_) { ".min" } else { ".max" }
+            return Err(if slider {
+              mbui_err(name, path + at, "slider requires min < max (unset: min 0, max 100)", "Set `max` strictly greater than `min`, giving both where either is outside 0..100.")
+            } else {
+              mbui_err(name, path + at, "stepper requires min <= max", "Set `max` at least `min`.")
+            })
+          }
           _ => ()
         }
-        match mbui_num_field(node, "step") {
-          Some(st) if !(st > 0.0) =>
-          return Err(mbui_err(name, path + ".step", "slider requires step > 0", "Set `step` to a positive number such as `1` or `0.1`."))
-          _ => ()
+        if mbui_has_key(node, "step") {
+          let ok = match mbui_num_field(node, "step") {
+            Some(st) => st > 0.0
+            None => false
+          }
+          if !ok {
+            return Err(mbui_err(name, path + ".step", raw_type + " requires step > 0", "Set `step` to a positive number such as `1` or `0.1`."))
+          }
         }
       }
       if raw_type == "svg" {
@@ -196,70 +242,42 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
           return Err(mbui_err(name, path + ".shapes", "svg.shapes has " + shapes.length().to_string() + " items (max 64)", "Reduce `shapes` to at most 64 primitives."))
           _ => ()
         }
-      }
-      match base_codec::json_get(node, "children") {
-        Some(ch_val) => match ch_val {
-          Arr(ch) => {
-            for i in 0..<ch.length() {
-              mbui_walk(name, ch[i], path + ".children[" + i.to_string() + "]", depth + 1, count)?
-            }
-          }
-          Obj(_) => mbui_walk(name, ch_val, path + ".children", depth + 1, count)?
+        match base_codec::json_get(node, "texts") {
+          Some(Arr(texts)) if texts.length() > MBUI_MAX_SVG_TEXTS =>
+          return Err(mbui_err(name, path + ".texts", "svg.texts has " + texts.length().to_string() + " items (max 64)", "Reduce `texts` to at most 64 labels."))
           _ => ()
         }
-        None => ()
       }
-      match base_codec::json_get(node, "body") {
-        Some(b) => match b {
-          Arr(ch) => {
-            for i in 0..<ch.length() {
-              mbui_walk(name, ch[i], path + ".body[" + i.to_string() + "]", depth + 1, count)?
-            }
+      if raw_type == "range_bar" || raw_type == "timeline" {
+        let lanes_key = match base_codec::json_get(node, "lanes") {
+          Some(Arr(_)) => "lanes"
+          _ => match base_codec::json_get(node, "items") {
+            Some(Arr(_)) => "items"
+            _ => "rows"
           }
-          Obj(_) => mbui_walk(name, b, path + ".body", depth + 1, count)?
+        }
+        match base_codec::json_get(node, lanes_key) {
+          Some(Arr(lanes)) if lanes.length() > MBUI_MAX_RANGE_LANES =>
+          return Err(mbui_err(name, path + "." + lanes_key, raw_type + " has " + lanes.length().to_string() + " lanes (max 64)", "Show at most 64 lanes; summarize the rest."))
           _ => ()
         }
-        None => ()
       }
+      // (the nodes it draws: a container's `children`, `body` and its `items`/`options`, a tab's the same, never data)
+      let keys = if mbui_is_container(raw_type) { ["children", "body", "items", "options"] } else { ["children", "body"] }
+      mbui_walk_kids(name, node, path, keys, depth, count)?
       if raw_type == "tabs" {
-        let (tab_key, tabs_opt) : (String, Option[base_codec::Json]) = match base_codec::json_get(node, "tabs") {
-          Some(v) => ("tabs", Some(v))
-          None => match base_codec::json_get(node, "items") {
-            Some(v) => ("items", Some(v))
-            None => ("options", base_codec::json_get(node, "options"))
+        let tab_key = match base_codec::json_get(node, "tabs") {
+          Some(Arr(_)) => "tabs"
+          _ => match base_codec::json_get(node, "items") {
+            Some(Arr(_)) => "items"
+            _ => "options"
           }
         }
-        match tabs_opt {
+        match base_codec::json_get(node, tab_key) {
           Some(Arr(tabs)) => {
             for i in 0..<tabs.length() {
-              let tab = tabs[i]
-              match tab {
-                Obj(_) => {
-                  match base_codec::json_get(tab, "children") {
-                    Some(tch_val) => match tch_val {
-                      Arr(ch) => {
-                        for j in 0..<ch.length() {
-                          mbui_walk(name, ch[j], path + "." + tab_key + "[" + i.to_string() + "].children[" + j.to_string() + "]", depth + 1, count)?
-                        }
-                      }
-                      Obj(_) => mbui_walk(name, tch_val, path + "." + tab_key + "[" + i.to_string() + "].children", depth + 1, count)?
-                      _ => ()
-                    }
-                    None => ()
-                  }
-                  match base_codec::json_get(tab, "body") {
-                    Some(tb) => match tb {
-                      Arr(ch) => {
-                        for j in 0..<ch.length() {
-                          mbui_walk(name, ch[j], path + "." + tab_key + "[" + i.to_string() + "].body[" + j.to_string() + "]", depth + 1, count)?
-                        }
-                      }
-                      Obj(_) => mbui_walk(name, tb, path + "." + tab_key + "[" + i.to_string() + "].body", depth + 1, count)?
-                      _ => ()
-                    }
-                    None => ()
-                  }
-                }
+              match tabs[i] {
+                Obj(_) => mbui_walk_kids(name, tabs[i], path + "." + tab_key + "[" + i.to_string() + "]", ["children", "body", "items", "options"], depth, count)?
                 _ => ()
               }
             }
@@ -281,6 +299,11 @@ fn mbui_walk(name : String, node : base_codec::Json, path : String, depth : Int,
 }
 
 pub fn validate_mbui_json(name : String, raw : String) -> Result[Unit, String] {
+  // (a mini-program's module written as `wasm:base64:…`, as the client reads it)
+  let lead = raw.trim()
+  if lead.starts_with("wasm:base64:") {
+    return if lead.to_bytes().length() > 12 { Ok(()) } else { Err(mbui_err(name, "root", "empty wasm:base64: module", "Give the module's base64 after `wasm:base64:`, or write a JSON widget.")) }
+  }
   let parsed = match base_codec::json_parse(raw) {
     Ok(v) => v
     Err(_) => return Err(mbui_err(name, "root", "invalid JSON", "Provide a valid UTF-8 JSON object for the .mbui widget."))
@@ -291,7 +314,8 @@ pub fn validate_mbui_json(name : String, raw : String) -> Result[Unit, String] {
   }
   let has_root = mbui_has_key(parsed, "root")
   let has_body = mbui_has_key(parsed, "body")
-  let has_type = mbui_has_key(parsed, "type") || mbui_has_key(parsed, "kind") || mbui_has_key(parsed, "chart") || mbui_has_key(parsed, "children")
+  // (a top-level `items` is an implicit column, as the client draws it)
+  let has_type = mbui_has_key(parsed, "type") || mbui_has_key(parsed, "kind") || mbui_has_key(parsed, "chart") || mbui_has_key(parsed, "children") || mbui_has_key(parsed, "items")
   let has_wasm = mbui_has_key(parsed, "wasm") || mbui_has_key(parsed, "wasm_base64") || mbui_has_key(parsed, "wasmBase64") || mbui_has_key(parsed, "wasm_hex") || mbui_has_key(parsed, "wasmHex")
   if !has_root && !has_body && !has_type && !has_wasm {
     return Err(mbui_err(name, "root", "missing widget root (`root`, `body`, `type`, `children`, or `wasm`/`wasm_hex`)", "Add a `root` (or `body`/`type`/`children`) node or a `wasm`/`wasm_hex` module."))
@@ -309,6 +333,12 @@ pub fn validate_mbui_json(name : String, raw : String) -> Result[Unit, String] {
         }
       }
       _ => return Err(mbui_err(name, "state", "`state` must be a JSON object", "Set `state` to a flat JSON object of initial key/value pairs."))
+    }
+  }
+  if has_root {
+    match base_codec::json_get(parsed, "root") {
+      Some(Obj(_)) | Some(Arr(_)) => ()
+      _ => return Err(mbui_err(name, "root", "`root` must be a node object (or an array of nodes)", "Set `root` to a node such as `{ \"type\": \"card\", \"children\": [...] }`."))
     }
   }
   let tree_opt : Option[base_codec::Json] = if has_root {
@@ -347,6 +377,10 @@ pub fn validate_mbui_file(path : String, name : String) -> Result[Unit, String] 
   }
   if bytes.length().to_int64() > MBUI_MAX_FILE_BYTES {
     return Err(mbui_err(name, "root", ".mbui file is " + bytes.length().to_string() + " bytes (max 8388608 bytes)", "Keep .mbui widget files under 8 MiB."))
+  }
+  // (a mini-program's module itself, as the client reads it)
+  if bytes.length() >= 8 && bytes[0].to_int() == 0 && bytes[1].to_int() == 0x61 && bytes[2].to_int() == 0x73 && bytes[3].to_int() == 0x6d {
+    return Ok(())
   }
   validate_mbui_json(name, bytes.to_string())
 }

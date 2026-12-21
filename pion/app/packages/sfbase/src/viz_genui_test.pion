@@ -39,8 +39,9 @@ test "viz genui: expression engine, sig12 cleanup, escapes, legacy keys, and saf
   // Div-by-zero & invalid syntax never crash and never emit NaN/Infinity
   let div0 = viz_interp(st, "{10 / 0}")
   genui_must(div0 == "" && !div0.contains("NaN") && !div0.contains("Inf"), "div by zero safe: " + div0)
+  // (no expression: braces round it kept as words, never an empty string)
   let bad = viz_interp(st, "{1 + * 2}")
-  genui_must(bad == "", "syntax error safe: " + bad)
+  genui_must(bad == "{1 + * 2}", "syntax error kept as written: " + bad)
   viz_widget_states_clear()
 }
 

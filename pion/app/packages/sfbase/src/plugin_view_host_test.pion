@@ -511,3 +511,21 @@ test "plugin view: two stations' views of one plugin are apart" {
   let b = plugin_view_of("ws-s", "st2", "monoid.example.view-counter", "counter")
   pvt_must(a.key != b.key && plugin_view_of("ws-s", "st1", "monoid.example.view-counter", "counter").key == a.key, "by station")
 }
+
+test "plugin view: its state keeps 64 KiB and more than 128 keys, read back with the next press" {
+  plugin_views_clear()
+  let init = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_tree\",\"tree\":{\"type\":\"text\",\"text\":\"first\"}},{\"kind\":\"ui_patch\",\"patch\":{\"count\":1,\"a\":\"" + pvt_many("x", 14000) + "\"}}],\"state\":\"\"}"
+  let keys : Array[String] = []
+  for i in 0..<129 {
+    keys.push("\"k" + i.to_string() + "\":1")
+  }
+  let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{\"b\":\"" + pvt_many("y", 14000) + "\"," + keys.join(",") + "}}],\"state\":\"\"}"
+  let (v, r) = pvt_made_view("ws-big", init, event, "{\"status\":\"done\"}", 0, 1)
+  pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+  plugin_view_press(v, "go")
+  pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+  let snap = viz_state_snapshot(v.store).stringify()
+  // (past a chat widget's 16 KiB and 128 keys: a field of a second 14 KB and the 129th key kept)
+  pvt_must(snap.contains(pvt_many("y", 100)) && snap.contains("\"k128\""), "kept whole: \{snap.length()} bytes")
+  pvt_must(snap.to_bytes().length() > 28000 && v.store.signals.length() >= 132, "every key: \{v.store.signals.length()}")
+}

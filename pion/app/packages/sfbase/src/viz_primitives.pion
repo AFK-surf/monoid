@@ -494,7 +494,8 @@ fn viz_render_range_bar(
     return
   }
   let lane_objs : Array[collections::OrderedMap[String, codec::Json]] = []
-  for item in raw_lanes {
+  // (64 lanes at most: what chat_post's check holds an agent to)
+  for item in collections::array_slice_clamp(raw_lanes, 0, 64) {
     match item {
       codec::Json::Object(lo) => lane_objs.push(lo)
       _ => ()
@@ -549,20 +550,25 @@ fn viz_render_range_bar(
     }
     (dom_min, dom_max, ticks, overlap_band)
   }
-  // (what each lane says of itself at its end: its own words, or its range in the domain's unit)
-  let lane_text = fn(lo : collections::OrderedMap[String, codec::Json]) -> String {
-    let detail = viz_json_str(lo, "value_text", viz_json_str(lo, "detail", ""))
-    if detail != "" {
-      viz_interp(store, detail)
-    } else {
-      let (dmin, _, _, _) = compute_domain()
-      let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
-      let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
-      let (a, b) = if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
-      let u = viz_interp(store, unit)
-      viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
-    }
-  }
+  // (the domain, and what each lane says at its end, made once as what they read changes and shared by every lane:
+  // never each lane's own pass over all of them)
+  let dom = signals::computed_ref(fn(_) { compute_domain() })
+  let texts = signals::computed_ref(fn(_) {
+    let (dmin, _, _, _) = dom.get()
+    let u = viz_interp(store, unit)
+    collections::arr_map(lane_objs, fn(lo) {
+      let detail = viz_json_str(lo, "value_text", viz_json_str(lo, "detail", ""))
+      if detail != "" {
+        viz_interp(store, detail)
+      } else {
+        let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
+        let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
+        let (a, b) = if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
+        viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
+      }
+    })
+  })
+  let labels = signals::computed_ref(fn(_) { collections::arr_map(lane_objs, fn(lo) { viz_interp(store, viz_json_str(lo, "label", "")) }) })
   parent.box(fn(col) {
     sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_primitives.pion@stillfail")
     if title != "" {
@@ -573,9 +579,9 @@ fn viz_render_range_bar(
           sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { viz_head_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
         }, loc="src/sfbase/viz_primitives.pion@stillfail")
         |> ignore
-        head.show(fn() { compute_domain().3 is Some(_) }, fn(pill_slot) {
+        head.show(fn() { dom.get().3 is Some(_) }, fn(pill_slot) {
           let badge_txt = fn() {
-            match compute_domain().3 {
+            match dom.get().3 {
               Some((_, _, olbl)) if olbl != "" => viz_interp(store, olbl)
               _ => sf::t("web-pages.viz.rangeOverlap")
             }
@@ -593,28 +599,30 @@ fn viz_render_range_bar(
         if w > 80.0 { w } else { 320.0 }
       }
       let gap = ui::Space::S3.px()
-      let label_w = fn() -> Double {
+      let label_w_now = signals::computed_ref(fn(_) {
         let mut most = 0
-        for lo in lane_objs {
-          let d = viz_display_width(viz_interp(store, viz_json_str(lo, "label", "")))
+        for l in labels.get() {
+          let d = viz_display_width(l)
           if d > most { most = d }
         }
         // (a unit of display width half the label's size: a CJK character one size wide)
         let unit_w = ui::style_words(viz_lane_words).size * 0.52
         sf::dclamp(most.to_double() * unit_w + 4.0, 28.0, sf::dmax(28.0, room() * 0.28))
-      }
-      let end_w = fn() -> Double {
+      })
+      let label_w = fn() -> Double { label_w_now.get() }
+      let end_w_now = signals::computed_ref(fn(_) {
         let mut most = 0
-        for lo in lane_objs {
-          let d = viz_display_width(lane_text(lo))
+        for t in texts.get() {
+          let d = viz_display_width(t)
           if d > most { most = d }
         }
         let unit_w = ui::style_words(viz_tabular_caption()).size * 0.58
         sf::dclamp(most.to_double() * unit_w + 4.0, 24.0, sf::dmax(24.0, room() * 0.3))
-      }
+      })
+      let end_w = fn() -> Double { end_w_now.get() }
       let track_w = fn() -> Double { sf::dmax(40.0, room() - label_w() - end_w() - gap * 2.0) }
       let to_x = fn(v : Double) -> Double {
-        let (dmin, dmax, _, _) = compute_domain()
+        let (dmin, dmax, _, _) = dom.get()
         let span = if dmax > dmin { dmax - dmin } else { 1.0 }
         sf::dclamp((v - dmin) / span, 0.0, 1.0) * track_w()
       }
@@ -624,13 +632,12 @@ fn viz_render_range_bar(
       holder.box(fn(grid) {
         sf::style_node(grid, fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart) }, loc="src/sfbase/viz_primitives.pion@stillfail")
         // (the labels)
-        grid.box(fn(labels) {
-          sf::style_node(labels, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
-          for lo in lane_objs {
-            let l_label = viz_json_str(lo, "label", "")
-            labels.box(fn(cell) {
+        grid.box(fn(label_col) {
+          sf::style_node(label_col, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
+          for li in 0..<lane_objs.length() {
+            label_col.box(fn(cell) {
               sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { viz_interp(store, l_label) }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
           }
@@ -640,7 +647,7 @@ fn viz_render_range_bar(
         grid.box(fn(tracks) {
           sf::style_node(tracks, fn() { ui::style(w=viz_fixed_len(track_w()), h=viz_fixed_len(lanes_h)) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
           tracks.each(at_once=true, fn() {
-            let (_, _, ticks, _) = compute_domain()
+            let (_, _, ticks, _) = dom.get()
             collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
           }, fn(p) { p.0 }, fn(rule, p) {
             rule.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
@@ -664,9 +671,9 @@ fn viz_render_range_bar(
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
           }
-          tracks.show(fn() { compute_domain().3 is Some(_) }, fn(ov) {
+          tracks.show(fn() { dom.get().3 is Some(_) }, fn(ov) {
             let band = fn() -> (Double, Double) {
-              match compute_domain().3 {
+              match dom.get().3 {
                 Some((os, oe, _)) => {
                   let x0 = to_x(os)
                   (x0, sf::dmax(2.0, to_x(oe) - x0))
@@ -687,7 +694,7 @@ fn viz_render_range_bar(
             let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
             let lane_y = viz_lane_h * idx.to_double()
             let bounds = fn() -> (Double, Double) {
-              let (dmin, _, _, _) = compute_domain()
+              let (dmin, _, _, _) = dom.get()
               let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
               let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
               if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
@@ -718,10 +725,10 @@ fn viz_render_range_bar(
         // (what each lane says at its end)
         grid.box(fn(ends) {
           sf::style_node(ends, fn() { ui::style(w=viz_fixed_len(end_w()), align=.AEnd) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
-          for lo in lane_objs {
+          for li in 0..<lane_objs.length() {
             ends.box(fn(cell) {
               sf::style_node(cell, fn() { ui::style(h=viz_fixed_len(viz_lane_h), justify=.JCenter, align=.AEnd) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { lane_text(lo) }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              sf::read_words_node(cell, fn() { texts.get()[li] }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
           }
@@ -733,7 +740,7 @@ fn viz_render_range_bar(
       holder.box(fn(axis) {
         sf::style_node(axis, fn() { ui::style(w=.Full, h=viz_fixed_len(18.0), pt=.S1) }, loc="src/sfbase/viz_primitives.pion@stillfail")
         axis.each(at_once=true, fn() {
-          let (_, _, ticks, _) = compute_domain()
+          let (_, _, ticks, _) = dom.get()
           collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
         }, fn(p) { p.0 }, fn(tw, p) {
           let words = fn() { viz_fmt_clean_double(p.get().1) }

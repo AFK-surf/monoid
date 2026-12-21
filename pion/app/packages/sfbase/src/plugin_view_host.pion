@@ -51,6 +51,10 @@ pub let plugin_view_fuel_most : Int64 = 10_000_000L
 pub let plugin_view_state_most : Int = 65536
 
 ///|
+/// The most keys a view's state has: none counted but its bytes (plugin_view_state_most).
+pub let plugin_view_keys_most : Int = 1_000_000
+
+///|
 /// The most bytes one `crypto_*` call hashes (its key's and its data's together).
 pub let plugin_view_hash_most : Int64 = 65536L
 
@@ -150,6 +154,10 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     synced_raw: codec::Json::Null,
     pending_echoes: [],
     edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    // (a view's state as its API promises it: 64 KiB in all, its keys not counted)
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
     dirty_persist: false,
     flush_cancel: Option::None,
     schedule_flush: Option::None,

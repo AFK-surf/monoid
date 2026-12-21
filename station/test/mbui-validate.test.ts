@@ -96,6 +96,54 @@ test("validateMbuiJson rejects invalid JSON, missing root, unknown type, bad URL
   assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "link", url: "https://example.com/{id}" } })), null);
 });
 
+test("validateMbuiJson walks what the client draws: container items/options, tab bodies, never data arrays; caps texts and lanes", () => {
+  const texts = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "text", text: `t${i}` }));
+  // A container's `items`/`options` are its nodes, counted and checked
+  assert.ok(validateMbuiJson(JSON.stringify({ root: { type: "col", items: texts(501) } }))?.reason.includes("node count"));
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "card", options: [{ type: "slider", key: "x", min: 10, max: 5 }] } }))?.field, "root.options[0].min");
+  assert.ok(validateMbuiJson(JSON.stringify({ root: { type: "tabs", items: [{ id: "a", label: "A", items: texts(501) }] } }))?.reason.includes("node count"));
+  // A segmented's, a table's and a chart's arrays are data, never walked as nodes
+  const opts = Array.from({ length: 600 }, (_, i) => `o${i}`);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "segmented", key: "m", options: opts } })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "table", rows: opts.map((o) => [o]) } })), null);
+  // svg.texts and range lanes capped at 64
+  const t65 = Array.from({ length: 65 }, () => ({ x: 0, y: 0, text: "a" }));
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "svg", texts: t65 } }))?.field, "root.texts");
+  const l65 = Array.from({ length: 65 }, () => ({ label: "L", start: 1, end: 2 }));
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "range_bar", lanes: l65 } }))?.field, "root.lanes");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "timeline", items: l65 } }))?.field, "root.items");
+});
+
+test("validateMbuiJson matches the client's reading: a node root, a slider's default bounds, a stepper's own, legacy items and wasm:base64", () => {
+  assert.equal(validateMbuiJson(JSON.stringify({ root: null }))?.field, "root");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: 20 }))?.field, "root");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: [{ type: "text", text: "ok" }] })), null);
+  // A slider given one bound is checked against the client's other (0 and 100)
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: 150 } }))?.field, "root.min");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", max: -5 } }))?.field, "root.max");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "slider", key: "x", min: 20 } })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "stepper", key: "x", min: 9, max: 3 } }))?.field, "root.min");
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "stepper", key: "x", min: 500 } })), null);
+  assert.equal(validateMbuiJson(JSON.stringify({ root: { type: "stepper", key: "x", step: 0 } }))?.field, "root.step");
+  // Legacy top-level items (an implicit column) and a wasm:base64: module
+  assert.equal(validateMbuiJson(JSON.stringify({ items: [{ type: "text", text: "legacy" }] })), null);
+  assert.equal(validateMbuiJson("wasm:base64:AGFzbQEAAAA="), null);
+  assert.equal(validateMbuiJson("wasm:base64:")?.field, "root");
+});
+
+test("validateMbuiJson errors never repeat what was written: no URL, no JSON, no type name", () => {
+  const secret = "https://user@evil.test/cb?token=SECRET123";
+  const err = validateMbuiJson(JSON.stringify({ root: { type: "link", url: secret } }));
+  assert.equal(err?.field, "root.url");
+  assert.ok(!JSON.stringify(err).includes("SECRET123") && !JSON.stringify(err).includes("evil.test"));
+  const openErr = validateMbuiJson(JSON.stringify({ root: { type: "button", openUrl: "http://evil.test/?k=SECRET123" } }));
+  assert.ok(!JSON.stringify(openErr).includes("SECRET123"));
+  const parseErr = validateMbuiJson('{"root": {"type": "text", "text": "SECRET123"');
+  assert.ok(parseErr !== null && !JSON.stringify(parseErr).includes("SECRET123"));
+  const typeErr = validateMbuiJson(JSON.stringify({ root: { type: "SECRET123_type" } }));
+  assert.ok(typeErr !== null && !JSON.stringify(typeErr).includes("SECRET123"));
+});
+
 test("validateMbuiAttachment allows >512 KiB embedded wasm .mbui (under 8 MiB) and atomic chat_post leaves no orphan copy on 2nd failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mbui-val-"));
   try {
