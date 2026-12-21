@@ -99,3 +99,104 @@ test "opened summary: restoring an archived session alias by id touches its pare
   om_must(touched.contains(chat_page_key(CO_ST, 7)), "alias restored by id")
   sh.dispose()
 }
+
+test "opened summary: column decisions agree with full records" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-columns", 0)
+  let child = pack_child(2, led=true)
+  let parent = co_parent("parent-0", 7, [child])
+  let run = "{'key':'agent','runtime':'claude','model':'test','process':'running'}"
+  let wait = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'ending':'waiting','endedAt':3}}"
+  let watch = "{'key':'agent','runtime':'claude','model':'test','watch':{},'lastTurn':{'ending':'waiting','endedAt':3}}"
+  let fail = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'outcome':'failed','endedAt':3}}"
+  let block = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'ending':'block','endedAt':3}}"
+  let card = ",'card':{'seq':1,'card':{},'message':{'text':'go'}}"
+  for row in [
+    ("'failed',0,8", fail, card, false), ("'run',0,-8", run, "", false),
+    ("'run',1,8", wait, "", false), ("'run',1,8", watch + "," + wait, "", false),
+    ("'run',1,8", fail + "," + wait, "", false), ("'run',0,8", run, card, false),
+    ("'block',0,8", block, card, false), ("'block',0,8", block, ",'decision':{'seq':3,'dismissed':true}", false),
+    ("NULL,0,8", "", card, false), ("NULL,0,8", "", ",'decision':{'seq':1}", false),
+    ("NULL,0,8", "", ",'need':{'seq':1,'message':{}}", false), ("NULL,0,8", "", "", true),
+    ("'failed',0,8", "{'lastTurn':{'outcome':'failed','endedAt':3}}", card, false),
+    ("'run',0,8", "{'process':'running'}", "", false),
+    ("'failed',0,8", fail.replace("claude", "future"), "", false),
+    ("'run',0,8", run.replace("claude", "future"), "", false),
+    ("NULL,0,7", run, "", false), ("NULL,0,8", "", ",'\\u0064ecision':{'seq':1}", false),
+    ("NULL,0,8", "", "array", false),
+  ] {
+    let doc = if row.2 == "array" { "[]" } else { ("{'agents':[" + row.1 + "]" + row.2 + "}").replace("'", "\"") }
+    om_run(c.db, "UPDATE chat SET json='" + doc + "' WHERE id='sub-2'")
+    om_run(c.db, "UPDATE chat SET (state,waiting,made)=(" + row.0 + ") WHERE id='sub-2'")
+    let pairs = [(CO_ST, "sub-2")]
+    let key = CO_ST + "\u{1}sub-2"
+    let rows = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+    om_must(rows.get(key) is Some(hit) && hit.record.is_none() == row.3, "projection " + doc)
+    let full = pcb_ok(store::chat_named_many(c.db, pairs, false))
+    let f = c.opened_kept.opened_found_of(key, full.get(key))
+    let item = present::opened_item_shaped_ctx(child, CO_ST, "sub-2", f, None, present::OpenedItemCtx::of(c.lang), None).0
+    let view = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, None)
+    om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + b6a_json(item))
+  }
+  sh.dispose()
+}
+
+test "opened summary: page reuse follows aliases, access, moves and direct writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-held", 0)
+  let _ = summary_chat(c, true)
+  let d = match c.chat_pages.get(chat_page_key(CO_ST, 7)) { Some(p) => p.draw; None => panic("page") }
+  om_run(c.db, "UPDATE chat SET session='alias' WHERE id='sub-2'")
+  om_run(c.db, "UPDATE chat SET station='ws/b' WHERE id='sub-4'")
+  let parent = co_parent("parent-0", 7, [b6a_q("{'session':'alias','led':true}")])
+  let read = fn(row : base_codec::Json) -> String {
+    let v = c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(d))
+    j_str(base_codec::json_get(v, "openedSummary").unwrap_or(base_codec::Json::Null), "tone")
+  }
+  om_must(read(parent) == "run", "cold")
+  let start = sh.ran.length()
+  for _ in 0..<36 { om_must(read(parent) == "run", "refresh") }
+  om_must(sh.ran.length() == start, "no refresh reads")
+  let before = c.chat_gen_now()
+  let first = opened_chat_gen(c.db)
+  om_run(c.db, "UPDATE chat SET title='other' WHERE station='ws/b' AND id='sub-4'")
+  om_must(c.chat_gen_now() == before + 1L, "observed unrelated write")
+  c.advance_opened_lists("ws/b", Map::new(), false, (first, opened_chat_gen(c.db)), (before, c.chat_gen_now()), 1L)
+  let next = sh.ran.length()
+  om_must(read(parent) == "run" && sh.ran.length() == next, "unrelated write")
+  for name in ["sub-2", "alias"] {
+    let _ = c.forget_drawn_chats_pages(CO_ST, [name])
+    om_must(d.opened_summary_held.is_none() && read(parent) == "run", "invalidate " + name)
+  }
+  c.membership.set_unauthenticated(true)
+  om_must(read(parent) == "", "lost access")
+  c.membership.set_unauthenticated(false)
+  om_must(read(parent) == "run", "access restored")
+  om_run(c.db, "INSERT INTO moved(station,session,there_station) VALUES ('ws/a','alias','ws/b')")
+  om_must(read(parent) == "", "moved")
+  om_run(c.db, "DELETE FROM moved WHERE session='alias'")
+  om_must(read(parent) == "run", "move cleared")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE id='sub-2'")
+  om_must(read(parent) == "", "direct archive")
+  let split = b6a_q("{'id':'split','~opened':[1,0,0]}")
+  om_run(c.db, "INSERT INTO chat_opened VALUES('ws/a','split',0,'[{\"session\":\"sub-3\",\"led\":true}]')")
+  om_must(read(split) == "run", "split")
+  let hot = sh.ran.length()
+  om_must(read(split) == "run" && sh.ran.length() == hot, "split reuse")
+  let og = opened_table_gen(c.db)
+  om_run(c.db, "INSERT INTO chat_opened VALUES('ws/a','unrelated',0,'[]')")
+  c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "unrelated", 0)], og, opened_table_gen(c.db))
+  let carried = sh.ran.length()
+  om_must(read(split) == "run" && sh.ran.length() == carried, "carry unrelated split")
+  let first_split = opened_table_gen(c.db)
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
+  c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
+  om_must(d.opened_summary_held.is_none() && read(split) == "", "tracked split replacement")
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
+  om_must(read(split) == "run", "direct split replacement")
+  om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
+  om_must(read(split) == "", "direct split change")
+  sh.dispose()
+}

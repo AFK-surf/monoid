@@ -181,6 +181,7 @@ pub struct DrawReads {
   mut msg_cards : Map[Int, (base_codec::Json, base_codec::Json, base_codec::Json)]
   mut msg_placed : Map[Int, PlacedMsgCache]
   mut opened_summary_stations : Map[String, Bool]
+  mut opened_summary_held : Option[OpenedSummaryHeld]
   mut opened_summary : Map[String, Bool]
   mut opened : NamedFacts
   mut opened_cache_id : Int64
@@ -205,7 +206,7 @@ pub struct DrawReads {
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
+  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary_held: None, opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -348,10 +349,11 @@ fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> M
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     for k in page.draw.opened_summary_stations.keys() {
-      if k.starts_with(prefix) { page.draw.opened_summary_stations.remove(k) }
+      if k.starts_with(prefix) { page.draw.opened_summary_held = None; page.draw.opened_summary_stations.remove(k) }
     }
     for k in page.draw.opened_summary.keys() {
       if k.starts_with(prefix) {
+        page.draw.opened_summary_held = None
         page.draw.opened_summary.remove(k)
         touched.set(page_key, true)
       }
@@ -529,6 +531,7 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
         _ => ()
       }
     }
+    if touched.contains(page_key) { page.draw.opened_summary_held = None }
     for facts in [page.draw.opened, page.draw.linked, page.draw.lineage] {
       let hits = facts.named_by(prefix, changed)
       let hit : Map[String, Bool] = Map::new()

@@ -58,23 +58,92 @@ fn opened_summary_tone_of_items(items : Array[base_codec::Json]) -> String {
   tone
 }
 
+struct OpenedSummaryHeld {
+  db_guard : store::DbGuard
+  station : String
+  parent_key : String
+  inline : Option[Array[base_codec::Json]]
+  split_raw : String
+  mut opened_gen : Int64
+  mut chat_gen : Int64
+  moved_gen : Int64
+  auth : Map[String, Bool]
+  result : (Int, Int, String)
+  deps : Map[String, Bool]
+  stations : Map[String, Bool]
+}
+
+fn DrawReads::advance_opened_summary_chat(self : DrawReads, station : String, touched : Bool, drop_raw : Bool, deleted : Map[String, Bool], first : Int64, last : Int64) -> Unit {
+  if self.opened_summary_held is Some(h) {
+    if touched || (h.split_raw != "" && (deleted.contains(h.split_raw) || (drop_raw && (station == "" || station == h.station)))) {
+      self.opened_summary_held = None
+    } else if h.chat_gen == first { h.chat_gen = last }
+  }
+}
+
+fn DrawReads::advance_opened_summary_table(self : DrawReads, station : String, hit : Map[String, Bool], first : Int64, last : Int64) -> Unit {
+  if self.opened_summary_held is Some(h) {
+    if hit.contains(h.split_raw) || (h.split_raw == "" && h.station == station) {
+      self.opened_summary_held = None
+    } else if h.opened_gen == first { h.opened_gen = last }
+  }
+}
+
+fn ClientCore::summary_current(self : ClientCore, h : OpenedSummaryHeld, station : String, key : String, inline : Option[Array[base_codec::Json]], split : String) -> Bool {
+  if h.station != station || h.parent_key != key || h.split_raw != split || !h.db_guard.is_current(self.db) ||
+  h.chat_gen != self.chat_gen_now() || h.moved_gen != self.station_searches.moved_table_gen.gen || h.opened_gen != opened_table_gen(self.db) { return false }
+  match (inline, h.inline) {
+    (Some(a), Some(b)) => if !physical_equal(a, b) { return false }
+    (None, None) => if split == "" || !store::row_cache_trusted(self.db) { return false }
+    _ => return false
+  }
+  for at in h.auth.keys() { if h.auth.get(at) != Some(self.can_read_station(at)) { return false } }
+  true
+}
+
 fn ClientCore::with_opened_summary(
   self : ClientCore, related : base_codec::Json, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads],
 ) -> base_codec::Json {
-  let deps : Map[String, Bool] = Map::new()
-  let stations : Map[String, Bool] = Map::new()
-  match draw {
-    Some(d) => {
+  let inline = match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+  let empty = match inline { Some(xs) => xs.length() == 0; None => !j_has(row, "~opened") || views::opened_counts(row).0 == 0 }
+  if empty {
+    if draw is Some(d) {
+      d.opened_summary_held = None
+      d.opened_summary = Map::new()
+      d.opened_summary_stations = Map::new()
+    }
+    return related
+  }
+  self.ensure_search_chat_observer()
+  // The parent key includes language and brand.
+  let (_, _, _, key) = self.opened_parent_keys(station, row, lang)
+  let split = if inline.is_none() { opened_raw_cache_key(station, row) } else { "" }
+  let (count, led, tone) = self.timed_part("chat.opened", fn() -> (Int, Int, String) {
+    if draw is Some(d) && d.opened_summary_held is Some(h) && self.summary_current(h, station, key, inline, split) {
+      d.opened_summary = h.deps
+      d.opened_summary_stations = h.stations
+      return h.result
+    }
+    let deps : Map[String, Bool] = Map::new()
+    let stations : Map[String, Bool] = Map::new()
+    let auth : Map[String, Bool] = Map::new()
+    let failed = [false]
+    let result = self.chat_opened_summary(station, row, lang, inline, deps, stations, key, auth, failed)
+    if draw is Some(d) {
       d.opened_summary = deps
       d.opened_summary_stations = stations
+      d.opened_summary_held = None
+      if !failed[0] && result.0 > 0 && key != "" && self.chat_gen_now() >= 0L {
+        let db_guard = store::DbGuard::new([], require_trusted=inline.is_none())
+        let _ = db_guard.settle(self.db)
+        if db_guard.is_valid() {
+          d.opened_summary_held = Some(OpenedSummaryHeld::{ db_guard, station, parent_key: key, inline, split_raw: split,
+            opened_gen: opened_table_gen(self.db), chat_gen: self.chat_gen_now(), moved_gen: self.station_searches.moved_table_gen.gen,
+            auth, result, deps, stations })
+        }
+      }
     }
-    None => ()
-  }
-  let inline = match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
-  if inline is Some(xs) && xs.length() == 0 { return related }
-  if inline.is_none() && (!j_has(row, "~opened") || views::opened_counts(row).0 == 0) { return related }
-  let (count, led, tone) = self.timed_part("chat.opened", fn() -> (Int, Int, String) {
-    self.chat_opened_summary(station, row, lang, inline, deps, stations)
+    result
   })
   if count == 0 { return related }
   let fields = [("count", base_codec::json_int(count)), ("ledCount", base_codec::json_int(led))]
@@ -87,9 +156,8 @@ fn ClientCore::with_opened_summary(
 fn ClientCore::chat_opened_summary(
   self : ClientCore, station : String, row : base_codec::Json, lang : String,
   inline : Option[Array[base_codec::Json]], deps : Map[String, Bool], stations : Map[String, Bool],
+  key : String, auth : Map[String, Bool], failed : Array[Bool],
 ) -> (Int, Int, String) {
-  self.ensure_search_chat_observer()
-  let (_, _, _, key) = self.opened_parent_keys(station, row, lang)
   let obs = self.station_searches
   if self.opened_kept.entries.get(key) is Some(e) && e.dirty_targets.length() == 0 &&
   self.opened_entry_valid(e, obs.chat_table_gen.gen, obs.moved_table_gen.gen, obs.workspace_table_gen.gen) {
@@ -106,6 +174,7 @@ fn ClientCore::chat_opened_summary(
         let tk = at + "\u{1}" + session
         stations.set(at + "\u{1}", true)
         deps.set(tk, true)
+        if !auth.contains(at) { auth.set(at, self.can_read_station(at)) }
         match e.dep_targets.get(tk) {
           Some(Some(hit)) if hit.id != "" => deps.set(at + "\u{1}" + hit.id, true)
           _ => ()
@@ -128,10 +197,9 @@ fn ClientCore::chat_opened_summary(
     led.push(o)
   }
   if led.length() == 0 { return (valid, 0, "") }
-  let moved = self.moved_stations_cached(origins)
+  let moved = self.moved_stations_cached(origins, Some(failed))
   let pairs : Array[(String, String)] = []
   let source : Map[String, base_codec::Json] = Map::new()
-  let auth : Map[String, Bool] = Map::new()
   for i in 0..<origins.length() {
     let (named, req) = origins[i]
     let at = moved.get(named + "\u{1}" + req).unwrap_or(named)
@@ -144,26 +212,43 @@ fn ClientCore::chat_opened_summary(
       source.set(tk, led[i])
     }
   }
-  let active = match store::chat_listed_active_matches(self.db, pairs) {
-    sql::SqlResult::Ok(xs) => xs
-    sql::SqlResult::Err(_) => pairs
-  }
-  if active.length() == 0 { return (valid, led.length(), "") }
-  let items : Array[base_codec::Json] = []
   let ctx = present::OpenedItemCtx::of(lang)
-  match store::chat_named_many(self.db, active, false, opened_meta=Some(self.opened_meta)) {
+  let mut tone = ""
+  match store::chat_opened_summary_active(self.db, pairs) {
     sql::SqlResult::Ok(found) => {
-      for pair in active {
+      for pair in pairs {
         let (at, req) = pair
         let tk = at + "\u{1}" + req
         let hit = match found.get(tk) { Some(h) => h; None => continue }
         if hit.id != "" { deps.set(at + "\u{1}" + hit.id, true) }
-        let o = match source.get(tk) { Some(x) => x; None => continue }
-        let f = self.opened_kept.opened_found_of(tk, Some(hit))
-        items.push(present::opened_item_shaped_ctx(o, at, req, f, None, ctx, None).0)
+        if tone == "fail" { continue }
+        let mark = match hit.record {
+          None => ""
+          Some(doc) => {
+            let o = match source.get(tk) { Some(x) => x; None => continue }
+            let f = present::OpenedFound::{ row: self.opened_kept.parsed(tk, doc), title: None, thread: None, archived: false }
+            opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, ctx, None).0)
+          }
+        }
+        if mark == "fail" || mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
       }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(_) => {
+      failed[0] = true
+      let items : Array[base_codec::Json] = []
+      if store::chat_named_many(self.db, pairs, false, opened_meta=Some(self.opened_meta)) is sql::SqlResult::Ok(found) {
+        for pair in pairs {
+          let (at, req) = pair
+          let tk = at + "\u{1}" + req
+          if found.get(tk) is Some(hit) && source.get(tk) is Some(o) {
+            if hit.id != "" { deps.set(at + "\u{1}" + hit.id, true) }
+            let f = self.opened_kept.opened_found_of(tk, Some(hit))
+            items.push(present::opened_item_shaped_ctx(o, at, req, f, None, ctx, None).0)
+          }
+        }
+      }
+      tone = opened_summary_tone_of_items(items)
+    }
   }
-  (valid, led.length(), opened_summary_tone_of_items(items))
+  (valid, led.length(), tone)
 }
