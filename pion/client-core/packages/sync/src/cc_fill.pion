@@ -472,6 +472,7 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
   }
   let preempted = f.preempted
   f.preempted = false
+  f.stop_waiting()
   if urgent {
     self.fill_next_part(g)
     return
@@ -500,7 +501,6 @@ fn ClientCore::fill_step(self : ClientCore, g : Int) -> Unit {
     })
   } else {
     let waited = self.status.waited
-    f.stop_waiting()
     if !f.yielding && list.length() > 0 {
       // A request may start during the quiet interval, before idle_k checks again.
       let tok = waited.on_begun(fn() -> Unit {

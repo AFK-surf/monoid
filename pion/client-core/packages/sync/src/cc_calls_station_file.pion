@@ -328,11 +328,15 @@ fn ClientCore::station_file_of(
   let whole = fn() -> Unit {
     self.station_file_whole(c, "", progress, fn(r : Result[(String, Bytes), FileFail]) -> Unit {
       match r {
-        Err(f) => k(Err(f))
+        Err(f) => {
+          self.fill_poke()
+          k(Err(f))
+        }
         Ok((type_, bytes)) => {
           if listed == 0L || bytes.length().to_int64() == size[0] {
             self.drive_kept.keep_k(id, "chat", 0L, bytes.length().to_int64(), type_, 0L, bytes, fn() -> Unit { () })
           }
+          self.fill_poke()
           k(Ok(FileWhole::{ type_, preview: false, held: false, bytes }))
         }
       }

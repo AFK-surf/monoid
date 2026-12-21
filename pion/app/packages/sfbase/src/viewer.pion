@@ -208,6 +208,10 @@ let pv_reads : collections::OrderedMap[String, WholeRead] = collections::ordered
 // monoid-process-global: reset invalidates outstanding callbacks across all windows.
 let pv_reads_run : signals::Ref[Int] = signals::ref_new(0)
 
+fn Viewer::whole_read_key(self : Viewer) -> String {
+  self.id() + "#" + self.file.size.to_int64().to_string()
+}
+
 fn active_read(id : String) -> Option[WholeRead] {
   match pv_reads.get(id) {
     Some(wr) if !wr.done && wr.run == pv_reads_run.v => Some(wr)
@@ -1078,7 +1082,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
   let id = v.id()
   let cached = if !named { kept_read(id) } else { None }
   v.bytes.set(cached)
-  if cached is None && active_read(id) is Some(wr) {
+  if cached is None && !is_viz(a.name) && active_read(v.whole_read_key()) is Some(wr) {
     v.attach_whole_read(wr)
   }
   v
@@ -2153,14 +2157,15 @@ fn Viewer::attach_whole_read(self : Viewer, wr : WholeRead) -> Unit {
 
 fn Viewer::start_whole_read(self : Viewer, src : Source, action : WholeAction) -> Unit {
   let id = self.id()
-  if active_read(id) is Some(wr) {
+  let key = self.whole_read_key()
+  if active_read(key) is Some(wr) {
     self.attach_whole_read(wr)
     return
   }
   let wr = WholeRead::{
     action,
     sniffed: self.sniffed.untracked(),
-    got: self.got,
+    got: signals::signal(None),
     result: signals::signal_ref(None),
     done: false,
     action_taken: false,
@@ -2175,18 +2180,18 @@ fn Viewer::start_whole_read(self : Viewer, src : Source, action : WholeAction) -
     self.apply_whole_read(src, wr)
     return
   }
-  pv_reads.set(id, wr)
+  pv_reads.set(key, wr)
   self.attach_whole_read(wr)
   self.read_whole(src, fn(r) {
     if wr.run != pv_reads_run.v || wr.done { return }
     wr.done = true
-    if pv_reads.get(id) is Some(current) && physical_equal(current, wr) { pv_reads.remove(id) }
+    if pv_reads.get(key) is Some(current) && physical_equal(current, wr) { pv_reads.remove(key) }
     if cache && r is Ok(bytes) { keep_read(id, bytes) }
     signals::start_batch()
     wr.got.set(None)
     wr.result.set(Some(r))
     signals::end_batch()
-  }, got_sig=wr.got, ignore_closing=true)
+  }, got_sig=wr.got, ignore_closing=true, raw_done=true)
   // A local answer can arrive before the tree observes the attachment.
   if wr.done { self.apply_whole_read(src, wr) }
 }
@@ -2196,8 +2201,8 @@ fn Viewer::apply_whole_read(self : Viewer, src : Source, wr : WholeRead) -> Unit
   guard wr.result.untracked() is Some(r) else { return }
   signals::start_batch()
   self.whole_read.set(None)
+  self.got = signals::signal(None)
   self.fetching.set(false)
-  self.got.set(None)
   if self.closing || wr.action_taken || r is Err(_) {
     self.install_after = false
     self.share_after = false
@@ -2225,14 +2230,14 @@ fn Viewer::apply_whole_read(self : Viewer, src : Source, wr : WholeRead) -> Unit
 
 ///|
 /// The whole of it: a chat's in one `station.file`; a drive's a part (4 MB) at a time, as its reader reads.
-pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit, got_sig? : signals::Signal[Option[(Double, Option[Double])]], ignore_closing? : Bool) -> Unit {
+pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, codec::Json]) -> Unit, got_sig? : signals::Signal[Option[(Double, Option[Double])]], ignore_closing? : Bool, raw_done? : Bool) -> Unit {
   let target_got = got_sig.unwrap_or(self.got)
   let keep_going = ignore_closing.unwrap_or(false)
   // (its answer one change, whoever asked (the one shown, or read ahead beside it): what came, or that it failed, told
   // with its no longer being read, never what follows either running between them and asking again)
   let previewed = signals::ref_new(false)
   let done : (Result[Bytes, codec::Json]) -> Unit = fn(r) {
-    if got_sig is Some(_) {
+    if raw_done.unwrap_or(false) {
       done(r)
       return
     }
@@ -2327,10 +2332,6 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
 pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
   let v = self
   if v.closing && is_viz(v.file.name) { return }
-  if v.whole_read.untracked() is Some(wr) {
-    if wr.result.untracked() is Some(_) { v.apply_whole_read(src, wr) }
-    return
-  }
   if v.chat_file() && is_viz(v.file.name) && v.bytes.untracked() is None && viz_loads.get(v.id()) is Some(l) && l.generation > 0 {
     // A replacement read is already in flight, or its result has moved out
     // of the five-entry byte cache since this preview was opened.
@@ -2465,12 +2466,17 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
     }
     return
   }
+  // A reopened player needs its own stream even while a share reads the whole file.
+  if v.whole_read.untracked() is Some(wr) {
+    if wr.result.untracked() is Some(_) { v.apply_whole_read(src, wr) }
+    return
+  }
   let want = (!v.told_of() && (!v.stand_in_kept.get() || v.whole_wanted.get())) || v.asked
   // (a preview shown: the image itself once it is zoomed into or asked for, the preview shown till it comes)
   if want && !v.file.path.starts_with("draft:") && (v.bytes.get() is Option::None || v.whole_due()) && !v.fetching.get() &&
   v.error.get() is Option::None &&
   (v.kind is Some(_) || v.sniffed.get() is Some(_)) {
-    if !v.wants_preview() && v.whole_action() is Some(action) {
+    if !is_viz(v.file.name) && !v.wants_preview() && v.whole_action() is Some(action) {
       v.start_whole_read(src, action)
       return
     }

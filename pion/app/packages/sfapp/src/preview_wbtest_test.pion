@@ -1561,20 +1561,25 @@ test "a finger taking a zoomed picture down pans it, never closing it" {
   if !(z.zoomed_at(t.time())) { panic("assertion failed at preview_wbtest.mbt:1454: expected true") }
 }
 
-struct HeldApk {
+struct HeldPreview {
   t : ui::Tester
   file : sfbase::Attachment
   progress : Array[(codec::Json) -> Unit]
   replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]
 }
 
-fn held_apk(action : String) -> HeldApk {
+fn held_apk(action : String) -> HeldPreview {
+  held_preview(action, false)
+}
+
+fn held_preview(action : String, video : Bool) -> HeldPreview {
   new_run()
-  let base = sffixture::fixture("chat-preview-apk")
+  let base = sffixture::fixture(if video { "chat-preview-video" } else { "chat-preview-apk" })
+  let target = collections::opt_unwrap(sfbase::viewer.get()).file.name
   let progress : Array[(codec::Json) -> Unit] = []
   let replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
   let src = sfbase::Source::{ ..base, read_going: fn(name, params, value, done) {
-    if name == "station.file" && settings::text(Some(params), "name") == "测试版.apk" {
+    if name == "station.file" && settings::text(Some(params), "name") == target {
       progress.push(value)
       replies.push(done)
     } else {
@@ -1586,25 +1591,29 @@ fn held_apk(action : String) -> HeldApk {
   t.draw()
   t.run_for(ui::move_most_ms)
   let file = collections::opt_unwrap(sfbase::viewer.get()).file
-  t.tap_text(action)
+  if video {
+    collections::opt_unwrap(sfbase::viewer.get()).ask_share()
+  } else {
+    t.tap_text(action)
+  }
   t.frame()
   if replies.length() != 1 { panic("one station.file expected") }
-  HeldApk::{ t, file, progress, replies }
+  HeldPreview::{ t, file, progress, replies }
 }
 
-fn HeldApk::reopen(self : HeldApk) -> Unit {
+fn HeldPreview::reopen(self : HeldPreview) -> Unit {
   sfbase::open_preview("ws1/st1", "s-c1", self.file, beside=false)
   self.t.draw()
   self.t.run_for(ui::move_most_ms)
 }
 
-fn HeldApk::report(self : HeldApk, percent : Double) -> Unit {
+fn HeldPreview::report(self : HeldPreview, percent : Double) -> Unit {
   (self.progress[0])(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(percent, None)), ("total", codec::Json::Number(100.0, None))])))
   self.t.draw()
 }
 
-fn HeldApk::finish(self : HeldApk, index : Int) -> Unit {
-  (self.replies[index])(Ok((codec::Json::Null, "apk".to_bytes())))
+fn HeldPreview::finish(self : HeldPreview, index : Int) -> Unit {
+  (self.replies[index])(Ok((codec::Json::Null, "body".to_bytes())))
   self.t.frame()
   self.t.frame()
 }
