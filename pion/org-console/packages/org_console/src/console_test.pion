@@ -1016,7 +1016,7 @@ test "the overview's first steps follow what the organization has, and its quota
   if !setup_open(a) || first_open(a) != "stepPeople" { panic("day zero") }
   let b = sample("overview", false)
   if setup_open(b) || overview_primary(a,true) || overview_primary(a,false) || !overview_primary(b,true) { panic("setup primary action") }
-  if quota_note(b,"stations")!=tr(b,"stationNote").replace("{a}","5").replace("{c}","4").replace("{n}","9").replace("{p}","2") {panic("station counts")}
+  if quota_note(b,"stations")!=tr(b,"stationNote").replace("{a}","5").replace("{c}","4").replace("{p}","2") {panic("station counts")}
   if quota_page("seats") != "teams" || quota_page("stations") != "infra" || quota_page("rigs") != "security" { panic("quota pages") }
   let t = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
   t.frame(ms=16.0)
@@ -3727,12 +3727,26 @@ test "station choices and confirmations show an unnamed station once and shorten
   t.dispose()
 }
 
+test "station quota includes unmanaged stations only when usage exceeds the listed stations" {
+  let a = sample("overview", false)
+  a.lang = "zh"
+  if used_of(a, "stations") != 9.0 || agents(a).length() != 5 || a.stations.length() != 9 { panic("station fixture") }
+  let managed = "5 台专属工作站、4 个算力节点，2 个算力池"
+  if quota_note(a, "stations") != managed { panic("managed breakdown") }
+  a.info = json(obj([("used", obj([("stations", "12")]))]))
+  let mixed = quota_note(a, "stations")
+  if mixed != "5 台专属工作站、4 个算力节点、3 台未纳管，2 个算力池" || mixed.contains("共 9 台") { panic(mixed) }
+  a.info = json(obj([("used", obj([("stations", "8")]))]))
+  if quota_note(a, "stations") != managed { panic("negative unmanaged count") }
+}
+
 test "English quota notes count pools and agent stations separately" {
   let a = sample("overview", false)
   a.lang = "en"
   let one = a.stations[0]
   let pool = a.pools[0]
-  for spec in [(0, 1, "Dedicated stations 0, compute nodes 0 (0 total), pools 1"), (1, 1, "Dedicated stations 1, compute nodes 0 (1 total), pools 1"), (1, 0, "Dedicated stations 1, compute nodes 0 (1 total), pools 0"), (2, 2, "Dedicated stations 2, compute nodes 0 (2 total), pools 2")] {
+  for spec in [(0, 1, "0 stations, 0 compute nodes, 1 pools"), (1, 1, "1 stations, 0 compute nodes, 1 pools"), (1, 0, "1 stations, 0 compute nodes, 0 pools"), (2, 2, "2 stations, 0 compute nodes, 2 pools")] {
+    a.info = json(obj([("used", obj([("stations", spec.0.to_string())]))]))
     a.stations = []
     a.pools = []
     for i in 0..<spec.0 { a.stations.push(one) }
@@ -3751,12 +3765,18 @@ test "grant targets resolve roles and scopes for old and new event details" {
     for action in ["org.grant.add", "org.grant.remove", "binding.expired"] {
       for role in [id, "infra_admin"] {
         let detail = obj([("role_id", q(role)), ("scope_type", q(if role == id { "team" } else { "org" })), ("scope_id", q("t_client"))])
-        let expected = if role == id { "Operations  " + lineage_of(a, "t_client") } else { tr(a, "rbac.role.infra_admin") + "  " + tr(a, "wholeOrg") }
+        let scope_text = if role == id { lineage_of(a, "t_client") } else { tr(a, "wholeOrg") }
+        let expected = tr(a, "grantTarget").replace("{role}", role_name(a, role)).replace("{scope}", scope_text)
+        let suffix = if lang == "en" || lang == "ko" { " (" + scope_text + ")" } else { "（" + scope_text + "）" }
+        if expected != role_name(a, role) + suffix { panic(expected) }
         for raw in [detail, q(detail)] {
           let event = json(obj([("action", q(action)), ("kind", q("grant")), ("target_label", q(role + ":org")), ("detail", raw)]))
           if value_of(a, event, "target") != expected { panic(event_target(a, event)) }
         }
       }
+      let missing = obj([("role_id", q(id)), ("scope_type", q("team")), ("scope_id", q("missing"))])
+      let event = json(obj([("action", q(action)), ("detail", missing)]))
+      if event_target(a, event) != "Operations" { panic("empty scope") }
       if event_target(a, json(obj([("action", q(action)), ("target_label", q("Legacy"))]))) != "Legacy" { panic("legacy grant") }
     }
   }
@@ -3796,7 +3816,7 @@ test "a direct audit visit reads names before showing custom grants" {
   ok(a, obj([("events", list_of([grant]))]))
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.frame(ms=250.0)
-  if !t.find("Operations  Field").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
+  if !t.find("Operations (Field)").is_some() || t.find("r_01OPS:team").is_some() { panic("unresolved grant") }
   t.dispose()
 }
 

@@ -101,7 +101,11 @@ fn event_target(a : App,x : codec::Json) -> String {
   if action=="org.grant.add" || action=="org.grant.remove" || action=="binding.expired" {
     let detail=detail_object(x)
     let role=str(detail,"role_id")
-    if role!="" {return role_name(a,role)+"  "+scope_words(a,detail)}
+    if role!="" {
+      let scope_text=scope_words(a,detail)
+      if scope_text=="" {return role_name(a,role)}
+      return tr(a,"grantTarget").replace("{role}",role_name(a,role)).replace("{scope}",scope_text)
+    }
   }
   str(x,"target_label")
 }

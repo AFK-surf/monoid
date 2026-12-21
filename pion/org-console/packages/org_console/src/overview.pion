@@ -109,7 +109,11 @@ fn quota_note(a : App,k : String) -> String {
       let count=agents(a).length()
       let mut nodes=0
       for station in a.stations {if str(station,"mode")=="compute" {nodes+=1}}
-      tr(a,"stationNote").replace("{a}",count.to_string()).replace("{c}",nodes.to_string()).replace("{n}",(count+nodes).to_string()).replace("{p}",a.pools.length().to_string())
+      // Stations in adopted workspaces count against the quota even before the organization manages them.
+      let used=used_of(a,"stations").to_int()
+      let extra=used-(count+nodes)
+      let note=if extra>0 {tr(a,"stationNote.unmanaged").replace("{u}",extra.to_string())} else {tr(a,"stationNote")}
+      note.replace("{a}",count.to_string()).replace("{c}",nodes.to_string()).replace("{p}",a.pools.length().to_string())
     }
     _ => tr(a,"rigNote")
   }
