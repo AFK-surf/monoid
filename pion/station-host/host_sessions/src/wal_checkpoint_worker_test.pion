@@ -174,11 +174,13 @@ test "wal checkpoint: handover skips backfill on the last actor connection and r
   let c2 = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
   // Have the second connection read the WAL before the writer closes.
   wck_exec(c1, "INSERT INTO t(v) VALUES(zeroblob(65536))")
-  debug_assert(c2.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", []) is Ok(Some(_)), "committed data")
+  let committed = c2.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", [])
+  // Tests in a pionc batch share a process. Restore the flag before any assertion.
   sql_db::set_no_ckpt_on_close_all(true)
   c1.close()
   c2.close()
   sql_db::set_no_ckpt_on_close_all(false)
+  debug_assert(committed is Ok(Some(_)), "committed data")
   debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "last actor left frames in WAL")
   let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(reader.first("SELECT 1 FROM t WHERE v=zeroblob(65536)", []) is Ok(Some(_)), "reopened full value")

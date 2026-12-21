@@ -2631,3 +2631,10 @@ test "a conflicting turn id may belong to another session" {
     expect(!is_outflow_session_sql(insert + suffix), suffix)
   }
 }
+
+test "numbered history snapshots have no local or shared column cache key" {
+  for table in ["history_session_snapshot_1", "HISTORY_RUNTIME_SNAPSHOT_42"] {
+    expect(column_cache_key(table, "x").is_none(), table)
+  }
+  expect(column_cache_key("history_session_snapshot_1a", "x").is_some(), "not a snapshot")
+}

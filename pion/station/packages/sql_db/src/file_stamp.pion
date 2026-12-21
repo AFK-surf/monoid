@@ -407,6 +407,8 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
   }
 }
 
+// Never mix a reserved history snapshot CTAS with main writes in one
+// transaction. The commit counters below describe the whole connection.
 fn Db::end_file_commit(self : Db, succeeded : Bool) -> Unit {
   if !self.file_commit_active { return }
   let key = self.file_commit_key

@@ -266,14 +266,14 @@ test "history snapshots and replica scratch databases preserve every shared gene
   }), "transaction")
   ot_check(isolation_state(db) == before, "temp-only transaction")
   reader.close()
-  ot_check(host_native::acquire_shell(dir), "shell")
+  if !host_native::acquire_shell(dir) { panic("shell") }
   let client = builders_core::ShellClient::new()
-  let exp = match builders_replica::Exporter::new(client, "/", st.path, dir + "/rep", dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fn() -> Double { 1700000000000.0 }) {
-    Ok(e) => e
-    Err(e) => panic(e)
-  }
-  exp.close()
+  let exp = builders_replica::Exporter::new(client, "/", st.path, dir + "/rep", dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fn() -> Double { 1700000000000.0 })
+  if let Ok(e) = exp { e.close() }
+  host_native::release_shell()
+  if let Err(e) = exp { panic(e) }
   ot_check(isolation_state(db) == before, "export.db")
+  if !host_native::acquire_shell(dir) { panic("fold shell") }
   let fold = builders_replica::Folded::with_open(builders_replica::Files::new(client, "/"), dir + "/fold.db", fn(f : builders_replica::Folded) -> Result[Unit, String] {
     let _ = f.counts()?
     Ok(())
@@ -290,21 +290,31 @@ test "temp cascades, schema shadowing and conflicting turns invalidate the old a
   let (st, dir) = surgical_store(w, "temp-barrier", 3)
   let db = st.db
   let reader = pli_ok(sql_db::Db::attach(st.path), "reader")
-  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
   let shadow = fst_token(db, "shadow")
   let gen = sql_db::outflow_chats_write_gen()
-  fst_ok(reader.run("CREATE TEMP TABLE sessions AS SELECT 1 AS different", []), "shadow sessions")
-  ot_check(!db.external_unchanged(shadow.0, shadow.1) && gen != sql_db::outflow_chats_write_gen(), "shadow barrier")
-  ot_check(!pli_ok(reader.has_column("sessions", "model"), "model") && pli_ok(reader.has_column("sessions", "different"), "different"), "local shadow")
   let other = pli_ok(sql_db::Db::attach(st.path), "another reader")
-  for d in [other, db] {
-    ot_check(pli_ok(d.has_column("sessions", "model"), "model") && !pli_ok(d.has_column("sessions", "different"), "different"), "main columns only")
+  // No public getter. Disabled is the package default and this batch's only baseline.
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let created = reader.run("CREATE TEMP TABLE sessions AS SELECT 1 AS different", [])
+  let barrier = !db.external_unchanged(shadow.0, shadow.1) && gen != sql_db::outflow_chats_write_gen()
+  let columns = fn(d : sql_db::Db) -> (Result[Bool, sql_db::SqlError], Result[Bool, sql_db::SqlError]) {
+    (d.has_column("sessions", "model"), d.has_column("sessions", "different"))
   }
+  let local = columns(reader)
+  let peers = [columns(other), columns(db)]
+  let dropped = reader.exec("DROP TABLE temp.sessions")
+  let visible = reader.has_column("sessions", "model")
   other.close()
-  fst_ok(reader.exec("DROP TABLE temp.sessions"), "unshadow")
-  ot_check(pli_ok(reader.has_column("sessions", "model"), "unshadowed"), "main visible again")
   reader.close()
   sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  fst_ok(created, "shadow sessions")
+  ot_check(barrier, "shadow barrier")
+  ot_check(local.0 is Ok(false) && local.1 is Ok(true), "local shadow")
+  for pair in peers {
+    ot_check(pair.0 is Ok(true) && pair.1 is Ok(false), "main columns only")
+  }
+  fst_ok(dropped, "unshadow")
+  ot_check(visible is Ok(true), "main visible again")
   fst_ok(db.set_store_open_pragmas(5000, 1024, 1000, 67108864), "foreign keys")
   fst_ok(db.exec("CREATE TABLE changes_seen(n); CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY); CREATE TEMP TABLE child(pid REFERENCES parent(id) ON DELETE CASCADE); CREATE TEMP TRIGGER report AFTER DELETE ON child BEGIN INSERT INTO changes_seen VALUES(old.pid); END; INSERT INTO parent VALUES(1); INSERT INTO child VALUES(1)"), "cascade setup")
   let tok = fst_token(db, "parent")
@@ -389,6 +399,19 @@ test "session metadata refreshes search filters and just the changed member's ch
   ot_run(db, "UPDATE sessions SET model='sonnet' WHERE key='member-1'")
   let _ = scc_oracle_check(db, model, OT_NOW, "unscoped")
   ot_check(readops_chats::search_chats_cache_counts().1 > fills, "unscoped write rebuilds")
+  st.close()
+  ot_rm(dir)
+}
+
+test "inserting a turn refreshes only its session's outflow chat" (w : World) {
+  let (st, dir) = surgical_store(w, "insert-turn", 3)
+  let db = st.db
+  let warm = surgical_read(db, dir, 0, 3, "warm")
+  ot_check(ot_chat(warm, 1).contains("\"state\":\"need_human\""), "previous turn")
+  ot_ok(db.run_outflow_session("INSERT INTO turns(id,session_key,kind,started_at) VALUES('next','member-1','input',?1)", [sql_db::int64_to_json(AW_NOW)], "member-1"), "insert")
+  let got = surgical_read(db, dir, 2, 1, "new turn")
+  ot_check(ot_chat(got, 1).contains("\"state\":\"working\""), "new turn is running")
+  let _ = surgical_read(db, dir, 3, 0, "all warm")
   st.close()
   ot_rm(dir)
 }
