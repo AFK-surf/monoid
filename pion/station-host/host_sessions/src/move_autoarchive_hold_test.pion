@@ -342,3 +342,64 @@ test "archived sessions can be held for move, stopped hold, and startup restore 
   db.close()
   let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
+
+test "room_job_path_for_hold_with distinguishes NotFound from access, loop, and fs errors" {
+  // 1. Cold-packed archived room: workspace NotFound (-2), parent resolves.
+  let cold = room_job_path_for_hold_with("/data/sessions/chat/c-cold/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-cold/workspace" { Err(-2) } else { Ok("/real/room") }
+  })
+  debug_assert(cold is Ok(Some("/real/room")), "cold archived room must resolve parent")
+
+  // 2. Evicted archived room: both workspace and parent NotFound (-2).
+  let evicted = room_job_path_for_hold_with("/data/sessions/chat/c-evicted/workspace", true, fn(_ : String) -> Result[String, Int] {
+    Err(-2)
+  })
+  debug_assert(evicted is Ok(None), "evicted archived room must return Ok(None)")
+
+  // 3. Active session missing workspace -> Err("workspace missing").
+  match room_job_path_for_hold_with("/data/sessions/chat/c-live/workspace", false, fn(_ : String) -> Result[String, Int] { Err(-2) }) {
+    Err(e) => debug_assert(e == "workspace missing", "active missing must say workspace missing, got: " + e)
+    _ => panic("active missing must fail")
+  }
+
+  // 4. Permission denied on workspace -> fail-closed for both archived and active.
+  match room_job_path_for_hold_with("/data/sessions/chat/c-perm/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-3) }) {
+    Err(e) => debug_assert(e.contains("permission denied"), "archived workspace EACCES must fail-closed, got: " + e)
+    _ => panic("archived workspace EACCES must not degrade")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-perm/workspace", false, fn(_ : String) -> Result[String, Int] { Err(-3) }) {
+    Err(e) => debug_assert(e.contains("permission denied"), "active workspace EACCES must fail-closed, got: " + e)
+    _ => panic("active workspace EACCES must fail")
+  }
+
+  // 5. Archived parent directory permission denied -> fail-closed, never Ok(None).
+  match room_job_path_for_hold_with("/data/sessions/chat/c-pperm/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-pperm/workspace" { Err(-2) } else { Err(-3) }
+  }) {
+    Err(e) => debug_assert(e.contains("permission denied") && e.contains("room"), "archived parent EACCES must fail-closed, got: " + e)
+    _ => panic("archived parent EACCES must not degrade to Ok(None)")
+  }
+
+  // 6. I/O or NotADirectory (-1) and symlink loop (-5) -> fail-closed.
+  match room_job_path_for_hold_with("/data/sessions/chat/c-io/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-1) }) {
+    Err(e) => debug_assert(e.contains("fs error -1"), "archived fs error -1 must fail-closed, got: " + e)
+    _ => panic("archived fs error -1 must fail")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-loop/workspace", true, fn(_ : String) -> Result[String, Int] { Err(-5) }) {
+    Err(e) => debug_assert(e.contains("symlink loop"), "archived symlink loop must fail-closed, got: " + e)
+    _ => panic("archived symlink loop must fail")
+  }
+  match room_job_path_for_hold_with("/data/sessions/chat/c-ploop/workspace", true, fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions/chat/c-ploop/workspace" { Err(-2) } else { Err(-5) }
+  }) {
+    Err(e) => debug_assert(e.contains("symlink loop") && e.contains("room"), "archived parent symlink loop must fail-closed, got: " + e)
+    _ => panic("archived parent symlink loop must fail")
+  }
+
+  // 7. Empty workspace string.
+  match room_job_path_for_hold_with("", false, fn(_ : String) -> Result[String, Int] { Ok("/unexpected") }) {
+    Err(e) => debug_assert(e == "workspace missing", "active empty workspace must fail, got: " + e)
+    _ => panic("active empty workspace must fail")
+  }
+  debug_assert(room_job_path_for_hold_with("", true, fn(_ : String) -> Result[String, Int] { Err(-3) }) is Ok(None), "archived empty workspace returns Ok(None)")
+}

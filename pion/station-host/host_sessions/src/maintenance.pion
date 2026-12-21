@@ -549,10 +549,25 @@ pub enum MoveHoldResult {
   Failed(String)
 }
 
-fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[String], String] {
-  match station_sys::realpath(workspace) {
-    Some(r) => return Ok(Some(r))
-    None => ()
+fn room_realpath_error(label : String, code : Int) -> String {
+  match code {
+    -3 => label + " not accessible (permission denied)"
+    -5 => label + " not accessible (symlink loop)"
+    _ => label + " not accessible (fs error " + code.to_string() + ")"
+  }
+}
+
+fn room_job_path_for_hold_with(workspace : String, archived : Bool, resolve : (String) -> Result[String, Int]) -> Result[Option[String], String] {
+  if workspace == "" {
+    return if archived { Ok(None) } else { Err("workspace missing") }
+  }
+  match resolve(workspace) {
+    Ok(r) => return Ok(Some(r))
+    Err(code) => {
+      if code != -2 {
+        return Err(room_realpath_error("workspace", code))
+      }
+    }
   }
   if !archived {
     return Err("workspace missing")
@@ -571,12 +586,20 @@ fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[
   let base = if idx < 0 { trimmed } else { trimmed.slice(idx + 1, trimmed.length()) }
   if base == "workspace" && idx > 0 {
     let parent = if idx == 2 && trimmed.code_unit_at(1) == 58 { trimmed.slice(0, 3) } else { trimmed.slice(0, idx) }
-    match station_sys::realpath(parent) {
-      Some(r) => return Ok(Some(r))
-      None => ()
+    match resolve(parent) {
+      Ok(r) => return Ok(Some(r))
+      Err(code) => {
+        if code != -2 {
+          return Err(room_realpath_error("room", code))
+        }
+      }
     }
   }
   Ok(None)
+}
+
+fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[String], String] {
+  room_job_path_for_hold_with(workspace, archived, station_sys::realpath_err)
 }
 
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
