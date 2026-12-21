@@ -34,6 +34,29 @@ pub enum Live {
   SharedEventsRows
   ToldOverviewsBytes
   CmftServerSessions
+  MeshFrontSocks
+  MeshFrontCalls
+  MeshFrontIncoming
+  MeshFrontDraining
+  MeshMemberDoors
+  MeshMemberCalls
+  MeshMemberAsked
+  MeshMemberStreams
+  MeshMemberDuplex
+  MeshPeerActive
+  MeshPeerPoolConns
+  MeshPeerPoolCalls
+  MeshPeerPending
+  MeshHubStreams
+  MeshHubAsks
+  MeshHubOutbox
+  DevicesPhones
+  DevicesRetiredPhones
+  DevicesDoors
+  DevicesSends
+  DevicesRigTunnels
+  DevicesEventSubs
+  DriveWatches
 }
 
 // Every count, in the order a snapshot says them.
@@ -43,6 +66,12 @@ pub let LIVE_ALL : ImmArray[Live] = [
   MeshFrontAsks, MeshForwards, MeshForwardConns, ChatsCacheEntries, ChatsCacheBytes, UsageCacheEntries, UsageCacheBytes,
   WorkloadCacheBytes, RemoteJobsEndsEntries, RemoteJobsNoticesEntries, RemoteJobsNoticeUnits, SharedEventsRows,
   ToldOverviewsBytes, CmftServerSessions,
+  MeshFrontSocks, MeshFrontCalls, MeshFrontIncoming, MeshFrontDraining,
+  MeshMemberDoors, MeshMemberCalls, MeshMemberAsked, MeshMemberStreams, MeshMemberDuplex,
+  MeshPeerActive, MeshPeerPoolConns, MeshPeerPoolCalls, MeshPeerPending,
+  MeshHubStreams, MeshHubAsks, MeshHubOutbox,
+  DevicesPhones, DevicesRetiredPhones, DevicesDoors, DevicesSends, DevicesRigTunnels, DevicesEventSubs,
+  DriveWatches,
 ]
 
 let LIVE_JOBS_IN_MEMORY : AtomicInt = AtomicInt::new(0)
@@ -74,6 +103,29 @@ let LIVE_REMOTE_JOBS_NOTICE_UNITS : AtomicInt = AtomicInt::new(0)
 let LIVE_SHARED_EVENTS_ROWS : AtomicInt = AtomicInt::new(0)
 let LIVE_TOLD_OVERVIEWS_BYTES : AtomicInt = AtomicInt::new(0)
 let LIVE_CMFT_SERVER_SESSIONS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_SOCKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_INCOMING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_DRAINING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_DOORS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_ASKED : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_DUPLEX : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_POOL_CONNS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_POOL_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_PENDING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_ASKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_OUTBOX : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_PHONES : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_RETIRED_PHONES : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_DOORS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_SENDS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_RIG_TUNNELS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_EVENT_SUBS : AtomicInt = AtomicInt::new(0)
+let LIVE_DRIVE_WATCHES : AtomicInt = AtomicInt::new(0)
 
 fn live_cell(k : Live) -> AtomicInt {
   match k {
@@ -106,6 +158,29 @@ fn live_cell(k : Live) -> AtomicInt {
     SharedEventsRows => LIVE_SHARED_EVENTS_ROWS
     ToldOverviewsBytes => LIVE_TOLD_OVERVIEWS_BYTES
     CmftServerSessions => LIVE_CMFT_SERVER_SESSIONS
+    MeshFrontSocks => LIVE_MESH_FRONT_SOCKS
+    MeshFrontCalls => LIVE_MESH_FRONT_CALLS
+    MeshFrontIncoming => LIVE_MESH_FRONT_INCOMING
+    MeshFrontDraining => LIVE_MESH_FRONT_DRAINING
+    MeshMemberDoors => LIVE_MESH_MEMBER_DOORS
+    MeshMemberCalls => LIVE_MESH_MEMBER_CALLS
+    MeshMemberAsked => LIVE_MESH_MEMBER_ASKED
+    MeshMemberStreams => LIVE_MESH_MEMBER_STREAMS
+    MeshMemberDuplex => LIVE_MESH_MEMBER_DUPLEX
+    MeshPeerActive => LIVE_MESH_PEER_ACTIVE
+    MeshPeerPoolConns => LIVE_MESH_PEER_POOL_CONNS
+    MeshPeerPoolCalls => LIVE_MESH_PEER_POOL_CALLS
+    MeshPeerPending => LIVE_MESH_PEER_PENDING
+    MeshHubStreams => LIVE_MESH_HUB_STREAMS
+    MeshHubAsks => LIVE_MESH_HUB_ASKS
+    MeshHubOutbox => LIVE_MESH_HUB_OUTBOX
+    DevicesPhones => LIVE_DEVICES_PHONES
+    DevicesRetiredPhones => LIVE_DEVICES_RETIRED_PHONES
+    DevicesDoors => LIVE_DEVICES_DOORS
+    DevicesSends => LIVE_DEVICES_SENDS
+    DevicesRigTunnels => LIVE_DEVICES_RIG_TUNNELS
+    DevicesEventSubs => LIVE_DEVICES_EVENT_SUBS
+    DriveWatches => LIVE_DRIVE_WATCHES
   }
 }
 
@@ -141,6 +216,29 @@ pub fn live_name(k : Live) -> String {
     SharedEventsRows => "sharedEventsRows"
     ToldOverviewsBytes => "toldOverviewsBytes"
     CmftServerSessions => "cmftServerSessions"
+    MeshFrontSocks => "meshFrontSocks"
+    MeshFrontCalls => "meshFrontCalls"
+    MeshFrontIncoming => "meshFrontIncoming"
+    MeshFrontDraining => "meshFrontDraining"
+    MeshMemberDoors => "meshMemberDoors"
+    MeshMemberCalls => "meshMemberCalls"
+    MeshMemberAsked => "meshMemberAsked"
+    MeshMemberStreams => "meshMemberStreams"
+    MeshMemberDuplex => "meshMemberDuplex"
+    MeshPeerActive => "meshPeerActive"
+    MeshPeerPoolConns => "meshPeerPoolConns"
+    MeshPeerPoolCalls => "meshPeerPoolCalls"
+    MeshPeerPending => "meshPeerPending"
+    MeshHubStreams => "meshHubStreams"
+    MeshHubAsks => "meshHubAsks"
+    MeshHubOutbox => "meshHubOutbox"
+    DevicesPhones => "devicesPhones"
+    DevicesRetiredPhones => "devicesRetiredPhones"
+    DevicesDoors => "devicesDoors"
+    DevicesSends => "devicesSends"
+    DevicesRigTunnels => "devicesRigTunnels"
+    DevicesEventSubs => "devicesEventSubs"
+    DriveWatches => "driveWatches"
   }
 }
 
