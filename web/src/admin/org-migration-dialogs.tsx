@@ -8,7 +8,7 @@ import { useAction } from "./action.ts";
 import { admin } from "./api.ts";
 import type { Account } from "./auth.ts";
 import * as css from "./console.css.ts";
-import { buildAdoptPayload, canConfirmAdopt, importableGuestEmails, parseEmails, pastedWorkspaceId, shortStationId, unclaimedStationsOf } from "./org-migration.ts";
+import { BYOD_RESOURCES, buildAdoptPayload, canConfirmAdopt, importableGuestEmails, parseEmails, pastedWorkspaceId, shortStationId, unclaimedStationsOf } from "./org-migration.ts";
 import type { Guardrails } from "./org-quotas.ts";
 import { PATH, useKept } from "./shared.tsx";
 
@@ -185,7 +185,12 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
   const adopt = useActionSaid(report, () => admin.adoptWorkspace(account.sub, org!.id, buildAdoptPayload(workspace!.id, {
     preserveUiConfig, claimStations, hasUnclaimedStations: !!preview?.unclaimed_stations.length,
   })), () => { toast(t("web-pages.admin.orgs.adopted")); onClose(); });
-  const busy = importMembers.busy || adopt.busy;
+  const enableByod = useActionSaid(report, () => admin.saveOrg(account.sub, org!.id, { allow_byod_station: true }), () => {
+    toast(t("web-pages.admin.orgs.byodEnabled"));
+    refresh();
+  });
+  const counts = preview?.byod_required;
+  const busy = importMembers.busy || adopt.busy || enableByod.busy;
   const ready = org?.status === "active" && workspace && !loadError;
   return <Dialog open onClose={onClose} title={t("web-pages.admin.orgs.adopt")}
     footer={<DialogFooter error={loadError ?? error}>
@@ -207,7 +212,24 @@ export function AdoptWorkspaceDialog({ account, fixedOrg, fixedWorkspace, onClos
     {result && <Results result={result} />}
     {ready && !preview && !error && <span role="status" className={css.hint}>{t("web-pages.admin.orgs.previewing")}</span>}
     {preview && <>
-      {!preview.guests.length ? <span role="status">{t("web-pages.admin.orgs.allMembers")}</span> :
+      {allowed.blockedBySharedStations && <section className={css.migrationWarning}>
+        <strong>{t("web-pages.admin.orgs.sharedStations")}</strong>
+        <span>{t("web-pages.admin.orgs.sharedHint")}</span>
+        {preview.shared_stations?.map((s) => <span key={s.id} className={css.hint}>{s.name || shortStationId(s.id)}</span>)}
+        <Button disabled={busy} onClick={refresh}>{t("web-pages.admin.orgs.previewAgain")}</Button>
+      </section>}
+      {counts && <section className={css.migrationWarning}>
+        <strong>{t("web-pages.admin.orgs.byodRequired")}</strong>
+        <span>{t("web-pages.admin.orgs.byodHint")}</span>
+        <dl className={css.byodCounts}>
+          {BYOD_RESOURCES.map((key) => counts[key] > 0 && <div key={key}>
+            <dt>{t(`web-pages.admin.orgs.byodCount.${key}`)}</dt><dd>{counts[key]}</dd>
+          </div>)}
+        </dl>
+        <Button disabled={!ready || busy} busy={enableByod.busy}
+          onClick={() => { setError(null); enableByod.run(); }}>{t("web-pages.admin.orgs.enableByod")}</Button>
+      </section>}
+      {!preview.guests.length ? allowed.ok && <span role="status">{t("web-pages.admin.orgs.allMembers")}</span> :
         <div className={css.choices}>
           <strong>{t("web-pages.admin.orgs.outside")}</strong>
           <span className={allowed.blockedByGuestPolicy ? css.warning : css.hint}>

@@ -234,8 +234,41 @@ fn adopt_workspace_name(a : App, it : codec::Json) -> String {
   tr(a, "workspace")
 }
 
-// (an adoption's guests the organization lets in nowhere: the cloud's `workspace_has_external_members`)
-fn adopt_blocked(a : App) -> Bool { a.dialog == "adoptConfirm" && rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
+fn guests_blocked(a : App) -> Bool { rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
+
+fn adopt_blocked(a : App) -> Bool {
+  a.dialog == "adoptConfirm" && (guests_blocked(a) || has_byod_required(a.item) || shared_stations(a.item).length() > 0)
+}
+
+fn preview_station_name(s : codec::Json) -> String {
+  if str(s, "name") == "" { short_id(str(s, "id")) } else { station_name(s) }
+}
+
+fn byod_notice(a : App) -> String {
+  let counts = get(a.item, "byod_required")
+  let parts : Array[String] = []
+  for key in ["provision_keys", "rigs", "unclaimable_stations", "managed_stations"] {
+    let count = str(counts, key)
+    if count != "" && count != "0" { parts.push(tr(a, "byod." + key).replace("{n}", count)) }
+  }
+  tr(a, "err.org_byod_required") + (if parts.length() == 0 { "" } else { " " + parts.join(tr(a, "addDone.sep")) })
+}
+
+fn adoption_guards(n : view::View, a : App) -> Unit {
+  if guests_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
+  let shared = shared_stations(a.item)
+  if shared.length() > 0 {
+    let names : Array[String] = []
+    for s in shared { names.push(preview_station_name(s)) }
+    caution(n, tr(a, "sharedStations").replace("{names}", names.join(tr(a, "addDone.sep"))))
+  }
+  if has_byod_required(a.item) {
+    caution(n, byod_notice(a))
+    if can_enable_byod(a) {
+      ink_button(n, a, fn() { tr(a, if a.mode == "refreshByod" { "preview" } else { "enableByod" }) }, fn() { enable_byod(a) }, disabled=fn() { let _ = a.form_tick.get(); locked(a) }, height=if a.narrow { 44.0 } else { 32.0 }) |> ignore
+    } else { text(n, tr(a, "byodAdmin"), page_colors().text_secondary) }
+  }
+}
 
 // The scopes the open role dialog gives (one of the organization's own permissions settles it).
 fn dialog_kinds(a : App) -> Array[String] {
@@ -444,12 +477,13 @@ fn form(n : view::View, a : App) -> Unit {
         }
         if who.length() > 0 { text(n, who.join(", "), c.text_secondary) }
       }
+      adoption_guards(n, a)
       let pending = rows(it, "unclaimed_stations")
       if pending.length() > 0 {
         let names : Array[String] = []
         for s in pending {
           if names.length() == 3 { names.push("…"); break }
-          names.push(if str(s, "name") == "" { short_id(str(s, "id")) } else { station_name(s) })
+          names.push(preview_station_name(s))
         }
         text(n, tr(a, "unclaimedCount").replace("{n}", pending.length().to_string()), c.text_primary)
         text(n, names.join(tr(a, "addDone.sep")), c.text_secondary)
@@ -458,9 +492,7 @@ fn form(n : view::View, a : App) -> Unit {
       if pending.length() > 0 {
         option_row(n, a, tr(a, "claimOnAdopt"), fn() { a.claim_stations }, fn() { a.claim_stations = !a.claim_stations; draw(a) }, hint=tr(a, "claimHint"))
       }
-      // (guests the organization lets in nowhere: never brought in, as the cloud would refuse it)
-      if adopt_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
-      else { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
+      if !adopt_blocked(a) { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
     }
     "add" => {
       entry(n, a, a.fields[0], tr(a, "emails"), multi=true)

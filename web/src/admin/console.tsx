@@ -282,11 +282,15 @@ function ListPage({ account, list }: { account: Account; list: List }) {
         ? <UserDetail key={id} account={account} id={id} close={`${PATH.users}${search}`} search={search} />
         : list === "feedback"
           ? <FeedbackDetail key={id} account={account} id={id} close={`${PATH.feedback}${search}`} />
-          : <WorkspaceDetail key={id} account={account} id={id} close={`${PATH.workspaces}${search}`} />)}
+          : <Suspense fallback={<aside className={css.detail}><WaitLine /></aside>}>
+            <WorkspaceDetail key={id} account={account} id={id} close={`${PATH.workspaces}${search}`} />
+          </Suspense>)}
       {making && <NewCodeDialog account={account} onClose={() => setMaking(false)} />}
       {makingKey && <NewKeyDialog account={account} onClose={() => setMakingKey(false)} />}
       {granting && <PendingDialog account={account} search={search} onClose={() => setGranting(false)} />}
-      {creating && <NewWorkspaceDialog account={account} search={search} onClose={() => setCreating(false)} />}
+      {creating && <Suspense fallback={null}>
+        <NewWorkspaceDialog account={account} search={search} onClose={() => setCreating(false)} />
+      </Suspense>}
     </div>
   );
 }

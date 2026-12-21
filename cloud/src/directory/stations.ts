@@ -133,7 +133,7 @@ export class DirectoryStations {
     orgByod(this.#db, workspace);
     const now = nowSeconds();
     const terms = provisionKeyTerms(name, days, now);
-    if (this.#activeProvisionKeys(workspace, now) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
+    if (this.#db.activeProvisionKeyCount(workspace, now) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
     const minted = await mintProvisionKey();
     let email = "";
     // (its maker may have been blocked, deleted, or demoted, or other keys been made, while the hash was made)
@@ -141,7 +141,7 @@ export class DirectoryStations {
       email = this.#requireUnblockedUser(sub);
       this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
       orgByod(this.#db, workspace);
-      if (this.#activeProvisionKeys(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
+      if (this.#db.activeProvisionKeyCount(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
       insertProvisionKey(this.#db, workspace, terms, minted, sub, now);
       if (!auditBy) return null;
       const workspaceName = (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined) ?? workspace;
@@ -150,10 +150,6 @@ export class DirectoryStations {
     this.#host.changed(workspace, false, [], null, "none");
     if (auditBy && written) this.#host.emitAudit(auditBy, "workspace.provision_key_create", written.target, written.detail, written.at);
     return provisionKeyMade(workspace, terms, minted, sub, email, now);
-  }
-
-  #activeProvisionKeys(workspace: string, now: number): number {
-    return this.#db.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
   }
 
   /** Revokes a key; `revoked` says whether this call did (false: it was already), which api.ts keeps out of its answer. With `auditBy`, writes the single audit row in the same SQLite transaction. */

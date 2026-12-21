@@ -91,6 +91,11 @@ fn detail_object(x : codec::Json) -> codec::Json {
   }
 }
 
+fn audit_actor(a : App, x : codec::Json) -> String {
+  let email = str(x, "actor_email")
+  if email != "" { email } else if str(x, "actor_sub") == "operator" { tr(a, "actor.operator") } else { "" }
+}
+
 fn event_target(a : App,x : codec::Json) -> String {
   let action=str(x,"action")
   if action=="org.grant.add" || action=="org.grant.remove" || action=="binding.expired" {
@@ -118,7 +123,7 @@ fn event_body(p : view::View,a : App,x : codec::Json) -> Unit {
   })
   p.box(fn(props){
     props.rigid().gap(10.0)
-    prop(props,tr(a,"actor"),str(x,"actor_email"))
+    prop(props,tr(a,"actor"),audit_actor(a,x))
     prop(props,tr(a,"target"),event_target(a,x))
     props.box(fn(row){
       row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()

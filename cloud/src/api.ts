@@ -53,7 +53,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   org_managed_workspace: 403, org_iam_managed_member: 403, team_not_found: 404, pool_not_found: 404, grant_not_found: 404, access_not_found: 404,
   team_depth_exceeded: 400, team_cycle: 409, team_has_children: 409, shared_pool_no_vault: 409, pool_has_stations: 409, name_taken: 409,
-  agent_station_single_workspace: 409, compute_station_pool_managed: 409, workspace_has_external_members: 409, org_policy_locked: 409,
+  agent_station_single_workspace: 409, compute_station_pool_managed: 409, workspace_has_external_members: 409, org_byod_required: 409, org_policy_locked: 409,
   invalid_policy: 400, invalid_expires: 400, org_not_found: 404, org_suspended: 403, org_guests_disabled: 403, org_managed_stations_only: 403, org_station_boundary: 403, org_managed_no_lock: 409,
   locked_workspace_must_unlock_first: 409, workspace_in_other_org: 409, already_in_org: 409, workspace_owner_required: 403, last_org_owner: 409,
   org_seats_full: 429, org_workspaces_full: 429, reason_required: 400, invalid_status: 400, invalid_mode: 400,

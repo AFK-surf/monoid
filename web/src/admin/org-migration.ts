@@ -18,11 +18,21 @@ export function importableGuestEmails(guests: readonly { email: string }[]): str
   return [...new Set(guests.map(({ email }) => email.trim().toLowerCase()).filter(Boolean))];
 }
 
+export const BYOD_RESOURCES = ["provision_keys", "rigs", "unclaimable_stations", "managed_stations"] as const;
+export type ByodCounts = Record<typeof BYOD_RESOURCES[number], number>;
+export type PreviewStation = { id: string; name: string };
+
 export function canConfirmAdopt(org: { status: "active" | "suspended"; guests_policy?: OrgPolicyMode } | null,
-  preview: { guests: readonly unknown[] } | null) {
+  preview: { guests: readonly unknown[]; byod_required?: ByodCounts | null; shared_stations?: readonly PreviewStation[] } | null) {
   const blockedBySuspended = org?.status !== "active";
   const blockedByGuestPolicy = (org?.guests_policy ?? "deny") === "deny" && !!preview?.guests.length;
-  return { ok: !!preview && !blockedBySuspended && !blockedByGuestPolicy, blockedByGuestPolicy, blockedBySuspended };
+  // The preview reflects the current policy even when the organization list is stale.
+  const blockedByByod = !!preview?.byod_required;
+  const blockedBySharedStations = !!preview?.shared_stations?.length;
+  return {
+    ok: !!preview && !blockedBySuspended && !blockedByGuestPolicy && !blockedByByod && !blockedBySharedStations,
+    blockedByGuestPolicy, blockedBySuspended, blockedByByod, blockedBySharedStations,
+  };
 }
 
 export function buildAdoptPayload(workspaceId: string, opts: { preserveUiConfig: boolean; claimStations: boolean; hasUnclaimedStations: boolean }) {

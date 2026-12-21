@@ -102,7 +102,7 @@ fn value_of(a : App,x : codec::Json,k : String) -> String {
     "ver"=>str(x,"version")
     "activity"=>timestamp(x,"last_seen")
     "time"=>timestamp(x,"created_at")
-    "actor"=>str(x,"actor_email")
+    "actor"=>audit_actor(a,x)
     "name"|"email"|"action"|"station"|"pool"|"principal"|"role_name"=>title_of(a,section(a),x)
     _=>str(x,k)
   }

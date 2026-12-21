@@ -437,6 +437,35 @@ fn adopt_body(a : App, workspace : String, preview : Bool) -> String {
   obj(pairs)
 }
 
+fn preview_adoption(a : App, target : String) -> Unit {
+  ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", adopt_body(a, target, true))], fn(data) {
+    let team = a.reach
+    let preserve = a.preserve_ui_config
+    let claim = a.claim_stations
+    open_dialog(a, "adoptConfirm", data)
+    a.reach = team
+    a.preserve_ui_config = preserve
+    a.claim_stations = claim
+  })
+}
+
+fn enable_byod(a : App) -> Unit {
+  if a.busy || a.dialog != "adoptConfirm" || !has_byod_required(a.item) || !can_enable_byod(a) { return }
+  let target = str(a.item, "workspace")
+  if a.mode == "refreshByod" {
+    preview_adoption(a, target)
+    return
+  }
+  ask(a, "api", [("method", q("PATCH")), ("path", q("/v1/orgs/" + a.org)), ("body", obj([("allow_byod_station", "true")]))], fn(_) {
+    // A settings write can return an acknowledgement without the caller's permissions.
+    let info = [("allow_byod_station", "true")]
+    for pair in pairs(a.info) { if pair.0 != "allow_byod_station" { info.push((pair.0, pair.1.stringify())) } }
+    a.info = json(obj(info))
+    a.mode = "refreshByod"
+    preview_adoption(a, target)
+  })
+}
+
 fn submit(a : App) -> Unit {
   if !allowed(a) { return }
   let id = str(a.item, "id")
@@ -467,14 +496,7 @@ fn submit(a : App) -> Unit {
   match a.dialog {
     "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a, at=data) })
     "create" => write(a, "POST", "/workspaces", obj([("name", q(value)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
-    "adopt" => {
-      let target = if a.option != "" { a.option } else { value }
-      ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", adopt_body(a, target, true))], fn(data) {
-        let team = a.reach
-        open_dialog(a, "adoptConfirm", data)
-        a.reach = team
-      })
-    }
+    "adopt" => preview_adoption(a, if a.option != "" { a.option } else { value })
     "adoptConfirm" => write(a, "POST", "/workspaces/adopt", adopt_body(a, str(a.item, "workspace"), false))
     "delete" => write(a, "DELETE", "/workspaces/" + id, "")
     "add" => write(a, "POST", "/members", invite_body(a))

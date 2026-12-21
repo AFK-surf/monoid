@@ -1,7 +1,7 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
-import { lazy, Suspense } from "preact/compat";
+import { AdoptWorkspaceDialog, ClaimStationsDialog } from "./org-migration-dialogs.tsx";
 import { unclaimedStationsOf } from "./org-migration.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
@@ -19,9 +19,6 @@ import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limi
 import * as css from "./console.css.ts";
 import { Detail, Failed, PATH, SAMPLE_WORKSPACE, useKept } from "./shared.tsx";
 import type { Machine, WorkspacePage } from "./types.ts";
-
-const AdoptWorkspaceDialog = lazy(() => import("./org-migration-dialogs.tsx").then((m) => ({ default: m.AdoptWorkspaceDialog })));
-const ClaimStationsDialog = lazy(() => import("./org-migration-dialogs.tsx").then((m) => ({ default: m.ClaimStationsDialog })));
 
 export function WorkspaceDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: w, error } = useKept<WorkspacePage>({ topic: "adminItem", account: account.sub, list: "workspaces", id });
@@ -132,11 +129,9 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.limits && <Button onClick={() => setLimiting(true)}>{t("web-pages.admin.ws.limits")}</Button>}
         <Button variant="danger" onClick={() => setDeleting(true)}>{t("web-pages.settings.workspace.delete")}</Button>
       </div>
-      {migration && <Suspense fallback={null}>
-        {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
-        {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
-          stations={unclaimed} onClose={() => setMigration(null)} />}
-      </Suspense>}
+      {migration === "adopt" && <AdoptWorkspaceDialog account={account} fixedWorkspace={{ id, name: w.title }} onClose={() => setMigration(null)} />}
+      {migration === "claim" && w.org && <ClaimStationsDialog account={account} org={w.org} workspace={{ id, name: w.title }}
+        stations={unclaimed} onClose={() => setMigration(null)} />}
       {enrolling && <EnrollDialog account={account} workspace={id} onClose={() => setEnrolling(false)} />}
       {owning && <AddOwnersDialog account={account} workspace={id} onClose={() => setOwning(false)} />}
       {limiting && w.limits && <LimitsDialog account={account} workspace={id} limits={w.limits} custom={w.customLimits === true} onClose={() => setLimiting(false)} />}

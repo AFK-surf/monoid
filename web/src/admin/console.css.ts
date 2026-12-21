@@ -385,3 +385,12 @@ export const policy = style({ width: "100%" });
 globalStyle(`${policy} button`, { paddingInline: "2px", whiteSpace: "normal", lineHeight: "15px", minWidth: "0" });
 export const warning = style({ color: vars.amber, fontSize: vars.textUi, overflowWrap: "anywhere" });
 export const stationId = style({ fontFamily: "monospace", fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" });
+
+export const migrationWarning = style({
+  display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "8px", padding: "14px 16px",
+  background: vars.canvas, borderRadius: vars.rOption, cornerShape: vars.cornerShape, overflowWrap: "anywhere", fontSize: vars.textUi,
+});
+globalStyle(`${migrationWarning} > strong`, { color: vars.amber, fontWeight: "600" });
+export const byodCounts = style({ display: "grid", gap: "4px", margin: "4px 0" });
+globalStyle(`${byodCounts} > div`, { display: "flex", gap: "12px", justifyContent: "space-between" });
+globalStyle(`${byodCounts} dd`, { margin: "0", fontWeight: "500", fontVariantNumeric: "tabular-nums" });
