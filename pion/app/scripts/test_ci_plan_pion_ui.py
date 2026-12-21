@@ -1916,6 +1916,34 @@ class MainPlanTest(unittest.TestCase):
             set(ALL_KEYS),
         )
 
+    def test_main_root_checks_only_skip_with_evidence(self) -> None:
+        ok = {k: None for k in ALL_KEYS}
+        for path in (
+            "scripts/check-listeners.ts",
+            "scripts/lex.ts",
+            "scripts/reader-skips.ts",
+            "scripts/test-sleeps.allow.json",
+            "scripts/test-sleeps.ts",
+            "scripts/timers.ts",
+            "scripts/windows-checks.ts",
+        ):
+            self.assertEqual(plan_main([path], self.sparse, ok)[0], {k: False for k in ALL_KEYS}, path)
+            self.assertEqual(plan_main([path], self.sparse, {})[0], {k: True for k in ALL_KEYS}, path)
+            out, _ = plan_main([path, "pion/sched/packages/x/src/a.pion"], self.sparse, ok)
+            self.assertEqual({k for k, v in out.items() if v}, {"rules_sched"}, path)
+
+        paths = ["scripts/windows-checks.ts", "scripts/native.ts"]
+        out, _ = plan_main(paths, self.sparse, ok)
+        self.assertEqual({k for k, v in out.items() if v},
+                         {"ui_check", "host", "client_core_test", "client_core_contract", "web_build"})
+        for event, expected in (("pull_request", {"client_core_contract"}),
+                                ("merge_group", {"client_core_contract", "web_build"})):
+            out = plan_paths(paths, event=event)
+            self.assertEqual({k for k, v in out.items() if v}, expected, event)
+
+        for path in ("scripts/unknown-helper.ts", "scripts/git-sparse-expand.sh"):
+            self.assertEqual(plan_main([path], self.sparse, ok)[0], {k: True for k in ALL_KEYS}, path)
+
     def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:
         import ci_plan_pion_ui as m
         ok = {k: None for k in ALL_KEYS}
