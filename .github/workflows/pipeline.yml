@@ -439,6 +439,11 @@ jobs:
               missing_mac_main=""
             fi
           fi
+          # Windows x64 readers only need to wait for natives-build when it rebuilds their static shell.
+          if [ -n "${missing_win:-}" ] && ! printf '%s\n' ${missing:-} | grep -qx 'shell-station:win32-x64'; then
+            missing=$(printf '%s\n%s\n' "${missing:-}" "$missing_win" | sed '/^$/d')
+            missing_win=""
+          fi
           # A station merge also runs ui-windows. Only there can the bundle wait for the host
           # tests without putting those tests on the path of smaller smoke checks. Keep the
           # host in "covered" above so Mini1 does not build it again.

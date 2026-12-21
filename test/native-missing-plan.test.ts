@@ -2688,11 +2688,15 @@ function nativesStep(t: TestContext) {
   t.after(() => rmSync(shared, { recursive: true, force: true }));
   const bin = join(shared, "bin");
   mkdirSync(bin, { recursive: true });
-  // Fake node logs all arguments passed to `scripts/native.ts missing` and echoes every requested part as missing.
+  // By default every requested part is missing. Tests can supply the exact misses instead.
   writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   shift 2
   printf '%s\\n' "$*" >> "$FAKE_CALLS_FILE"
+  if [ -n "$FAKE_MISSING" ]; then
+    printf '%s\\n' "$FAKE_MISSING"
+    exit 0
+  fi
   for a in "$@"; do
     if [ "$a" = "--mac" ]; then
       for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do echo "$p"; done
@@ -2709,7 +2713,7 @@ exit 1
     [...pipeline.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
   );
   let seq = 0;
-  const runNatives = (eventName: string, planFlags: Record<string, string>) => {
+  const runNatives = (eventName: string, planFlags: Record<string, string>, missing: string[] = [], ref = "refs/heads/branch") => {
     const dir = join(shared, `r${++seq}`);
     const runnerTemp = join(dir, "tmp"), ghOut = join(dir, "out"), calls = join(dir, "calls");
     mkdirSync(runnerTemp, { recursive: true });
@@ -2729,7 +2733,8 @@ exit 1
         RUNNER_TEMP: runnerTemp,
         GITHUB_OUTPUT: ghOut,
         FAKE_CALLS_FILE: calls,
-        GITHUB_REF: "refs/heads/branch",
+        FAKE_MISSING: missing.join("\n"),
+        GITHUB_REF: ref,
         GITHUB_EVENT_NAME: eventName,
       },
     });
@@ -3124,6 +3129,40 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     }
   }
   assert.ok(winJobs >= 17, `expected >= 17 Windows jobs, saw ${winJobs}`);
+});
+
+test("Windows x64 readers wait for Stage 2 only when Stage 1 builds their shell", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  const target = "win32-x64";
+  const station = "station-pion:win32-x64";
+  const readers = ["pion-reader:win32-x64", station];
+  const mesh = "mesh:win32-x64";
+  const shell = "shell-station:win32-x64";
+  for (const [event, ref] of [["push", "refs/heads/main"], ["merge_group", "refs/heads/gh-readonly-queue/main/test"]] as const) {
+    const plan = (...missing: string[]) => run(event, { station: "true" }, missing, ref).out;
+    for (const parts of [[station], readers, [mesh, station]]) {
+      const out = plan(...parts);
+      const withMesh = parts.includes(mesh);
+      assert.deepEqual(JSON.parse(out.linux_matrix!).include, [
+        ...(withMesh ? [{ target, slot: "mesh", label: "win32-x64 · mesh", parts: mesh }] : []),
+        { target, slot: "default", label: target, parts: withMesh ? station : parts.join(" ") },
+      ]);
+      assert.equal(out.missing_win_list, "");
+      assert.equal(out.natives_win_reader, "ready");
+      if (event === "merge_group") {
+        const manifests = out.branch_manifests!.split(" ");
+        assert.ok(manifests.includes("natives-win32-x64"));
+        assert.ok(!manifests.includes("natives-win-reader"));
+      }
+    }
+    const deferred = plan(shell, ...readers);
+    assert.deepEqual(JSON.parse(deferred.linux_matrix!).include, [
+      { target, slot: "shell", label: "win32-x64 · shell", parts: shell },
+    ]);
+    assert.equal(deferred.missing_win_list, readers.join(" "));
+    assert.equal(deferred.natives_win_reader, "needed");
+    if (event === "merge_group") assert.ok(deferred.branch_manifests!.split(" ").includes("natives-win-reader"));
+  }
 });
 
 test("pipeline.yml plan gives a lone mesh the same dedicated job as a split build", { skip: process.platform === "win32" }, (t) => {
