@@ -95,7 +95,8 @@ fn sdm_of_fields(fields : Array[(String, base_codec::Json)]) -> Option[String] {
 }
 
 /// The details after the cursor a step makes rows of, by `session_detail`'s key alone (no detail page read).
-let SDM_KEYS : String = "SELECT d.station, d.key FROM session_detail AS d WHERE (d.station, d.key) > (SELECT coalesce(json_extract(value,'$[0]'),''), coalesce(json_extract(value,'$[1]'),'') FROM (SELECT (SELECT value FROM meta WHERE key='session_detail_meta_cursor') AS value)) ORDER BY d.station, d.key LIMIT ?1"
+// A v1 cursor can precede a v2 completion that skipped old rows. Start v3 at the first key in both cases.
+let SDM_KEYS : String = "SELECT d.station, d.key FROM session_detail AS d WHERE (d.station, d.key) > (SELECT coalesce(json_extract(value,'$[0]'),''), coalesce(json_extract(value,'$[1]'),'') FROM (SELECT (SELECT value FROM meta WHERE key='session_detail_meta_cursor_v3') AS value)) ORDER BY d.station, d.key LIMIT ?1"
 
 // Revisit only missing rows and old '11' rows without an overlay. Inline details take precedence.
 let SDM_RANGE : String = " FROM session_detail AS d WHERE (d.station, d.key) >= (?1, ?2) AND (d.station, d.key) <= (?3, ?4) AND EXISTS (SELECT 1 FROM session AS s WHERE s.station = d.station AND s.key = d.key AND s.detail IS NULL)"
@@ -138,13 +139,13 @@ fn sdm_restore_jobs(b : sql::Burst, stmt : String, params : Array[sql::SqlParam]
   sql::SqlResult::Ok(())
 }
 
-let SDM_CURSOR : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_cursor', json_array(?1, ?2)) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+let SDM_CURSOR : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_cursor_v3', json_array(?1, ?2)) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
 
-let SDM_DONE : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_done', '2') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+let SDM_DONE : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_done', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
 
-let SDM_UNDONE : String = "DELETE FROM meta WHERE key IN ('session_detail_meta_done', 'session_detail_meta_cursor')"
+let SDM_UNDONE : String = "DELETE FROM meta WHERE key IN ('session_detail_meta_done', 'session_detail_meta_cursor', 'session_detail_meta_cursor_v3')"
 
-let SDM_CURSOR_DROP : String = "DELETE FROM meta WHERE key = 'session_detail_meta_cursor'"
+let SDM_CURSOR_DROP : String = "DELETE FROM meta WHERE key IN ('session_detail_meta_cursor', 'session_detail_meta_cursor_v3')"
 
 let SDM_CLEAR : String = "DELETE FROM session_detail_meta WHERE station >= ''"
 
@@ -205,14 +206,14 @@ fn ensure_session_detail_meta(db : sql::Sql, seen : Map[String, String]) -> sql:
     }
     todo.push(pair.1)
   }
-  let mut done = seen.get("session_detail_meta_done") == Some("2")
+  let mut done = seen.get("session_detail_meta_done") == Some("3")
   if retrigger {
     todo.push(SDM_CLEAR)
     todo.push(SDM_UNDONE)
     done = false
   }
   let empty = !done && table_is_empty(db, "SELECT 1 FROM session_detail WHERE station >= '' LIMIT 1")
-  if empty { todo.push(SDM_DONE) }
+  if empty { todo.push(SDM_CURSOR_DROP); todo.push(SDM_DONE) }
   if !todo.is_empty() {
     match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for stmt in todo {

@@ -436,7 +436,7 @@ test "rows for details from before are made a few a step, done once; drifted tri
   let name = "sdm-fill"
   let db = sar_ok(store::open_account_db(s.sh, name)).db
   let st = "ws/a"
-  sdm_must(sdm_done(db) == Some("2") && !store::maint_session_detail_meta_pending(db), "an empty database is done at once")
+  sdm_must(sdm_done(db) == Some("3") && !store::maint_session_detail_meta_pending(db), "an empty database is done at once")
   let keys = sdm_seed(db, st)
   // (as a database whose details were written before the rows were kept)
   sdm_run(db, "DELETE FROM meta WHERE key = 'session_detail_meta_done'", [])
@@ -464,7 +464,7 @@ test "rows for details from before are made a few a step, done once; drifted tri
   }
   sdm_must(steps == details / 3 + 1, "steps " + steps.to_string() + " of " + details.to_string())
   sdm_must(seen == details - inline, "every detail not held inline: " + seen.to_string())
-  sdm_must(sdm_done(db2) == Some("2") && !store::maint_session_detail_meta_pending(db2), "done")
+  sdm_must(sdm_done(db2) == Some("3") && !store::maint_session_detail_meta_pending(db2), "done")
   sdm_must(sdm_cold(db2, st, keys, true) == sdm_cold(db2, st, keys, false), "parity after the fill")
   db2.close()
   let from = s.ran.length()
@@ -476,7 +476,7 @@ test "rows for details from before are made a few a step, done once; drifted tri
   let db4 = sar_ok(store::open_account_db(s.sh, name)).db
   sdm_must(sdm_rows(db4) == 0 && sdm_done(db4).is_none() && store::maint_session_detail_meta_pending(db4), "drift lets every row go")
   let _ = sdm_fill(db4, 16)
-  sdm_must(sdm_rows(db4) == seen && sdm_done(db4) == Some("2"), "made again")
+  sdm_must(sdm_rows(db4) == seen && sdm_done(db4) == Some("3"), "made again")
   sdm_run(db4, "UPDATE session_detail SET detail = '{}' WHERE station = ? AND key = 'plain'", [sql::SqlParam::Text(st)])
   sdm_must(sdm_meta(db4, st, "plain").is_none(), "the trigger made again lets go of a row")
   // A handle that did not open the database trusts the rows only where their triggers stand as made.
@@ -530,7 +530,7 @@ test "a detail's writer makes its row of the fields it wrote where sure of it, e
     if !kept { sdm_must((raw == 1) == fast, "made of the fields: " + text) }
     let by_writer = sdm_meta(db, st, k)
     sdm_run(db, "DELETE FROM session_detail_meta WHERE station = ? AND key = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(k)])
-    sdm_run(db, "DELETE FROM meta WHERE key = 'session_detail_meta_cursor'", [])
+    sdm_run(db, "DELETE FROM meta WHERE key IN ('session_detail_meta_cursor', 'session_detail_meta_cursor_v3')", [])
     let _ = sdm_fill(db, 64)
     sdm_must(sdm_meta(db, st, k) == by_writer && by_writer.is_some(), "the same as SQLite makes it: " + text + " " + by_writer.unwrap_or("none") + " / " + sdm_meta(db, st, k).unwrap_or("none"))
   }
@@ -652,7 +652,7 @@ test "old jobs rows upgrade in place and inline details use the same array rules
   sdm_must(store::maint_session_detail_meta_pending(db) && sdm_rows(db) == 16, "queued without clearing")
   sdm_must(sdm_meta(db, st, "empty") == Some("11\u{1e}") && sdm_meta(db, st, "other") == Some("0") && sdm_meta(db, st, "missing") == Some("10\u{1e}"), "kept on open")
   let _ = sdm_fill(db, 3)
-  sdm_must(sdm_done(db) == Some("2"), "upgraded")
+  sdm_must(sdm_done(db) == Some("3"), "upgraded")
   sdm_must(store::maint_session_detail_migrate(db, None, 16) is store::MaintStepped::More(false), "migrated")
   for suffix in ["", "-inline"] {
     sdm_must(sdm_meta(db, st, "empty" + suffix) == Some("12\u{1e}"), "empty array")
@@ -669,6 +669,85 @@ test "old jobs rows upgrade in place and inline details use the same array rules
   sdm_run(db, "UPDATE session_detail SET detail='{\"threadIds\":[999]}' WHERE key IN ('empty','empty-inline','full','full-inline')", [])
   for key in ["full", "full-inline"] { sdm_overlay(db, st, key, "[{\"id\":\"j1\"}]") }
   sdm_must(sdm_cold(db, st, fast, true) == before && sdm_cold(db, st, fast, false) != before, "fast reads skip detail")
+  db.close()
+  s.dispose()
+}
+
+fn sdm_no_cursors(db : sql::Sql) -> Bool {
+  sar_ok(db.all("SELECT key FROM meta WHERE key IN ('session_detail_meta_cursor', 'session_detail_meta_cursor_v3')")).is_empty()
+}
+
+fn sdm_upgrade_cursor(completed : Bool) -> Unit {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = if completed { "sdm-v2" } else { "sdm-v1" }
+  let old = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  let keys = ["a", "b", "c", "d"]
+  let full = "{\"jobs\":[{\"id\":\"j\"}]}"
+  let details = ["{\"jobs\":[]}", full, full, "{\"jobs\":[],\"jobs\":[1]}"]
+  for i in 0..<keys.length() {
+    sar_session(old, st, keys[i], 1, Some("{}"), None, Some(details[i]))
+  }
+  sdm_overlay(old, st, "c", "[{\"id\":\"kept\"}]")
+  sdm_run(old, "INSERT INTO session_detail_meta SELECT station,key,'11'||char(30) FROM session_detail WHERE key IN ('a','b')", [])
+  if completed {
+    sdm_run(old, "UPDATE meta SET value='2' WHERE key='session_detail_meta_done'", [])
+  } else {
+    sdm_run(old, "DELETE FROM meta WHERE key='session_detail_meta_done'", [])
+    sdm_run(old, "INSERT INTO meta VALUES ('session_detail_meta_cursor', '[\"ws/a\",\"b\"]')", [])
+  }
+  old.close()
+  if !completed {
+    let first = sar_ok(store::open_account_db(s.sh, name)).db
+    sdm_must(store::maint_session_detail_meta_pending(first), "v1 pending")
+    sdm_must(store::maint_session_detail_meta(first, None, 1) is store::MaintStepped::More(true), "one key")
+    sdm_must(sdm_meta(first, st, "a") == Some("12\u{1e}") && sdm_rows(first) == 2, "start before old cursor")
+    sdm_must(sar_ok(first.all("SELECT key FROM session_detail_jobs WHERE key='b'")).is_empty(), "b still missing")
+    let cursor = sar_ok(first.all("SELECT value FROM meta WHERE key='session_detail_meta_cursor_v3'"))
+    sdm_must(cursor.length() == 1 && sql::col_text(cursor[0], 0) == "[\"ws/a\",\"a\"]", "v3 cursor")
+    first.close()
+  }
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  sdm_must(store::maint_session_detail_meta_pending(db), name + " pending")
+  if !completed {
+    sdm_must(store::maint_session_detail_meta(db, None, 1) is store::MaintStepped::More(true), "resume")
+    sdm_must(sar_ok(db.all("SELECT key FROM session_detail_jobs WHERE key='b'")).length() == 1 && sdm_rows(db) == 2, "resume at b")
+  }
+  let _ = sdm_fill(db, 2)
+  sdm_must(sdm_done(db) == Some("3") && sdm_no_cursors(db), "finished and cleared both cursors")
+  sdm_must(sdm_meta(db, st, "a") == Some("12\u{1e}"), "empty jobs")
+  for k in ["b", "c", "d"] { sdm_must(sdm_meta(db, st, k) == Some("11\u{1e}"), k) }
+  let jobs = sar_ok(db.all("SELECT key,jobs FROM session_detail_jobs ORDER BY key"))
+  sdm_must(jobs.length() == 2 && sql::col_text(jobs[0], 0) == "b" && sql::col_text(jobs[0], 1) == "s", "restore only b")
+  let slots = sar_ok(db.all("SELECT json FROM session_job WHERE station='ws/a' AND key='b'"))
+  sdm_must(slots.length() == 1 && sql::col_text(slots[0], 0) == "{\"id\":\"j\"}", "restored job")
+  sdm_must(sql::col_text(jobs[1], 0) == "c" && sql::col_text(jobs[1], 1) == "[{\"id\":\"kept\"}]", "preserve c")
+  sdm_must(sdm_cold(db, st, keys, true) == sdm_cold(db, st, keys, false), "cold read parity")
+  db.close()
+  let from = s.ran.length()
+  let again = sar_ok(store::open_account_db(s.sh, name)).db
+  sdm_must(!store::maint_session_detail_meta_pending(again) && kli_ran(s, from, "SELECT d.station, d.key FROM session_detail") == 0, "no rescan")
+  again.close()
+  s.dispose()
+}
+
+test "session_detail_meta ignores a v1 cursor and resumes at the v3 cursor" {
+  sdm_upgrade_cursor(false)
+}
+
+test "session_detail_meta repairs a prefix skipped by v2" {
+  sdm_upgrade_cursor(true)
+}
+
+test "session_detail_meta drops the old cursor on an empty upgrade" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "sdm-empty-upgrade"
+  let old = sar_ok(store::open_account_db(s.sh, name)).db
+  sdm_run(old, "UPDATE meta SET value='1' WHERE key='session_detail_meta_done'", [])
+  sdm_run(old, "INSERT INTO meta VALUES ('session_detail_meta_cursor', '[\"ws/a\",\"b\"]')", [])
+  old.close()
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  sdm_must(sdm_no_cursors(db) && sdm_done(db) == Some("3") && !store::maint_session_detail_meta_pending(db), "empty upgrade")
   db.close()
   s.dispose()
 }
