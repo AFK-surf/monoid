@@ -1683,9 +1683,9 @@ export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
-  db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+  addTurnsSessionThreadIndex(db);
   // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.
-  db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
+  addSessionUsageUnpricedIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).
@@ -1694,6 +1694,28 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
   addThreadSessionsJoinedIndex(db);
   addEffortIndex(db);
+}
+
+function addTurnsSessionThreadIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'turns_by_session_thread'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM turns LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+function addSessionUsageUnpricedIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'session_usage_unpriced'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM session_usage LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// Bounded `thread_sessions_thread_joined` installation (as `addEffortIndex`): installs on new or small stores
