@@ -96,10 +96,10 @@ fn chat_mark_in(m : view::View, tone : () -> String, filled_done? : Bool, echoed
       .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
       .edge(.By(fn() { (ring, sf::theme().p.muted) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
       |> ignore
-      11 => sf::comma_task_status_node(k, "wait", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      12 => sf::comma_task_status_node(k, "alert", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      13 => sf::comma_task_status_node(k, "busy", comma_side, spins=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      14 => sf::comma_task_status_node(k, "done", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      11 => sf::comma_task_status_node(k, "wait", comma_side)
+      12 => sf::comma_task_status_node(k, "alert", comma_side)
+      13 => sf::comma_task_status_node(k, "busy", comma_side)
+      14 => sf::comma_task_status_node(k, "done", comma_side)
       17 => sf::icon_node(k, "unplug", comma_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       _ => ()
     }
@@ -295,7 +295,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
       "watch" => {
         b.pick(at_once=true, fn() { sf::comma_look() }, fn(w, is_comma) {
           if is_comma {
-            sf::comma_task_status_node(w, "watch", side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+            sf::comma_task_status_node(w, "watch", side)
           } else {
             ui::icon_group(w)
             part(w, [0]) |> ignore
