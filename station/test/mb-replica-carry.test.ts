@@ -517,8 +517,104 @@ test("a room's own clone and a linked worktree of it walked after it: the clone'
   const { ref, mb } = await bothGather(data, db, HOME, true);
   assert.equal(indexOf(mb).gits.length, 1);
   assert.equal(indexOf(mb).gits[0]!.dir, `${farview}-wt`);
+  assert.equal(indexOf(mb).gits[0]!.remote, "");
+  assert.equal(indexOf(mb).gits[0]!.head, "");
+  assert.equal(indexOf(mb).gits[0]!.localAdmin, join(farview, ".git", "worktrees", "farview-wt"));
+  assert.equal(indexOf(mb).gits[0]!.localCommon, undefined);
   await asListed(ref, farview, "the worker thread, then");
   await asListed(mb, farview, "the program, after it");
+});
+
+test("intra-room worktree byte parity: bare sorted before worktree, build-filtered main repo, symlink dataDir, abs commondir, and symlink escape", { skip }, async () => {
+  const realData = dataDir("iw-real");
+  const aliasParent = dataDir("iw-alias-p");
+  const aliasData = join(aliasParent, "data");
+  symlinkSync(realData, aliasData);
+  const db = join(aliasData, "stillfail.db");
+  const made = madeStation(aliasData);
+  made.store.close();
+  const realWs = join(realData, "sessions", "chat", "chat:a", "workspace");
+  const aliasWs = join(aliasData, "sessions", "chat", "chat:a", "workspace");
+  mkdirSync(realWs, { recursive: true });
+
+  // 1. Bare repo sorted before its worktree (`a_bare.git` + `b_wt`).
+  const bareSeed = dataDir("iw-bare-seed");
+  const bareRem = dataDir("iw-bare-rem");
+  git(bareRem, "init", "-q", "--bare", "-b", "main");
+  git(bareSeed, "init", "-q", "-b", "main");
+  writeFileSync(join(bareSeed, "b.txt"), "bare\n");
+  git(bareSeed, "add", "b.txt");
+  git(bareSeed, "commit", "-q", "-m", "bare");
+  git(bareSeed, "remote", "add", "origin", bareRem);
+  git(bareSeed, "push", "-q", "origin", "main");
+  const bareRepo = join(realWs, "a_bare.git");
+  git(realWs, "clone", "-q", "--bare", bareRem, bareRepo);
+  git(bareRepo, "worktree", "add", "-q", "-b", "fb", join(realWs, "b_wt"), "main");
+
+  // 2. Main repo inside filtered `build/` directory.
+  const buildRepo = join(realWs, "build", "repo");
+  mkdirSync(buildRepo, { recursive: true });
+  git(buildRepo, "init", "-q", "-b", "main");
+  writeFileSync(join(buildRepo, "m.txt"), "build\n");
+  git(buildRepo, "add", "m.txt");
+  git(buildRepo, "commit", "-q", "-m", "build");
+  git(buildRepo, "worktree", "add", "-q", "-b", "fbld", join(realWs, "wt-build"));
+
+  // 3. Worktree with absolute `commondir`.
+  const absRepo = join(realWs, "abs-repo");
+  mkdirSync(absRepo, { recursive: true });
+  git(absRepo, "init", "-q", "-b", "main");
+  writeFileSync(join(absRepo, "a.txt"), "abs\n");
+  git(absRepo, "add", "a.txt");
+  git(absRepo, "commit", "-q", "-m", "abs");
+  git(absRepo, "worktree", "add", "-q", "-b", "fabs", join(realWs, "wt-abs"));
+  writeFileSync(join(absRepo, ".git", "worktrees", "wt-abs", "commondir"), `${join(absRepo, ".git")}\n`);
+
+  // 4. Symlink escape worktree (falls back to external `linked`).
+  const escRem = dataDir("iw-esc-rem");
+  git(escRem, "init", "-q", "--bare", "-b", "main");
+  const escOut = dataDir("iw-esc-out");
+  git(escOut, "init", "-q", "-b", "main");
+  writeFileSync(join(escOut, "e.txt"), "esc\n");
+  git(escOut, "add", "e.txt");
+  git(escOut, "commit", "-q", "-m", "esc");
+  git(escOut, "remote", "add", "origin", escRem);
+  git(escOut, "push", "-q", "origin", "main");
+  const escWt = join(realWs, "wt-esc");
+  git(escOut, "worktree", "add", "-q", "-b", "fesc", escWt);
+  const escLink = join(realWs, "esc-link");
+  symlinkSync(join(escOut, ".git", "worktrees", "wt-esc"), escLink);
+  writeFileSync(join(escWt, ".git"), `gitdir: ${escLink}\n`);
+
+  const { mb } = await bothGather(aliasData, db, HOME, true, null, ["chat:a"]);
+  const idx = indexOf(mb);
+  assert.equal(idx.gits.length, 4);
+  const byName = new Map(idx.gits.map((g) => [g.dir.split(sep).pop()!, g]));
+  assert.equal(byName.get("b_wt")?.remote, "");
+  assert.equal(byName.get("b_wt")?.localAdmin, join(aliasWs, "a_bare.git", "worktrees", "b_wt"));
+  assert.equal(byName.get("b_wt")?.localCommon, undefined);
+  assert.equal(byName.get("wt-build")?.remote, "");
+  assert.equal(byName.get("wt-build")?.localAdmin, join(aliasWs, "build", "repo", ".git", "worktrees", "wt-build"));
+  assert.equal(byName.get("wt-abs")?.remote, "");
+  assert.equal(byName.get("wt-abs")?.localCommon, join(aliasWs, "abs-repo", ".git"));
+  assert.equal(byName.get("wt-esc")?.remote, escRem);
+  assert.equal(byName.get("wt-esc")?.localAdmin, undefined);
+
+  const listed = idx.sessions.flatMap((s) => [...linesOf(s.at)].map((l) => JSON.parse(l).path as string));
+  for (const omitted of [
+    join(aliasWs, "b_wt", ".git"),
+    join(aliasWs, "a_bare.git", "worktrees", "b_wt", "gitdir"),
+    join(aliasWs, "wt-build", ".git"),
+    join(aliasWs, "build", "repo", ".git", "worktrees", "wt-build", "gitdir"),
+    join(aliasWs, "wt-abs", ".git"),
+    join(aliasWs, "abs-repo", ".git", "worktrees", "wt-abs", "gitdir"),
+    join(aliasWs, "abs-repo", ".git", "worktrees", "wt-abs", "commondir"),
+  ]) {
+    assert.ok(!listed.includes(omitted), `must omit ${omitted}`);
+  }
+  assert.ok(listed.includes(join(aliasWs, "build", "repo", ".git", "HEAD")), "filtered build/ main repo HEAD must be carried");
+  assert.ok(listed.includes(join(aliasWs, "a_bare.git", "HEAD")), "bare repo HEAD must be carried");
+  void made;
 });
 
 test("a gathering called off is answered at once, its program ended; one called off before it began starts none; one answered has ended as it is", { skip }, async () => {

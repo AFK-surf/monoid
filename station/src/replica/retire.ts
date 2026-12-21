@@ -39,7 +39,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, readFileSync, readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createZstdDecompress } from "node:zlib";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Store } from "../store/store.ts";
@@ -1795,7 +1795,29 @@ export class Retire {
 /// repository moved before it by the repos module (move/repos.ts), and only adds its worktree.
 /// A linked worktree `rebuildGits` made: its directory, its repository, the branch and the ref it made there (none: there
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
-export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null };
+export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null; localAdmin?: string; localCommon?: string };
+
+const strictWithinReal = (p: string, roomReal: string): boolean => {
+  const trim = (s: string) => {
+    let n = s.length;
+    while (n > 1 && (s.charCodeAt(n - 1) === 47 || s.charCodeAt(n - 1) === 92)) n--;
+    return n === s.length ? s : s.slice(0, n);
+  };
+  const tp = trim(p);
+  const tr = trim(roomReal);
+  return tr !== "" && tr !== "/" && tp !== tr && (tp.startsWith(tr + "/") || tp.startsWith(tr + sep));
+};
+
+async function writePointerAtomic(path: string, content: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tmp, content, { mode: 0o600 });
+  try {
+    await rename(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
 
 export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number }> {
   let made = 0;
@@ -1832,6 +1854,71 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
   };
   const allowedSet = opts.allowedRooms === undefined ? null : new Set(opts.allowedRooms.map((r) => resolve(r)));
   for (const g of carry.gits) {
+    if (typeof g.localAdmin === "string" && g.localAdmin !== "") {
+      try {
+        if (g.remote !== "" || g.head !== "" || g.branch !== null || g.bundle !== null || !g.dir) {
+          throw new Error("invalid mixed intra-room git entry");
+        }
+        const dir = await safePlaceUnder(dataDir, moved(g.dir, carry.dataDir, dataDir));
+        const admin = await safePlaceUnder(dataDir, moved(g.localAdmin, carry.dataDir, dataDir));
+        const common = typeof g.localCommon === "string" && g.localCommon !== ""
+          ? await safePlaceUnder(dataDir, moved(g.localCommon, carry.dataDir, dataDir))
+          : undefined;
+        const dotgit = await safePlaceUnder(dataDir, join(dir, ".git"));
+        const gitdirFile = await safePlaceUnder(dataDir, join(admin, "gitdir"));
+        const commonFile = common !== undefined ? await safePlaceUnder(dataDir, join(admin, "commondir")) : undefined;
+        const room = sessionRoomOfPath(dataDir, dir);
+        const adminRoom = sessionRoomOfPath(dataDir, admin);
+        const commonRoom = common !== undefined ? sessionRoomOfPath(dataDir, common) : room;
+        if (room === null || adminRoom === null || commonRoom === null || resolve(adminRoom) !== resolve(room) || resolve(commonRoom) !== resolve(room)) {
+          throw new Error("intra-room git entry crosses session rooms");
+        }
+        if (allowedSet !== null && !allowedSet.has(resolve(room))) {
+          throw new Error("intra-room git entry outside authorized handover rooms");
+        }
+        const roomReal = await realpath(room);
+        const checkRealDir = async (p: string) => {
+          const st = await lstat(p);
+          if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`not a real directory: ${p}`);
+          const rp = await realpath(p);
+          if (!strictWithinReal(rp, roomReal)) throw new Error(`directory escapes session room: ${p}`);
+        };
+        await checkRealDir(dir);
+        await checkRealDir(admin);
+        if (common !== undefined) await checkRealDir(common);
+        const headSt = await lstat(join(admin, "HEAD"));
+        if (!headSt.isFile() || headSt.isSymbolicLink()) throw new Error("missing regular HEAD in admin dir");
+        const targets: [string, string][] = [
+          [dotgit, `gitdir: ${admin}\n`],
+          [gitdirFile, `${dir}/.git\n`],
+        ];
+        if (common !== undefined && commonFile !== undefined) targets.push([commonFile, `${common}\n`]);
+        const toWrite: [string, string][] = [];
+        for (const [p, want] of targets) {
+          const st = await lstat(p).catch(() => null);
+          if (st === null) {
+            toWrite.push([p, want]);
+            continue;
+          }
+          if (!st.isFile() || st.isSymbolicLink()) throw new Error(`unsafe pointer target: ${p}`);
+          const cur = await readFile(p, "utf8");
+          if (cur !== want) throw new Error(`conflicting pointer content: ${p}`);
+        }
+        if (toWrite.length === 0) {
+          made++;
+          continue;
+        }
+        const rec: MadeGit = { dir, repo: "", branch: null, ref: null, beside: null, localAdmin: admin };
+        if (common !== undefined) rec.localCommon = common;
+        await opts.made?.(rec);
+        for (const [p, want] of toWrite) await writePointerAtomic(p, want);
+        made++;
+      } catch (e) {
+        failed++;
+        log.warn("retire", "refused intra-room carried git entry", { dir: g.dir, error: (e as Error).message });
+      }
+      continue;
+    }
     // Strictly validate checkout dir, session room, commit hash, branch, and bundle BEFORE entering try/catch
     // so invalid/out-of-bounds entries never reach the catch fallback `cloneFile`.
     let dir: string;

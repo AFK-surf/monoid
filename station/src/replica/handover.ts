@@ -2965,10 +2965,23 @@ export class Handover {
     const gitsPath = inGits(this.#d.data, i.id);
     const gits = new Map<string, MadeGit>();
     for (const m of await parseJsonlLog(gitsPath, "gits.txt", (p) =>
-      p !== null && typeof p === "object" && typeof p.dir === "string" && typeof p.repo === "string" ? (p as MadeGit) : null,
+      p !== null &&
+      typeof p === "object" &&
+      typeof p.dir === "string" &&
+      typeof p.repo === "string" &&
+      (p.repo !== "" || (typeof p.localAdmin === "string" && p.localAdmin !== ""))
+        ? (p as MadeGit)
+        : null,
     )) {
       const was = gits.get(m.dir);
-      gits.set(m.dir, { ...m, branch: m.branch ?? was?.branch ?? null, ref: m.ref ?? was?.ref ?? null, beside: m.beside ?? was?.beside ?? null });
+      gits.set(m.dir, {
+        ...m,
+        branch: m.branch ?? was?.branch ?? null,
+        ref: m.ref ?? was?.ref ?? null,
+        beside: m.beside ?? was?.beside ?? null,
+        localAdmin: m.localAdmin ?? was?.localAdmin,
+        localCommon: m.localCommon ?? was?.localCommon,
+      });
     }
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it, the
@@ -2976,6 +2989,43 @@ export class Handover {
     let firstError: unknown = null;
     const remainingGits: MadeGit[] = [];
     for (const m of gits.values()) {
+      if (typeof m.localAdmin === "string" && m.localAdmin !== "") {
+        let ptrFailed = false;
+        try {
+          const dirRoom = sessionRoomOfPath(this.#d.data, m.dir);
+          const adminRoom = sessionRoomOfPath(this.#d.data, m.localAdmin);
+          const commonRoom = typeof m.localCommon === "string" && m.localCommon !== ""
+            ? sessionRoomOfPath(this.#d.data, m.localCommon)
+            : dirRoom;
+          const dotgit = join(m.dir, ".git");
+          const gitdirFile = join(m.localAdmin, "gitdir");
+          const commonFile = typeof m.localCommon === "string" && m.localCommon !== "" ? join(m.localAdmin, "commondir") : null;
+          if (
+            dirRoom === null ||
+            adminRoom === null ||
+            commonRoom === null ||
+            resolve(dirRoom) !== resolve(adminRoom) ||
+            resolve(dirRoom) !== resolve(commonRoom) ||
+            !carriedPlace(this.#d.data, dotgit) ||
+            !carriedPlace(this.#d.data, gitdirFile) ||
+            (commonFile !== null && !carriedPlace(this.#d.data, commonFile))
+          ) {
+            continue;
+          }
+          const ptrs = commonFile !== null ? [dotgit, gitdirFile, commonFile] : [dotgit, gitdirFile];
+          for (const p of ptrs) {
+            await rm(p, { force: true }).catch((e) => {
+              if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+            });
+          }
+          await this.#emptied(m.dir);
+        } catch (e) {
+          ptrFailed = true;
+          if (firstError === null) firstError = e;
+        }
+        if (ptrFailed) remainingGits.push(m);
+        continue;
+      }
       if (this.#d.git === undefined || !carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
       let gitFailed = false;
       try {
@@ -3013,7 +3063,8 @@ export class Handover {
       }
       if (gitFailed) remainingGits.push(m);
     }
-    if (gits.size > 0 && this.#d.git !== undefined) {
+    const hasLocalAdmin = [...gits.values()].some((m) => typeof m.localAdmin === "string" && m.localAdmin !== "");
+    if (gits.size > 0 && (this.#d.git !== undefined || hasLocalAdmin)) {
       await persistRemainingLog(gitsPath, remainingGits.map((m) => `${JSON.stringify(m)}\n`));
     }
     // Remove placed files incrementally; persist remaining log (or remove when empty) without swallowing write errors.

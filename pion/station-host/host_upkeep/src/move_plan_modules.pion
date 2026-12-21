@@ -40,9 +40,23 @@ fn parse_origin_url(config : String) -> String {
   ""
 }
 
-// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming `gitdir: ...`,
-// Node `repos.ts:72-82`). Returns `Some((canonical_repo_dir, url))` or `None`.
-fn worktree_remote(dir : String) -> Option[(String, String)] {
+fn is_abs_path(p : String) -> Bool {
+  p.starts_with("/") || (p.length() >= 3 && p.code_unit_at(1) == 58)
+}
+
+fn strict_within_room(path : String, room : String) -> Bool {
+  let trim = fn(s : String) -> String {
+    let mut n = s.length()
+    while n > 1 && s.code_unit_at(n - 1) == 47 { n -= 1 }
+    if n == s.length() { s } else { s.slice(0, n) }
+  }
+  let p = trim(path)
+  let r = trim(room)
+  r != "" && r != "/" && p != r && p.starts_with(r + "/")
+}
+
+// Resolves a linked git worktree at `dir` to `(canonical_repo_dir, origin_url, real_gitdir, real_common)`.
+fn worktree_info(dir : String) -> Option[(String, String, String, String)] {
   let git_file = dir + "/.git"
   match station_sys::lstat_raw(git_file) {
     Some(st) if !st.starts_with("dir|") => ()
@@ -51,17 +65,37 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
   let said = match station_sys::read_file_strict(git_file) { Ok(b) => b.to_string(); Err(_) => return None }
   if !said.starts_with("gitdir:") { return None }
   let gitdir = said.slice(7, said.length()).trim()
-  if gitdir == "" || (!gitdir.starts_with("/") && !(gitdir.length() >= 3 && gitdir.code_unit_at(1) == 58)) { return None }
-  match station_sys::lstat_raw(gitdir) {
+  if gitdir == "" || !is_abs_path(gitdir) { return None }
+  let real_gitdir = match station_sys::realpath(gitdir) { Some(r) => r; None => return None }
+  match station_sys::lstat_raw(real_gitdir) {
     Some(st) if st.starts_with("dir|") => ()
     _ => return None
   }
-  let common = path_parent(path_parent(gitdir))
-  let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
+  let cd_path = real_gitdir + "/commondir"
+  let common = match station_sys::lstat_raw(cd_path) {
+    Some(st) if st.starts_with("file|") => {
+      let raw = match station_sys::read_file_strict(cd_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+      if raw == "" { path_parent(path_parent(real_gitdir)) }
+      else if is_abs_path(raw) { raw }
+      else { real_gitdir + "/" + raw }
+    }
+    _ => path_parent(path_parent(real_gitdir))
+  }
+  let real_common = match station_sys::realpath(common) { Some(r) => r; None => return None }
+  let config = match station_sys::read_file_strict(real_common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
   let url = parse_origin_url(config)
   if url == "" { return None }
-  let repo = if path_base(common) == ".git" { path_parent(common) } else { common }
-  Some((repo, url))
+  let repo = if path_base(real_common) == ".git" { path_parent(real_common) } else { real_common }
+  Some((repo, url, real_gitdir, real_common))
+}
+
+// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming `gitdir: ...`,
+// Node `repos.ts:72-82`). Returns `Some((canonical_repo_dir, url))` or `None`.
+fn worktree_remote(dir : String) -> Option[(String, String)] {
+  match worktree_info(dir) {
+    Some((repo, url, _, _)) => Some((repo, url))
+    None => None
+  }
 }
 
 // Linked worktree `(item_id, canonical_repo_dir, label)` entries under workspace `wd` (root + immediate subdirs).
@@ -73,9 +107,14 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
     Some(st) if st.starts_with("dir|") => ()
     _ => return out
   }
+  let room = if path_base(wd) == "workspace" { path_parent(wd) } else { wd }
+  let room_real = station_sys::realpath(room).unwrap_or(room)
   let add = fn(dir : String) -> Unit {
-    match worktree_remote(dir) {
-      Some((repo, url)) => {
+    match worktree_info(dir) {
+      Some((repo, url, real_gitdir, real_common)) => {
+        if strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real) {
+          return
+        }
         let id = "repo:" + url
         if !seen.contains(id) {
           seen.push(id)

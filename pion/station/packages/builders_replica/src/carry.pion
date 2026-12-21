@@ -119,6 +119,7 @@ struct Gathering {
   mut tally : Option[Tally]
   most : Option[Int]
   mut walked : Int
+  mut current_room : Option[(String, String)]
 }
 
 fn Gathering::step(self : Gathering) -> Result[Unit, CarryError] {
@@ -505,15 +506,23 @@ fn Gathering::checkout(self : Gathering, dir : String, depth : Int) -> Result[Bo
     _ => ""
   }
   let gitdir = if str_has_prefix(said, "gitdir:") {
-    Some(js_json::trim_js(str_slice(said, 7, said.to_bytes().length())))
+    Some(js_json::trim_js(str_slice(said, 7, said.length())))
   } else {
     None
   }
+  let mut is_intra = false
   let worktree = match gitdir {
     Some(g) => {
       if self.files.absolute(g) {
-        match self.linked(dir) {
-          Ok(w) => w
+        match iw_resolve_intra_room_worktree(self, dir, g) {
+          Ok(Some(entry)) => {
+            is_intra = true
+            Some(entry)
+          }
+          Ok(None) => match self.linked(dir) {
+            Ok(w) => w
+            Err(e) => return Err(e)
+          }
           Err(e) => return Err(e)
         }
       } else {
@@ -529,7 +538,11 @@ fn Gathering::checkout(self : Gathering, dir : String, depth : Int) -> Result[Bo
         Err(e) => return Err(e)
       }
     }
-    Some(w) => self.gits.push(w)
+    Some(w) => {
+      if !is_intra || self.tally is None {
+        self.gits.push(w)
+      }
+    }
   }
   match take() {
     Ok(()) => Ok(true)
@@ -565,6 +578,18 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
       Err(e) => return Err(e)
     }
   }
+  if iw_is_bare_worktree_repo(entries) {
+    match self.tally {
+      Some(_) => {
+        match self.whole(dir) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      None => arr_push_unique_str(self.own_gits, dir)
+    }
+    return Ok(())
+  }
   if depth <= ANY_NAME_DEPTH && self.files.rebuilt_of_any_name(dir, entries) {
     return Ok(())
   }
@@ -589,12 +614,15 @@ fn Gathering::tree(self : Gathering, dir : String, depth : Int) -> Result[Unit, 
 }
 
 fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryError] {
+  let prev = self.current_room
+  self.current_room = Some((dir, self.files.real_of(dir)))
   let entries = match self.files.listing(dir) {
     Some(es) => es
     None => {
       if c_denied(dir, true) {
         self.cannot_read(dir)
       }
+      self.current_room = prev
       return Ok(())
     }
   }
@@ -609,16 +637,23 @@ fn Gathering::room_walk(self : Gathering, dir : String) -> Result[Unit, CarryErr
       if rebuilt_by_name(name, here) == 0 {
         match self.tree(path, 1) {
           Ok(()) => ()
-          Err(e) => return Err(e)
+          Err(e) => {
+            self.current_room = prev
+            return Err(e)
+          }
         }
       }
     } else {
       match self.add(path) {
         Ok(()) => ()
-        Err(e) => return Err(e)
+        Err(e) => {
+          self.current_room = prev
+          return Err(e)
+        }
       }
     }
   }
+  self.current_room = prev
   Ok(())
 }
 
@@ -825,6 +860,7 @@ fn carry_gather_in(
     tally: None,
     most: None,
     walked: 0,
+    current_room: None,
   }
   match files.mkdir(files.join([scratch, "lists"])) {
     Ok(()) => ()
@@ -960,9 +996,11 @@ fn carry_gather_in(
     match room {
       None => skipped.push(jval_str(key))
       Some(dir) => {
+        g.current_room = Some((dir, files.real_of(dir)))
         match g.room_walk(dir) {
           Ok(()) => ()
           Err(e) => {
+            g.current_room = None
             list.out.close()
             return Err(carry_err_msg(e))
           }
@@ -973,11 +1011,13 @@ fn carry_gather_in(
       match g.whole(g.own_gits[gi]) {
         Ok(()) => ()
         Err(e) => {
+          g.current_room = None
           list.out.close()
           return Err(carry_err_msg(e))
         }
       }
     }
+    g.current_room = None
     g.list = None
     let hash = match list.close(files) {
       Ok(h) => h
@@ -1122,6 +1162,7 @@ pub fn carry_sizes(
     tally: None,
     most: Some(most),
     walked: 0,
+    current_room: None,
   }
   let out : Array[js_json::JValue] = []
   let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {

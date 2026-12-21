@@ -14,16 +14,21 @@ struct MadeGit {
   branch : Option[String]
   ref_name : Option[String]
   beside : Option[String]
+  local_admin : Option[String]
+  local_common : Option[String]
 }
 
 fn made_git_to_json(m : MadeGit) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("dir", base_codec::json_str(m.dir)),
     ("repo", base_codec::json_str(m.repo)),
     ("branch", match m.branch { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("ref", match m.ref_name { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("beside", match m.beside { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
-  ])
+  ]
+  match m.local_admin { Some(s) if s != "" => fields.push(("localAdmin", base_codec::json_str(s))); _ => () }
+  match m.local_common { Some(s) if s != "" => fields.push(("localCommon", base_codec::json_str(s))); _ => () }
+  base_codec::json_obj(fields)
 }
 
 fn opt_str_field(j : base_codec::Json, key : String) -> Option[String] {
@@ -35,13 +40,17 @@ fn opt_str_field(j : base_codec::Json, key : String) -> Option[String] {
 
 fn made_git_from_json(j : base_codec::Json) -> Option[MadeGit] {
   let dir = match base_codec::json_get(j, "dir") { Some(Str(s)) if s != "" => s; _ => return None }
-  let repo = match base_codec::json_get(j, "repo") { Some(Str(s)) if s != "" => s; _ => return None }
+  let repo = match base_codec::json_get(j, "repo") { Some(Str(s)) => s; _ => return None }
+  let local_admin = opt_str_field(j, "localAdmin")
+  if repo == "" && local_admin is None { return None }
   Some(MadeGit::{
     dir: dir,
     repo: repo,
     branch: opt_str_field(j, "branch"),
     ref_name: opt_str_field(j, "ref"),
     beside: opt_str_field(j, "beside"),
+    local_admin: local_admin,
+    local_common: opt_str_field(j, "localCommon"),
   })
 }
 
@@ -223,6 +232,8 @@ fn drop_made_gits(
           branch: match parsed.branch { Some(b) => Some(b); None => was.branch },
           ref_name: match parsed.ref_name { Some(r) => Some(r); None => was.ref_name },
           beside: match parsed.beside { Some(b) => Some(b); None => was.beside },
+          local_admin: match parsed.local_admin { Some(a) => Some(a); None => was.local_admin },
+          local_common: match parsed.local_common { Some(c) => Some(c); None => was.local_common },
         })
       }
       None => {
@@ -235,6 +246,49 @@ fn drop_made_gits(
   let remaining : Array[MadeGit] = []
   for dir_key in order {
     let m = match merged.get(dir_key) { Some(v) => v; None => continue }
+    match m.local_admin {
+      Some(admin) if admin != "" => {
+        let dir_room = session_room_of_path(files, data, m.dir)
+        let admin_room = session_room_of_path(files, data, admin)
+        let dotgit = nodepath::join("/", [m.dir, ".git"])
+        let gitdir_file = nodepath::join("/", [admin, "gitdir"])
+        let common_ok = match m.local_common {
+          Some(c) if c != "" => {
+            session_room_of_path(files, data, c) == dir_room && files.carried_place(data, nodepath::join("/", [admin, "commondir"]))
+          }
+          _ => true
+        }
+        match (dir_room, admin_room) {
+          (Some(dr), Some(ar)) if files.resolve(dr) == files.resolve(ar) && common_ok && files.carried_place(data, dotgit) && files.carried_place(data, gitdir_file) => {
+            let mut ptr_failed = false
+            let ptrs : Array[String] = [dotgit, gitdir_file]
+            match m.local_common {
+              Some(c) if c != "" => ptrs.push(nodepath::join("/", [admin, "commondir"]))
+              _ => ()
+            }
+            for p in ptrs {
+              if station_sys::lstat_raw(p).is_some() {
+                match files.remove(p, recursive=false) {
+                  Ok(_) => ()
+                  Err(e) => {
+                    ptr_failed = true
+                    if first_error is None { first_error = Some(e) }
+                  }
+                }
+              }
+            }
+            if !ptr_failed {
+              emptied_under(files, data, m.dir)
+            } else {
+              remaining.push(m)
+            }
+          }
+          _ => ()
+        }
+        continue
+      }
+      _ => ()
+    }
     if !files.carried_place(data, nodepath::join("/", [m.dir, ".git"])) { continue }
     let mut git_failed = false
     let fail = fn(msg : String) -> Unit {
@@ -385,6 +439,18 @@ fn rebuild_gits(
     ""
   }
   let mut seq = 0
+  let strict_in = fn(p : String, r : String) -> Bool {
+    r != "" && r != "/" && p != r && p.starts_with(r + "/")
+  }
+  let is_real_dir_in = fn(p : String, room_real : String) -> Bool {
+    match station_sys::lstat_raw(p) {
+      Some(st) if st.starts_with("dir|") => match station_sys::realpath(p) {
+        Some(rp) => strict_in(rp, room_real)
+        None => false
+      }
+      _ => false
+    }
+  }
   for g in gits {
     // Strictly validate dir, room, symlink/non-dir check, head, branch, and bundle BEFORE entering fallback path.
     let raw_dir = jstr(g, "dir")
@@ -392,6 +458,116 @@ fn rebuild_gits(
     let head = jstr(g, "head")
     let branch = opt_str_field(g, "branch")
     let bundle = opt_str_field(g, "bundle")
+    let local_admin = opt_str_field(g, "localAdmin")
+    let local_common = opt_str_field(g, "localCommon")
+    match local_admin {
+      Some(raw_admin) => {
+        if raw_dir == "" || remote != "" || head != "" || branch is Some(_) || bundle is Some(_) {
+          failed += 1
+          continue
+        }
+        let dir = files.resolve(builders_replica::carried_to(files, raw_dir, from_data, data, None))
+        let admin = files.resolve(builders_replica::carried_to(files, raw_admin, from_data, data, None))
+        let common = match local_common {
+          Some(rc) => Some(files.resolve(builders_replica::carried_to(files, rc, from_data, data, None)))
+          None => None
+        }
+        let dotgit = nodepath::join("/", [dir, ".git"])
+        let gitdir_file = nodepath::join("/", [admin, "gitdir"])
+        let common_file = nodepath::join("/", [admin, "commondir"])
+        if !files.carried_place(data, dotgit) || !files.carried_place(data, gitdir_file) {
+          failed += 1
+          continue
+        }
+        match common {
+          Some(_) if !files.carried_place(data, common_file) => { failed += 1; continue }
+          _ => ()
+        }
+        let room = match session_room_of_path(files, data, dir) {
+          Some(r) => r
+          None => { failed += 1; continue }
+        }
+        let admin_room = match session_room_of_path(files, data, admin) {
+          Some(r) => r
+          None => { failed += 1; continue }
+        }
+        if files.resolve(admin_room) != files.resolve(room) {
+          failed += 1
+          continue
+        }
+        match common {
+          Some(c) => match session_room_of_path(files, data, c) {
+            Some(cr) if files.resolve(cr) == files.resolve(room) => ()
+            _ => { failed += 1; continue }
+          }
+          None => ()
+        }
+        if has_allowed && !allowed_set.contains(files.resolve(room)) {
+          failed += 1
+          continue
+        }
+        let room_real = match station_sys::realpath(room) {
+          Some(rr) => rr
+          None => { failed += 1; continue }
+        }
+        if !is_real_dir_in(dir, room_real) || !is_real_dir_in(admin, room_real) {
+          failed += 1
+          continue
+        }
+        match common {
+          Some(c) if !is_real_dir_in(c, room_real) => { failed += 1; continue }
+          _ => ()
+        }
+        match station_sys::lstat_raw(nodepath::join("/", [admin, "HEAD"])) {
+          Some(st) if st.starts_with("file|") => ()
+          _ => { failed += 1; continue }
+        }
+        let targets : Array[(String, String)] = [
+          (dotgit, "gitdir: " + admin + "\n"),
+          (gitdir_file, dir + "/.git\n"),
+        ]
+        match common {
+          Some(c) => targets.push((common_file, c + "\n"))
+          None => ()
+        }
+        let to_write : Array[(String, String)] = []
+        let mut ptr_bad = false
+        for pair in targets {
+          let (p, want) = pair
+          match station_sys::lstat_raw(p) {
+            None => to_write.push(pair)
+            Some(st) if st.starts_with("file|") => match station_sys::read_file_strict(p) {
+              Ok(b) if b.to_string() == want => ()
+              _ => { ptr_bad = true }
+            }
+            _ => { ptr_bad = true }
+          }
+        }
+        if ptr_bad {
+          failed += 1
+          continue
+        }
+        if to_write.length() == 0 {
+          made += 1
+          continue
+        }
+        if on_made(MadeGit::{ dir: dir, repo: "", branch: None, ref_name: None, beside: None, local_admin: Some(admin), local_common: common }).is_err() {
+          failed += 1
+          continue
+        }
+        let mut write_ok = true
+        for pair in to_write {
+          let (p, want) = pair
+          if !station_sys::write_file_atomic(p, want.to_bytes(), mode=384) {
+            write_ok = false
+            break
+          }
+        }
+        if write_ok { made += 1 } else { failed += 1 }
+        continue
+      }
+      None => ()
+    }
     if raw_dir == "" || remote == "" || !is_valid_git_head(head) {
       failed += 1
       continue
@@ -477,7 +653,7 @@ fn rebuild_gits(
     let add_res = run_git(repo, ["worktree", "add", "-f", "-f", "-q", "--no-checkout", "--detach", beside, head])
     let created_ref = if ref_before { None } else { Some(ref_name) }
     if add_res.is_ok() {
-      let rec_res = on_made(MadeGit::{ dir: dir, repo: repo, branch: None, ref_name: created_ref, beside: Some(beside) })
+      let rec_res = on_made(MadeGit::{ dir: dir, repo: repo, branch: None, ref_name: created_ref, beside: Some(beside), local_admin: None, local_common: None })
       if rec_res.is_ok() && files.rename(nodepath::join("/", [beside, ".git"]), nodepath::join("/", [dir, ".git"])).is_ok() {
         let _ = files.remove(beside, recursive=true)
         let mut step_ok = run_git(dir, ["worktree", "repair"]).is_ok() && run_git(dir, ["reset", "-q"]).is_ok()
@@ -485,7 +661,7 @@ fn rebuild_gits(
           match branch {
             Some(br) => {
               if run_git(repo, ["rev-parse", "-q", "--verify", "refs/heads/" + br]).is_err() {
-                if on_made(MadeGit::{ dir: dir, repo: repo, branch: Some(br), ref_name: created_ref, beside: Some(beside) }).is_ok() {
+                if on_made(MadeGit::{ dir: dir, repo: repo, branch: Some(br), ref_name: created_ref, beside: Some(beside), local_admin: None, local_common: None }).is_ok() {
                   if run_git(dir, ["checkout", "-q", "-b", br]).is_err() {
                     step_ok = false
                   }
