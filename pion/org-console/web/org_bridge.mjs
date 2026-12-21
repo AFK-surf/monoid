@@ -49,6 +49,7 @@ async function startOAuth(page, provider, pick) {
 export async function autoSignIn(page = globalThis) {
   const {sessionStorage: tab, location} = page;
   try {
+    if (new URLSearchParams(location.hash?.slice(1)).has("support_code")) return false;
     let signed = null;
     try { signed = JSON.parse(tab.getItem(account) || "null"); } catch {}
     if (signed || location.pathname === "/auth/callback" || tab.getItem?.(selectAccount) === "1") return false;
@@ -112,7 +113,7 @@ export function bridge(page = globalThis) {
     page.__mbhost?.post?.("org",JSON.stringify({op:"orgEvent",org,lists}));
   }
   function subscribe(reconnecting=false) {
-    if (!page.WebSocket || !current || !(selected || noneTab) || socket || retry!==undefined) return;
+    if (current?.support || !page.WebSocket || !current || !(selected || noneTab) || socket || retry!==undefined) return;
     const url=new URL("/v1/events",location.origin);
     url.protocol=url.protocol==="https:" ? "wss:" : "ws:";
     const ws=socket=new page.WebSocket(url.href,["stillfail-events","stillfail-token."+current.access_token]);
@@ -149,7 +150,7 @@ export function bridge(page = globalThis) {
     };
   }
   function save(tokens) {
-    if (tokens && (!tokens.access_token || !tokens.refresh_token)) throw Error("invalid_session");
+    if (tokens && (!tokens.access_token || (!tokens.refresh_token && !tokens.support?.org))) throw Error("invalid_session");
     current = tokens;
     if (tokens) { tab.removeItem?.(selectAccount); tab.removeItem?.(autoTried); tab.setItem(account,JSON.stringify(tokens)); }
     else { stopEvents(); lastKey = ""; tab.removeItem(account); }
@@ -179,7 +180,24 @@ export function bridge(page = globalThis) {
   const prefsOf = () => ({lang:prefs.getItem("org.lang")||page.navigator.language,dark:prefs.getItem("org.dark")==="true",
     reduce:page.matchMedia?.("(prefers-reduced-motion: reduce)").matches||false});
   async function start() {
-    if (location.pathname === "/auth/callback") {
+    const code = new URLSearchParams(location.hash?.slice(1)).get("support_code");
+    if (code !== null) {
+      history.replaceState(null,"",location.pathname+location.search);
+      const epoch = ++generation;
+      save(null);
+      tab.removeItem(pending);
+      const r = await send("/v1/orgs/support/exchange","POST",{code}).catch(()=>null);
+      const data = await r?.json().catch(()=>null);
+      if (epoch !== generation) return {status:401,data:{}};
+      if (r?.status !== 200 || !data?.access_token || !data.org || !data.expires_at || !data.platform_access_until) {
+        return {status:r?.status === 200 ? 401 : r?.status || 401,
+          data:{...(r?.status === 200 ? {} : data),error:data?.error || (r ? "invalid_support_code" : "offline"),
+            brand,...prefsOf(),auth:await loadMethods(page)}};
+      }
+      const {access_token,org,expires_at,platform_access_until} = data;
+      save({access_token,support:{org,expires_at,platform_access_until}});
+    }
+    if (code === null && location.pathname === "/auth/callback") {
       const params = new URLSearchParams(location.search);
       const p = read(pending);
       tab.removeItem(pending);
@@ -194,7 +212,7 @@ export function bridge(page = globalThis) {
       if (result.status !== 200) return result;
     }
     return {status:200,data:{brand,...entryOf(),...prefsOf(),signed:!!current,
-      ...(current ? {} : {auth:await loadMethods(page)})}};
+      ...(current?.support ? {org:current.support.org,support:current.support} : current ? {} : {auth:await loadMethods(page)})}};
   }
   // Where the address asks the console to open (a reload, a link): the page, a workspace's or pool's own and its tab.
   function entryOf() {
@@ -254,7 +272,7 @@ export function bridge(page = globalThis) {
       tab.setItem?.(selectAccount,"1");
       // (the address let go of the organization left)
       history?.replaceState?.(null,"","/");
-      if(old) await send("/v1/auth/logout","POST",{all:false},old.refresh_token).catch(()=>{});
+      if(old && !old.support) await send("/v1/auth/logout","POST",{all:false},old.refresh_token).catch(()=>{});
       return {status:200,data:{auth:await loadMethods(page)}};
     }
     if (op==="route") {
@@ -286,7 +304,7 @@ export function bridge(page = globalThis) {
     if (!old) return ended({status:401,data:{}});
     let sent=old.access_token;
     let r=await send(url,method,body,sent);
-    if(r.status===401 && epoch===generation) {
+    if(r.status===401 && !old.support && epoch===generation) {
       if(current===old) {
         refreshing ??= refresh(old).finally(()=>{refreshing=undefined});
         const failure = await refreshing;

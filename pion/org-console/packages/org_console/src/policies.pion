@@ -78,7 +78,7 @@ fn bindings_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 }
 
 fn guardrails_tab(col : view::View,a : App) -> Unit {
-  let writes=writer(a) && has_org_perm(a,"org.settings.write")
+  let writes=can_edit_settings(a)
   col.box(fn(sec){
     sec.rigid().gap(12.0)
     section_head(sec,a,tr(a,"guardrails"),tr(a,if writes {"guardrailsHint"} else {"readPolicy"}),fn(_){()})

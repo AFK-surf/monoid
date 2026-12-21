@@ -3865,7 +3865,7 @@ test "shared stations block import and show names or shortened ids" {
 test "the audit list and drawer identify platform operators without an email" {
   let a = sample("audit_operator", false)
   stage(a, "audit_operator")
-  for pair in [("zh", "平台运营"), ("zh-TW", "平台營運"), ("en", "Platform operator"), ("ja", "プラットフォーム運営"), ("ko", "플랫폼 운영")] {
+  for pair in [("zh", "平台管理员"), ("zh-TW", "平台管理員"), ("en", "Platform admin"), ("ja", "プラットフォーム管理者"), ("ko", "플랫폼 관리자")] {
     a.lang = pair.0
     if value_of(a, a.events[0], "actor") != pair.1 { panic(pair.0) }
   }
@@ -3879,4 +3879,190 @@ test "the audit list and drawer identify platform operators without an email" {
   t.frame(ms=300.0)
   let _ = in_drawer(t, label)
   t.dispose()
+}
+
+test "support settings use one key action and restrict changes to settings editors" {
+  for width in [1440.0, 390.0] {
+    for page in ["settings", "settingsActive", "settingsSupport", "readOnly", "emptyKeys", "busyKeys", "loadingKeys"] {
+      let a = sample(if page == "readOnly" { page } else { "settings" }, false)
+      a.page = "settings"
+      a.lang = "zh"
+      stage(a, if page == "settingsSupport" || page == "settingsActive" { page } else { "settings" })
+      if page == "emptyKeys" || page == "loadingKeys" { a.keys = [] }
+      a.busy = page == "busyKeys" || page == "loadingKeys"
+      let t = ui::Tester::tree(fn(root) { render(root, a) }, w=width, h=if width == 390.0 { 844.0 } else { 900.0 })
+      t.frame(ms=250.0)
+      let restricted = page == "readOnly" || page == "settingsSupport"
+      let expected = if page == "readOnly" || a.busy { 0 } else { 1 }
+      if said_count(t, tr(a, "newKey")) != expected { panic("key actions " + page + width.to_string()) }
+      if restricted {
+        for label in ["platformEnable", "platformRevoke", "platformDisableKeys", "save"] {
+          if t.query(view::Role::Button, label=tr(a, label)).is_some() { panic("unexpected " + label) }
+        }
+      }
+      if page == "settingsSupport" {
+        for scroll in [false, true] {
+          if scroll { t.wheel(width / 2.0, 500.0, 720.0); t.frame(ms=250.0) }
+          for label in ["supportBanner", "supportAudit", "supportExit"] {
+            match t.find(tr(a, label)) {
+              Some(at) => if at.0 <= 0.0 || at.0 >= width || at.1 <= 0.0 || at.1 >= 140.0 { panic("outside banner " + label + width.to_string()) }
+              None => panic("missing " + label + width.to_string())
+            }
+          }
+          if t.query(view::Role::Button, label=tr(a, "supportExit"), disabled=false) is None { panic("exit button " + width.to_string()) }
+        }
+        t.click(view::Role::Button, label=tr(a, "supportExit"))
+        t.frame(ms=250.0)
+        if a.page != "login" || is_support(a) || a.support_until != 0 || a.support_expires != 0 { panic("support survived logout") }
+      }
+      t.dispose()
+    }
+  }
+}
+
+// Exercise the submit guard separately. A forced modal takes the page out of the accessibility tree.
+test "settings readers and platform admins cannot grant or revoke access" {
+  for page in ["readOnly", "settingsSupport"] {
+    let sent : Array[String] = []
+    let a = sample(page, false, send=fn(x) { sent.push(x) })
+    stage(a, page)
+    a.page = "settings"
+    for key in ["enablePlatformAccess", "revokePlatformAccess", "revokeOperatorKeys"] {
+      open_dialog(a, key, json("{}"))
+      if allowed(a) { panic("self grant " + key) }
+      submit(a)
+      if sent.length() != 0 { panic("unauthorized write " + key) }
+      close(a)
+    }
+  }
+}
+
+test "support dialogs send only the requested duration or revocation" {
+  for key in ["enablePlatformAccess", "revokePlatformAccess", "revokeOperatorKeys"] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(x) { sent.push(x) })
+    stage(a, key)
+    a.keys.push(json("{\"created_by\":\"operator\",\"expires_at\":1}"))
+    a.keys.push(json("{\"created_by\":\"operator\",\"revoked_at\":2}"))
+    if operator_key_count(a) != 1 || a.checked || !allowed(a) { panic("defaults " + key) }
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    if t.find(tr(a, key)) is None { panic("dialog title " + key) }
+    if key == "enablePlatformAccess" && a.span != "604800" { panic("duration") }
+    submit(a)
+    let request = last(sent)
+    let path = "/v1/orgs/" + a.org + "/platform-access"
+    if str(request, "method") != "POST" || str(request, "path") != (if key == "enablePlatformAccess" { path } else { path + "/revoke" }) { panic(request.stringify()) }
+    let body = get(request, "body")
+    if key == "enablePlatformAccess" {
+      if str(body, "duration_sec") != "604800" { panic(body.stringify()) }
+    } else if str(body, "revoke_keys") != (key == "revokeOperatorKeys").to_string() { panic(body.stringify()) }
+    t.dispose()
+  }
+}
+
+test "support entry pins the organization and preserves the reason on expiry" {
+  let sent : Array[String] = []
+  let a = app(fn(s) { sent.push(s) })
+  start(a)
+  ok(a, "{\"signed\":true,\"org\":\"acme\",\"support\":{\"org\":\"acme\",\"expires_at\":1800000000,\"platform_access_until\":1800000100}}")
+  ok(a, "{\"user\":{}}")
+  if !is_support(a) || a.org != "acme" || a.support_expires != 1800000000 || platform_access_until(a) != 1800000100 { panic("support not restored") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "401"), ("data", "{\"error\":\"platform_access_ended\"}")]))
+  if is_support(a) || a.page != "login" || a.error != tr(a, "err.platform_access_ended") { panic(a.error) }
+  for code in ["enable", "enter", "revoke"] {
+    let action = "org.platform_access." + code
+    if !has(audit_actions, action) || tr(a, "action." + action) == "action." + action { panic(action) }
+  }
+}
+
+test "ending support revokes enrollment keys only by explicit choice" {
+  let sent : Array[String] = []
+  let a = sample("settings", false, send=fn(x) { sent.push(x) })
+  a.lang = "zh"
+  stage(a, "revokePlatformAccess")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+  t.frame(ms=250.0)
+  let label = tr(a, "platformCheck").replace("{n}", "1")
+  match t.find_last(label) {
+    Some(at) => t.tap(at.0, at.1)
+    None => panic("missing option")
+  }
+  t.frame(ms=250.0)
+  if !a.checked { panic("revocation not selected") }
+  submit(a)
+  if str(get(last(sent), "body"), "revoke_keys") != "true" { panic("did not revoke keys") }
+  t.dispose()
+}
+
+test "support can create and revoke enrollment keys without editing settings" {
+  for create in [true, false] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(x) { sent.push(x) })
+    stage(a, "settingsSupport")
+    if is_owner(a) || has_org_perm(a, "org.settings.write") || can_edit_settings(a) || can_enable_byod(a) { panic("unexpected settings access") }
+    if a.support_expires != demo_now + 1800 || access_time(a.info, "platform_access_until") != a.support_until { panic("support dates") }
+    set_policy(a, "allow_byod_station", "true")
+    if sent.length() != 0 { panic("guardrail changed") }
+    let k = a.keys[1]
+    if create {
+      if !makes_keys(a) { panic("cannot create") }
+      open_dialog(a, "newKey", json("{\"mode\":\"agent\"}"))
+      a.fields[0].set("Acme deploy")
+      a.option = "ws3"
+      a.fields[1].set("30")
+    } else {
+      if !has(actions_for(a, "keys", k), "revoke") { panic("cannot revoke") }
+      open_dialog(a, "revoke", k)
+      a.checked = true
+    }
+    if !allowed(a) { panic(a.dialog) }
+    submit(a)
+    if sent.length() != 1 { panic("missing key request") }
+    let request = last(sent)
+    let path = "/v1/orgs/" + a.org + "/provision-keys"
+    if create {
+      if str(request, "method") != "POST" || str(request, "path") != path || str(get(request, "body"), "workspace") != "ws3" { panic(request.stringify()) }
+    } else if str(request, "method") != "DELETE" || str(request, "path") != path + "/" + str(k, "id") { panic(request.stringify()) }
+  }
+}
+
+test "a refused support link returns to password-only sign-in" {
+  let a = app(fn(_) { () })
+  start(a)
+  if a.page != "loading" { panic(a.page) }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{\"error\":\"platform_access_disabled\",\"auth\":{\"password\":true}}")]))
+  if a.page != "login" || !a.auth_password || a.auth_afk || a.error != tr(a, "err.platform_access_disabled") { panic(a.page + a.error) }
+}
+
+test "suspended settings editors can end support or disable remaining keys but cannot enable support" {
+  for active in [true, false] {
+    let sent : Array[String] = []
+    let a = sample("settings", false, send=fn(x) { sent.push(x) })
+    stage(a, if active { "settingsActive" } else { "settings" })
+    let fields = [("status", q("suspended")), ("roles", "[]"), ("my_permissions", "{\"owner\":false,\"org\":[\"org.settings.write\"],\"teams\":{}}")]
+    for pair in pairs(a.info) {
+      if !has(["status", "roles", "my_permissions"], pair.0) { fields.push((pair.0, pair.1.stringify())) }
+    }
+    a.info = json(obj(fields))
+    if writer(a) || is_owner(a) || can_edit_settings(a) || !can_revoke_platform_access(a) { panic("suspended permissions") }
+    open_dialog(a, "enablePlatformAccess", json("{}"))
+    if allowed(a) { panic("enabled while suspended") }
+    submit(a)
+    close(a)
+    write(a, "POST", "/platform-access", "{\"duration_sec\":86400}")
+    if sent.length() != 0 { panic("suspended write") }
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    let label = tr(a, if active { "platformRevoke" } else { "platformDisableKeys" })
+    if t.query(view::Role::Button, label=label, disabled=false) is None { panic("missing " + label) }
+    if t.find(tr(a, "platformPermission")) is Some(_) || t.query(view::Role::Button, label=tr(a, "platformEnable")) is Some(_) { panic("incorrect access hint or action") }
+    t.dispose()
+    open_dialog(a, if active { "revokePlatformAccess" } else { "revokeOperatorKeys" }, json("{}"))
+    if !allowed(a) { panic("blocked withdrawal") }
+    submit(a)
+    if sent.length() != 1 { panic("missing withdrawal") }
+    let request = last(sent)
+    if str(request, "method") != "POST" || str(request, "path") != "/v1/orgs/" + a.org + "/platform-access/revoke" || str(get(request, "body"), "revoke_keys") != (!active).to_string() { panic(request.stringify()) }
+  }
 }
