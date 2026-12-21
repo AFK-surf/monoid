@@ -3,7 +3,7 @@
 // and a save sends all four for a new organization and only what changed for an edited one.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_PRESET, PRESETS, QUOTA_MAX, presetOf, saveInput, stepAt, stepped, valid, written } from "../web/src/admin/org-quotas.ts";
+import { DEFAULT_GUARDRAILS, guardrailsOf, DEFAULT_PRESET, PRESETS, QUOTA_MAX, presetOf, saveInput, stepAt, stepped, valid, written } from "../web/src/admin/org-quotas.ts";
 
 test("a new organization starts at the team size, and each size is found from its four numbers", () => {
   assert.deepEqual(PRESETS[DEFAULT_PRESET], { seats: 50, workspaces: 20, stations: 20, rigs: 20 });
@@ -57,4 +57,18 @@ test("a save sends all four for a new organization, only what changed for an edi
   assert.deepEqual(saveInput(org, { name: "Acme", owner: "", active: true, values: written(PRESETS.medium) }),
     { max_seats: 200, max_workspaces: 80, max_stations: 80, max_rigs: 50 });
   assert.deepEqual(saveInput(org, { name: "Acme", owner: "", active: false, values: written(org.max) }), { status: "suspended" });
+});
+
+test("creation omits default guardrails, edits send only changes including false, and old forms preserve them", () => {
+  const form = { name: "Studio", owner: "alice@example.test", active: true, values: written(PRESETS.team) };
+  const original = saveInput(null, form);
+  assert.deepEqual(guardrailsOf(), DEFAULT_GUARDRAILS);
+  assert.deepEqual(saveInput(null, { ...form, guardrails: guardrailsOf(null) }), original);
+  const guardrails = guardrailsOf({ allow_byod_station: true, guests_policy: "allow" });
+  assert.deepEqual(saveInput(null, { ...form, guardrails }), { ...original, allow_byod_station: true, guests_policy: "allow" });
+  const org = { ...guardrails, name: form.name, status: "active" as const, max: PRESETS.team };
+  assert.equal(saveInput(org, form), null);
+  assert.equal(saveInput(org, { ...form, guardrails }), null);
+  assert.deepEqual(saveInput(org, { ...form, guardrails: { ...guardrails, allow_byod_station: false, xshare_policy: "by_workspace" } }),
+    { allow_byod_station: false, xshare_policy: "by_workspace" });
 });

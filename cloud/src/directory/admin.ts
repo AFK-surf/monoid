@@ -509,7 +509,7 @@ export class DirectoryAdmin {
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.name AS org_name, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
@@ -517,6 +517,7 @@ export class DirectoryAdmin {
       created_at: w.created_at as number,
       created_by: w.sub === null ? null : { sub: w.sub as string, email: w.email as string, name: w.user_name as string, picture: w.picture as string },
       members: members.get(w.id as string) ?? [],
+      ...(w.org ? { org: { id: w.org as string, name: (w.org_name as string) ?? "" } } : {}),
       stations: stations.get(w.id as string) ?? [],
       invitations: invitations.get(w.id as string) ?? [],
       added: added.get(w.id as string) ?? [],

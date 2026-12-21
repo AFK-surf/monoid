@@ -85,7 +85,7 @@ fn value_of(a : App,x : codec::Json,k : String) -> String {
       if names.length()==0 {"—"} else {names.join(", ")}
     }
     "spaces"=>rows(x,"workspaces").length().to_string()
-    "agent"=>if str(x,"agent_station")=="" {"—"} else {str(station(a,str(x,"agent_station")),"name")}
+    "agent"=>if str(x,"agent_station")=="" {"—"} else {station_label(a,str(x,"agent_station"))}
     "pools"=>rows(x,"pools").length().to_string()
     "nodes"=>words_of(x,"stations").length().to_string()
     "served"=>rows(x,"workspaces").length().to_string()
@@ -96,7 +96,7 @@ fn value_of(a : App,x : codec::Json,k : String) -> String {
     "kinds"=>kinds_words(a,x)
     "perms"=>perms_words(a,x)
     "bound"=>bound_count(a,str(x,"id")).to_string()
-    "target"=>if section(a)=="keys" {target_words(a,x)} else {str(x,"target_label")}
+    "target"=>if section(a)=="keys" {target_words(a,x)} else {event_target(a,x)}
     "status"=>tr(a,if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)}else{member_status(x)})
     "expires"=>if str(x,"expires_at")=="" {tr(a,"never")}else{timestamp(x,"expires_at")}
     "ver"=>str(x,"version")
@@ -239,7 +239,7 @@ fn columns(a : App) -> Array[Col] {
     "keys"=>[col("name",grow=1.6),col("target",grow=1.6),col("expires",width=136.0),col("status",width=88.0)]
     "bindings"=>[col("principal",grow=1.5),col("role",width=156.0),col("scope",grow=1.2),col("expires",width=136.0)]
     "roles"=>[col("role_name",grow=2.2),col("kinds",width=112.0),col("perms",grow=1.6),col("bound",width=64.0,end=true)]
-    _=>[col("action",grow=1.4),col("actor",grow=1.2),col("target",grow=1.2),col("time",width=132.0)]
+    _=>[col("action",grow=1.1),col("actor",grow=1.1),col("target",grow=1.6),col("time",width=132.0)]
   }
 }
 
@@ -326,7 +326,7 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
         }
         "station" => {
           dot(cell,if online(x) {c.fg_success_primary} else {c.fg_quaternary})
-          single(cell,str(x,"name"),c.text_primary,strong=true)
+          single(cell,station_name(x),c.text_primary,strong=true)
         }
         "workspace" => {
           let none=section(a)=="agents" && str(x,"workspace_id")==""

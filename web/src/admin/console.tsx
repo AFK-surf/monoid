@@ -29,7 +29,6 @@ import { useRows, useSettled } from "./settled.ts";
 import { FeedbackDetail } from "./feedback.tsx";
 import { createScopedAdminKey } from "./key-scopes.ts";
 import { failedAt, type Failed as FailedState } from "./page-failed.ts";
-import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
 import type { List, ListView, Overview, Row, UserPage } from "./types.ts";
 
 // (fetched as the console is up, or as one of them is opened first: more-pages.ts)
@@ -207,6 +206,11 @@ const PLACEHOLDER: Record<List, string> = {
 const STEP = 50;
 
 function ListPage({ account, list }: { account: Account; list: List }) {
+  // PageFailed remounts the list on retry, so a rejected lazy import gets a fresh attempt.
+  const [{ WorkspaceDetail, NewWorkspaceDialog }] = useState(() => ({
+    WorkspaceDetail: lazy(() => morePages().then((m) => ({ default: m.WorkspaceDetail }))),
+    NewWorkspaceDialog: lazy(() => morePages().then((m) => ({ default: m.NewWorkspaceDialog }))),
+  }));
   const id = useDetailId(PATH[list]);
   const [params, setParams] = useSearchParams();
   const typed = params.get("q") ?? "";

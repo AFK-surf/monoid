@@ -32,8 +32,9 @@ export type UserPage = Timed & {
   mayCreate: boolean | null; mayCreateHint: string; mayCreateFixed: boolean; beta: boolean | null; blocked: boolean | null;
   workspaces: { id: string; name: string; line: string }[];
 };
-export type Machine = Timed & { id: string; name: string; version: string | null; outdated: boolean; state: Presence };
+export type Machine = Timed & { managed?: "org"; id: string; name: string; version: string | null; outdated: boolean; state: Presence };
 export type WorkspacePage = Timed & {
+  org?: { id: string; name: string };
   id: string; title: string; creator: { id: string; title: string } | null; people: string;
   /** Missing from a core from before. */
   stationCount?: string; rigCount?: string; plan?: string | null; limits?: { members: number; stations: number | null } | null; enrollable?: boolean;

@@ -1,6 +1,19 @@
 // An organization's four quotas as the operator sets them: the sizes to start from, the step a − or + takes, what
 // the cloud takes (cloud/src/directory/orgs.ts ORG_MAX), and what a dialog sends of them. Plain, so Node tests it.
 
+export const POLICY_MODES = ["deny", "by_workspace", "allow"] as const;
+export type OrgPolicyMode = typeof POLICY_MODES[number];
+export type Guardrails = { allow_byod_station: boolean; guests_policy: OrgPolicyMode; xshare_policy: OrgPolicyMode };
+export const DEFAULT_GUARDRAILS: Guardrails = { allow_byod_station: false, guests_policy: "deny", xshare_policy: "deny" };
+
+export function guardrailsOf(org?: Partial<Guardrails> | null): Guardrails {
+  return {
+    allow_byod_station: org?.allow_byod_station ?? DEFAULT_GUARDRAILS.allow_byod_station,
+    guests_policy: org?.guests_policy ?? DEFAULT_GUARDRAILS.guests_policy,
+    xshare_policy: org?.xshare_policy ?? DEFAULT_GUARDRAILS.xshare_policy,
+  };
+}
+
 export const QUOTAS = ["seats", "workspaces", "stations", "rigs"] as const;
 export type Quota = typeof QUOTAS[number];
 export type Pool = Record<Quota, number>;
@@ -61,12 +74,18 @@ const OWNER = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
  * What a save sends: a new organization its name, owner and all four; an edited one only what changed. Null while
  * something is missing or wrong, or (editing) nothing changed.
  */
-export function saveInput(org: { name: string; status: "active" | "suspended"; max: Pool } | null,
-  form: { name: string; owner: string; active: boolean; values: Written }): Record<string, string | number> | null {
+export function saveInput(org: Partial<Guardrails> & { name: string; status: "active" | "suspended"; max: Pool } | null,
+  form: { name: string; owner: string; active: boolean; values: Written; guardrails?: Guardrails }): Record<string, string | number | boolean> | null {
   const name = form.name.trim();
   if (!name || (!org && !OWNER.test(form.owner.trim().toLowerCase()))) return null;
   if (QUOTAS.some((key) => valid(key, form.values[key]) === null)) return null;
-  const input: Record<string, string | number> = {};
+  const input: Record<string, string | number | boolean> = {};
+  const previous = guardrailsOf(org);
+  if (form.guardrails) {
+    for (const key of ["allow_byod_station", "guests_policy", "xshare_policy"] as const) {
+      if (form.guardrails[key] !== previous[key]) input[key] = form.guardrails[key];
+    }
+  }
   if (name !== org?.name) input.name = name;
   if (!org) input.owner_email = form.owner.trim();
   if (org && form.active !== (org.status === "active")) input.status = form.active ? "active" : "suspended";

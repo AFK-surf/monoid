@@ -6,7 +6,7 @@ import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { afterWrite } from "./store.ts";
-import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
+import type { AdminWorkspace, AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
 
@@ -55,6 +55,15 @@ const WORDS: Record<string, string> = {
   referral_ineligible: "core-misc.cloud.referral_ineligible",
   not_beta: "core-misc.cloud.not_beta",
   invalid_limits: "core-misc.cloud.invalid_limits",
+  already_in_org: "web-pages.admin.orgs.error.already_in_org",
+  workspace_in_other_org: "web-pages.admin.orgs.error.workspace_in_other_org",
+  locked_workspace_must_unlock_first: "web-pages.admin.orgs.error.locked_workspace_must_unlock_first",
+  workspace_has_external_members: "web-pages.admin.orgs.error.workspace_has_external_members",
+  station_in_other_org: "web-pages.admin.orgs.error.station_in_other_org",
+  agent_station_single_workspace: "web-pages.admin.orgs.error.agent_station_single_workspace",
+  station_already_managed: "web-pages.admin.orgs.error.station_already_managed",
+  station_owner_not_in_org: "web-pages.admin.orgs.error.station_owner_not_in_org",
+  invalid_policy: "web-pages.admin.orgs.error.invalid_policy",
   org_not_found: "core-misc.cloud.org_not_found",
   invalid_status: "core-misc.cloud.invalid_status",
   org_suspended: "core-misc.cloud.org_suspended",
@@ -183,10 +192,60 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
   return out as Partial<T>;
 }
 
+type AdoptInput = { workspace: string; preserve_ui_config?: boolean; claim_stations?: boolean };
+type Guest = { sub: string | null; email: string; role: string };
+
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
-  saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number>) =>
+  saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number | boolean>) =>
     id ? write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, input, (a) => text(a.id)) : post(sub, "/v1/admin/orgs", input, (a) => text(a.id)),
+  importOrgMembers: (sub: string, orgId: string, emails: string[]) =>
+    post<{ joined: string[]; invited: string[]; already: string[]; suspended: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/members/import`, { emails },
+      (a) => texts(a.joined) && texts(a.invited) && texts(a.already) && texts(a.suspended)),
+  async previewAdoptWorkspace(sub: string, orgId: string, input: { workspace: string }) {
+    const a = await call<{ workspace: string; adopted: false; guests: Guest[]; unclaimed_stations: { id: string; name: string }[] }>(
+      sub, "POST", `/v1/admin/orgs/${at(orgId)}/adopt`, { workspace: input.workspace, dry_run: true });
+    if (a.workspace !== input.workspace || a.adopted !== false || !Array.isArray(a.guests) ||
+      !a.guests.every((g) => g && typeof g.email === "string" && (g.sub === null || text(g.sub)) && text(g.role)) ||
+      !Array.isArray(a.unclaimed_stations) || !a.unclaimed_stations.every((s) => s && text(s.id) && typeof s.name === "string")) {
+      throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
+    }
+    return a;
+  },
+  adoptWorkspace: (sub: string, orgId: string, input: AdoptInput) =>
+    post<{ workspace: string; adopted: boolean; guests: Guest[] }>(sub, `/v1/admin/orgs/${at(orgId)}/adopt`, input,
+      (a) => text(a.workspace) && a.adopted === true),
+  claimOrgStations: (sub: string, orgId: string, input: { workspace: string; stations: string[] }) =>
+    post<{ workspace: string; claimed: string[]; already: string[] }>(sub, `/v1/admin/orgs/${at(orgId)}/stations/claim`, input,
+      (a) => text(a.workspace) && texts(a.claimed) && texts(a.already)),
+  async searchWorkspaces(sub: string, q: string) {
+    const path = "/v1/admin/workspaces";
+    const query = q.trim();
+    const url = path + "?filter=all&sort=active&limit=50" + (query ? "&q=" + at(query) : "");
+    type Page = { workspaces: AdminWorkspace[]; has_more?: boolean; next_cursor?: string | null };
+    let cursor = "";
+    // The cloud pages all workspaces. Skip up to three pages of already assigned ones.
+    for (let i = 0; i < 4; i++) {
+      let page: Page;
+      let filter = "";
+      try {
+        page = await call<Page>(sub, "GET", url + (cursor ? "&cursor=" + at(cursor) : ""));
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+        page = await call<Page>(sub, "GET", path);
+        filter = query.toLowerCase();
+      }
+      if (!Array.isArray(page.workspaces)) throw new ApiError("invalid_response", t("core-logic.choose.error.place_unread"), 200);
+      const matches = page.workspaces.filter((w) => !w.org &&
+        (!filter || w.name.toLowerCase().includes(filter) || w.id.toLowerCase().includes(filter)));
+      if (matches.length) return matches.slice(0, 20).map((w) => ({
+        id: w.id, name: w.name, membersCount: w.members.length, stationsCount: w.stations.length,
+      }));
+      if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) break;
+      cursor = page.next_cursor;
+    }
+    return [];
+  },
   me: (sub: string) => call<{ email: string }>(sub, "GET", "/v1/admin/me"),
   /** With `beta`, whoever redeems it is let into the test channel too; each with its sign-up link on the web app. */
   createCode: (sub: string, note: string, days: number, beta = false) =>

@@ -29,7 +29,7 @@ fn main() -> Unit {
         None => panic("missing font")
       }
     }
-    org_console::demo(root, page, dark, lang=if env("ORG_LANG") == "en" { "en" } else { "zh" })
+    org_console::demo(root, page, dark, lang=if env("ORG_LANG") == "" { "zh" } else { env("ORG_LANG") })
   }
   let ok = if movie {
     let script = org_console::binding_script()

@@ -1,5 +1,5 @@
 // Workspaces: the list (narrowed to a department), and a workspace's own page: its members and access (the org tree
-// checked on one side, who is let in and why on the other), its one agent station and the compute pools serving it,
+// checked on one side, who is let in and why on the other), its agent stations and the compute pools serving it,
 // and its settings (RFD v3.1 §3.2, §6).
 import "comma_tokens"
 import "comma_ui"
@@ -121,7 +121,7 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     // (what of its people's app is turned off is read by whoever reads the workspace, changed by its managers alone)
     let keys=if manages_space(a,ws) {["access","infra","client","settings"]} else {["access","infra","client"]}
     let labels : Array[String]=[]
-    for k in keys {labels.push(tr(a,"wsTab."+k))}
+    for k in keys {labels.push(tr(a,(if a.narrow {"wsShort."} else {"wsTab."})+k))}
     col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){space_tab_shown(a,current_space(a))},fn(k){pick_space_tab(a,k)},stretch=a.narrow)})
     match space_tab_shown(a,ws) {
       "infra" => space_infra(col,a,layer,ws)
@@ -452,31 +452,38 @@ fn source_words(a : App,s : codec::Json) -> String {
   names.join(" › ")
 }
 
-// ---- its agent station and the pools serving it ----
+// ---- its agent stations and the pools serving it ----
 
-fn station_line(n : view::View,a : App,s : codec::Json) -> Unit {
+fn station_line(n : view::View,a : App,s : codec::Json,primary~ : Bool=false) -> Unit {
   let c=page_colors()
   n.box(fn(t){
     t.fill().min_width(0.0).row(true).lines_up(view::Along::Middle).gap(8.0)
     dot(t,if online(s) {c.fg_success_primary} else {c.fg_quaternary})
-    single(t,str(s,"name"),c.text_primary,strong=true)
+    single(t,station_name(s),c.text_primary,strong=true)
+    if primary {comma_ui::badge_node(t,fn(){tr(a,"primaryAgent")},tone=comma_ui::Tone::Gray,kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore}
     if !a.narrow {mono_cell(t,str(s,"version"))}
     if !a.narrow {single(t,timestamp(s,"last_seen"),c.text_tertiary,small=true)}
   })
 }
 
+fn pick_replacement(a : App,ws : codec::Json,agent : String) -> Unit {
+  open_dialog(a,"agentPick",json(obj([("id",q(str(ws,"id"))),("name",q(str(ws,"name"))),("agent_station",q(agent))])))
+}
+
 fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
   let c=page_colors()
-  let agent=str(ws,"agent_station")
+  let agents=agent_ids(ws)
   n.box(fn(sec){
     sec.rigid().gap(12.0)
     section_head(sec,a,tr(a,"agentStation"),tr(a,"agentHint"),fn(k){
-      if manages_space(a,ws) && agent=="" {
-        if inventory(a) && free_agents(a).length()>0 {command(k,a,tr(a,"agentPick"),fn(){ if !a.busy {open_dialog(a,"agentPick",ws)} })}
+      if manages_space(a,ws) {
+        let add=fn(){command(k,a,tr(a,"agentAdd"),fn(){ if !a.busy {open_dialog(a,"agentAdd",ws)} },enabled=inventory(a) && free_agents(a).length()>0)}
+        if a.narrow {k.wraps(view::Live::Is(Some(comma_tokens::space_sm)),reverse=true) |> ignore} else {add()}
         command(k,a,tr(a,"enrollAgent"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent")),("workspace",q(str(ws,"id")))])))} },primary=true,leading?=plus(a))
+        if a.narrow {add()}
       }
     })
-    if agent=="" {
+    if agents.length()==0 {
       sec.box(fn(e){
         // (its glyph on the middle of the words' first line, however many they wrap on)
         e.rigid().pad_xy(16.0,14.0).radius(comma_tokens::radius_lg).edge((0.5,c.border_primary)).row(true).lines_up_first_line(true).gap(8.0)
@@ -484,24 +491,67 @@ fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) 
         e.box(fn(t){t.fill();text(t,tr(a,"noAgent"),c.text_tertiary)})
       })
     } else {
-      let s=station(a,agent)
       panel(sec,a,fn(box){
-        compact(box,fn(r){
-          r.pad_xy(16.0,8.0).min_height(if a.narrow {56.0} else {48.0}).gap(12.0)
-          station_line(r,a,s)
-          // (a station let go returns to the inventory: who keeps it, as handing over another from it)
-          if manages_space(a,ws) && inventory(a) {
-            let open=signals::signal(false)
-            let b=compact_icon_button(r,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},side=if a.narrow {44.0} else {28.0},disabled=fn(){a.busy})
-            comma_ui::menu_node(layer,b,open,fn(){
-              [comma_ui::menu_item(tr(a,"agentSwap"),fn(){open_dialog(a,"agentPick",ws)},disabled=!inventory(a) || free_agents(a).length()==0),
-                comma_ui::menu_item(tr(a,"agentRelease"),fn(){open_dialog(a,"agentRelease",s)},danger=true,divided=true)]
-            },along=view::Along::End,width=200.0)
+        for i in 0..<agents.length() {
+          let agent=agents[i]
+          let s=match find(a.stations,"id",agent) {
+            Some(row)=>row
+            None=>json(obj([("id",q(agent)),("name",q(agent))]))
           }
-        })
+          if i>0 {comma_ui::divider_node(box)}
+          compact(box,fn(r){
+            r.pad_xy(16.0,8.0).min_height(if a.narrow {56.0} else {48.0}).gap(12.0)
+            station_line(r,a,s,primary=agent==str(ws,"agent_station"))
+            // (a station let go returns to the inventory: who keeps it, as handing over another from it)
+            if manages_space(a,ws) && inventory(a) {
+              let open=signals::signal(false)
+              let b=compact_icon_button(r,a,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+station_name(s)},fn(){open.set(!open.get())},side=if a.narrow {44.0} else {28.0},disabled=fn(){a.busy})
+              comma_ui::menu_node(layer,b,open,fn(){
+                [comma_ui::menu_item(tr(a,"agentSwap"),fn(){pick_replacement(a,ws,agent)},disabled=!inventory(a) || free_agents(a).length()==0),
+                  comma_ui::menu_item(tr(a,"agentRelease"),fn(){open_dialog(a,"agentRelease",s)},danger=true,divided=true)]
+              },along=view::Along::End,width=200.0)
+            }
+          })
+        }
       }) |> ignore
     }
   })
+  let pending=rows(ws,"unclaimed_stations")
+  if pending.length()>0 {
+    n.box(fn(sec){
+      sec.rigid().gap(comma_tokens::space_lg)
+      section_head(sec,a,tr(a,"unclaimedCount").replace("{n}",pending.length().to_string()),tr(a,"claimHint"),fn(k){
+        if manages_space(a,ws) {command(k,a,tr(a,"claimAll"),fn(){claim_stations(a,ws,pending)},while_busy=true)}
+      })
+      panel(sec,a,fn(box){
+        for i in 0..<pending.length() {
+          let s=pending[i]
+          if i>0 {comma_ui::divider_node(box)}
+          compact(box,fn(r){
+            r.pad_xy(comma_tokens::space_xl,comma_tokens::space_lg).lines_up_first_line(true)
+            r.box(fn(t){
+              t.fill().min_width(0.0).gap(comma_tokens::space_xs)
+              text(t,station_name(s),c.text_primary,weight=500)
+              let meta : Array[String]=[]
+              if str(s,"name")!="" {meta.push(str(s,"id"))}
+              let version=str(s,"version")
+              if version!="" {meta.push(tr(a,"col.ver")+" "+version)}
+              let seen=tr(a,"col.activity")+" "+timestamp(s,"last_seen")
+              if !a.narrow {meta.push(seen)}
+              if meta.length()>0 {
+                t.box(fn(line){
+                  line.rigid().row(true).lines_up(view::Along::Start).gap(comma_tokens::space_lg).wrap_on(line_gap=comma_tokens::space_xs)
+                  for item in meta {text(line,item,c.text_tertiary,role=small_type)}
+                })
+              }
+              if a.narrow {text(t,seen,c.text_tertiary,role=small_type)}
+            })
+            if manages_space(a,ws) {command(r,a,tr(a,"claim"),fn(){claim_stations(a,ws,[s])},quiet=true,while_busy=true)}
+          })
+        }
+      }) |> ignore
+    })
+  }
   let bound=rows(ws,"pools")
   n.box(fn(sec){
     sec.rigid().gap(12.0)
