@@ -375,6 +375,47 @@ fn local_connect_entry(data : String, local : String) -> Option[host_connects::L
   None
 }
 
+fn canonical_feishu_surface_in_db(db : sql_db::Db, data : String, connect_id : String, team_hint : String) -> String {
+  if team_hint != "" {
+    return "feishu:" + team_hint
+  }
+  if connect_id != "" {
+    let live_tenant = host_connects::feishu_tenant_of(connect_id)
+    if live_tenant != "" {
+      return "feishu:" + live_tenant
+    }
+    match remote_connect_of(data, connect_id) {
+      Some((_, desc)) => {
+        let team = field(desc, "team")
+        if team != "" { return "feishu:" + team }
+      }
+      None => ()
+    }
+    let cid_at = connect_id.index_of("@")
+    let cid_head = if cid_at > 0 { connect_id.slice(0, cid_at) } else { connect_id }
+    match db.all(
+      "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE (m.connect=?1 OR (?2<>'' AND (m.connect=?2 OR m.connect LIKE ?3))) AND t.surface LIKE 'feishu:%' ORDER BY t.id DESC LIMIT 10",
+      [base_codec::json_str(connect_id), base_codec::json_str(cid_head), base_codec::json_str(cid_head + "@%")],
+    ) {
+      Ok(rows) => {
+        for r in rows {
+          let s = text_column(r, "surface")
+          if s.starts_with("feishu:") {
+            let rest = s.slice(7, s.length())
+            let at = rest.index_of("@")
+            let head = if at >= 0 { rest.slice(0, at) } else { rest }
+            if head != "" && rest != connect_id && !rest.starts_with(connect_id + "@") && head != connect_id && head != cid_head {
+              return "feishu:" + head
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  "feishu"
+}
+
 fn local_connect_surface(db : sql_db::Db, local : String, kind : String, team_hint : String) -> String {
   if team_hint != "" {
     return if kind == "slack" { "slack:" + team_hint } else { kind + ":" + team_hint }
@@ -388,6 +429,9 @@ fn local_connect_surface(db : sql_db::Db, local : String, kind : String, team_hi
       _ => ()
     }
     return "slack:"
+  }
+  if kind == "feishu" {
+    return canonical_feishu_surface_in_db(db, "", local, "")
   }
   kind
 }

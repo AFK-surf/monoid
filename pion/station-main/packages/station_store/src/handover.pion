@@ -1037,7 +1037,47 @@ fn import_thread_row(
           use_existing = Some(ex_id)
         }
       }
-      None => ()
+      None => {
+        // Avoid splitting a Feishu thread across `feishu` / `feishu:<connect>` / `feishu:<tenant_key>`
+        // when the destination already holds a compatible same-workspace thread for the same connect.
+        if (surf == "feishu" || surf.starts_with("feishu:") || surf.starts_with("feishu@")) && home_opt is None && ch != "" && ts != "" {
+          let mapped_connects : Array[String] = []
+          for k in next.connects.keys() {
+            let v = next.connects[k]
+            if k != "" && !mapped_connects.contains(k) { mapped_connects.push(k) }
+            if v != "" && !mapped_connects.contains(v) { mapped_connects.push(v) }
+          }
+          if mapped_connects.length() > 0 {
+            let incoming_tenant = fm_surface_tenant(surf, mapped_connects)
+            let cands = db.all(
+              "SELECT id, surface FROM threads WHERE home IS NULL AND channel=?1 AND thread_ts=?2 AND (surface='feishu' OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%') ORDER BY id DESC",
+              [base_codec::json_str(ch), base_codec::json_str(ts)],
+            )?
+            for cand in cands {
+              let cid = row_i64(cand, "id", 0.to_int64())
+              let csurf = row_str(cand, "surface", "")
+              if target_ws != "" && thread_has_other_ws(db, cid, next.home_ws, target_ws)? {
+                continue
+              }
+              let mut shares_conn = false
+              let mrows = db.all("SELECT connect FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(cid)])?
+              for mr in mrows {
+                let mc = row_str(mr, "connect", "")
+                if mc != "" && mapped_connects.contains(mc) { shares_conn = true; break }
+              }
+              if !shares_conn { continue }
+              let cand_tenant = fm_surface_tenant(csurf, mapped_connects)
+              match (incoming_tenant, cand_tenant) {
+                (Some(a), Some(b)) if a != b => continue
+                _ => {
+                  use_existing = Some(cid)
+                  break
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
   match use_existing {

@@ -386,8 +386,10 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
       match addressed_thread(db, caller, name, ws_arg)? {
         Some(r) => Some(r)
         None => db.first(
-          // Home wins even without a membership. Skip dangling memberships if there is no home.
-          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.id=COALESCE((SELECT id FROM threads WHERE home=s.key ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=s.key ORDER BY m.thread DESC LIMIT 1)) WHERE c.key=?1",
+          // Native chats prefer their home CHAT thread; platform sessions (Feishu/Slack/etc.)
+          // prefer their primary platform thread so an auxiliary CHAT vault/card thread with
+          // `home = s.key` never shadows the main platform conversation.
+          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.id=CASE WHEN COALESCE(s.connect,'') NOT IN ('','chat','ember','stillfail','channel') AND s.key NOT LIKE 'chat:%' AND s.key NOT LIKE 'ember:%' THEN COALESCE((SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread JOIN sessions s2 ON s2.key=m.session WHERE m.session=?2 AND j.surface NOT IN ('chat','stillfail','ember') AND j.surface NOT LIKE 'chat@%' AND j.surface NOT LIKE 'stillfail@%' AND j.surface NOT LIKE 'ember@%' ORDER BY CASE WHEN s2.key=s2.connect||':'||j.channel||':'||j.thread_ts THEN 0 WHEN s2.key LIKE '%:'||j.channel||':'||j.thread_ts THEN 1 ELSE 2 END, CASE WHEN m.connect=s2.connect THEN 0 ELSE 1 END, CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.thread DESC LIMIT 1),(SELECT id FROM threads WHERE home=?2 ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=?2 ORDER BY m.thread DESC LIMIT 1)) ELSE COALESCE((SELECT id FROM threads WHERE home=?2 ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=?2 ORDER BY m.thread DESC LIMIT 1)) END WHERE c.key=?1",
           [caller, name_arg, ws_arg],
         )?
       }

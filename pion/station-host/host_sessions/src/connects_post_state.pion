@@ -439,12 +439,25 @@ fn connect_post_commit_in_tx(
   let mut created_new = false
   if tid == 0L {
     created_new = true
-    let creator = session_thread_creator_in_tx(t, job.session)?
-    // (conversations.ts `openThread`)
-    tid = station_store::open_thread(t, "feishu", job.channel, posted_ts, match creator { Str(c) => Some(c); _ => None }, now)?
-    // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
+    let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
+    let base_surface = canonical_feishu_surface_in_db(t, job.data, job.connect_id, "")
+    let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, job.channel, posted_ts, eff_ws, job.home_ws, job.connect_id)?
     let titled = clean_title(field(parsed_args, "title"))
-    if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+    match existing_opt {
+      Some((etid, _)) => {
+        tid = etid
+        if titled != "" {
+          let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND COALESCE(title,'')=''", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)?
+        }
+      }
+      None => {
+        let creator = session_thread_creator_in_tx(t, job.session)?
+        // (conversations.ts `openThread`)
+        tid = station_store::open_thread(t, create_surf, job.channel, posted_ts, match creator { Str(c) => Some(c); _ => None }, now)?
+        // (the title chat_post gives it, as conversations.ts names a chat after the post: titles.ts `nameChat`)
+        if titled != "" { let _ = t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(titled), sql_db::int64_to_json(tid)], tid)? }
+      }
+    }
     let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
   }
   let n = if job.is_group {
