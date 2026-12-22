@@ -10,7 +10,8 @@ import "view"
 //   (what it is at rest, lit and pressed are one shape: Button's, rounded-sm keys and rounded-md words);
 // - round in Comma's look: a circle or capsule where Comma's keys are rounded-sm (6) and its words' rounded-md (8),
 //   but where Comma draws it round itself (comma_round_kept, each with its reason).
-// pion-ui's sfapp ui-craft step runs the desk's sweep on every change; the phone's, three times as long, is run here.
+// pion-ui's sfapp ui-craft step runs the desk's sweep (grouped by screen family into 4 shards) on every change; the
+// phone's, three times as long, is run here in 8 shards.
 
 ///|
 /// What Comma draws round itself, by the file that draws it and the file that asked for it ("": any), whether only as
@@ -100,7 +101,8 @@ fn cpa_corner(d : view::Drawn) -> Double {
 
 ///|
 /// The faults of everything pressed on `t`'s screen as it is now (`at`: the screen's name, said with each).
-fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMap[String, Bool], most? : Int, went? : Array[String]) -> Array[String] {
+/// `phone` keeps the floating `bar_node.pion` overlay check (no desktop mode renders `bar_node.pion`).
+fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMap[String, Bool], most? : Int, went? : Array[String], phone~ : Bool = false) -> Array[String] {
   let most = most.unwrap_or(1000000)
   let out : Array[String] = []
   let pressed_roles = fn(r : view::Role) {
@@ -121,6 +123,12 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
   let queued : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for s in queue { queued.set(here(s), true) }
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let bar_file = "stillfail/src/sfapp/bar_node.pion"
+  // Known kinds only read hover-revealed semantics and leave the drawn tree unchanged, so reuse `drawn` until an
+  // unknown kind runs its hover/press/release waits. Defer moving the pointer off a known key until the next unknown
+  // key actually needs a clean starting state.
+  let mut cached_drawn : Option[Array[view::Drawn]] = Option::None
+  let mut pointer_dirty = false
   let mut i = 0
   while i < queue.length() && i < most {
     let s = queue[i]
@@ -130,16 +138,27 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     let tree = collections::opt_unwrap(ui::view_tree())
     // (one of a kind looked at once in the sweep: the same label, size, maker and caller on another screen is the same
     // key)
-    let drawn = tree.drawn()
+    let drawn = match cached_drawn {
+      Some(d) => d
+      Option::None => {
+        let d2 = tree.drawn()
+        cached_drawn = Some(d2)
+        d2
+      }
+    }
     let at_rest = cpa_on_in(tree, drawn, s.rect)
     let (maker, caller) = if at_rest.length() > 0 { tree.source_of(at_rest[0].id) } else { ("", "") }
     // (by what draws it and who asked for it: one helper's key for two callers two keys)
     let kind = "\{s.label}|\{w}x\{h}|\{maker}|\{caller}"
-    // (a row under a phone's bar, the bar's capsule wholly over it: no shape of the row's, and a press there the bar's)
-    let bar_file = "stillfail/src/sfapp/bar_node.pion"
-    let under_bar = collections::arr_iter(drawn).any(fn(d) {
-      d.alpha > 0.0 && d.w >= w * 0.6 && d.h >= h * 0.6 && d.x >= x - 0.5 && d.y >= y - 0.5 && d.x + d.w <= x + w + 0.5 && d.y + d.h <= y + h + 0.5 && tree.source_of(d.id).0 == bar_file
-    })
+    // (a row under a phone's bar, the bar's capsule wholly over it: no shape of the row's, and a press there the bar's;
+    // keep the bbox test before `source_of` so phone avoids scanning every drawn node's source)
+    let under_bar = if phone {
+      collections::arr_iter(drawn).any(fn(d) {
+        d.alpha > 0.0 && d.w >= w * 0.6 && d.h >= h * 0.6 && d.x >= x - 0.5 && d.y >= y - 0.5 && d.x + d.w <= x + w + 0.5 && d.y + d.h <= y + h + 0.5 && tree.source_of(d.id).0 == bar_file
+      })
+    } else {
+      false
+    }
     if under_bar {
       continue
     }
@@ -148,22 +167,35 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     // (one of a kind already looked at: the pointer on it only for the keys it shows then, its frames' looks checked with
     // that kind's own (Tester::check_looks), on again as the pointer has left it)
     let known = done.get(kind) is Some(_)
-    if known { t.check_looks(false) }
-    // (the pointer on it: what it shows only then, a row's keys, looked at too; move_to draws synchronously and
-    // hover-revealed keys switch on lit_in_node without delay, so a known kind skips the settle waits while looks
-    // checking is off)
+    if known {
+      t.check_looks(false)
+      // (the pointer on it: what it shows only then, a row's keys, looked at too; move_to draws synchronously and
+      // hover-revealed keys switch on lit_in_node without delay, so a known kind skips the settle waits while looks
+      // checking is off)
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      for k in keys_in(s.rect) {
+        if queued.get(here(k)) is Option::None {
+          queued.set(here(k), true)
+          queue.push(k)
+        }
+      }
+      pointer_dirty = true
+      t.check_looks(true)
+      continue
+    }
+    if pointer_dirty {
+      t.check_looks(false)
+      t.move_to(1.0, wh - 1.0)
+      t.check_looks(true)
+      pointer_dirty = false
+    }
     t.move_to(x + w / 2.0, y + h / 2.0)
-    if !known { t.run_for(160.0) }
+    t.run_for(160.0)
     for k in keys_in(s.rect) {
       if queued.get(here(k)) is Option::None {
         queued.set(here(k), true)
         queue.push(k)
       }
-    }
-    if known {
-      t.move_to(1.0, wh - 1.0)
-      t.check_looks(true)
-      continue
     }
     for d in cpa_on(tree, s.rect) { shapes.push(d) }
     done.set(kind, true)
@@ -176,6 +208,7 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     t.touch_at(2, x + w / 2.0, y + h + 300.0, t.time())
     t.move_to(1.0, wh - 1.0)
     t.run_for(ui::move_most_ms)
+    cached_drawn = Option::None
     // (each size: one corner; a square one, cut by what holds it, not said)
     let by_size : collections::OrderedMap[String, Array[(Double, String)]] = collections::ordered_map_new()
     for d in shapes {
@@ -211,67 +244,130 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
 }
 
 ///|
-/// The sweep's `part` of `parts` (every parts-th screen from part): its faults.
+/// Groups desktop modes by screen family so shared buttons in each family are audited once inside the same shard.
+fn cpa_fam_prefix(mode : String) -> String {
+  if mode.starts_with("settings-profile") { return "settings-profile" }
+  if mode.starts_with("settings-connect") { return "settings-connect" }
+  if mode.starts_with("settings-security") { return "settings-security" }
+  if mode.starts_with("settings-station") { return "settings-station" }
+  if mode.starts_with("settings-vault") { return "settings-vault" }
+  if mode.starts_with("settings-new-") { return "settings-new" }
+  if mode.starts_with("settings-") { return "settings" }
+  if mode.starts_with("chat-preview-") { return "chat-preview" }
+  if mode.starts_with("chat-handoff") { return "chat-handoff" }
+  if mode.starts_with("chat-history") { return "chat-history" }
+  if mode.starts_with("chat-info") { return "chat-info" }
+  if mode.starts_with("chat-job") { return "chat-job" }
+  if mode.starts_with("chat-letters") { return "chat-letters" }
+  if mode.starts_with("chat-outline") { return "chat-outline" }
+  if mode.starts_with("chat-phone") { return "chat-phone" }
+  if mode.starts_with("chat-station") { return "chat-station" }
+  if mode.starts_with("chat-view") { return "chat-view" }
+  if mode.starts_with("chat-web") { return "chat-web" }
+  if mode.starts_with("chat-") || mode == "chat" { return "chat" }
+  if mode.starts_with("newchat-preset") { return "newchat-preset" }
+  if mode.starts_with("newchat") { return "newchat" }
+  if mode.starts_with("files") { return "files" }
+  if mode.starts_with("drive") { return "drive" }
+  if mode.starts_with("home") { return "home" }
+  if mode.starts_with("place") { return "place" }
+  if mode.starts_with("share-card") { return "share-card" }
+  if mode.starts_with("share") { return "share" }
+  if mode.starts_with("lock") { return "lock" }
+  if mode.starts_with("reader") { return "reader" }
+  if mode.starts_with("player") { return "player" }
+  if mode.starts_with("service") { return "service" }
+  if mode.starts_with("board") { return "board" }
+  if mode.starts_with("search") { return "search" }
+  if mode.starts_with("switcher") { return "switcher" }
+  if mode.starts_with("history") { return "history" }
+  if mode.starts_with("station") { return "station" }
+  if mode.starts_with("terminal") { return "terminal" }
+  if mode.starts_with("landing") { return "landing" }
+  if mode.starts_with("new-workspace") { return "new-workspace" }
+  if mode.starts_with("plugin") { return "plugin" }
+  if mode.starts_with("screen") { return "screen" }
+  mode
+}
+
+///|
+fn cpa_family_buckets(modes : Array[String], parts : Int) -> Array[Array[String]] {
+  let by_fam : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  for m in modes {
+    let f = cpa_fam_prefix(m)
+    let arr = by_fam.get(f).unwrap_or([])
+    arr.push(m)
+    by_fam.set(f, arr)
+  }
+  let fams = by_fam.to_array()
+  for i in 1..<fams.length() {
+    let cur = fams[i]
+    let mut j = i
+    while j > 0 && fams[j - 1].1.length() < cur.1.length() {
+      fams[j] = fams[j - 1]
+      j = j - 1
+    }
+    fams[j] = cur
+  }
+  let buckets : Array[Array[String]] = []
+  for _ in 0..<parts { buckets.push([]) }
+  for kv in fams {
+    let mut best = 0
+    for b in 1..<parts {
+      if buckets[b].length() < buckets[best].length() { best = b }
+    }
+    for m in kv.1 { buckets[best].push(m) }
+  }
+  buckets
+}
+
+///|
+/// The sweep's `part` of `parts`: desktop shards group modes by screen family; phone shards stay stride-sliced.
 fn comma_press_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[String] {
   let faults : Array[String] = []
   let done : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for i, mode in fixture_corner_modes() {
-    if i % parts != part { continue }
+  let all_modes = fixture_corner_modes()
+  let modes = if phone {
+    let out : Array[String] = []
+    for i, mode in all_modes {
+      if i % parts == part { out.push(mode) }
+    }
+    out
+  } else {
+    cpa_family_buckets(all_modes, parts)[part]
+  }
+  for mode in modes {
     // (a desk's window, pointed at with a mouse: what lights as the pointer is on it; a phone's, pressed with a finger:
     // the ripples a finger's press shows, a mouse's press showing none of its own on rows)
     let win = if phone { ("", 390.0, 844.0, 2, "") } else { ("", 1280.0, 800.0, 0, "") }
     let t = screen_in(mode, win, "zh", comma=true, moves_held=false, loc="src/sfapp/comma_press_audit_wbtest_test.pion:1@stillfail")
-    for f in comma_press_faults(t, if phone { "phone " + mode } else { mode }, done) { faults.push(f) }
+    for f in comma_press_faults(t, if phone { "phone " + mode } else { mode }, done, phone=phone) { faults.push(f) }
     t.frame()
   }
   faults
 }
 
 ///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (1/8)" {
-  let faults = comma_press_sweep(0, 8)
+test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (1/4)" {
+  let faults = comma_press_sweep(0, 4)
   if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
 }
 
 ///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (2/8)" {
-  let faults = comma_press_sweep(1, 8)
+test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (2/4)" {
+  let faults = comma_press_sweep(1, 4)
   if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
 }
 
 ///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (3/8)" {
-  let faults = comma_press_sweep(2, 8)
+test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (3/4)" {
+  let faults = comma_press_sweep(2, 4)
   if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
 }
 
 ///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (4/8)" {
-  let faults = comma_press_sweep(3, 8)
-  if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
-}
-
-///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (5/8)" {
-  let faults = comma_press_sweep(4, 8)
-  if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
-}
-
-///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (6/8)" {
-  let faults = comma_press_sweep(5, 8)
-  if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
-}
-
-///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (7/8)" {
-  let faults = comma_press_sweep(6, 8)
-  if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
-}
-
-///|
-test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (8/8)" {
-  let faults = comma_press_sweep(7, 8)
+test "Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (4/4)" {
+  let faults = comma_press_sweep(3, 4)
   if faults.length() > 0 { panic("\{faults.length()} faults:\n" + faults.join("\n")) }
 }
 
