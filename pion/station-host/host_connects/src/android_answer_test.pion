@@ -70,9 +70,18 @@ test "Android listeners: an event begins a round where none goes on, waits for i
     // One that goes on: no other round, not a moment longer.
     handle.android_going_look(w,stop)
     debug_assert(screens.start.try_recv() is Err(_) && screens.state_now().round == 1 && android_answer_until(screens) == until,"nothing begun, nothing prolonged")
-    // A round that began 5 s ago is waited for no more.
+    // Begun again with a device known (adb restarting): the others' events are not held up by it.
+    screens.lost()
     screens.begin_round()
-    screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,began:s.began-ANDROID_FIRST_LOOK_MS*1000L} })
+    let known = clock_monotonic_us()
+    handle.android_going_look(w,stop)
+    debug_assert(!screens.state_now().settled && clock_monotonic_us()-known < 2000000L,"told at once")
+    debug_assert(handle.android_listing().length() == 1,"with the device, away for the moment")
+    // One that began with none known is waited for, but no more than 5 s in all.
+    screens.publish([])
+    screens.begin_round()
+    debug_assert(screens.state_now().first_by >= known+ANDROID_FIRST_LOOK_MS*1000L,"5 s from its beginning")
+    screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,first_by:clock_monotonic_us()} })
     let late = clock_monotonic_us()
     handle.android_going_look(w,stop)
     debug_assert(!screens.state_now().settled && clock_monotonic_us()-late < 2000000L,"its time is over")
@@ -88,7 +97,8 @@ test "Android listeners: an event that finds the follower on but wanted by nobod
   let screens = android_follow_screens()
   let stop = host_runtime::CancelToken::new()
   screens.asked()
-  screens.settle()
+  screens.heard([])
+  let _ = screens.claim(stop,clock_monotonic_us())
   let _ = screens.until.lock()
   screens.until.set(clock_monotonic_us()-1L)
   screens.until.unlock()
@@ -108,6 +118,52 @@ test "Android listeners: with no adb an event begins nothing, waits for nothing 
   let s = screens.state_now()
   debug_assert(!s.on && s.round == 0 && screens.start.try_recv() is Err(_) && android_answer_until(screens) == 0L,"nothing begun")
   debug_assert(screens.views.version() == version,"nothing to tell")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android listeners: a view's device in the list is not waited for by the looks at others; one away is, till it is back" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let far = clock_monotonic_us()+60000000L
+  screens.asked()
+  let looks = android_follow_claimed(screens,["USB","SLOW"])
+  let _ = screens.take(android_test_screen("android:SER","USB"),looks[0].id)
+  let from = clock_monotonic_us()
+  debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"there")
+  debug_assert(!screens.state_now().settled && clock_monotonic_us()-from < 2000000L,"at once, the other still looked at")
+  // Away: it is waited for longer than a first look would be, until its look finds it again.
+  screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] { [AndroidEntry::{..entries[0],missing_since:clock_monotonic_us()}] })
+  // (`find` rings the follower as it asks)
+  let _ = screens.start.try_recv()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = screens.start.receive()
+      let look = screens.claim(stop,clock_monotonic_us())[0]
+      let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+    })
+    debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"back")
+  })
+  debug_assert(!screens.state_now().settled,"the other still looked at")
+  // Its grace is over before the list of a round begun again came: that list is waited for, and has it anew.
+  screens.lost()
+  screens.begin_round()
+  let asked = clock_monotonic_us()
+  screens.first_look(w,stop,ms=50L,id="android:SER")
+  debug_assert(clock_monotonic_us()-asked >= 40000L,"that list is waited for, though the device is in the roster")
+  let _ = screens.start.try_recv()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = screens.start.receive()
+      screens.publish([])
+      let look = android_follow_claimed(screens,["USB","SLOW"])[0]
+      let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+    })
+    debug_assert(screens.find(w,stop,"android:SER",far) is Some(_),"found in this round's list")
+  })
   let _ = unsetenv("STILLFAIL_ADB".as_cstr())
   android_follow_close(screens)
 }

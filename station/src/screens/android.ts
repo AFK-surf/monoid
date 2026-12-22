@@ -37,6 +37,9 @@ export const GONE_AFTER = 15_000;
 /// How long, while the devices' first list of a run of `track-devices` is not looked at yet, the screens' list and a
 /// view's opening wait for it (none where there is no adb).
 export const FIRST_LOOK_MOST = 5_000;
+/// How long a device's leaving adb is waited for once a step of its view's opening broke: its tracking tells it a moment
+/// after.
+export const TOLD_MOST = 100;
 /// A capture that lived this long is no quick end.
 export const STEADY = 30_000;
 /// How many quick ends in a row of a device's captures are met by opening the view again, before one is said with its words.
@@ -878,30 +881,33 @@ export class AndroidScreen implements ScreenSource {
   /// The ends of its views' captures, counted for the device, not for each view (CaptureStrikes).
   readonly #strikes = new CaptureStrikes();
   readonly #back: ((o: FindOptions) => Promise<void>) | undefined;
+  readonly #told: ((over: () => boolean, o: FindOptions) => Promise<void>) | undefined;
   /// An emulator's start (ms); none: a phone, which costs this machine nothing while nobody uses it.
   #since: number | undefined;
   #size: { width: number; height: number };
   readonly discard?: () => Promise<void>;
 
-  /// `forget`: it is let go of at once (an emulator closed, not waited for to leave adb). `rescan`:
-  /// what is on adb is looked at again (one that was not closed after all is listed again). `back`: resolves once it is on adb
-  /// again, or is let go of, or is waited for no longer (a view that opens while it is away, or failed to open as it left).
-  constructor(o: { id: string; title: string; model?: string; size: { width: number; height: number }; panels: Panel[]; adb: Adb; file: string; changed: () => void; peeks?: PeekCount; emulator?: { since: number }; forget?: () => void; rescan?: () => void; back?: (o: FindOptions) => Promise<void> }) {
+  /// `forget`: it is let go of at once (an emulator being closed, not waited for to leave adb); what it returns is told
+  /// whether the emulator was killed (one that was not is listed again). `back`: resolves once it is on adb again, or is let
+  /// go of, or is waited for no longer (a view that opens while it is away, or failed to open as it left). `told`: resolves
+  /// once `over` holds, as what adb's tracking tells changes, or TOLD_MOST after.
+  constructor(o: { id: string; title: string; model?: string; size: { width: number; height: number }; panels: Panel[]; adb: Adb; file: string; changed: () => void; peeks?: PeekCount; emulator?: { since: number }; forget?: () => (killed: boolean) => void; back?: (o: FindOptions) => Promise<void>; told?: (over: () => boolean, o: FindOptions) => Promise<void> }) {
     this.id = o.id;
     this.#since = o.emulator?.since;
     this.#back = o.back;
+    this.#told = o.told;
     // An emulator is closed from a person's app (one left running, the core's `longJobs`): it leaves adb, and the list.
     // It is let go of first (its views told it is gone), then killed: its capture ending with it is no end to open again.
     if (o.emulator) this.discard = async () => {
       const adb = this.#adb;
-      o.forget?.();
+      const over = o.forget?.();
       try {
         await adb.run(["emu", "kill"]);
       } catch (error) {
-        // (still on adb, whose list says nothing new of it)
-        o.rescan?.();
+        over?.(false);
         throw error;
       }
+      over?.(true);
     };
     this.#peeks = o.peeks ?? new PeekCount();
     this.panels = o.panels;
@@ -978,7 +984,8 @@ export class AndroidScreen implements ScreenSource {
       failure = error as Error;
     }
     // Failed as the device left adb (its tracking tells a moment after the program's push or tunnel broke): once more, when
-    // it is back within its grace; failed with the device on adb, as it is.
+    // it is back within its grace, as it may be already; failed with the device on adb all along, as it is.
+    await this.#told?.(() => this.#here() !== first, wait);
     if (this.#here() === null) await this.#back?.(wait);
     const again = this.#here();
     if (again !== null && again !== first && options.signal?.aborted !== true && wall.now() < (options.by ?? Infinity)) {
@@ -1096,9 +1103,8 @@ export function sizeOf(wm: string): { width: number; height: number } {
 export type AndroidTimer = { now(): number; after(ms: number, f: () => void): () => void };
 
 /// What a screen of AndroidScreens is made with besides what it knows of its device: where the program is, the list's change,
-/// the previews' count, and its way to be let go of at once (`forget`), to have adb's devices looked at again (`rescan`) and to
-/// be waited for (`back`).
-export type ScreenLink = Pick<ConstructorParameters<typeof AndroidScreen>[0], "file" | "changed" | "peeks" | "forget" | "rescan" | "back">;
+/// the previews' count, and its way to be let go of at once (`forget`) and to be waited for (`back`, `told`).
+export type ScreenLink = Pick<ConstructorParameters<typeof AndroidScreen>[0], "file" | "changed" | "peeks" | "forget" | "back" | "told">;
 
 /// One device in the list: its screen, and since when it is not on adb (none: it is).
 type Entry = { id: string; serial: string; source: AndroidScreen; remove: () => void; missingSince: number | null; expire: () => void };
@@ -1136,10 +1142,12 @@ export class AndroidScreens {
   /// The devices of its latest list that can be screens.
   #serials: string[] = [];
   readonly #looks = new Map<string, Look>();
+  /// The serials of emulators being closed, not looked at: adb lists one until its process has ended. `killed`: its `emu
+  /// kill` was answered, and only its leaving the list is still to come.
+  readonly #closing = new Map<string, { killed: boolean }>();
   readonly #again_ms: number;
   /// When following stops, nothing listed (`FOLLOWED_FOR` after the screens were last asked for).
   #rest: (() => void) | null = null;
-  #resting = false;
   /// A device was listed once: following is not let go of any more (a device plugged in after a rest was never heard of).
   #sticky = false;
   /// The first list of this run of `track-devices` came, the looks at its devices begun (or there is none to wait for).
@@ -1164,12 +1172,16 @@ export class AndroidScreens {
   }
 
   start() {
-    this.#resting = false;
     if (this.#closed || this.#follow !== null) return;
+    const again = this.#again !== null;
     this.#again?.();
     this.#again = null;
     const path = this.#adb();
-    if (path === null) return this.#settle();
+    if (path === null) {
+      // (adb replaced as it is updated: what was followed goes on once it is there)
+      if (again) this.#followAgain();
+      return this.#settle();
+    }
     this.#forgetLooks();
     this.#settled = false;
     this.#firstBy = this.#entries.size === 0 ? this.#timer.now() + FIRST_LOOK_MOST : 0;
@@ -1181,14 +1193,14 @@ export class AndroidScreens {
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", () => {});
     child.on("close", () => {
-      if (this.#follow === child) this.#follow = null;
+      // (let go of before it ended: another run may go on by now, and what is known is that one's)
+      if (this.#follow !== child) return;
+      this.#follow = null;
       // (not a device gone: adb's server may be restarting. They are let go of if it does not come back in time)
       this.#lost();
       if (err.trim() !== "") log.warn("screens", "adb's device tracking ended", { said: wordsOf(err) });
       this.#settle();
-      if (this.#closed || this.#resting) return;
-      this.#again?.();
-      this.#again = this.#timer.after(FOLLOW_AGAIN, () => this.start()); // timer: a retry (adb's tracking is started again)
+      if (!this.#closed) this.#followAgain();
     });
     child.stderr?.on("data", (d) => (err = tailOf(err + d)));
     child.stdout?.on("data", (d: Buffer | string) => {
@@ -1199,6 +1211,11 @@ export class AndroidScreens {
       if (heard.junk > 0) log.info("screens", "adb's device tracking said what is no list", { lines: heard.junk });
       for (const serials of heard.lists) this.#heard(serials);
     });
+  }
+
+  #followAgain() {
+    this.#again?.();
+    this.#again = this.#timer.after(FOLLOW_AGAIN, () => this.start()); // timer: a retry (adb's tracking is started again)
   }
 
   /// As the screens are asked for: adb may have come since (one put on the machine, its follow ended). With adb, it waits
@@ -1212,7 +1229,7 @@ export class AndroidScreens {
   /// this is an ask. A following that goes on is not prolonged: the events its devices' own changes make would keep it going
   /// for good. Without adb nothing begins.
   told() {
-    if (this.#closed || (!this.#resting && (this.#follow !== null || this.#again !== null))) return;
+    if (this.#closed || this.#follow !== null || this.#again !== null) return;
     if (this.#adb() !== null) this.#ask();
   }
 
@@ -1242,15 +1259,18 @@ export class AndroidScreens {
     if (!this.#sticky) this.#rest = this.#timer.after(FOLLOWED_FOR, () => this.#stopFollowing()); // timer: a deadline (nothing asked for the screens, none listed)
   }
 
-  /// Not asked for in a while: adb's devices let go of while none was ever listed (asked for again: followed again).
+  /// Not asked for in a while: adb's devices let go of while none was ever listed (asked for again: followed again, by a
+  /// run of its own at once, whether or not this one's process has ended by then).
   #stopFollowing() {
     this.#rest = null;
     if (this.#closed || this.#sticky || this.#entries.size > 0) return;
-    this.#resting = true;
     this.#again?.();
     this.#again = null;
     this.#forgetLooks();
-    this.#follow?.kill();
+    const child = this.#follow;
+    this.#follow = null;
+    child?.kill();
+    this.#settle();
   }
 
   /// `done` once `cond` holds (it is asked again as anything of the list changes), `ms` have gone, or `signal` aborts.
@@ -1273,6 +1293,11 @@ export class AndroidScreens {
     });
   }
 
+  /// What is left until `o.by` (ms).
+  #left(o: FindOptions): number {
+    return o.by === undefined ? Infinity : o.by - this.#timer.now();
+  }
+
   #wake() {
     if (this.#settled && !this.#looking()) this.#firstBy = 0;
     for (const check of [...this.#watchers]) check();
@@ -1291,7 +1316,7 @@ export class AndroidScreens {
   /// The first look at the devices of this run, at most FIRST_LOOK_MOST: for one device's view, not while another's look
   /// goes on (a device already in the list is waited for by `#comes`, not by the looks at the others).
   #firstLook(id?: string, o: FindOptions = {}): Promise<void> {
-    const ms = Math.min(FIRST_LOOK_MOST, o.by === undefined ? Infinity : o.by - this.#timer.now());
+    const ms = Math.min(FIRST_LOOK_MOST, this.#left(o));
     return this.#until(() => this.#closed || (this.#settled && (!this.#looking() || (id !== undefined && this.#entries.has(id)))), ms, o.signal);
   }
 
@@ -1300,7 +1325,7 @@ export class AndroidScreens {
     const away = this.#entries.get(id);
     if (away === undefined || away.missingSince === null) return;
     const left = Math.max(0, GONE_AFTER - (this.#timer.now() - away.missingSince));
-    await this.#until(() => this.#entries.get(id) !== away || away.missingSince === null, Math.min(left, o.by === undefined ? Infinity : o.by - this.#timer.now()), o.signal);
+    await this.#until(() => this.#entries.get(id) !== away || away.missingSince === null, Math.min(left, this.#left(o)), o.signal);
   }
 
   /// A list of adb's devices came: a device not on it is away at once (not after the looks at the devices new to it, which
@@ -1311,6 +1336,7 @@ export class AndroidScreens {
     const listed = new Set(this.#serials);
     for (const entry of [...this.#entries.values()]) if (!listed.has(entry.serial) && entry.missingSince === null) this.#missing(entry);
     for (const [serial, look] of [...this.#looks]) if (!listed.has(serial)) this.#unlook(serial, look);
+    for (const [serial, closing] of [...this.#closing]) if (closing.killed && !listed.has(serial)) this.#closing.delete(serial);
     this.#look();
     this.#settle();
   }
@@ -1326,6 +1352,8 @@ export class AndroidScreens {
     this.#gen++;
     this.#serials = [];
     for (const [serial, look] of [...this.#looks]) this.#unlook(serial, look);
+    // (one killed may have left meanwhile: what the next list has on its serial may be another)
+    for (const [serial, closing] of [...this.#closing]) if (closing.killed) this.#closing.delete(serial);
   }
 
   #missing(entry: Entry) {
@@ -1359,16 +1387,30 @@ export class AndroidScreens {
     this.#drop(entry);
   }
 
-  /// An emulator closed: gone from the list at once, not when adb says so.
-  #forget(id: string) {
+  /// An emulator being closed: gone from the list at once, not when adb says so, and not looked at again before it left adb's
+  /// list, whatever else adb says meanwhile. What this returns is told once `emu kill` is over: one not `killed` is still on
+  /// adb, whose list says nothing new of it, and is looked at again.
+  #forget(id: string): (killed: boolean) => void {
     const entry = this.#entries.get(id);
-    if (entry !== undefined) this.#drop(entry);
+    if (entry === undefined) return noop;
+    const { serial } = entry;
+    const closing = { killed: false };
+    this.#closing.set(serial, closing);
+    const look = this.#looks.get(serial);
+    if (look !== undefined) this.#unlook(serial, look);
+    this.#drop(entry);
+    return (killed) => {
+      closing.killed = killed;
+      if (!killed || !this.#serials.includes(serial)) this.#closing.delete(serial);
+      if (!killed) this.#look();
+    };
   }
 
-  /// Looks at each serial of the list that no present device holds and that is not looked at already (or waits to be again).
+  /// Looks at each serial of the list that no present device holds, that is not looked at already (or waits to be again) and
+  /// is no emulator being closed.
   #look() {
     const held = new Set([...this.#entries.values()].filter((e) => e.missingSince === null).map((e) => e.serial));
-    for (const serial of this.#serials) if (!held.has(serial) && !this.#looks.has(serial)) void this.#probe(serial);
+    for (const serial of this.#serials) if (!held.has(serial) && !this.#looks.has(serial) && !this.#closing.has(serial)) void this.#probe(serial);
   }
 
   /// One serial's look, on its own (one that does not answer holds up no other, nor another's look again): what it finds is
@@ -1417,7 +1459,7 @@ export class AndroidScreens {
     this.#present(held);
   }
 
-  readonly #link = (id: string): ScreenLink => ({ file: this.#file, changed: () => this.#screens.changed(), peeks: this.#peeks, forget: () => this.#forget(id), rescan: () => this.#look(), back: (o) => this.#comes(id, o) });
+  readonly #link = (id: string): ScreenLink => ({ file: this.#file, changed: () => this.#screens.changed(), peeks: this.#peeks, forget: () => this.#forget(id), back: (o) => this.#comes(id, o), told: (over, o) => this.#until(over, Math.min(TOLD_MOST, this.#left(o)), o.signal) });
 
   async #screen(path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal): Promise<AndroidScreen> {
     const adb = adbOf(path, serial);

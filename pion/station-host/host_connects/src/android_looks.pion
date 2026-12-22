@@ -15,8 +15,7 @@ enum AndroidLookPhase {
   Looking
   // Its look failed: looked at again from this time on (the monotonic clock), no sooner, whatever else rings the looker.
   Later(Int64)
-  // Not looked at until adb says another list (or `rescan`): it is a device present on another serial (a phone on USB and
-  // Wi-Fi), or an emulator that is being closed.
+  // Not looked at until adb says another list: it is a device present on another serial (a phone on USB and Wi-Fi).
   Known
 }
 
@@ -26,6 +25,27 @@ struct AndroidLook {
   // Cancelled as the look is no longer the serial's (`AndroidScreens::change`): its commands end.
   stop : host_runtime::CancelToken
   phase : AndroidLookPhase
+}
+
+// The serial of an emulator being closed, not looked at, whatever adb says meanwhile: it lists one until its process has
+// ended.
+struct AndroidClosing {
+  serial : String
+  // Its `emu kill` was answered: only its leaving adb's list is still to come.
+  killed : Bool
+}
+
+// Those still being closed as adb says the list `serials` (none: its tracking ended, and what the next list has on a killed
+// one's serial may be another).
+fn android_closing_listed(closing : ImmArray[AndroidClosing], serials : Array[String]) -> ImmArray[AndroidClosing] {
+  let next : Array[AndroidClosing] = []
+  for one in closing { if !one.killed || serials.contains(one.serial) { next.push(one) } }
+  next.to_imm()
+}
+
+fn android_is_closing(s : AndroidState, serial : String) -> Bool {
+  for one in s.closing { if one.serial == serial { return true } }
+  false
 }
 
 // The serials present devices hold.
@@ -43,14 +63,14 @@ fn android_looks_listed(looks : ImmArray[AndroidLook], serials : Array[String]) 
   next
 }
 
-// The round is settled once its first list came and each of that list's serials was looked at (its look failed counts) or is
-// a present device's. Said of the state itself, in the step that changes it: a look that began before the list came says
+// The round is settled once its first list came and each of that list's serials was looked at (its look failed counts), is a
+// present device's or is an emulator's being closed. Said of the state itself, in the step that changes it: a look that began before the list came says
 // nothing of the list.
 fn android_looked(s : AndroidState) -> AndroidState {
   if s.settled || s.listed != s.round { return s }
   let held = android_held(s.entries)
   for serial in s.wanted {
-    if held.contains(serial) { continue }
+    if held.contains(serial) || android_is_closing(s,serial) { continue }
     let mut over = false
     for look in s.looks { if look.serial == serial && !(look.phase is Looking) { over = true } }
     if !over { return s }
@@ -70,15 +90,15 @@ fn android_look_over(s : AndroidState, id : Int, phase : Option[AndroidLookPhase
   if found { Some(AndroidState::{..s,looks:next.to_imm()}) } else { None }
 }
 
-// The serials to look at now, each claimed: those of the list that no present device holds and that have no look, or one
-// that failed and is due again.
+// The serials to look at now, each claimed: those of the list that no present device holds, that are no emulator's being
+// closed, and that have no look, or one that failed and is due again.
 fn AndroidScreens::claim(self : AndroidScreens, stop : host_runtime::CancelToken, now : Int64) -> Array[AndroidLook] {
   let claimed : Array[AndroidLook] = []
   self.change(fn(s : AndroidState) -> AndroidState {
     let held = android_held(s.entries)
     let next : Array[AndroidLook] = []
     for serial in s.wanted {
-      if held.contains(serial) { continue }
+      if held.contains(serial) || android_is_closing(s,serial) { continue }
       let mut kept : Option[AndroidLook] = None
       for look in s.looks {
         if look.serial != serial { continue }
@@ -133,6 +153,39 @@ fn AndroidScreens::look_failed(self : AndroidScreens, id : Int, now : Int64) -> 
     }
   })
   if kept { let _ = self.look_bell.try_send(()) }
+}
+
+// An emulator about to be closed through the member door: gone from the list at once, not when adb says so, and not looked
+// at again before it left adb's list, or was not closed after all (`closed`). Its serial; none where it is not listed (or is
+// being closed already).
+fn AndroidScreens::forget(self : AndroidScreens, id : String) -> Option[String] {
+  let mut found : Option[String] = None
+  self.change(fn(s : AndroidState) -> AndroidState {
+    for entry in s.entries {
+      if entry.screen.id != id { continue }
+      let serial = entry.screen.serial_now()
+      found = Some(serial)
+      let (next,_) = android_roster_forget(s.entries,id)
+      let looks : Array[AndroidLook] = []
+      for look in s.looks { if look.serial != serial { looks.push(look) } }
+      let closing : Array[AndroidClosing] = [AndroidClosing::{serial,killed:false}]
+      for one in s.closing { if one.serial != serial { closing.push(one) } }
+      return android_looked(AndroidState::{..s,entries:next.to_imm(),looks:looks.to_imm(),closing:closing.to_imm()})
+    }
+    s
+  })
+  found
+}
+
+// Its `emu kill` is over. One not killed is still on adb, whose list says nothing new of it: it is looked at again.
+fn AndroidScreens::closed(self : AndroidScreens, serial : String, killed : Bool) -> Unit {
+  self.change(fn(s : AndroidState) -> AndroidState {
+    let closing : Array[AndroidClosing] = []
+    for one in s.closing { if one.serial != serial { closing.push(one) } }
+    if killed && s.wanted.to_array().contains(serial) { closing.push(AndroidClosing::{serial,killed}) }
+    AndroidState::{..s,closing:closing.to_imm()}
+  })
+  if !killed { let _ = self.look_bell.try_send(()) }
 }
 
 // How long until the first serial whose look failed is due again (ms); -1: none waits.

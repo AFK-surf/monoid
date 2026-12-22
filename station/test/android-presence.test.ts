@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { Events as EventStreams } from "../src/api/events.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
-import { type Adb, AndroidScreen, AndroidScreens, FIRST_LOOK_MOST, FOLLOWED_FOR, FOLLOW_AGAIN, GONE_AFTER, type ScreenLink } from "../src/screens/android.ts";
+import { type Adb, AndroidScreen, AndroidScreens, FIRST_LOOK_MOST, FOLLOWED_FOR, FOLLOW_AGAIN, GONE_AFTER, type ScreenLink, TOLD_MOST } from "../src/screens/android.ts";
 import { type ScreenSource, type Screens, makeScreens } from "../src/screens/source.ts";
+import { wall } from "../src/ops/fibers.ts";
 import { tellScreens } from "../src/services.ts";
 
 /// A clock moved by hand: deadlines due as it is advanced run in order, each as its time came.
@@ -75,7 +76,7 @@ const size = { width: 1000, height: 2000 };
 const emulator = "emulator-5554";
 const id = "android:emulator-5554";
 
-function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<string, string>; push?: (serial: string, signal?: AbortSignal) => Promise<void>; before?: (serial: string) => Promise<void>; kill?: () => Promise<void> } = {}) {
+function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<string, string>; push?: (serial: string, signal?: AbortSignal) => Promise<void>; before?: (serial: string) => Promise<void>; kill?: (serial: string) => Promise<void> } = {}) {
   const clock = new Clock();
   const children: ReturnType<typeof child>[] = [];
   const inner = o.hub ?? makeScreens();
@@ -101,7 +102,7 @@ function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<str
       calls.push([serial, ...args]);
       if (args[0] === "emu") {
         events.push("emu kill");
-        await o.kill?.();
+        await o.kill?.(serial);
       }
       if (args[0] === "push") await o.push?.(serial, limits?.signal);
       return args[0] === "forward" ? String(port) : "";
@@ -357,16 +358,82 @@ test("the screens told to members begin the following where there is none, and n
   assert.equal(t.children.length, 3);
 });
 
-test("the screens told as the following is just ending: it goes on", async () => {
+/// The devices followed once, none there, and let go of as nobody asked for them: `track-devices` was told to end and has
+/// not yet (`ends`: it does).
+async function ending() {
   const t = setup();
   t.androids.told();
-  // (its time is over; `track-devices` was told to end and has not yet)
+  t.say(t.children[0]!);
   t.children[0]!.kill = () => {};
   await t.clock.advance(FOLLOWED_FOR);
+  return { ...t, ends: async () => (t.children[0]!.emit("close", 0), await flush()) };
+}
+
+test("the screens told as the following is just ending: another begins at once, which the end of the one before does nothing to", async () => {
+  const t = await ending();
   t.androids.told();
-  t.children[0]!.emit("close", 0);
+  assert.equal(t.children.length, 2);
+  const first = t.androids.first(new AbortController().signal);
+  assert.notEqual(first, null);
+  await t.ends();
+  // (still waited for, and followed: not begun again)
+  assert.equal(await done(first!), false);
+  await t.clock.advance(FOLLOW_AGAIN - 1);
+  assert.equal(t.children.length, 2);
+  t.say(t.children[1]!, emulator);
+  assert.equal(await done(first!), true);
+  assert.deepEqual(t.screens.list().map((s) => s.id), [id]);
+  // Nor a word of the one before.
+  t.say(t.children[0]!);
+  await t.clock.advance(FOLLOW_AGAIN + GONE_AFTER);
+  assert.deepEqual([t.children.length, t.events], [2, []]);
+  t.androids.close();
+});
+
+for (const [name, ask] of [["the list is asked for", (t: ReturnType<typeof setup>) => t.androids.refresh()], ["a view opens", (t: ReturnType<typeof setup>) => t.androids.ready(id)]] as const) {
+  for (const late of [false, true]) {
+    test(`${name} as the following is just ending: it waits for the first look of another, the end of the one before told ${late ? "after" : "before"} it`, async () => {
+      const t = await ending();
+      const asked = ask(t);
+      assert.equal(t.children.length, 2);
+      if (!late) await t.ends();
+      assert.equal(await done(asked), false);
+      t.say(t.children[1]!, emulator);
+      assert.equal(await done(asked), true);
+      const source = t.screens.get(id);
+      assert.notEqual(source, undefined);
+      if (late) await t.ends();
+      // (the device is still on adb: it is asked by its serial)
+      assert.notEqual(await (source as AndroidScreen).setVolume(1).catch((e: Error) => e.message), "the device is not on adb for the moment");
+      await t.clock.advance(GONE_AFTER);
+      assert.equal(t.children.length, 2);
+      assert.equal(t.screens.get(id), source);
+      t.androids.close();
+    });
+  }
+}
+
+test("adb gone from the machine for a moment (updated): what was followed is followed again once it is there, with nobody asking", async () => {
+  let adb: string | null = "adb";
+  const t = setup({ adb: () => adb });
+  t.androids.start();
+  t.say(t.children[0]!, emulator);
+  await flush();
+  const source = t.screens.get(id);
+  adb = null;
+  t.children[0]!.emit("close", 1);
+  await t.clock.advance(FOLLOW_AGAIN);
+  assert.equal(t.children.length, 1);
+  // (asked meanwhile: the same)
+  assert.equal(await done(t.androids.refresh()), true);
+  adb = "adb";
   await t.clock.advance(FOLLOW_AGAIN);
   assert.equal(t.children.length, 2);
+  t.say(t.children[1]!, emulator);
+  await flush();
+  await t.clock.advance(GONE_AFTER);
+  assert.equal(t.screens.get(id), source);
+  assert.deepEqual(t.events, []);
   t.androids.close();
 });
 
@@ -656,7 +723,7 @@ test("a view's opening waits for a device away until its grace is over, then fin
 /// A listening port that says a byte to each connection, as scrcpy's tunnel does.
 async function tunnel() {
   const sockets: net.Socket[] = [];
-  const server = net.createServer((s) => (sockets.push(s), s.write(Buffer.from([0]))));
+  const server = net.createServer((s) => (sockets.push(s), s.on("error", () => {}), s.write(Buffer.from([0]))));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { port: (server.address() as net.AddressInfo).port, close: () => (sockets.forEach((s) => s.destroy()), server.close()) };
 }
@@ -693,6 +760,69 @@ test("a view that failed to open as its device left adb is opened once more when
   }
 });
 
+test("a view that failed to open a moment before adb tells that its device left is opened once more when it is back", async () => {
+  const wire = await tunnel();
+  let pushes = 0;
+  const t = setup({ push: async () => void (++pushes === 1 && (await Promise.reject(new Error("closed")))) });
+  t.listen(wire.port);
+  try {
+    t.androids.start();
+    t.say(t.children[0]!, emulator);
+    await flush();
+    const opening = t.screens.get(id)!.open(OPEN);
+    void opening.catch(() => {});
+    await flush();
+    await t.clock.advance(TOLD_MOST - 1);
+    // (another device's coming says nothing of this one)
+    t.say(t.children[0]!, emulator, "PHONE");
+    assert.equal(await done(opening.catch(() => {})), false);
+    t.say(t.children[0]!, "PHONE");
+    await t.clock.advance(3_000);
+    assert.equal(pushes, 1);
+    t.say(t.children[0]!, emulator, "PHONE");
+    const view = await opening;
+    assert.equal(pushes, 2);
+    view.close();
+    // Left and back within that moment: at once.
+    pushes = 0;
+    const again = t.screens.get(id)!.open(OPEN);
+    void again.catch(() => {});
+    await flush();
+    t.say(t.children[0]!, "PHONE");
+    t.say(t.children[0]!, emulator, "PHONE");
+    (await again).close();
+    assert.equal(pushes, 2);
+  } finally {
+    wire.close();
+    t.androids.close();
+  }
+});
+
+test("a view that failed to open waits for word of its device no longer than its client and its one deadline", async () => {
+  const t = setup({ push: async () => void (await Promise.reject(new Error("no space"))) });
+  t.androids.start();
+  t.say(t.children[0]!, emulator);
+  await flush();
+  const refused = (e: unknown) => e instanceof ScreenRefused && e.status === 503 && e.message.includes("no space");
+  const pending = t.clock.pending();
+  const client = new AbortController();
+  const left = assert.rejects(t.screens.get(id)!.open({ ...OPEN, signal: client.signal }), refused);
+  assert.equal(await done(left), false);
+  client.abort();
+  assert.equal(await done(left), true);
+  // (a deadline far off on the wall, so that only this clock's 40 ms of it are over)
+  const by = wall.now() + 3_600_000;
+  t.clock.now_ = by - 40;
+  const late = assert.rejects(t.screens.get(id)!.open({ ...OPEN, by }), refused);
+  await flush();
+  await t.clock.advance(39);
+  assert.equal(await done(late), false);
+  await t.clock.advance(1);
+  assert.equal(await done(late), true);
+  assert.equal(t.clock.pending(), pending);
+  t.androids.close();
+});
+
 test("a view that failed to open with its device on adb is refused as ever", async () => {
   let pushes = 0;
   const t = setup({
@@ -704,7 +834,12 @@ test("a view that failed to open with its device on adb is refused as ever", asy
   t.androids.start();
   t.say(t.children[0]!, emulator);
   await flush();
-  await assert.rejects(t.screens.get(id)!.open(OPEN), (e: unknown) => e instanceof ScreenRefused && e.status === 503 && e.message.includes("no space"));
+  const refused = assert.rejects(t.screens.get(id)!.open(OPEN), (e: unknown) => e instanceof ScreenRefused && e.status === 503 && e.message.includes("no space"));
+  await flush();
+  await t.clock.advance(TOLD_MOST - 1);
+  assert.equal(await done(refused), false);
+  await t.clock.advance(1);
+  await refused;
   assert.equal(pushes, 1);
   t.androids.close();
 });
@@ -1010,6 +1145,58 @@ test("an emulator that could not be killed is listed again, and its closing says
   assert.deepEqual(t.looks, [emulator, emulator]);
   assert.deepEqual(t.screens.list().map((s) => s.id), [id]);
   assert.notEqual(t.screens.get(id), source);
+  t.androids.close();
+});
+
+test("an emulator being closed is not looked at again before it left adb's list, whatever adb says meanwhile", async () => {
+  const other = "emulator-5556";
+  const closing = gate();
+  const t = setup({ kill: async (serial) => (serial === other ? await Promise.reject(new Error("error: closed")) : await closing.wait) });
+  t.androids.start();
+  t.say(t.children[0]!, emulator, other);
+  await flush();
+  const closed = (t.screens.get(id)! as AndroidScreen).discard!();
+  await flush();
+  t.looks.length = 0;
+  // Another device comes; another emulator is not closed after all; adb's tracking is begun again.
+  t.say(t.children[0]!, emulator, other, "PHONE");
+  await flush();
+  await assert.rejects((t.screens.get(`android:${other}`)! as AndroidScreen).discard!(), /error: closed/);
+  await flush();
+  assert.deepEqual(t.looks, ["PHONE", other]);
+  t.children[0]!.emit("close", 1);
+  await t.clock.advance(FOLLOW_AGAIN);
+  t.say(t.children[1]!, emulator, other, "PHONE");
+  await flush();
+  assert.equal(t.looks.includes(emulator), false);
+  // Killed: adb lists it until its process has ended.
+  closing.open();
+  await closed;
+  t.say(t.children[1]!, emulator, other);
+  await flush();
+  assert.equal(t.looks.includes(emulator), false);
+  assert.equal(t.screens.get(id), undefined);
+  // It left: another run on its port is a device as any.
+  t.say(t.children[1]!, other);
+  t.say(t.children[1]!, emulator, other);
+  await flush();
+  assert.notEqual(t.screens.get(id), undefined);
+  t.androids.close();
+});
+
+test("an emulator that left adb's list as it was killed is a device as any once it is listed again", async () => {
+  const closing = gate();
+  const t = setup({ kill: () => closing.wait });
+  t.androids.start();
+  t.say(t.children[0]!, emulator);
+  await flush();
+  const closed = (t.screens.get(id)! as AndroidScreen).discard!();
+  t.say(t.children[0]!);
+  closing.open();
+  await closed;
+  t.say(t.children[0]!, emulator);
+  await flush();
+  assert.notEqual(t.screens.get(id), undefined);
   t.androids.close();
 });
 

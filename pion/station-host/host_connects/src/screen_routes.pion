@@ -144,22 +144,18 @@ fn ConnectsHandle::android_screen(self : ConnectsHandle, raw : String) -> Option
 }
 
 pub fn ConnectsHandle::close_android_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, path : String) -> host_http::Reply {
-  match self.android_screen(path.split("/")[2]) {
-    None => screen_admin_error(404,words.tr("station.screen.notFound",[]))
-    Some(screen) if screen.since == 0L => screen_admin_error(405,words.tr("station.screen.notClosed",[]))
-    Some(screen) => {
-      // (gone from the list, and told gone to its views, before the emulator dies: they never see a capture's end instead.
-      // Not when adb says so.)
-      if let Some(android) = self.android_screens { android.forget(screen.id) }
-      match android_adb_output(w,stop,screen.adb,screen.serial_now(),["emu","kill"]) {
-        Ok(_) => host_http::Reply::{status:200,body:"{}"}
-        Err(e) => {
-          // (still on adb: listed again from its list)
-          if let Some(android) = self.android_screens { android.rescan() }
-          screen_admin_error(502,words.tr("station.screen.failed",[("said",e)]))
-        }
-      }
-    }
+  let gone = screen_admin_error(404,words.tr("station.screen.notFound",[]))
+  let android = match self.android_screens { Some(android) => android; None => return gone }
+  let screen = match self.android_screen(path.split("/")[2]) { Some(screen) => screen; None => return gone }
+  if screen.since == 0L { return screen_admin_error(405,words.tr("station.screen.notClosed",[])) }
+  // (gone from the list, and told gone to its views, before the emulator dies: they never see a capture's end instead. Not
+  // when adb says so.)
+  let serial = match android.forget(screen.id) { Some(serial) => serial; None => return gone }
+  let killed = android_adb_output(w,stop,screen.adb,serial,["emu","kill"])
+  android.closed(serial,killed.is_ok())
+  match killed {
+    Ok(_) => host_http::Reply::{status:200,body:"{}"}
+    Err(e) => screen_admin_error(502,words.tr("station.screen.failed",[("said",e)]))
   }
 }
 

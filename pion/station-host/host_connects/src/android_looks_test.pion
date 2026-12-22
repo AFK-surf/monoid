@@ -127,7 +127,7 @@ test "Android looks: a serial that left the list and came back is another look's
   android_follow_close(screens)
 }
 
-test "Android looks: a phone's second serial, and an emulator being closed, are not looked at again before another list" {
+test "Android looks: a phone's second serial is not looked at again before another list" {
   let screens = android_follow_screens()
   let stop = host_runtime::CancelToken::new()
   let looks = android_follow_claimed(screens,["USB","WIFI"])
@@ -136,11 +136,42 @@ test "Android looks: a phone's second serial, and an emulator being closed, are 
   // the cable out: its other serial is looked at, and is the same phone
   let back = android_follow_claimed(screens,["WIFI"])
   debug_assert(back.length() == 1 && screens.take(android_test_screen("android:SER","WIFI"),back[0].id) && !screens.entries()[0].missing(),"back on it")
-  // closed: gone, and not listed again by another's bell; not closed after all, it is
-  screens.forget("android:SER")
-  debug_assert(screens.shown().length() == 0 && screens.claim(stop,ANDROID_LOOKS_NOW).length() == 0,"being closed")
-  screens.rescan()
-  debug_assert(android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW)) == ["WIFI"],"still on adb: looked at again")
+  android_follow_close(screens)
+}
+
+test "Android looks: an emulator being closed is not looked at again before it left adb's list, whatever adb says meanwhile" {
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let (one,other) = ("emulator-5554","emulator-5556")
+  for look in android_follow_claimed(screens,[one,other]) { let _ = screens.take(android_test_screen("android:"+look.serial,look.serial),look.id) }
+  debug_assert(screens.forget("android:"+one) == Some(one) && screens.shown().length() == 1,"gone at once")
+  debug_assert(screens.forget("android:"+one) is None,"closed once")
+  // another device comes; another emulator is not closed after all; adb's tracking is begun again
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other,"PHONE"])) == ["PHONE"],"another list")
+  debug_assert(screens.forget("android:"+other) == Some(other) && screens.claim(stop,ANDROID_LOOKS_NOW).length() == 0,"both being closed")
+  let _ = screens.look_bell.try_recv()
+  screens.closed(other,false)
+  debug_assert(screens.look_bell.try_recv() is Ok(Some(())) && android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW)) == [other],"still on adb: looked at again, it alone")
+  screens.lost()
+  screens.begin_round()
+  let again = android_follow_claimed(screens,[one,other])
+  debug_assert(android_looks_serials(again) == [other],"tracked anew")
+  screens.look_failed(again[0].id,ANDROID_LOOKS_NOW)
+  debug_assert(screens.state_now().settled,"nobody waits for a look at it")
+  // killed: adb lists it until its process has ended
+  screens.closed(one,true)
+  debug_assert(!android_looks_serials(android_follow_claimed(screens,[one,other,"PHONE"])).contains(one),"ending still")
+  screens.heard([other])
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])).contains(one),"it left: another run on its port is a device as any")
+  // one that left as it was killed, or whose list's tracking ended since, is not kept out
+  for look in screens.state_now().looks { let _ = screens.take(android_test_screen("android:"+look.serial,look.serial),look.id) }
+  debug_assert(screens.forget("android:"+one) is Some(_) && screens.forget("android:"+other) is Some(_),"both closed")
+  screens.heard([other])
+  screens.closed(one,true)
+  screens.closed(other,true)
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])) == [one],"the one that left")
+  screens.lost()
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])) == [one,other],"what another run of the tracking lists may be another")
   android_follow_close(screens)
 }
 

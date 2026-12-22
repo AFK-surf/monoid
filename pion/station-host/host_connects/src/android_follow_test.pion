@@ -94,13 +94,29 @@ test "Android rounds: a request that wakes the idle follower begins a round no s
   debug_assert(first.on && !first.settled && first.round == 1,"woken: a new round, not settled")
   screens.asked()
   debug_assert(screens.state_now().round == 1,"asked while it runs: the same round")
-  screens.settle()
-  debug_assert(screens.state_now().settled,"settled")
+  screens.lost()
+  debug_assert(screens.state_now().settled,"its run of adb's tracking ended: nobody waits for it")
   screens.finish()
   debug_assert(!screens.state_now().on && screens.state_now().settled,"it ended: nobody waits for it")
   screens.asked()
   let second = screens.state_now()
   debug_assert(second.on && !second.settled && second.round == 2,"idle again: asked begins a new round")
+  android_follow_close(screens)
+}
+
+test "Android rounds: a request between two runs of adb's tracking begins the next at once, and waits for its list" {
+  let screens = android_follow_screens()
+  screens.asked()
+  screens.heard([])
+  let _ = screens.start.try_recv()
+  screens.lost()
+  let over = screens.state_now()
+  debug_assert(over.on && over.settled && over.round == 1,"it waits to try again")
+  screens.asked()
+  let next = screens.state_now()
+  debug_assert(!next.settled && next.round == 2 && screens.start.try_recv() is Ok(Some(())),"the next round, for which the follower is rung")
+  screens.asked()
+  debug_assert(screens.state_now().round == 2,"begun once")
   android_follow_close(screens)
 }
 
