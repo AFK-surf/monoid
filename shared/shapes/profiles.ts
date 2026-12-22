@@ -751,6 +751,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["saveText", "String"],
     ["borrow", opt("PickBorrow"), { default: true, doc: "The picked model is another station's: borrowed first (`pick.borrow`), confirmed; saving waits for it." }],
     ["combos", vec("PickCombo"), { default: true, doc: "A new chat's or a chat's: the configurations new chats here started on most (a model with its runtime,\neffort, speed and context; the same model run two ways is two), most first, at most four, the station's own, starred\nor not, of its runtime alone where that is fixed: kept nearest what opened its panel, the rest past them." }],
+    ["pins", opt(vec("PickCombo")), { skipNone: true, doc: "The configurations starred (`pick.like {combo:true}`) that still run, the first starred first, none of\nthem one of `combos`; none where none is." }],
     ["liked", vec("String"), { default: true, doc: "The models (their `model`) starred (`pick.like`), the first starred first, every one of them, one of\n`combos` or not: past `combos`, before the rest." }],
     ["makers", vec("ModelMaker"), { default: true, doc: "The makers of its options, in the order their models come, none known last: what the list of\nthem all is grouped by." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when this station is unprotected in a safe-mode workspace, so accounts and models shared from protected stations cannot reach it. Absent otherwise." }],

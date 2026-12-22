@@ -779,7 +779,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     })
   }
   // Each model as it would run picked in the panel (`usual`).
-  let raw_liked = self.choose_liked(scope_ws, Some(station), stations=Some(all_stations))
+  let (raw_liked, starred_combos) = present::part_stars(self.choose_liked(scope_ws, Some(station), stations=Some(all_stations)))
   let keys_by_id : Map[String, String] = Map::new()
   let option_keys : Map[String, Bool] = Map::new()
   let agy_keys : Map[String, Bool] = Map::new()
@@ -1297,27 +1297,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     contexts,
     accounts,
   }
-  let combos : Array[base_codec::Json] = []
-  if can_context {
-    let cs = present::frequent_combos(history, here_options, draft_now, if fixed { value_rt } else { None }, multi_runtime, ultrafast_offered, offers_tui, lang)
-    for i in 0..<cs.length() {
-      let c = cs[i]
-      let fs : Array[(String, base_codec::Json)] = [
-        ("model", present::cj_at(c, "model")),
-        ("runtime", present::cj_at(c, "runtime")),
-        ("effort", present::cj_at(c, "effort")),
-        ("fast", present::cj_at(c, "fast")),
-      ]
-      present::push_speed(fs, present::model_speed_of(present::cj_get(c, "speed")))
-      if present::cj_true(c, "tui") {
-        fs.push(("tui", base_codec::json_bool(true)))
-      }
-      fs.push(("context", present::cj_at(c, "context")))
-      fs.push(("name", present::cj_at(c, "name")))
-      fs.push(("text", present::cj_at(c, "text")))
-      fs.push(("selected", present::cj_at(c, "selected")))
-      combos.push(base_codec::json_obj(fs))
-    }
+  let (used_combos, pins) = if can_context {
+    present::offered_combos(history, starred_combos, here_options, draft_now, if fixed { value_rt } else { None }, multi_runtime, ultrafast_offered, offers_tui, lang)
+  } else {
+    ([], [])
   }
   let liked : Array[base_codec::Json] = []
   for i in 0..<liked_keys.length() {
@@ -1458,7 +1441,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("accountWarn", base_codec::json_bool(none_picked || dropped || moves_off)))
   out.push(("saveText", base_codec::json_str(save_text)))
   out.push(("borrow", borrow))
-  out.push(("combos", base_codec::json_arr(combos)))
+  out.push(("combos", choose_combo_views(used_combos)))
+  if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
   out.push(("liked", base_codec::json_arr(liked)))
   out.push(("makers", base_codec::json_arr(makers)))
   let block = if choose_hub_workspace(station) != "" { base_codec::Json::Null } else { self.choose_safe_mode_block(station, None) }

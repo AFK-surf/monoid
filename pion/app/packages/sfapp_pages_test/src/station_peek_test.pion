@@ -134,8 +134,10 @@ test "an agent's model opens its model picker, where the context limit can be ch
   let t = sfapptest::decide_core(calls, "chat-agent", loc="src/sfapp_pages_test/station_peek_test.mbt:109:11-109:43@stillfail")
   t.tap_text("模型")
   t.run_for(ui::move_most_ms)
-  if !(t.find("完整 · 1M") is Some(_)) { panic("assertion failed at station_peek_test.mbt:112: the model picker offers the current context limit") }
-  t.click(.Button, label="完整 · 1M")
+  if !(t.find("完整  1M") is Some(_)) { panic("the model picker says the current context limit") }
+  t.click(.Button, label=sf::t("web-main.model.runSettings"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="上下文 完整  1M")
   t.run_for(ui::move_most_ms)
   // (the step by its name, as the pick has it on this screen: a configuration used most kept to 300K says it too,
   // 「高 · 300K」, and is no step)
@@ -162,8 +164,10 @@ test "a chat's history opens the same model picker to change the context limit" 
   let row = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Opus 5.5" && w.2 > 60.0 }))
   t.tap(row.1 + row.3 / 2.0, row.2 + row.4 / 2.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("完整 · 1M") is Some(_)) { panic("assertion failed at station_peek_test.mbt:135: the model picker offers the current context limit") }
-  t.tap_text("完整 · 1M")
+  if !(t.find("完整  1M") is Some(_)) { panic("the model picker says the current context limit") }
+  t.click(.Button, label=sf::t("web-main.model.runSettings"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="上下文 完整  1M")
   t.run_for(ui::move_most_ms)
   t.tap_text("500K")
   let saved = collections::arr_filter(sfapptest::named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "context").is_some() })

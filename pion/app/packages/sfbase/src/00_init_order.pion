@@ -3126,6 +3126,7 @@ let words_keys : String =
 "android-chat.md.quote.lines\u{1e}" +
 "android-chat.new.confirm\u{1e}" +
 "android-chat.new.fast.note\u{1e}" +
+"android-chat.new.frequent\u{1e}" +
 "android-chat.new.heading\u{1e}" +
 "android-chat.new.model\u{1e}" +
 "android-chat.new.offline.text\u{1e}" +
@@ -3581,6 +3582,7 @@ let words_keys : String =
 "common.copy\u{1e}" +
 "common.copyFailed\u{1e}" +
 "common.decision\u{1e}" +
+"common.done\u{1e}" +
 "common.edit\u{1e}" +
 "common.folderOn\u{1e}" +
 "common.legal.googleUnpaidTerms\u{1e}" +
@@ -3621,6 +3623,7 @@ let words_keys : String =
 "common.uploadConfirming\u{1e}" +
 "common.uploading\u{1e}" +
 "core-logic.accounts.login.failed\u{1e}" +
+"core-logic.choose.context.whole\u{1e}" +
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
@@ -4000,7 +4003,6 @@ let words_keys : String =
 "web-main.chatRef.stationTitle\u{1e}" +
 "web-main.chatRef.title\u{1e}" +
 "web-main.chatRef.update\u{1e}" +
-"web-main.combos.label\u{1e}" +
 "web-main.composer.attach\u{1e}" +
 "web-main.composer.ccLabel\u{1e}" +
 "web-main.composer.dropHere\u{1e}" +
@@ -4382,6 +4384,7 @@ let words_keys : String =
 "web-main.model.allModels\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
 "web-main.model.claudeMode\u{1e}" +
+"web-main.model.comboRemoved\u{1e}" +
 "web-main.model.confirm\u{1e}" +
 "web-main.model.context\u{1e}" +
 "web-main.model.current\u{1e}" +
@@ -4394,9 +4397,9 @@ let words_keys : String =
 "web-main.model.effortLevel.medium\u{1e}" +
 "web-main.model.effortLevel.minimal\u{1e}" +
 "web-main.model.effortLevel.xhigh\u{1e}" +
+"web-main.model.everyAccount\u{1e}" +
 "web-main.model.everywhere\u{1e}" +
 "web-main.model.fastNote\u{1e}" +
-"web-main.model.forgetCombo\u{1e}" +
 "web-main.model.here\u{1e}" +
 "web-main.model.hideUnrunnable\u{1e}" +
 "web-main.model.installRuntimes\u{1e}" +
@@ -4407,6 +4410,7 @@ let words_keys : String =
 "web-main.model.noneHere\u{1e}" +
 "web-main.model.otherSeries\u{1e}" +
 "web-main.model.pick\u{1e}" +
+"web-main.model.runSettings\u{1e}" +
 "web-main.model.runtime\u{1e}" +
 "web-main.model.runtimeMissing\u{1e}" +
 "web-main.model.runtimeNotInstalled\u{1e}" +
@@ -4417,7 +4421,9 @@ let words_keys : String =
 "web-main.model.sidekickNone\u{1e}" +
 "web-main.model.speed\u{1e}" +
 "web-main.model.standard\u{1e}" +
+"web-main.model.star\u{1e}" +
 "web-main.model.ultrafastNote\u{1e}" +
+"web-main.model.unstar\u{1e}" +
 "web-main.monoidHint.actionDownload\u{1e}" +
 "web-main.monoidHint.actionOpenWeb\u{1e}" +
 "web-main.monoidHint.actionSite\u{1e}" +
@@ -8474,6 +8480,7 @@ let en_packed : String =
 "{name}, lines {from}–{to}\u{1e}" +
 "OK\u{1e}" +
 "Uses more quota or credits\u{1e}" +
+"Frequent\u{1e}" +
 "What should the agent do?\u{1e}" +
 "Model\u{1e}" +
 "Open {app} on a machine and it will connect to this workspace.\u{1e}" +
@@ -8929,6 +8936,7 @@ let en_packed : String =
 "Copy\u{1e}" +
 "Couldn't copy. Try again\u{1e}" +
 "Auto decisions\u{1e}" +
+"Done\u{1e}" +
 "Edit\u{1e}" +
 "Folder on {station}: {path}\u{1e}" +
 "Google Unpaid Services terms\u{1e}" +
@@ -8969,6 +8977,7 @@ let en_packed : String =
 "Waiting for the station to confirm\u{1e}" +
 "Uploading\u{1e}" +
 "Sign-in failed\u{1e}" +
+"Full\u{1e}" +
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
@@ -9348,7 +9357,6 @@ let en_packed : String =
 "Station\u{1e}" +
 "Link a chat\u{1e}" +
 "Update {app} to link chats\u{1e}" +
-"Frequent picks\u{1e}" +
 "Attach file\u{1e}" +
 "CC\u{1e}" +
 "Drop to add to the message\u{1e}" +
@@ -9730,6 +9738,7 @@ let en_packed : String =
 "All models\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
 "Run mode\u{1e}" +
+"Removed from frequent\u{1e}" +
 "Confirm\u{1e}" +
 "Context\u{1e}" +
 "Current\u{1e}" +
@@ -9742,9 +9751,9 @@ let en_packed : String =
 "Medium\u{1e}" +
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
+"All {count}\u{1e}" +
 "All stations\u{1e}" +
 "Fast uses more quota or credits\u{1e}" +
-"Remove {name} from frequent\u{1e}" +
 "This station\u{1e}" +
 "Hide models whose runtime isn't installed\u{1e}" +
 "Install runtimes in Settings\u{1e}" +
@@ -9755,6 +9764,7 @@ let en_packed : String =
 "No models on this station\u{1e}" +
 "Other\u{1e}" +
 "Choose model\u{1e}" +
+"Run settings\u{1e}" +
 "Runtime\u{1e}" +
 "Runtime not installed\u{1e}" +
 "Not installed\u{1e}" +
@@ -9765,7 +9775,9 @@ let en_packed : String =
 "None\u{1e}" +
 "Speed\u{1e}" +
 "Standard\u{1e}" +
+"Star\u{1e}" +
 "Availability depends on your model and plan. Uses more of your allowance.\u{1e}" +
+"Unstar\u{1e}" +
 "Download {name}\u{1e}" +
 "Open {host}\u{1e}" +
 "Visit {host}\u{1e}" +
@@ -13810,6 +13822,7 @@ let ja_packed : String =
 "{name} {from}–{to} 行目\u{1e}" +
 "OK\u{1e}" +
 "利用枠やクレジットをより多く消費します\u{1e}" +
+"よく使う\u{1e}" +
 "agent に何を任せますか？\u{1e}" +
 "モデル\u{1e}" +
 "いずれかのマシンで {app} を開くと、このワークスペースに接続されます。\u{1e}" +
@@ -14265,6 +14278,7 @@ let ja_packed : String =
 "コピー\u{1e}" +
 "コピーできませんでした。もう一度お試しください\u{1e}" +
 "自動判断\u{1e}" +
+"完了\u{1e}" +
 "編集\u{1e}" +
 "{station} 上のフォルダ：{path}\u{1e}" +
 "Google Unpaid Services 規約\u{1e}" +
@@ -14305,6 +14319,7 @@ let ja_packed : String =
 "station の受信確認を待っています\u{1e}" +
 "アップロード中\u{1e}" +
 "サインインに失敗しました\u{1e}" +
+"フル\u{1e}" +
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
@@ -14684,7 +14699,6 @@ let ja_packed : String =
 "Station\u{1e}" +
 "チャットを引用\u{1e}" +
 "チャットを引用するには {app} をアップデートしてください\u{1e}" +
-"よく使う組み合わせ\u{1e}" +
 "ファイルを添付\u{1e}" +
 "CC\u{1e}" +
 "ドロップしてメッセージに追加\u{1e}" +
@@ -15066,6 +15080,7 @@ let ja_packed : String =
 "すべてのモデル\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
 "実行モード\u{1e}" +
+"よく使う項目から外しました\u{1e}" +
 "確定\u{1e}" +
 "コンテキスト\u{1e}" +
 "現在\u{1e}" +
@@ -15078,9 +15093,9 @@ let ja_packed : String =
 "Medium\u{1e}" +
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
+"すべて（{count}）\u{1e}" +
 "すべての station\u{1e}" +
 "Fast はより多くの利用枠やクレジットを消費します\u{1e}" +
-"{name} をよく使う組み合わせから削除\u{1e}" +
 "この station\u{1e}" +
 "ランタイム未インストールのモデルを隠す\u{1e}" +
 "設定でランタイムをインストール\u{1e}" +
@@ -15091,6 +15106,7 @@ let ja_packed : String =
 "この station で利用できるモデルはありません\u{1e}" +
 "その他\u{1e}" +
 "モデルを選択\u{1e}" +
+"実行設定\u{1e}" +
 "ランタイム\u{1e}" +
 "ランタイム未インストール\u{1e}" +
 "未インストール\u{1e}" +
@@ -15101,7 +15117,9 @@ let ja_packed : String =
 "未選択\u{1e}" +
 "速度\u{1e}" +
 "標準\u{1e}" +
+"スターを付ける\u{1e}" +
 "利用可否はモデルとサブスクリプションプランによって異なり、より多くの利用枠を消費します。\u{1e}" +
+"スターを外す\u{1e}" +
 "{name} をダウンロード\u{1e}" +
 "{host} を開く\u{1e}" +
 "{host} を開く\u{1e}" +
@@ -19146,6 +19164,7 @@ let ko_packed : String =
 "{name} {from}–{to}번째 줄\u{1e}" +
 "확인\u{1e}" +
 "더 많은 한도나 크레딧을 소모합니다\u{1e}" +
+"자주 사용\u{1e}" +
 "agent에게 무엇을 맡길까요?\u{1e}" +
 "모델\u{1e}" +
 "아무 머신에서나 {app} 앱을 열면 이 워크스페이스에 연결됩니다.\u{1e}" +
@@ -19601,6 +19620,7 @@ let ko_packed : String =
 "복사\u{1e}" +
 "복사하지 못했습니다. 다시 시도해 주세요\u{1e}" +
 "자동 결정\u{1e}" +
+"완료\u{1e}" +
 "편집\u{1e}" +
 "{station}의 폴더: {path}\u{1e}" +
 "Google Unpaid Services 약관\u{1e}" +
@@ -19641,6 +19661,7 @@ let ko_packed : String =
 "station 수신 확인 대기 중\u{1e}" +
 "업로드 중\u{1e}" +
 "로그인 실패\u{1e}" +
+"전체\u{1e}" +
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
@@ -20020,7 +20041,6 @@ let ko_packed : String =
 "Station\u{1e}" +
 "대화 참조\u{1e}" +
 "{app} 업데이트 후 대화를 참조할 수 있습니다\u{1e}" +
-"자주 쓰는 조합\u{1e}" +
 "파일 첨부\u{1e}" +
 "참조\u{1e}" +
 "놓아서 메시지에 추가\u{1e}" +
@@ -20402,6 +20422,7 @@ let ko_packed : String =
 "전체 모델\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
 "실행 모드\u{1e}" +
+"자주 쓰는 항목에서 제거했습니다\u{1e}" +
 "확인\u{1e}" +
 "컨텍스트\u{1e}" +
 "현재\u{1e}" +
@@ -20414,9 +20435,9 @@ let ko_packed : String =
 "Medium\u{1e}" +
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
+"전체 {count}개\u{1e}" +
 "모든 station\u{1e}" +
 "Fast는 더 많은 한도나 크레딧을 소모합니다\u{1e}" +
-"자주 쓰는 조합에서 {name} 제거\u{1e}" +
 "이 station\u{1e}" +
 "런타임이 설치되지 않은 모델 숨기기\u{1e}" +
 "설정에서 런타임 설치\u{1e}" +
@@ -20427,6 +20448,7 @@ let ko_packed : String =
 "이 station에 사용 가능한 모델이 없습니다\u{1e}" +
 "기타\u{1e}" +
 "모델 선택\u{1e}" +
+"실행 설정\u{1e}" +
 "런타임\u{1e}" +
 "런타임 미설치\u{1e}" +
 "미설치\u{1e}" +
@@ -20437,7 +20459,9 @@ let ko_packed : String =
 "선택 안 함\u{1e}" +
 "속도\u{1e}" +
 "표준\u{1e}" +
+"별표 추가\u{1e}" +
 "사용 가능 여부는 모델과 요금제에 따라 다르며, 더 많은 한도를 소모합니다.\u{1e}" +
+"별표 해제\u{1e}" +
 "{name} 다운로드\u{1e}" +
 "{host} 열기\u{1e}" +
 "{host} 열기\u{1e}" +
@@ -24482,6 +24506,7 @@ let zh_packed : String =
 "{name} 第 {from}–{to} 行\u{1e}" +
 "确定\u{1e}" +
 "消耗更多额度或积分\u{1e}" +
+"常用\u{1e}" +
 "想让 agent 做什么？\u{1e}" +
 "模型\u{1e}" +
 "在任一机器上打开 {app}，即可连接到此 workspace。\u{1e}" +
@@ -24937,6 +24962,7 @@ let zh_packed : String =
 "复制\u{1e}" +
 "没能复制，请再试一次\u{1e}" +
 "自动决策\u{1e}" +
+"完成\u{1e}" +
 "编辑\u{1e}" +
 "{station} 上的文件夹：{path}\u{1e}" +
 "Google Unpaid Services 条款\u{1e}" +
@@ -24977,6 +25003,7 @@ let zh_packed : String =
 "等待 station 确认收到\u{1e}" +
 "正在上传\u{1e}" +
 "登录失败\u{1e}" +
+"完整\u{1e}" +
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
@@ -25356,7 +25383,6 @@ let zh_packed : String =
 "Station\u{1e}" +
 "引用对话\u{1e}" +
 "更新 {app} 后才能引用对话\u{1e}" +
-"常用搭配\u{1e}" +
 "发送文件\u{1e}" +
 "抄送\u{1e}" +
 "松开以添加到消息\u{1e}" +
@@ -25738,6 +25764,7 @@ let zh_packed : String =
 "全部模型\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
 "运行模式\u{1e}" +
+"已从常用移除\u{1e}" +
 "确认\u{1e}" +
 "上下文\u{1e}" +
 "当前\u{1e}" +
@@ -25750,9 +25777,9 @@ let zh_packed : String =
 "Medium\u{1e}" +
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
+"全部 {count} 个\u{1e}" +
 "所有 station\u{1e}" +
 "Fast 消耗更多额度或积分\u{1e}" +
-"从常用搭配移除 {name}\u{1e}" +
 "本机\u{1e}" +
 "隐藏运行时未安装的模型\u{1e}" +
 "去设置安装运行时\u{1e}" +
@@ -25763,6 +25790,7 @@ let zh_packed : String =
 "本机没有可用的模型\u{1e}" +
 "其他\u{1e}" +
 "选择模型\u{1e}" +
+"运行设置\u{1e}" +
 "运行时\u{1e}" +
 "运行时未安装\u{1e}" +
 "未安装\u{1e}" +
@@ -25773,7 +25801,9 @@ let zh_packed : String =
 "未选择\u{1e}" +
 "速度\u{1e}" +
 "标准\u{1e}" +
+"收藏\u{1e}" +
 "可用性取决于模型和订阅套餐，消耗更多额度。\u{1e}" +
+"取消收藏\u{1e}" +
 "下载 {name}\u{1e}" +
 "打开 {host}\u{1e}" +
 "前往 {host}\u{1e}" +
@@ -29818,6 +29848,7 @@ let zh_tw_packed : String =
 "{name} 第 {from}–{to} 行\u{1e}" +
 "確定\u{1e}" +
 "消耗更多額度或點數\u{1e}" +
+"常用\u{1e}" +
 "想讓 agent 做什麼？\u{1e}" +
 "模型\u{1e}" +
 "在任一機器上開啟 {app}，即可連線到此 workspace。\u{1e}" +
@@ -30273,6 +30304,7 @@ let zh_tw_packed : String =
 "複製\u{1e}" +
 "無法複製，請再試一次\u{1e}" +
 "自動決策\u{1e}" +
+"完成\u{1e}" +
 "編輯\u{1e}" +
 "{station} 上的資料夾：{path}\u{1e}" +
 "Google Unpaid Services 條款\u{1e}" +
@@ -30313,6 +30345,7 @@ let zh_tw_packed : String =
 "等待 station 確認收到\u{1e}" +
 "正在上傳\u{1e}" +
 "登入失敗\u{1e}" +
+"完整\u{1e}" +
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
@@ -30692,7 +30725,6 @@ let zh_tw_packed : String =
 "Station\u{1e}" +
 "引用對話\u{1e}" +
 "更新 {app} 後才能引用對話\u{1e}" +
-"常用搭配\u{1e}" +
 "傳送檔案\u{1e}" +
 "副本\u{1e}" +
 "放開以加入至訊息\u{1e}" +
@@ -31074,6 +31106,7 @@ let zh_tw_packed : String =
 "全部模型\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
 "執行模式\u{1e}" +
+"已從常用移除\u{1e}" +
 "確認\u{1e}" +
 "上下文\u{1e}" +
 "目前\u{1e}" +
@@ -31086,9 +31119,9 @@ let zh_tw_packed : String =
 "Medium\u{1e}" +
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
+"全部 {count} 個\u{1e}" +
 "所有 station\u{1e}" +
 "Fast 消耗更多額度或積分\u{1e}" +
-"從常用搭配移除 {name}\u{1e}" +
 "本機\u{1e}" +
 "隱藏執行階段未安裝的模型\u{1e}" +
 "前往設定安裝執行階段\u{1e}" +
@@ -31099,6 +31132,7 @@ let zh_tw_packed : String =
 "本機沒有可用的模型\u{1e}" +
 "其他\u{1e}" +
 "選擇模型\u{1e}" +
+"執行設定\u{1e}" +
 "執行階段\u{1e}" +
 "執行階段未安裝\u{1e}" +
 "未安裝\u{1e}" +
@@ -31109,7 +31143,9 @@ let zh_tw_packed : String =
 "未選擇\u{1e}" +
 "速度\u{1e}" +
 "標準\u{1e}" +
+"收藏\u{1e}" +
 "可用性取決於模型和訂閱方案，消耗更多額度。\u{1e}" +
+"取消收藏\u{1e}" +
 "下載 {name}\u{1e}" +
 "開啟 {host}\u{1e}" +
 "前往 {host}\u{1e}" +

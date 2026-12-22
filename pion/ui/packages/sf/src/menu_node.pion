@@ -871,7 +871,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                                 sub_close_due.v = Some(r.at_moment(at_t + delay, fn() {
                                   sub_close_due.v = Option::None
                                   let in_sub = match sub_holder_ref.v {
-                                    Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() }) || submenu_key_focus_in(sh)
+                                    Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() }) || key_focus_in_node(sh)
                                     _ => false
                                   }
                                   if r.alive() && open_sub_idx.untracked() == Some(i) && ui::pointing() is .Mouse && !in_sub && !signals::untracked(fn() { r.pointed_in() }) {

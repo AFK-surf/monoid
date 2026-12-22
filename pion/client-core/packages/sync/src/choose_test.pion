@@ -392,6 +392,24 @@ test "pick: the panel of a new chat's control: drafted, saved, kept; starred, fo
   ch_must(ch_pref(core, "choice:frequent").contains("gpt-6-astra"), "counted")
   let _ = ch_ok(core, 12, "pick.forget", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":null}")
   ch_must(ch_pref(core, "choice:frequent") == "[]", "forgotten: " + ch_pref(core, "choice:frequent"))
+  // put back as it was, once however often it is asked
+  let combo = "\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":null"
+  let back = "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"back\":[{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":null,\"fast\":null,\"context\":null,\"count\":3,\"last\":5}]}"
+  let _ = ch_ok(core, 40, "pick.forget", back)
+  let _ = ch_ok(core, 41, "pick.forget", back)
+  ch_must(ch_text(ch_pick(core, 42, ch_st("st1"), "new"), ["combos"]).contains("gpt-6-astra") && ch_pref(core, "choice:frequent").contains("\"count\":3"), "put back: " + ch_pref(core, "choice:frequent"))
+  // that configuration starred: its own star, its model's as it was, and no longer said among those used most
+  let _ = ch_ok(core, 43, "pick.like", "{" + combo + ",\"combo\":true,\"liked\":true}")
+  let starred = ch_pick(core, 44, ch_st("st1"), "new")
+  ch_must(ch_text(starred, ["pins"]).contains("gpt-6-astra") && !ch_text(starred, ["combos"]).contains("gpt-6-astra"), "pinned: " + ch_text(starred, ["pins"]))
+  ch_must(!ch_text(starred, ["liked"]).contains("gpt-6-astra"), "not its model's star")
+  let _ = ch_ok(core, 45, "pick.like", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\",\"liked\":false}")
+  ch_must(ch_text(ch_pick(core, 46, ch_st("st1"), "new"), ["pins"]).contains("gpt-6-astra"), "its model unstarred leaves it")
+  let _ = ch_ok(core, 47, "pick.like", "{" + combo + ",\"combo\":true,\"liked\":false}")
+  let plain = ch_pick(core, 48, ch_st("st1"), "new")
+  let plain_said = ch_text(plain, [])
+  ch_must(!plain_said.contains("\"pins\"") && ch_text(plain, ["combos"]).contains("gpt-6-astra"), "among those used most again")
+  let _ = ch_ok(core, 49, "pick.forget", "{" + combo + "}")
   // the device's terminal mode: its own record, shown where the station runs it
   let saved_docs : Array[String] = []
   core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {

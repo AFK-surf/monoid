@@ -1,4 +1,5 @@
 import "collections"
+import "dmath"
 import "signals"
 import "ui"
 import "view"
@@ -163,7 +164,7 @@ pub fn list_place_reveal[K : collections::Hash + Eq + collections::MapKey](place
 /// scrolling up and down in it where it is taller, faded towards an end it goes on past, its bar along its right; as
 /// tall as what it holds where that is less, and shorter still where what holds it is short of room. Its node.
 
-pub fn capped_node(parent : view::View, most : () -> Double, body : (view::View) -> Unit, bleed? : Bool, loc~ : String = "") -> view::View {
+pub fn capped_node(parent : view::View, most : () -> Double, body : (view::View) -> Unit, bleed? : Bool, foot~ : Bool = false, loc~ : String = "") -> view::View {
   let bleed = match bleed { Some(v) => v, None => true }
 
   let sides = if bleed { panel_in_of(parent).sides } else { 0.0 }
@@ -172,7 +173,10 @@ pub fn capped_node(parent : view::View, most : () -> Double, body : (view::View)
       b.margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/controls/panel_list_node.pion@ui").padding(.Is((sides, 0.0, sides, 0.0)), loc="src/controls/panel_list_node.pion@ui") |> ignore
     }
     b.max_height(.By(fn() { Some(most()) }), loc="src/controls/panel_list_node.pion@ui") |> ignore
-    b.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), body) |> ignore
+    let s = view::Scroll::new()
+    // (`foot`: made at its foot and there as what it holds grows, till it is scrolled off it)
+    if foot { s.put(dmath::inf()) }
+    b.scrolls(s, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), body) |> ignore
     panel_fades_past(parent, b)
   }, loc="src/controls/panel_list_node.pion@ui")
 }

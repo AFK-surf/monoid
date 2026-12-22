@@ -71,7 +71,7 @@ fn same_view(a : Option[view::View], b : Option[view::View]) -> Bool {
 
 ///|
 /// Whether visible keyboard focus currently resides inside `holder`.
-fn submenu_key_focus_in(holder : view::View) -> Bool {
+pub fn key_focus_in_node(holder : view::View) -> Bool {
   let (fid, visible) = holder.tree.focused_now()
   match fid {
     Some(id) => visible && holder.alive() && holder.tree.holds(holder.id(), id)
@@ -251,7 +251,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
       stop_open()
       if on_row || on_menu {
         stop_close()
-      } else if ui::pointing() is .Mouse && !by_hand.v && !submenu_key_focus_in(holder) && close_due.v is Option::None {
+      } else if ui::pointing() is .Mouse && !by_hand.v && !key_focus_in_node(holder) && close_due.v is Option::None {
         let delay = if left_row && in_aim_corridor(r) { submenu_corridor_ms } else { submenu_close_ms }
         close_due.v = Some(r.at_moment(at + delay, fn() {
           close_due.v = Option::None
@@ -259,7 +259,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
           same_view(open_row.untracked(), Some(r)) &&
           ui::pointing() is .Mouse &&
           !by_hand.v &&
-          !submenu_key_focus_in(holder) &&
+          !key_focus_in_node(holder) &&
           !signals::untracked(fn() { r.pointed_in() || holder.pointed_in() }) {
             close(r)
           }
