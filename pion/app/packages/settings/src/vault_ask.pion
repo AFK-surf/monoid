@@ -645,7 +645,7 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
             x.box(fn(r) {
               sf::style_node(r, fn() { vault_timeout_duration() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
               sf::words_node(r, fn() { tr("android-settings.vault.timeout.duration") }, fn() { ui::text_style(size=.Ui, leading=.L6, color=.Muted) }, loc="src/sfapp/settings/vault_ask.pion@stillfail") |> ignore
-              sf::select_node(r, fn() { duration.get() }, fn() { options }, fn(v) { duration.set(v) }, label=fn() { tr("android-settings.vault.timeout.duration") }, whole=true, search=false, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+              sf::select_node(r, fn() { duration.get() }, fn() { options }, fn(v) { duration.set(v) }, label=fn() { tr("android-settings.vault.timeout.duration") }, whole=true, search=false, row_end=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             |> ignore
             x.show(fn() { duration.get() == "custom" }, fn(a) {

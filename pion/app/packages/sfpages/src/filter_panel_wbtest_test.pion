@@ -736,3 +736,94 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   t.run_for_exact(ui::move_most_ms)
   cleanup()
 }
+
+///|
+/// The words drawn in the filter panel titled `title`, each with its size and weight.
+fn fp_panel_looks(t : ui::Tester, title : String) -> Array[(String, Double, Int)] {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Dialog, label=title)).rect
+  let out : Array[(String, Double, Int)] = []
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.words != "" && d.x >= x && d.x < x + w && d.y >= y && d.y < y + h {
+      out.push((d.words, d.words_look.size, d.words_look.weight))
+    }
+  }
+  out
+}
+
+///|
+fn fp_look_of(looks : Array[(String, Double, Int)], words : String) -> (Double, Int) {
+  match collections::arr_iter(looks).find_first(fn(l) { l.0 == words }) {
+    Some(l) => (l.1, l.2)
+    Option::None => panic("the panel says no " + words)
+  }
+}
+
+///|
+test "a filter panel says everything in two sizes and two weights, no value larger than its row, no head smaller than the link on its line" {
+  sf::set_words(sfbase::fill)
+  for comma in [true, false] {
+    for shown in ["all", "archive", "board"] {
+      sfbase::projects_reset()
+      sfbase::app.filters.clear()
+      sidebar_reset()
+      sf::set_comma_look(comma)
+      let at = shown + (if comma { ", Comma" } else { ", glass" })
+      let base = fp_source()
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "tags" {
+          let tag = fn(n : String) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(n)), ("chatCount", codec::Json::Number(3.0, Option::None))])) }
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([tag("ui"), tag("rust")])), ("total", codec::Json::Number(2.0, Option::None))]))), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      } }
+      sfbase::set_unread_filter("ws1", true)
+      let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        sf::set_comma_look(comma)
+        sf::action_box_node(root, fn() { "open-looks" }, fn(btn) {
+          filter_menu(.Node(btn), if shown == "board" { "all" } else { shown }, fn(_) { }, src=Some(src), ws="ws1", in_board=shown == "board", archive=if shown == "archive" { Some(ArchiveFilter::{ value: fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("tags", codec::Json::Array(collections::arr_map(["ui", "rust", "ops", "pion", "lean"], codec::Json::string)))]))) }, tag: signals::signal(Some("ui")), include_subchats: signals::signal(false), on_change: fn() { }, call_filters: fn(_, _, _, _, _) { } }) } else { Option::None })
+        }, fn(b) {
+          b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+        }) |> ignore
+      }), w=1280.0, h=800.0)
+      t.run_for_exact(ui::move_most_ms)
+      t.click(.Button, label="open-looks")
+      t.run_for_exact(ui::move_most_ms)
+      if !(t.audit() == []) { panic(at + ": " + t.audit().join("; ")) }
+      if !(t.corner_faults() == []) { panic(at + ": " + t.corner_faults().join("; ")) }
+      let looks = fp_panel_looks(t, sf::t("web-main.filter.chats"))
+      let ty = sf::theme().t
+      if looks.length() < 4 { panic(at + ": the panel says too little") }
+      for l in looks {
+        if l.1 != ty.ui && l.1 != ty.meta { panic("\{at}: \{l.0} at \{dmath::format_double_shortest(l.1)}") }
+        if l.2 != 400 && l.2 != 500 { panic("\{at}: \{l.0} at weight \{l.2}") }
+      }
+      if comma && shown != "archive" {
+        // (the value answers to its row's title)
+        let title = fp_look_of(looks, sf::t("web-main.projects.scope"))
+        let value = fp_look_of(looks, sf::t("web-main.filter.chats.all"))
+        if value != title { panic(at + ": the scope chosen is not said as its row is") }
+      }
+      let head = fp_look_of(looks, sf::t("web-main.projects.filter_tag"))
+      let more = fp_look_of(looks, sf::t(if shown == "archive" { "web-pages.archive.filterMore" } else { "web-main.projects.more_tags" }))
+      let chip = fp_look_of(looks, "#ui")
+      if head.0 != more.0 || head.0 != chip.0 { panic(at + ": the tags' head, link and chips are not one size") }
+      if comma && shown == "all" {
+        // (the two controls at the rows' ends stand as high as each other)
+        let select = t.get(.Button, label=sf::t("web-main.projects.scope") + ": " + sf::t("web-main.filter.chats.all")).rect
+        let seg = t.get(.RadioGroup, label=sf::t("web-main.folders.display")).rect
+        if (select.3 - seg.3).abs() > 0.01 || (select.0 + select.2 - seg.0 - seg.2).abs() > 0.01 {
+          panic("the select \{dmath::format_double_shortest(select.3)} high beside a segmented control \{dmath::format_double_shortest(seg.3)} high")
+        }
+      }
+      t.key(ui::key_escape)
+      t.run_for_exact(ui::move_most_ms)
+      ui::run_let_go()
+    }
+  }
+  sf::set_comma_look(false)
+  sfbase::app.filters.clear()
+  sfbase::projects_reset()
+  sidebar_reset()
+}

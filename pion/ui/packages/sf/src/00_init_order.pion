@@ -3796,6 +3796,10 @@ let input_size : Double = 14.0
 // origin: parts.mbt:705:1:36:36
 let select_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L6, wrap=false, color=.Fg)
 
+/// What is chosen in a select at a row's end (select_node's `row_end`): a row's title's size (Rows::title), the
+/// segmented control's too.
+let select_row_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, wrap=false, color=.Fg)
+
 // origin: parts.mbt:709:1:32:32
 let one_of_listed_most : Int = 5
 
@@ -5412,6 +5416,9 @@ let select_y : Double = 6.0
 
 // origin: select_node.mbt:97:1:27:27
 let select_gap : Double = 8.0
+
+/// Between a select's words and its chevron at a row's end (its sides a segmented option's, segmented_in).
+let select_row_gap : Double = 6.0
 
 // origin: select_node.mbt:100:1:38:38
 let select_disabled_alpha : Double = 0.55
