@@ -355,11 +355,12 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
   const base = jobs.find((j) => j.name === "check-base")!.body;
   const linux = jobs.find((j) => j.name === "check-linux")!.body;
   assert.match(base, /^      STILLFAIL_CHECK_LINUX_RUNS: \$\{\{ needs\.plan\.outputs\.check_linux == 'true' && '1' \|\| '0' \}\}$/m);
-  // (in the queue the ref is gh-readonly-queue's, never run again: no ref reads a cache saved there)
+  // (main only: PR and merge-queue refs are never run again, so no ref reads a cache saved there)
   for (const [body, after] of [[base, "check-sc-cache-after"], [linux, "check-cache-after"]] as const) {
     const saves = [...body.matchAll(/^      - if: (.+)\n        uses: actions\/cache\/save@v6$/gm)].map((m) => m[1]!);
     assert.equal(saves.length, 1);
     assert.match(saves[0]!, /github\.event_name != 'merge_group'/);
+    assert.match(saves[0]!, /github\.ref == 'refs\/heads\/main'/);
     assert.ok(saves[0]!.includes(`steps.${after}.outputs.changed == 'true'`));
   }
 
