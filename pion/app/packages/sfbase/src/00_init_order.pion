@@ -2511,6 +2511,9 @@ pub let chats_scale_seen : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
 let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", chats_read_work)
 
+/// Cached parsed `chatSubchats` (`q == ""`, `places == true`) view, reusing unchanged `OpenedChat` items by ref.
+let subchats_all_read : Derived[SubchatsAllRead] = Derived::new_ref("chatSubchats", subchats_all_read_work)
+
 /// The rows chats_read made last of a list handed typed, of whichever list: what a list asked anew is made from.
 // monoid-process-global: rows made of the core's rows, the same whichever window reads them (as chats_read_last)
 let chats_typed_last : signals::Ref[Array[TypedRowMemo]] = signals::ref_new([])
