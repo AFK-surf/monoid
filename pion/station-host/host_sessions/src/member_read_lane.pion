@@ -57,7 +57,10 @@ fn ReadWait::is_shown(self : ReadWait) -> Bool {
 // STQ_MAX_STMTS = 4096: at most 4 lane threads, each a read connection keeping `LANE_KEPT_MOST` and a writer for what a
 // read brings on keeping `LANE_WRITER_KEPT_MOST`, so 4 x (256 + 64) = 1280 of the table, the actor's 256 and the
 // pools' beside them; each lets the least recently used go one at a time, sql_db `Kept`)
+// `LANE_EVENTS_RESERVED` reserves fast-queue slots for internal `SharedOf`/`SessionsOf` reads so bursts of member reads
+// cannot refuse them and trigger `fail_shared()`.
 let LANE_FAST_MOST : Int = 32
+let LANE_EVENTS_RESERVED : Int = 4
 let LANE_SLOW_MOST : Int = 16
 let LANE_KEPT_MOST : Int = 256
 let LANE_WRITER_KEPT_MOST : Int = 64
@@ -254,6 +257,13 @@ fn LaneJob::wait(self : LaneJob) -> ReadWait {
   }
 }
 
+fn LaneJob::is_events_internal(self : LaneJob) -> Bool {
+  match self {
+    SharedOf(_) | SessionsOf(_) => true
+    _ => false
+  }
+}
+
 // What a job not taken (a queue full, the lane stopping) answers.
 // The ask a read answers, where it answers one.
 fn LaneJob::asker(self : LaneJob) -> Option[Int64] {
@@ -285,13 +295,23 @@ fn LaneJob::refuse(self : LaneJob, why : host_http::Reply) -> Unit {
 struct LaneQueue {
   queue : Channel[LaneJob]
   held : AtomicInt
+  events_held : AtomicInt
   most : Int
+  reserved : Int
   threads : Int
   refused : AtomicInt
 }
 
-fn LaneQueue::new(threads : Int, most : Int) -> LaneQueue {
-  LaneQueue::{ queue: Channel::new(most), held: AtomicInt::new(0), most: most, threads: threads, refused: AtomicInt::new(0) }
+fn LaneQueue::new(threads : Int, most : Int, reserved~ : Int = 0) -> LaneQueue {
+  LaneQueue::{
+    queue: Channel::new(most + reserved),
+    held: AtomicInt::new(0),
+    events_held: AtomicInt::new(0),
+    most: most,
+    reserved: reserved,
+    threads: threads,
+    refused: AtomicInt::new(0),
+  }
 }
 
 pub struct MemberReadLane {
@@ -361,7 +381,7 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
   let (fast, slow) = lane_sizes(cores)
   let lane = MemberReadLane::{
     path: canonical_db_path(path),
-    fast: LaneQueue::new(fast, LANE_FAST_MOST),
+    fast: LaneQueue::new(fast, LANE_FAST_MOST, reserved=LANE_EVENTS_RESERVED),
     slow: LaneQueue::new(slow, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
     stop_word: stop_word_addr(sql_db::stop_word()),
@@ -375,13 +395,12 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
   }
   for q in [lane.fast, lane.slow] {
     for _ in 0..<q.threads {
-      let queue = q.queue
-      let held = q.held
+      let lane_q = q
       let ln = lane
       spawn(s, fn() -> Unit {
         let mine = move ln
-        let inbox = move queue
-        mine.serve(w, inbox, held)
+        let my_q = move lane_q
+        mine.serve(w, my_q)
       })
     }
   }
@@ -446,13 +465,27 @@ fn MemberReadLane::close(self : MemberReadLane) -> Unit {
 /// the caller (a wait pool's way: the events' reads say so themselves).
 fn MemberReadLane::submit(self : MemberReadLane, job : LaneJob, quiet~ : Bool = false) -> Bool {
   let q = if job.wait().is_fast() { self.fast } else { self.slow }
-  // (under the gate the queue is open, `close` waiting on it, and has room, `held` counting every job queued or running
-  // against its capacity `most`: the send below cannot fail, so a job is queued or refused, never dropped)
+  // (under the gate the queue is open, `close` waiting on it, and has room: user reads count in `held` against `most`
+  // and internal event reads count in `events_held` against `reserved` when `reserved > 0`, within capacity
+  // `most + reserved`: the send below cannot fail, so a job is queued or refused, never dropped)
   let _ = self.gate.lock()
   if self.stopped.load() != 0 {
     self.gate.unlock()
     if !quiet { job.refuse(lane_stopping()) }
     return false
+  }
+  if job.is_events_internal() && q.reserved > 0 {
+    if q.events_held.fetch_add(1) >= q.reserved {
+      let _ = q.events_held.fetch_add(-1)
+      let _ = q.refused.fetch_add(1)
+      self.gate.unlock()
+      if !quiet { job.refuse(lane_busy()) }
+      return false
+    }
+    let sent = q.queue.send(move job)
+    self.gate.unlock()
+    if !sent { let _ = q.events_held.fetch_add(-1) }
+    return sent
   }
   if q.held.fetch_add(1) >= q.most {
     let _ = q.held.fetch_add(-1)
@@ -478,7 +511,7 @@ fn lane_stopping() -> host_http::Reply {
   coded(503, "station stopping", "station.refused.station.stopping")
 }
 
-fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJob], held : AtomicInt) -> Unit {
+fn MemberReadLane::serve(self : MemberReadLane, w : World, q : LaneQueue) -> Unit {
   // Attach the SQLite read connection lazily on the first job so cold startup
   // avoids opening and parsing the schema on idle lane threads.
   let mut conn : Option[ReadConn] = None
@@ -487,8 +520,8 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
   while true {
     let (next, idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
-      fn() -> Option[LaneJob] { queue.recv() },
-      fn(ms : Int64) -> Result[Option[LaneJob], Unit] { queue.recv_timeout(ms) },
+      fn() -> Option[LaneJob] { q.queue.recv() },
+      fn(ms : Int64) -> Result[Option[LaneJob], Unit] { q.queue.recv_timeout(ms) },
       on_idle=fn() -> Unit { match conn { Some(c) => c.release_memory(); None => () } },
     )
     trimmed_idle = idle
@@ -498,7 +531,8 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
         // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short;
         // `SharedOf` and `SessionsOf` carry their own per-job cancel token and are drained by
         // `drain_shared_for_handover` before `stop_member_read_lane` sets `self.stopped`)
-        let handover_drain_job = match job { SharedOf(_) | SessionsOf(_) => true; _ => false }
+        let is_ev = job.is_events_internal() && q.reserved > 0
+        let handover_drain_job = job.is_events_internal()
         let may_run = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
         if may_run && conn.is_none() && !attach_failed {
           match ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word))) {
@@ -518,7 +552,7 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
           }
           _ => job.refuse(lane_stopping())
         }
-        let _ = held.fetch_add(-1)
+        if is_ev { let _ = q.events_held.fetch_add(-1) } else { let _ = q.held.fetch_add(-1) }
         host_runtime::trim_thread_if_due()
       }
     }
@@ -634,7 +668,7 @@ pub fn MemberReadLane::status_json(self : MemberReadLane) -> base_codec::Json {
   let q = fn(x : LaneQueue) -> base_codec::Json {
     base_codec::json_obj([
       ("threads", base_codec::json_int(x.threads)),
-      ("held", base_codec::json_int(x.held.load())),
+      ("held", base_codec::json_int(x.held.load() + x.events_held.load())),
       ("most", base_codec::json_int(x.most)),
       ("refused", base_codec::json_int(x.refused.load())),
     ])
