@@ -287,6 +287,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   attrs.set("moved_frames", codec::Json::Number(moved_frames.to_double(), Option::None))
   attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
   hang_summary_moved_laid_dominant_params(attrs, s.moved_laid_over_8_dominant())
+  hang_summary_moved_laid_cpu_params(attrs, s.moved_laid_over_8_cpu())
   hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
   if sampled {
     attrs.set("sampled", codec::Json::True)
@@ -353,6 +354,18 @@ fn hang_summary_moved_laid_dominant_params(attrs : collections::OrderedMap[Strin
   }
   if other > 0 {
     attrs.set("mlo8_dom_other", codec::Json::Number(other.to_double(), Option::None))
+  }
+}
+
+///|
+/// Counts of frames of at least 8 ms that laid out while dragging with decidable CPU time and CPU time of at least 8 ms.
+fn hang_summary_moved_laid_cpu_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int)) -> Unit {
+  let (over_8, measured) = counts
+  if over_8 > 0 {
+    attrs.set("mlo8_cpu_over_8", codec::Json::Number(over_8.to_double(), Option::None))
+  }
+  if measured > 0 {
+    attrs.set("mlo8_cpu_measured", codec::Json::Number(measured.to_double(), Option::None))
   }
 }
 
