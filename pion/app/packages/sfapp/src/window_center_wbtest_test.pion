@@ -62,7 +62,9 @@ fn wn_next() -> String { sf::t("web-main.attention.next") }
 fn wn_prev() -> String { sf::t("web-main.attention.prev") }
 
 fn wn_ended(t : ui::Tester, wid : Int) -> Bool {
-  cw_finds(t, wid, sf::t("web-main.attention.center.endLeft")) || cw_finds(t, wid, sf::t("web-main.attention.center.end"))
+  let on = signals::ref_new(false)
+  t.in_window(wid, fn() { on.v = signals::untracked(fn() { sfdesk::window_center_covers(wid) }) })
+  on.v
 }
 
 ///|
@@ -120,6 +122,30 @@ test "notification center: its last page leads to what is left, each in turn, no
     if !wn_ended(t, wid) { went.push(wn_chat(wid)) }
   }
   if went != ["s-c1", "s-c5", "s-w1"] { panic("led to " + went.join(", ")) }
+}
+
+///|
+test "notification center: its last page says how many are left and leads there; all put off, that alone" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "3")])) { panic("left said as " + cw_listed(cw_words(t, wid))) }
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_finds(t, wid, sf::t("web-main.attention.center.goWaits")) || cw_rect_of(t, wid, wn_prev()) is Some(_) {
+    panic("none left said as " + cw_listed(cw_words(t, wid)))
+  }
+}
+
+///|
+test "notification center: the inbox turned off with the window open leaves a chat's window: no keys, nothing gone through" {
+  let (t, src, wid) = wn_open()
+  let off : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("inbox", codec::Json::False)])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("experimental", codec::Json::Object(off))])
+  ui::as_window(0, fn() { (src.call)("prefs.set", codec::Json::Object(params), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::inbox_on(src) }) { panic("setup: the inbox is still on") }
+  if cw_finds(t, wid, "1 / 4") || cw_press(t, wid, wn_next()) { panic("still gone through: " + cw_listed(cw_words(t, wid))) }
+  if wn_chat(wid) != "s-c1" || t.windows_beside().length() != 1 { panic("its chat not left as it was") }
 }
 
 ///|

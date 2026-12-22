@@ -50,14 +50,14 @@ test "notification center: begun at the chat shown, the rest as listed; one deal
 }
 
 ///|
-test "notification center: a chat shown out of its turn comes before what was not shown yet; one said more of behind the person moves nothing" {
+test "notification center: a chat shown out of its turn comes before what was not shown yet; one said more of behind the person goes to the end" {
   let live = [wc_row("a", "wait", 4.0), wc_row("b", "wait", 3.0), wc_row("c", "wait", 2.0), wc_row("d", "wait", 1.0)]
   let round = center_merge(center_merge([], live, wc_key("a")), live, wc_key("d"))
   if wc_said(round) != "a d b c" { panic("d's notice pressed: " + wc_said(round)) }
   // (a asks something else while d is shown, then on to b)
   let more = [wc_row("a", "wait", 9.0), live[1], live[2], live[3]]
   let round = center_merge(center_merge(round, more, wc_key("d")), more, wc_key("b"))
-  if wc_said(round) != "a d b c" { panic("on from a changed row: " + wc_said(round)) }
+  if wc_said(round) != "d b c a" { panic("on from a changed row: " + wc_said(round)) }
 }
 
 ///|
@@ -92,13 +92,13 @@ test "notification center: 上一条 and 下一条 stop at the ends, back throug
   let round = center_merge([], live, wc_key("a"))
   if center_to(center_walk(round, 1), 0, -1) is Some(_) { panic("goes round from the start") }
   if center_to(center_walk(round, 1), 2, 1) is Some(_) { panic("goes round from the end") }
-  if center_place(center_walk(round, 1), wc_key("a"), false) != "1 / 3" { panic("stands at " + center_place(center_walk(round, 1), wc_key("a"), false)) }
+  if center_place(center_walk(round, 1), wc_key("a")) != "1 / 3" { panic("stands at " + center_place(center_walk(round, 1), wc_key("a"))) }
   // (b answered elsewhere, never shown here: passed over both ways; a answered here: gone back to)
   let round = center_merge(round, [live[2]], wc_key("a"))
   if !(center_to(center_walk(round, 1), 0, 1) is Some(r) && r.key == wc_key("c")) { panic("stops at one dealt with elsewhere") }
   let walk = center_walk(center_merge(round, [live[2]], wc_key("c")), 1)
   if !(center_to(walk, 2, -1) is Some(r) && r.key == wc_key("a")) { panic("no way back to one dealt with here") }
-  if center_place(walk, wc_key("c"), false) != "2 / 2" { panic("stands at " + center_place(walk, wc_key("c"), false)) }
+  if center_place(walk, wc_key("c")) != "2 / 2" { panic("stands at " + center_place(walk, wc_key("c"))) }
   // (led back to what is left: a, dealt with, is not stopped at again)
   if center_to(walk, -1, 1, left=true) is Some(r) && r.key != wc_key("c") { panic("stops again at one dealt with") }
 }
@@ -110,14 +110,21 @@ test "notification center: back from the end after its last was put off is the l
   let walk = center_walk(wc_put(round, "b", .Later), 1)
   if !(center_back(walk, wc_key("b")) is Some(r) && r.key == wc_key("a")) { panic("not back to a") }
   if center_back([], wc_key("b")) is Some(_) { panic("back to none") }
+  // (c, come meanwhile, was never shown)
+  let walk = center_walk(center_merge(wc_put(round, "b", .Later), [live[0], wc_row("c", "wait", 5.0)], ""), 1)
+  if !(center_back(walk, wc_key("b")) is Some(r) && r.key == wc_key("a")) { panic("back to one never shown") }
 }
 
 ///|
-test "notification center: its last page counts what was dealt with, put off, is left to do, and was not looked at" {
+test "notification center: its last page counts what waits and what was not looked at, not what was dealt with, put off or read" {
+  let left = fn(rows : Array[CenterRow]) { collections::arr_map(collections::arr_filter(rows, center_is_left), fn(r) { settings::text(Some(r.item), "session") }).join(" ") }
   let live = [wc_row("a", "wait", 5.0), wc_row("b", "wait", 4.0), wc_row("c", "wait", 3.0), wc_row("d", "done", 2.0), wc_row("o", "done", 1.0, read=true)]
   let round = wc_put(center_merge([], live, wc_key("a")), "b", .Later)
   let round = center_merge(round, [live[2], live[3], live[4]], wc_key("c"))
-  if center_sums(round) != (1, 1, 1, 1) { panic("a answered, b put off, c shown, d unread") }
+  if left(round) != "c d" { panic("a answered, b put off, c shown, d unread: " + left(round)) }
   let round = center_merge(round, [live[2], live[3], live[4]], wc_key("d"))
-  if center_sums(round) != (2, 1, 1, 0) { panic("d looked at") }
+  if left(round) != "c" { panic("d looked at: " + left(round)) }
+  // (d says something more under the round's end: not seen, so left)
+  let round = center_merge(round, [live[2], wc_row("d", "done", 8.0), live[4]], "")
+  if left(round) != "c d" { panic("d said more at the end: " + left(round)) }
 }
