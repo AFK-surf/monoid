@@ -565,6 +565,13 @@ fn window_center_steps(slot : view::View, src : sfbase::Source, wid : Int, tips 
 }
 
 ///|
+/// How far in from the window's side its bar's first keys stand (window_center_steps): as far as from its top, as the
+/// keys at its other end do, not a title's room; past the window's own buttons where they are there.
+fn window_center_start(ends : ChatBarEnds) -> Double {
+  if ui::window_keys_left_now() { (ends.start)(true) } else { (ends.over)() + sf::bar_keys_top() - sf::bar_group_pad }
+}
+
+///|
 /// Whether window `wid`'s bar keeps to the notification center's few keys, the window's own in its "…".
 fn window_center_bar(src : sfbase::Source, wid : Int) -> Bool {
   center_round(wid) is Some(_) && center_on(src)
@@ -655,7 +662,7 @@ fn center_end_node(e : view::View, src : sfbase::Source, wid : Int, round : Cent
     .lines_up(.Is(Some(.Middle)))
     .height(.By(fn() { Some(sf::wide_bar_h() + (ends.over)()) }))
     // (上一条 where the chat's bar has it: the hand that came here by 下一条 finds it under it)
-    .padding(.By(fn() { ((ends.start)(true), (ends.over)(), (ends.end)(false, false), 1.0) }))
+    .padding(.By(fn() { (window_center_start(ends), (ends.over)(), (ends.end)(false, false), 1.0) }))
     .presses(.Is(true))
     .moves_window(.By(ui::window_inset_now))
     |> ignore
