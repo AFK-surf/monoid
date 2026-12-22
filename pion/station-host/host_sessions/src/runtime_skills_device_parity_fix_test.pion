@@ -410,14 +410,16 @@ test "F-33: claude_transcript_at and claude_bring_transcript verify and link tra
     Ok((spec, _, _)) => spec
     Err(e) => panic("plan() failed for Claude: " + e)
   }
-  let kept_spec = resolve_claude_resume_spec(w, planned_claude, home)
+  let (kept_spec, kept_lost) = resolve_claude_resume_spec(w, planned_claude, home)
+  debug_assert(!kept_lost, "found cross-cwd transcript must report resume_lost=false")
   debug_assert(kept_spec.args.contains("--resume") && kept_spec.args.contains("sess-moved"), "resolve_claude_resume_spec keeps --resume when transcript exists")
   crow.set("runtime_session_id", base_codec::json_str("sess-missing"))
   let missing_spec = match plan(w, cdb, cdata, cassets, 8080, "", crow, None, true) {
     Ok((spec, _, _)) => spec
     Err(e) => panic("plan() failed for Claude missing: " + e)
   }
-  let stripped_spec = resolve_claude_resume_spec(w, missing_spec, home)
+  let (stripped_spec, stripped_lost) = resolve_claude_resume_spec(w, missing_spec, home)
+  debug_assert(stripped_lost, "missing transcript must report resume_lost=true")
   debug_assert(!stripped_spec.args.contains("--resume") && !stripped_spec.args.contains("sess-missing"), "resolve_claude_resume_spec strips --resume when transcript missing")
   let mut sid_arg = ""
   for i in 0..<(stripped_spec.args.length() - 1) {
@@ -434,6 +436,864 @@ test "F-33: claude_transcript_at and claude_bring_transcript verify and link tra
   debug_assert(claude_session_id(init_no_sid, env_sid) == sid_arg, "runner fallback claude_session_id resolves to fresh UUID")
   cdb.close()
 
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+fn rsd_count_substr(hay : String, needle : String) -> Int {
+  if needle == "" { return 0 }
+  let mut count = 0
+  let mut rest = hay
+  while true {
+    let idx = rest.index_of(needle)
+    if idx < 0 { break }
+    count = count + 1
+    let next_at = idx + needle.length()
+    if next_at >= rest.length() { break }
+    rest = rest.slice(next_at, rest.length())
+  }
+  count
+}
+
+fn f33_seed_chat_db(data : String, cwd : String, home : String, long_messages : Int) -> Unit {
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir f33 data/mesh")
+  rsd_write(data + "/mesh/cloud.json", "{\"workspace\":\"ws-f33\",\"station\":\"st-f33\",\"name\":\"F33\"}")
+  rsd_write(
+    data + "/config.json",
+    "{\"profiles\":[{\"id\":\"cl-p\",\"name\":\"Claude P\",\"runtime\":\"claude\",\"home\":" + base_codec::json_stringify(base_codec::json_str(home)) + ",\"access\":{\"kind\":\"api_key\",\"apiKey\":\"sk-ant\"}}]}",
+  )
+  let db = ucp_open(data + "/stillfail.db")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at) " +
+      "VALUES('s-f33', 'chat', 'chat', 'claude', 'cl-p', " + base_codec::json_stringify(base_codec::json_str(cwd)) + ", 'tok-f33', 'lin@example.com', 1000, 1000);" +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'chat', 'CHAT', 'f33-1', 1000);" +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's-f33', 'chat', 1000);",
+    ).is_ok(),
+    "seed f33 chat db",
+  )
+  for i in 0..<long_messages {
+    let n = i + 1
+    debug_assert(
+      db.exec(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) " +
+        "VALUES(1, " + n.to_string() + ", 'message', '" + n.to_string() + ".0', 'person', 'lin@example.com', 'msg-" + n.to_string() + "', " + (1000 + n).to_string() + ");",
+      ).is_ok(),
+      "seed f33 message entry",
+    )
+  }
+  db.close()
+}
+
+fn f33_arg_value(args : ImmArray[String], flag : String) -> Option[String] {
+  for i in 0..<(args.length() - 1) {
+    if args[i] == flag { return Some(args[i + 1]) }
+  }
+  None
+}
+
+test "F-33: claude_prompt_with_resume_lost preserves delivery header, attachments, idempotency, already_has_long, and compact" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("f33-prompt")
+  let data = root + "/data"
+  let home = root + "/claude-home"
+  let cwd = root + "/ws"
+  debug_assert(station_sys::mkdir_p(home) && station_sys::mkdir_p(cwd), "mkdir f33-prompt")
+  f33_seed_chat_db(data, cwd, home, 21)
+
+  let base_in = warm_input("sess-missing")
+  let input = RunnerInput::{ ..base_in, data: data, key: "s-f33", profile_home: home }
+  let delivered = "[Delivered at 2026-12-22T12:00:00.000Z (UTC)]\n"
+  let delivered_json = "[Delivered at 2026-12-22T12:00:00.000Z (UTC)]\\n"
+  // non-ui: test fixture user message
+  let raw_prompt = "{\"type\":\"user\",\"extra\":\"keep\",\"message\":{\"role\":\"user\",\"meta\":\"m\",\"content\":[{\"type\":\"text\",\"cache_control\":{\"type\":\"ephemeral\"},\"text\":\"" + delivered_json + "继续\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}}]}}\n"
+
+  let out = claude_prompt_with_resume_lost(raw_prompt, input, true)
+  let parsed = match base_codec::json_parse(out.trim()) {
+    Ok(j) => j
+    Err(e) => panic("updated prompt must be valid JSON: " + e + " raw=" + out)
+  }
+  debug_assert(field(parsed, "extra") == "keep", "preserves outer fields")
+  debug_assert(field(prop(parsed, "message"), "meta") == "m", "preserves message fields")
+  let blocks = values(prop(prop(parsed, "message"), "content"))
+  debug_assert(blocks.length() == 2, "preserves both text and image blocks")
+  debug_assert(field(prop(blocks[0], "cache_control"), "type") == "ephemeral", "preserves extra text block fields")
+  let text0 = field(blocks[0], "text")
+  debug_assert(text0.starts_with(delivered), "delivery line stays at start: " + text0)
+  debug_assert(rsd_count_substr(text0, "Your earlier conversation could not be restored") == 1, "resume-lost note appears once: " + text0)
+  debug_assert(rsd_count_substr(text0, "This chat is long") == 1, "long-chat note appears once: " + text0)
+  debug_assert(text0.contains("session_history with chat s-f33"), "names session_history chat key: " + text0)
+  debug_assert(text0.contains("chat_history for CHAT/f33-1"), "names chat_history thread: " + text0)
+  // non-ui: test fixture user message
+  debug_assert(text0.ends_with("\n\n继续"), "preserves original user text after note: " + text0)
+  debug_assert(field(blocks[1], "type") == "image", "image block preserved")
+  debug_assert(field(prop(blocks[1], "source"), "data") == "AAAA", "image payload preserved")
+
+  // Idempotent on second call.
+  debug_assert(claude_prompt_with_resume_lost(out, input, true) == out, "claude_prompt_with_resume_lost must be idempotent")
+  // compact=true leaves prompt untouched.
+  let compact_in = RunnerInput::{ ..input, compact: true }
+  debug_assert(claude_prompt_with_resume_lost(raw_prompt, compact_in, true) == raw_prompt, "compact prompt unchanged")
+  // resume_lost=false leaves prompt untouched.
+  debug_assert(claude_prompt_with_resume_lost(raw_prompt, input, false) == raw_prompt, "resume_lost=false unchanged")
+  // already_has_long avoids duplicating long-chat reminder when the exact told_long_chat paragraph leads.
+  let real_long = "This chat is long (21 messages), and most of it is no longer in front of you. Before you go on, read back what people said in it (chat_history for CHAT/f33-1, older pages with before): their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
+  // non-ui: test fixture user message
+  let with_long = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + real_long + "\\n\\n继续\"}]}}\n"
+  let out_long = claude_prompt_with_resume_lost(with_long, input, true)
+  debug_assert(rsd_count_substr(out_long, "Your earlier conversation could not be restored") == 1, "with_long includes resume-lost once")
+  debug_assert(rsd_count_substr(out_long, "This chat is long") == 1, "already_has_long must not duplicate long-chat note: " + out_long)
+  debug_assert(claude_prompt_with_resume_lost(out_long, input, true) == out_long, "out_long must be idempotent")
+
+  // Quoted system phrase in user text must NOT suppress injection.
+  // non-ui: test fixture user message
+  let quoted_lost = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + "日志里的 Your earlier conversation could not be restored 是什么意思？\"}]}}\n"
+  let out_quoted_lost = claude_prompt_with_resume_lost(quoted_lost, input, true)
+  let q_lost_text = field(values(prop(prop(match base_codec::json_parse(out_quoted_lost.trim()) { Ok(j) => j; Err(e) => panic(e) }, "message"), "content"))[0], "text")
+  debug_assert(q_lost_text.starts_with(delivered), "quoted lost keeps delivery header")
+  debug_assert(rsd_count_substr(q_lost_text, "Your earlier conversation could not be restored") == 2, "quoted lost still prepends full resume-lost note: " + q_lost_text)
+  debug_assert(rsd_count_substr(q_lost_text, "This chat is long") == 1, "quoted lost still prepends full long-chat note: " + q_lost_text)
+  // non-ui: test fixture user message
+  debug_assert(q_lost_text.ends_with("\n\n日志里的 Your earlier conversation could not be restored 是什么意思？"), "quoted lost keeps body: " + q_lost_text)
+
+  // Quoted or abbreviated long-chat phrasing must NOT suppress full told_long_chat + told_resume_lost.
+  // non-ui: test fixture user message
+  let quoted_long = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + "为什么提示 This chat is long？\"}]}}\n"
+  let out_quoted_long = claude_prompt_with_resume_lost(quoted_long, input, true)
+  debug_assert(rsd_count_substr(out_quoted_long, "Your earlier conversation could not be restored") == 1, "quoted long injects resume-lost")
+  debug_assert(rsd_count_substr(out_quoted_long, "This chat is long") == 2, "quoted long injects full long-chat note: " + out_quoted_long)
+
+  // non-ui: test fixture user message
+  let short_long = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + "This chat is long (21 messages).\\n\\n继续\"}]}}\n"
+  let out_short_long = claude_prompt_with_resume_lost(short_long, input, true)
+  debug_assert(rsd_count_substr(out_short_long, "Your earlier conversation could not be restored") == 1, "short long injects resume-lost")
+  debug_assert(rsd_count_substr(out_short_long, "This chat is long") == 2, "short long injects full long-chat note: " + out_short_long)
+
+  // Different session key or thread in the leading resume-lost note must NOT suppress s-f33 / CHAT/f33-1 injection.
+  let other_key_note = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: session_history with chat s-other (the latest entries first; older ones with before), and chat_history for CHAT/f33-1."
+  let other_key_prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + other_key_note + "\"}]}}\n"
+  let out_other_key = claude_prompt_with_resume_lost(other_key_prompt, input, true)
+  debug_assert(out_other_key.contains("session_history with chat s-f33") && rsd_count_substr(out_other_key, "Your earlier conversation could not be restored") == 2, "other session key must not suppress injection: " + out_other_key)
+
+  let other_thread_note = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: session_history with chat s-f33 (the latest entries first; older ones with before), and chat_history for CHAT/other-1."
+  let other_thread_prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + delivered_json + other_thread_note + "\"}]}}\n"
+  let out_other_thread = claude_prompt_with_resume_lost(other_thread_prompt, input, true)
+  debug_assert(out_other_thread.contains("chat_history for CHAT/f33-1.") && rsd_count_substr(out_other_thread, "Your earlier conversation could not be restored") == 2, "other thread must not suppress injection: " + out_other_thread)
+
+  // Verbatim expected_full in content[1] (after content[0] text) must NOT suppress injection into content[0].
+  let expected_full = acp_resume_lost_from_disk(data, "s-f33", already_has_long=false)
+  let second_block_prompt = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("user")),
+    ("message", base_codec::json_obj([
+      ("role", base_codec::json_str("user")),
+      ("content", base_codec::json_arr([
+        // non-ui: test fixture user message
+        base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(delivered + "继续"))]),
+        base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(expected_full))]),
+      ])),
+    ])),
+  ])) + "\n"
+  let out_second = claude_prompt_with_resume_lost(second_block_prompt, input, true)
+  let second_blocks = values(prop(prop(match base_codec::json_parse(out_second.trim()) { Ok(j) => j; Err(e) => panic(e) }, "message"), "content"))
+  debug_assert(second_blocks.length() == 2, "keeps both text blocks")
+  debug_assert(rsd_count_substr(field(second_blocks[0], "text"), "Your earlier conversation could not be restored") == 1, "content[0] still gets resume-lost note")
+  debug_assert(field(second_blocks[1], "text") == expected_full, "content[1] preserved verbatim")
+
+  // Pure image message inserts text note at front, keeps image block intact, and is idempotent.
+  let pure_img = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"BBBB\"}}]}}\n"
+  let out_img = claude_prompt_with_resume_lost(pure_img, input, true)
+  let img_blocks = values(prop(prop(match base_codec::json_parse(out_img.trim()) { Ok(j) => j; Err(e) => panic(e) }, "message"), "content"))
+  debug_assert(img_blocks.length() == 2, "pure image gets prepended text block")
+  debug_assert(field(img_blocks[0], "type") == "text" && rsd_count_substr(field(img_blocks[0], "text"), "Your earlier conversation could not be restored") == 1, "prepended text block has note")
+  debug_assert(field(img_blocks[1], "type") == "image" && field(prop(img_blocks[1], "source"), "data") == "BBBB", "pure image block preserved")
+  debug_assert(claude_prompt_with_resume_lost(out_img, input, true) == out_img, "pure image output must be idempotent")
+
+  // Short-chat output is also idempotent; terminal clause matches only when key and threads match.
+  let short_data = root + "/short-data"
+  f33_seed_chat_db(short_data, cwd, home, 0)
+  let short_in = RunnerInput::{ ..input, data: short_data }
+  let out_short = claude_prompt_with_resume_lost(raw_prompt, short_in, true)
+  debug_assert(rsd_count_substr(out_short, "Your earlier conversation could not be restored") == 1, "short chat injects note once")
+  debug_assert(!out_short.contains("This chat is long"), "short chat omits long-chat note")
+  debug_assert(claude_prompt_with_resume_lost(out_short, short_in, true) == out_short, "short chat output must be idempotent")
+  let exp_short = acp_resume_lost_from_disk(short_data, "s-f33", already_has_long=false)
+  let term_ok = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: this session began in a terminal, and what was said there is in /t/1.jsonl (its runtime's own transcript: read it from its end); session_history with chat s-f33 (the latest entries first; older ones with before), and chat_history for CHAT/f33-1."
+  let term_bad_key = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: this session began in a terminal, and what was said there is in /t/1.jsonl (its runtime's own transcript: read it from its end); session_history with chat s-other (the latest entries first; older ones with before), and chat_history for CHAT/f33-1."
+  let term_empty_path = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: this session began in a terminal, and what was said there is in  (its runtime's own transcript: read it from its end); session_history with chat s-f33 (the latest entries first; older ones with before), and chat_history for CHAT/f33-1."
+  debug_assert(claude_is_resume_lost_note(term_ok, exp_short, "s-f33"), "terminal clause with matching key and threads accepted")
+  debug_assert(!claude_is_resume_lost_note(term_bad_key, exp_short, "s-f33"), "terminal clause with wrong key rejected")
+  debug_assert(!claude_is_resume_lost_note(term_empty_path, exp_short, "s-f33"), "terminal clause with empty path rejected")
+
+  base_in.inbox.release(w)
+  base_in.sessions.release(w)
+  base_in.events.release(w)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "F-33: resolve_claude_resume_spec returns false for Found and deterministic ReadError (projects is a file)" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("f33-readerr")
+  let data = root + "/data"
+  let found_home = root + "/found-home"
+  let err_home = root + "/err-home"
+  let old_cwd = root + "/old-work"
+  let new_cwd = root + "/new-work"
+  debug_assert(station_sys::mkdir_p(found_home) && station_sys::mkdir_p(err_home) && station_sys::mkdir_p(old_cwd) && station_sys::mkdir_p(new_cwd), "mkdir f33-readerr")
+  let old_real = station_sys::realpath(old_cwd).unwrap_or(old_cwd)
+  let old_proj = match locate::claude_project(old_real) { Some(p) => p; None => panic("old claude_project") }
+  debug_assert(station_sys::mkdir_p(found_home + "/projects/" + old_proj), "mkdir old_proj")
+  rsd_write(found_home + "/projects/" + old_proj + "/sess-moved.jsonl", "{\"type\":\"user\",\"text\":\"ok\"}\n")
+  // Deterministic ReadError across root/Linux/macOS: `<home>/projects` is a regular file, not a directory.
+  rsd_write(err_home + "/projects", "not-a-directory\n")
+
+  let base_in = warm_input("sess-missing")
+  let input = RunnerInput::{ ..base_in, data: data, key: "s-f33", profile_home: err_home }
+  // non-ui: test fixture user message
+  let prompt = user_line("继续")
+
+  let found_spec_in = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Claude), cwd: new_cwd, args: ["--resume", "sess-moved"], env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-moved")] }
+  let (found_spec, found_lost) = resolve_claude_resume_spec(w, found_spec_in, found_home)
+  debug_assert(!found_lost, "Found must return resume_lost=false")
+  debug_assert(f33_arg_value(found_spec.args, "--resume") == Some("sess-moved"), "Found keeps --resume")
+  debug_assert(!claude_prompt_with_resume_lost(prompt, input, found_lost).contains("Your earlier conversation could not be restored"), "Found does not inject note")
+
+  let err_spec_in = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Claude), cwd: new_cwd, args: ["--resume", "sess-missing"], env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-missing")] }
+  let (err_spec, err_lost) = resolve_claude_resume_spec(w, err_spec_in, err_home)
+  debug_assert(!err_lost, "ReadError must NOT be treated as Missing")
+  debug_assert(f33_arg_value(err_spec.args, "--resume") == Some("sess-missing"), "ReadError keeps --resume")
+  debug_assert(f33_arg_value(err_spec.args, "--session-id").is_none(), "ReadError must not rewrite to --session-id")
+  debug_assert(!claude_prompt_with_resume_lost(prompt, input, err_lost).contains("Your earlier conversation could not be restored"), "ReadError does not inject note")
+
+  base_in.inbox.release(w)
+  base_in.sessions.release(w)
+  base_in.events.release(w)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "F-33: warm claude_agent refuses compact while resume_lost is pending, recovers across rebuild, and injects over quoted text" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("f33-warm")
+  let data = root + "/data"
+  let home = root + "/claude-home"
+  let cwd = root + "/ws"
+  debug_assert(station_sys::mkdir_p(home) && station_sys::mkdir_p(cwd), "mkdir f33-warm")
+  f33_seed_chat_db(data, cwd, home, 0)
+
+  // Process 1: prewarmed empty turn, then /compact must be refused without writing or emitting RuntimeId.
+  let writes1 : Array[String] = []
+  let offsets1 : Array[Int64] = []
+  let base_in1 = warm_input("sess-missing")
+  let input1 = RunnerInput::{ ..base_in1, data: data, key: "s-f33", profile_home: home }
+  let spec_missing = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Claude),
+    cwd: cwd,
+    args: ["--resume", "sess-missing"],
+    env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-missing")],
+  }
+  let (_, lost1) = resolve_claude_resume_spec(w, spec_missing, home)
+  debug_assert(lost1, "missing transcript reports resume_lost=true for process 1")
+  let agent1 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"warm\"}\n".to_bytes()], offsets1, writes1), None, true, "11111111-2222-4333-8444-555555555551", resume_lost=lost1)
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost must not be leavable initially")
+  debug_assert((agent1.turn)(WarmTurn::{ mar: None, input: input1, prompt: "", warm_only: true }, []).is_ok(), "warm_only empty turn")
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost remains non-leavable after warm_only")
+  // Drain any RuntimeId emitted by the preceding warm_only result so we assert /compact itself emits nothing.
+  let _ = rdl_drain_requests(input1.sessions)
+  let compact_in1 = RunnerInput::{ ..input1, compact: true, turn: "t-compact-refused" }
+  match (agent1.turn)(WarmTurn::{ mar: None, input: compact_in1, prompt: user_line("/compact"), warm_only: false }, []) {
+    Err(e) => debug_assert(e == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR, "expected compact refusal, got: " + e)
+    Ok(_) => panic("compact on pending resume_lost must be refused")
+  }
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost remains non-leavable after refused compact")
+  debug_assert(writes1.length() == 0, "refused compact must write nothing to child stdin")
+  let after_compact_reqs = rdl_drain_requests(input1.sessions)
+  debug_assert(after_compact_reqs.length() == 0, "refused compact must emit no session requests")
+  // Graceful station handover with pending resume_lost must close the runner, never leave it for adoption.
+  let leave_tok = host_runtime::CancelToken::new()
+  let stop_tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(leave_tok)
+  host_runtime::cancel(stop_tok)
+  let leave_calls = [0]
+  let close_calls = [0]
+  let leave_base = warm_input("sess-missing")
+  let leave_in = RunnerInput::{ ..leave_base, data: data, key: "s-f33", profile_home: home }
+  let (_, left_on_stop, exited_on_stop) = warm_session_run(
+    stop_tok,
+    leave_tok,
+    WarmTurn::{ mar: None, input: leave_in, prompt: "", warm_only: true },
+    agent1,
+    Channel::new(1),
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn() -> Unit {},
+    fn(ib : host_runtime::Mailbox[String]) -> Unit { ib.release(w) },
+    fn() -> Unit { leave_calls[0] = leave_calls[0] + 1 },
+    fn() -> Bool { close_calls[0] = close_calls[0] + 1; true },
+  )
+  debug_assert(!left_on_stop && exited_on_stop, "pending resume_lost must force left=false and exited=true")
+  debug_assert(leave_calls[0] == 0 && close_calls[0] == 1, "handover must call close_link once and never leave_link")
+  leave_base.sessions.release(w)
+  leave_base.events.release(w)
+
+  // Process 2: rebuild from the preserved missing resume id; first real message quotes the system phrase
+  // yet still receives the note once and reports fresh RuntimeId; second message omits the note;
+  // compact AFTER the first real message succeeds normally.
+  let fresh_uuid = "11111111-2222-4333-8444-555555555555"
+  let (rebuilt_spec, lost2) = resolve_claude_resume_spec(w, spec_missing, home)
+  debug_assert(lost2 && f33_arg_value(rebuilt_spec.args, "--session-id").is_some(), "rebuilt process still falls back from missing id")
+  let chunks2 = [
+    ("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"" + fresh_uuid + "\"}\n{\"type\":\"result\",\"result\":\"one\"}\n").to_bytes(),
+    "{\"type\":\"result\",\"result\":\"two\"}\n".to_bytes(),
+    "{\"type\":\"result\",\"result\":\"compacted\"}\n".to_bytes(),
+  ]
+  let offsets2 : Array[Int64] = []
+  let writes2 : Array[String] = []
+  let base_in2 = warm_input("sess-missing")
+  let input2 = RunnerInput::{ ..base_in2, data: data, key: "s-f33", profile_home: home }
+  let agent2 = claude_agent(w, frame_io(chunks2, offsets2, writes2), None, true, fresh_uuid, resume_lost=lost2)
+  debug_assert(!(agent2.leavable)(), "rebuilt agent starts non-leavable while resume_lost is pending")
+  let first_in = RunnerInput::{ ..input2, turn: "t-1" }
+  // non-ui: test fixture user message
+  debug_assert((agent2.turn)(WarmTurn::{ mar: None, input: first_in, prompt: user_line("引用 Your earlier conversation could not be restored"), warm_only: false }, []).is_ok(), "first real turn")
+  debug_assert((agent2.leavable)(), "rebuilt agent becomes leavable after first real turn injects note")
+  let second_in = RunnerInput::{ ..input2, turn: "t-2" }
+  // non-ui: test fixture user message
+  debug_assert((agent2.turn)(WarmTurn::{ mar: None, input: second_in, prompt: user_line("下一步"), warm_only: false }, []).is_ok(), "second turn")
+  let compact_after = RunnerInput::{ ..input2, compact: true, turn: "t-compact-ok" }
+  debug_assert((agent2.turn)(WarmTurn::{ mar: None, input: compact_after, prompt: user_line("/compact"), warm_only: false }, []).is_ok(), "compact after first real turn succeeds")
+
+  debug_assert(writes2.length() == 3, "expected 3 writes (first, second, compact-after), got " + writes2.length().to_string())
+  debug_assert(rsd_count_substr(writes2[0], "Your earlier conversation could not be restored") == 2, "first turn still injects note over quoted phrase: " + writes2[0])
+  debug_assert(writes2[0].contains("session_history with chat s-f33"), "first turn names session_history: " + writes2[0])
+  debug_assert(writes2[0].contains("chat_history for CHAT/f33-1"), "first turn names chat_history: " + writes2[0])
+  debug_assert(!writes2[1].contains("Your earlier conversation could not be restored"), "second turn omits note: " + writes2[1])
+  // non-ui: test fixture user message
+  debug_assert(writes2[1].contains("下一步"), "second turn preserves text: " + writes2[1])
+  debug_assert(writes2[2] == user_line("/compact"), "compact after first turn writes untouched /compact: " + writes2[2])
+
+  let mut saw_runtime_id = false
+  for req in rdl_drain_requests(input2.sessions) {
+    match req {
+      RuntimeId(k, _, rid) if k == "s-f33" && rid == fresh_uuid => saw_runtime_id = true
+      _ => ()
+    }
+  }
+  debug_assert(saw_runtime_id, "warm claude_agent reports fresh RuntimeId")
+
+  // Contrast: resume_lost=false never injects the note.
+  let writes3 : Array[String] = []
+  let offsets3 : Array[Int64] = []
+  let base_in3 = warm_input("sess-moved")
+  let input3 = RunnerInput::{ ..base_in3, data: data, key: "s-f33", profile_home: home }
+  let agent3 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"ok\"}\n".to_bytes()], offsets3, writes3), None, true, "sess-moved", resume_lost=false)
+  // non-ui: test fixture user message
+  debug_assert((agent3.turn)(WarmTurn::{ mar: None, input: input3, prompt: user_line("继续"), warm_only: false }, []).is_ok(), "non-lost turn")
+  debug_assert(writes3.length() == 1 && !writes3[0].contains("Your earlier conversation could not be restored"), "resume_lost=false omits note")
+
+  base_in1.inbox.release(w)
+  base_in1.sessions.release(w)
+  base_in1.events.release(w)
+  base_in2.inbox.release(w)
+  base_in2.sessions.release(w)
+  base_in2.events.release(w)
+  base_in3.inbox.release(w)
+  base_in3.sessions.release(w)
+  base_in3.events.release(w)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "F-33: warm claude_agent clears resume_lost only after first write succeeds" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("f33-warm-write-clear")
+  let data = root + "/data"
+  let home = root + "/home"
+  let cwd = root + "/work"
+  debug_assert(station_sys::mkdir_p(home) && station_sys::mkdir_p(cwd), "mkdir f33-warm-write-clear")
+  f33_seed_chat_db(data, cwd, home, 0)
+  let fresh_uuid = "11111111-2222-4333-8444-555555555556"
+
+  // 1. First write fails while station triggers handover (leave cancelled inside write):
+  // pending_resume_lost must remain true so warm_session_run closes the runner instead of leaving it.
+  let write_attempts = [0]
+  let fail_stop = host_runtime::CancelToken::new()
+  let fail_leave = host_runtime::CancelToken::new()
+  let fail_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit,String] {
+      write_attempts[0] = write_attempts[0] + 1
+      host_runtime::cancel(fail_leave)
+      Err("write timeout")
+    },
+    read: fn() -> Result[AgentOutput,String] {
+      panic("read must not be called when first write fails")
+    },
+    consumed: fn(_ : Int64) -> Unit {},
+    pid: 0,
+  }
+  let fail_base = warm_input("sess-missing")
+  let fail_in = RunnerInput::{ ..fail_base, data: data, key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
+  let fail_agent = claude_agent(w, fail_io, None, true, fresh_uuid, resume_lost=true)
+  let leave_calls = [0]
+  let close_calls = [0]
+  let fail_told : Channel[String] = Channel::new(1)
+  // non-ui: test fixture user message
+  let (_, left, exited) = warm_session_run(
+    fail_stop,
+    fail_leave,
+    WarmTurn::{ mar: None, input: fail_in, prompt: user_line("继续"), warm_only: false },
+    fail_agent,
+    fail_told,
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn() -> Unit {},
+    fn(ib : host_runtime::Mailbox[String]) -> Unit { ib.release(w) },
+    fn() -> Unit { leave_calls[0] = leave_calls[0] + 1 },
+    fn() -> Bool { close_calls[0] = close_calls[0] + 1; true },
+  )
+  debug_assert(write_attempts[0] == 1, "expected exactly 1 write attempt, got " + write_attempts[0].to_string())
+  debug_assert(!(fail_agent.leavable)(), "agent must remain non-leavable after first write failure")
+  debug_assert(!left && exited, "write failure during handover must force left=false and exited=true")
+  debug_assert(leave_calls[0] == 0 && close_calls[0] == 1, "handover after failed write must call close_link once and never leave_link")
+  let mut ended_count = 0
+  let mut ended_ok = false
+  for req in rdl_drain_requests(fail_in.sessions) {
+    match req {
+      Written(_, _) => panic("failed first write must not emit Written")
+      RuntimeId(_, _, rid) => panic("failed first write must not emit RuntimeId: " + rid)
+      Ended(k, t, err, _) => {
+        ended_count = ended_count + 1
+        ended_ok = k == "s-f33" && t == "t-write-fail" && err == Some("station stopped")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(ended_count == 1 && ended_ok, "expected exactly 1 Ended(s-f33, t-write-fail, Some(station stopped))")
+  fail_base.inbox.release(w)
+  fail_base.sessions.release(w)
+  fail_base.events.release(w)
+
+  // 2. First write succeeds then read fails: pending_resume_lost clears after the write, so turn 2 does not re-inject.
+  let rf_writes : Array[String] = []
+  let rf_io = AgentIo::{
+    write: fn(s : String) -> Result[Unit,String] {
+      rf_writes.push(s)
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput,String] {
+      Err("read broken")
+    },
+    consumed: fn(_ : Int64) -> Unit {},
+    pid: 0,
+  }
+  let rf_base = warm_input("sess-missing")
+  let rf_in = RunnerInput::{ ..rf_base, data: data, key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }
+  let rf_agent = claude_agent(w, rf_io, None, true, fresh_uuid, resume_lost=true)
+  // non-ui: test fixture user message
+  debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in, prompt: user_line("继续"), warm_only: false }, []).is_err(), "read failure must return Err on turn 1")
+  debug_assert((rf_agent.leavable)(), "agent must become leavable once first write succeeded")
+  debug_assert(rf_writes.length() == 1 && rf_writes[0].contains("Your earlier conversation could not be restored"), "turn 1 must write resume-lost note once")
+  let mut written_count = 0
+  let mut written_ok = false
+  for req in rdl_drain_requests(rf_in.sessions) {
+    match req {
+      Written(k, t) => {
+        written_count = written_count + 1
+        written_ok = k == "s-f33" && t == "t-read-fail"
+      }
+      RuntimeId(_, _, rid) => panic("read failure before init must not emit RuntimeId: " + rid)
+      _ => ()
+    }
+  }
+  debug_assert(written_count == 1 && written_ok, "expected exactly 1 Written(s-f33, t-read-fail)")
+  let rf_in2 = RunnerInput::{ ..rf_in, turn: "t-read-fail-2" }
+  // non-ui: test fixture user message
+  debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in2, prompt: user_line("再试"), warm_only: false }, []).is_err(), "read failure must return Err on turn 2")
+  debug_assert(rf_writes.length() == 2 && !rf_writes[1].contains("Your earlier conversation could not be restored"), "turn 2 must not re-inject resume-lost note")
+  rf_base.inbox.release(w)
+  rf_base.sessions.release(w)
+  rf_base.events.release(w)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "F-33: direct run_child_typed injects resume-lost only when transcript is missing (not Found or ReadError)" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = rsd_tmp("f33-direct")
+  let data = root + "/data"
+  let missing_home = root + "/missing-home"
+  let found_home = root + "/found-home"
+  let err_home = root + "/err-home"
+  let old_cwd = root + "/old-work"
+  let new_cwd = root + "/new-work"
+  debug_assert(station_sys::mkdir_p(missing_home) && station_sys::mkdir_p(found_home) && station_sys::mkdir_p(err_home) && station_sys::mkdir_p(old_cwd) && station_sys::mkdir_p(new_cwd), "mkdir f33-direct")
+  f33_seed_chat_db(data, new_cwd, missing_home, 0)
+  let old_real = station_sys::realpath(old_cwd).unwrap_or(old_cwd)
+  let old_proj = match locate::claude_project(old_real) { Some(p) => p; None => panic("old claude_project") }
+  debug_assert(station_sys::mkdir_p(found_home + "/projects/" + old_proj), "mkdir found old_proj")
+  rsd_write(found_home + "/projects/" + old_proj + "/sess-moved.jsonl", "{\"type\":\"user\",\"text\":\"ok\"}\n")
+  rsd_write(err_home + "/projects", "not-a-directory\n")
+
+  let run_case = fn(tag : String, home : String, resume_id : String) -> (String, String, String, Array[Request]) {
+    let args_file = root + "/" + tag + ".args"
+    let stdin_file = root + "/" + tag + ".stdin"
+    let env_file = root + "/" + tag + ".env"
+    let script_path = root + "/" + tag + ".sh"
+    let script = "#!/bin/sh\nset -e\n" +
+    "printf '%s\\n' \"$@\" > '" + args_file + "'\n" +
+    "printf '%s' \"$STILLFAIL_RUNTIME_SESSION_ID\" > '" + env_file + "'\n" +
+    "IFS= read -r line || true\n" +
+    "printf '%s\\n' \"$line\" > '" + stdin_file + "'\n" +
+    "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\"}\\n' \"$STILLFAIL_RUNTIME_SESSION_ID\"\n" +
+    "printf '{\"type\":\"result\",\"result\":\"ok\"}\\n'\n"
+    debug_assert(station_sys::write_file_mode(script_path, script.to_bytes(), 493, false), "write fake claude script " + tag)
+    let base_in = warm_input(resume_id)
+    let input = RunnerInput::{ ..base_in, data: data, key: "s-f33", profile_home: home }
+    let spec = station_drivers::DriverLaunchSpec::{
+      ..warm_spec(station_drivers::RuntimeKind::Claude),
+      program: script_path,
+      cwd: new_cwd,
+      args: ["--resume", resume_id],
+      env: [("STILLFAIL_RUNTIME_SESSION_ID", resume_id)],
+    }
+    // non-ui: test fixture user message
+    match run_child_typed(w, spec, user_line("继续"), host_runtime::CancelToken::new(), input) {
+      Ok(_) => ()
+      Err((_, e)) => panic("run_child_typed " + tag + " failed: " + e)
+    }
+    let got_args = match station_sys::read_file_strict(args_file) { Ok(b) => b.to_string(); Err(_) => panic("read args " + tag) }
+    let got_stdin = match station_sys::read_file_strict(stdin_file) { Ok(b) => b.to_string(); Err(_) => panic("read stdin " + tag) }
+    let got_env = match station_sys::read_file_strict(env_file) { Ok(b) => b.to_string(); Err(_) => panic("read env " + tag) }
+    let reqs = rdl_drain_requests(input.sessions)
+    base_in.inbox.release(w)
+    base_in.sessions.release(w)
+    base_in.events.release(w)
+    (got_args, got_stdin, got_env, reqs)
+  }
+
+  // 0. Missing transcript + compact=true -> refused immediately without spawning child or emitting RuntimeId.
+  let compact_marker = root + "/compact.spawned"
+  let compact_script = root + "/compact.sh"
+  debug_assert(station_sys::write_file_mode(compact_script, ("#!/bin/sh\necho spawned > '" + compact_marker + "'\n").to_bytes(), 493, false), "write compact marker script")
+  let cbase_in = warm_input("sess-missing")
+  let cinput = RunnerInput::{ ..cbase_in, compact: true, data: data, key: "s-f33", profile_home: missing_home }
+  let cspec = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Claude),
+    program: compact_script,
+    cwd: new_cwd,
+    args: ["--resume", "sess-missing"],
+    env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-missing")],
+  }
+  match run_child_typed(w, cspec, user_line("/compact"), host_runtime::CancelToken::new(), cinput) {
+    Err((_, e)) => debug_assert(e == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR, "direct compact refusal error: " + e)
+    Ok(_) => panic("direct run_child_typed must refuse compact when transcript is missing")
+  }
+  debug_assert(station_sys::stat_raw(compact_marker).is_none(), "direct compact refusal must not spawn fake Claude script")
+  for req in rdl_drain_requests(cinput.sessions) {
+    match req {
+      RuntimeId(_, _, rid) => panic("direct compact refusal must not emit RuntimeId: " + rid)
+      _ => ()
+    }
+  }
+  cbase_in.inbox.release(w)
+  cbase_in.sessions.release(w)
+  cbase_in.events.release(w)
+
+  // 1. Missing transcript -> --session-id <fresh>, env updated, stdin has resume-lost note once.
+  let (miss_args, miss_stdin, miss_env, miss_reqs) = run_case("missing", missing_home, "sess-missing")
+  let miss_arg_lines = miss_args.trim().split("\n")
+  debug_assert(!miss_arg_lines.contains("--resume"), "missing must not pass --resume: " + miss_args)
+  let miss_sid = match f33_arg_value(miss_arg_lines.to_imm(), "--session-id") { Some(s) => s; None => panic("missing must pass --session-id: " + miss_args) }
+  debug_assert(station_drivers::is_valid_uuid_v4(miss_sid) && miss_sid != "sess-missing", "missing fresh UUID v4: " + miss_sid)
+  debug_assert(miss_env == miss_sid, "missing env matches --session-id: " + miss_env)
+  debug_assert(rsd_count_substr(miss_stdin, "Your earlier conversation could not be restored") == 1, "missing stdin has note once: " + miss_stdin)
+  debug_assert(miss_stdin.contains("session_history with chat s-f33"), "missing stdin names session_history: " + miss_stdin)
+  debug_assert(miss_stdin.contains("chat_history for CHAT/f33-1"), "missing stdin names chat_history: " + miss_stdin)
+  // non-ui: test fixture user message
+  debug_assert(miss_stdin.contains("继续"), "missing stdin preserves user text: " + miss_stdin)
+  let mut saw_miss_rid = false
+  for req in miss_reqs {
+    match req {
+      RuntimeId(k, _, rid) if k == "s-f33" && rid == miss_sid => saw_miss_rid = true
+      _ => ()
+    }
+  }
+  debug_assert(saw_miss_rid, "missing run_child_typed reports fresh RuntimeId")
+
+  // 2. Cross-cwd Found transcript -> keeps --resume sess-moved, no resume-lost note.
+  let (found_args, found_stdin, _, _) = run_case("found", found_home, "sess-moved")
+  let found_arg_lines = found_args.trim().split("\n")
+  debug_assert(f33_arg_value(found_arg_lines.to_imm(), "--resume") == Some("sess-moved"), "found keeps --resume sess-moved: " + found_args)
+  debug_assert(!found_stdin.contains("Your earlier conversation could not be restored"), "found omits resume-lost note: " + found_stdin)
+
+  // 3. ReadError (`projects` is a regular file) -> keeps --resume sess-missing, no resume-lost note.
+  let (err_args, err_stdin, _, _) = run_case("readerr", err_home, "sess-missing")
+  let err_arg_lines = err_args.trim().split("\n")
+  debug_assert(f33_arg_value(err_arg_lines.to_imm(), "--resume") == Some("sess-missing"), "readerr keeps --resume sess-missing: " + err_args)
+  debug_assert(!err_stdin.contains("Your earlier conversation could not be restored"), "readerr omits resume-lost note: " + err_stdin)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover, refuses compact, and handles queued compact race" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = rsd_tmp("f33-warm-start")
+  let data = root + "/data"
+  let missing_home = root + "/missing-home"
+  let cwd = root + "/ws"
+  debug_assert(station_sys::mkdir_p(missing_home) && station_sys::mkdir_p(cwd), "mkdir f33-warm-start")
+  f33_seed_chat_db(data, cwd, missing_home, 0)
+
+  let runners = station_drivers::runners_dir(data, "/")
+  let runner_id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-f33")
+  let owner1 = wt_test_owner(data)
+  let args_file = root + "/warm.args"
+  let stdin_file = root + "/warm.stdin"
+  let env_file = root + "/warm.env"
+  let spawn_marker = root + "/warm.spawned"
+  let script_path = root + "/warm-claude.sh"
+  let script = "#!/bin/sh\nset -e\n" +
+  "echo spawned > '" + spawn_marker + "'\n" +
+  "printf '%s\\n' \"$@\" > '" + args_file + "'\n" +
+  "printf '%s' \"$STILLFAIL_RUNTIME_SESSION_ID\" > '" + env_file + "'\n" +
+  "IFS= read -r line || true\n" +
+  "printf '%s\\n' \"$line\" > '" + stdin_file + "'\n" +
+  "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\"}\\n' \"$STILLFAIL_RUNTIME_SESSION_ID\"\n" +
+  "printf '{\"type\":\"result\",\"result\":\"ok\"}\\n'\n" +
+  "read -r _next || true\n"
+  debug_assert(station_sys::write_file_mode(script_path, script.to_bytes(), 493, false), "write warm fake claude script")
+  let spec = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Claude),
+    program: script_path,
+    cwd: cwd,
+    args: ["--resume", "sess-missing"],
+    env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-missing")],
+  }
+
+  // 1. owner1 warm_only prewarm on missing transcript must skip spawn, leave nothing behind, and emit only WarmClosed.
+  let wbase = warm_input("sess-missing")
+  let win = RunnerInput::{ ..wbase, compact: false, data: data, key: "s-f33", turn: "", profile_home: missing_home }
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner1, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: win, prompt: "", warm_only: true }) {
+      Ok(_) => ()
+      Err(e) => panic("warm_start warm_only setup failed: " + e)
+    }
+    let slot = owner1.warm["s-f33"]
+    let mut saw_closed = false
+    while true {
+      match win.sessions.recv_timeout(5000L) {
+        Ok(Some(WarmClosed(k, _, _))) if k == "s-f33" => {
+          saw_closed = true
+          break
+        }
+        Ok(Some(RuntimeId(_, _, rid))) => panic("warm_start warm_only skip must not emit RuntimeId: " + rid)
+        Ok(Some(Ended(_, _, why, _))) => panic("warm_start warm_only skip must not emit Ended: " + why.unwrap_or("ok"))
+        Ok(Some(_)) => ()
+        _ => panic("missing WarmClosed after skipped warm_only")
+      }
+    }
+    debug_assert(saw_closed, "warm_start warm_only emitted WarmClosed")
+    debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start warm_only exited cleanly without runner")
+    let _ = owner1.warm.remove("s-f33")
+  })
+  debug_assert(station_sys::stat_raw(spawn_marker).is_none(), "warm_start warm_only must not spawn fake Claude")
+  debug_assert(read_left_runner(runners, runner_id, true) is Ok(None), "no left runner after skipped warm_only")
+  wbase.sessions.release(w)
+  wbase.events.release(w)
+
+  // 2. Simulate Station restart (owner2 on same data dir): no left runner, compact=true is refused without spawn.
+  let owner2 = wt_test_owner(data)
+  debug_assert(read_left_runner(runners, runner_id, true) is Ok(None), "owner2 sees no left runner after restart")
+  let cbase = warm_input("sess-missing")
+  let cin = RunnerInput::{ ..cbase, compact: true, data: data, key: "s-f33", turn: "t-ws-compact", profile_home: missing_home }
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner2, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: cin, prompt: user_line("/compact"), warm_only: false }) {
+      Ok(_) => ()
+      Err(e) => panic("warm_start compact setup failed: " + e)
+    }
+    let slot = owner2.warm["s-f33"]
+    let mut saw_refusal = false
+    while true {
+      match cin.sessions.recv_timeout(5000L) {
+        Ok(Some(Ended(k, t, Some(err), _))) if k == "s-f33" && t == "t-ws-compact" && err == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR => {
+          saw_refusal = true
+          break
+        }
+        Ok(Some(RuntimeId(_, _, rid))) => panic("warm_start compact refusal must not emit RuntimeId: " + rid)
+        Ok(Some(Ended(_, _, other, _))) => panic("unexpected warm_start compact end: " + other.unwrap_or("ok"))
+        Ok(Some(_)) => ()
+        _ => panic("missing warm_start compact refusal")
+      }
+    }
+    debug_assert(saw_refusal, "warm_start refused compact with expected error")
+    debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start compact exited cleanly without runner")
+    let _ = owner2.warm.remove("s-f33")
+  })
+  debug_assert(station_sys::stat_raw(spawn_marker).is_none(), "warm_start compact refusal must not spawn fake Claude")
+  cbase.inbox.release(w)
+  cbase.sessions.release(w)
+  cbase.events.release(w)
+
+  // 3. Next real message unconditionally verifies run_child_typed recovery (never skipped even without STILLFAIL_RUNNER).
+  let d_args = root + "/post-restart-direct.args"
+  let d_stdin = root + "/post-restart-direct.stdin"
+  let d_env = root + "/post-restart-direct.env"
+  let d_script = root + "/post-restart-direct.sh"
+  let d_body = "#!/bin/sh\nset -e\n" +
+  "printf '%s\\n' \"$@\" > '" + d_args + "'\n" +
+  "printf '%s' \"$STILLFAIL_RUNTIME_SESSION_ID\" > '" + d_env + "'\n" +
+  "IFS= read -r line || true\n" +
+  "printf '%s\\n' \"$line\" > '" + d_stdin + "'\n" +
+  "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\"}\\n' \"$STILLFAIL_RUNTIME_SESSION_ID\"\n" +
+  "printf '{\"type\":\"result\",\"result\":\"ok\"}\\n'\n"
+  debug_assert(station_sys::write_file_mode(d_script, d_body.to_bytes(), 493, false), "write post-restart direct script")
+  let d_spec = station_drivers::DriverLaunchSpec::{ ..spec, program: d_script }
+  let dbase = warm_input("sess-missing")
+  let din = RunnerInput::{ ..dbase, compact: false, data: data, key: "s-f33", turn: "t-ws-direct-real", profile_home: missing_home }
+  // non-ui: test fixture user message
+  debug_assert(run_child_typed(w, d_spec, user_line("继续"), host_runtime::CancelToken::new(), din).is_ok(), "post-restart direct real turn")
+  let d_arg_lines = (match station_sys::read_file_strict(d_args) { Ok(b) => b.to_string(); Err(_) => panic("read direct args") }).trim().split("\n")
+  let d_got_stdin = match station_sys::read_file_strict(d_stdin) { Ok(b) => b.to_string(); Err(_) => panic("read direct stdin") }
+  let d_got_env = match station_sys::read_file_strict(d_env) { Ok(b) => b.to_string(); Err(_) => panic("read direct env") }
+  debug_assert(!d_arg_lines.contains("--resume"), "post-restart direct must not pass --resume")
+  let d_sid = match f33_arg_value(d_arg_lines.to_imm(), "--session-id") { Some(s) => s; None => panic("post-restart direct missing --session-id") }
+  debug_assert(station_drivers::is_valid_uuid_v4(d_sid) && d_sid != "sess-missing" && d_got_env == d_sid, "post-restart direct fresh UUID v4")
+  let mut d_saw_rid = false
+  for req in rdl_drain_requests(din.sessions) {
+    match req {
+      RuntimeId(k, _, rid) if k == "s-f33" && rid == d_sid => d_saw_rid = true
+      _ => ()
+    }
+  }
+  debug_assert(d_saw_rid, "post-restart direct reports fresh RuntimeId")
+  debug_assert(rsd_count_substr(d_got_stdin, "Your earlier conversation could not be restored") == 1, "post-restart direct injects note once")
+  dbase.inbox.release(w)
+  dbase.sessions.release(w)
+  dbase.events.release(w)
+
+  // 4. When STILLFAIL_RUNNER is set, also verify real warm_start spawn recovery on owner2.
+  match rl_runner_bin() {
+    None => ()
+    Some(bin) => {
+      let base2 = warm_input("sess-missing")
+      let in2 = RunnerInput::{ ..base2, compact: false, data: data, key: "s-f33", turn: "t-ws-real", profile_home: missing_home }
+      let mut saw_end = false
+      let mut saw_rid = ""
+      scope(w, fn(s : Scope) -> Unit {
+        // non-ui: test fixture user message
+        match warm_start(w, s, owner2, Map::new(), bin, spec, false, WarmTurn::{ mar: None, input: in2, prompt: user_line("继续"), warm_only: false }) {
+          Ok(_) => ()
+          Err(e) => panic("warm_start real failed: " + e)
+        }
+        let slot = owner2.warm["s-f33"]
+        while true {
+          match in2.sessions.recv_timeout(5000L) {
+            Ok(Some(RuntimeId(k, _, rid))) if k == "s-f33" => saw_rid = rid
+            Ok(Some(Ended(k, t, None, _))) if k == "s-f33" && t == "t-ws-real" => {
+              saw_end = true
+              break
+            }
+            Ok(Some(Ended(_, _, Some(err), _))) => panic("warm_start real turn failed: " + err)
+            Ok(Some(_)) => ()
+            _ => panic("missing warm_start real turn end")
+          }
+        }
+        host_runtime::cancel(slot.stop)
+        debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start real runner exited cleanly")
+        let _ = owner2.warm.remove("s-f33")
+      })
+      debug_assert(saw_end, "warm_start real turn completed")
+      let got_args = match station_sys::read_file_strict(args_file) { Ok(b) => b.to_string(); Err(_) => panic("read warm args") }
+      let got_stdin = match station_sys::read_file_strict(stdin_file) { Ok(b) => b.to_string(); Err(_) => panic("read warm stdin") }
+      let got_env = match station_sys::read_file_strict(env_file) { Ok(b) => b.to_string(); Err(_) => panic("read warm env") }
+      let arg_lines = got_args.trim().split("\n")
+      debug_assert(!arg_lines.contains("--resume"), "warm_start real must not pass --resume: " + got_args)
+      let sid = match f33_arg_value(arg_lines.to_imm(), "--session-id") { Some(s) => s; None => panic("warm_start real must pass --session-id: " + got_args) }
+      debug_assert(station_drivers::is_valid_uuid_v4(sid) && sid != "sess-missing", "warm_start fresh UUID v4: " + sid)
+      debug_assert(got_env == sid && saw_rid == sid, "warm_start env and RuntimeId match --session-id")
+      debug_assert(rsd_count_substr(got_stdin, "Your earlier conversation could not be restored") == 1, "warm_start stdin has note once: " + got_stdin)
+      debug_assert(got_stdin.contains("session_history with chat s-f33"), "warm_start stdin names session_history: " + got_stdin)
+      debug_assert(got_stdin.contains("chat_history for CHAT/f33-1"), "warm_start stdin names chat_history: " + got_stdin)
+      // non-ui: test fixture user message
+      debug_assert(got_stdin.contains("继续"), "warm_start stdin preserves user text: " + got_stdin)
+      base2.inbox.release(w)
+      base2.sessions.release(w)
+      base2.events.release(w)
+    }
+  }
+
+  // 5. Deterministic race: block warm_only behind a placeholder WarmRunner with a different signature,
+  // queue compact=true into slot.box, release placeholder, and verify compact gets CLAUDE_COMPACT_NO_TRANSCRIPT_ERR.
+  let race_marker = root + "/race.spawned"
+  let race_script = root + "/race-claude.sh"
+  let race_body = "#!/bin/sh\necho spawned > '" + race_marker + "'\nexit 1\n"
+  debug_assert(station_sys::write_file_mode(race_script, race_body.to_bytes(), 493, false), "write race script")
+  let race_spec = station_drivers::DriverLaunchSpec::{ ..spec, program: race_script }
+  let owner3 = wt_test_owner(data)
+  let ph_box_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let ph_box = match ph_box_res { Ok(b) => b; Err(e) => panic(e) }
+  let ph_joined : Channel[Bool] = Channel::new(1)
+  let ph_told : Channel[String] = Channel::new(1)
+  owner3.warm.set("s-f33", WarmRunner::{
+    id: runner_id,
+    stamp: "placeholder-stamp",
+    signature: "different-signature",
+    box: ph_box,
+    stop: host_runtime::CancelToken::new(),
+    leave: host_runtime::CancelToken::new(),
+    joined: ph_joined,
+    told: ph_told,
+    idle_at: -1L,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+  })
+  let rw_base = warm_input("sess-missing")
+  let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, key: "s-f33", turn: "", profile_home: missing_home }
+  let rc_base = warm_input("sess-missing")
+  let rc_in = RunnerInput::{ ..rc_base, compact: true, data: data, key: "s-f33", turn: "t-race-compact", profile_home: missing_home }
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner3, Map::new(), "", race_spec, false, WarmTurn::{ mar: None, input: rw_in, prompt: "", warm_only: true }) {
+      Ok(_) => ()
+      Err(e) => panic("race warm_only setup failed: " + e)
+    }
+    let race_slot = owner3.warm["s-f33"]
+    // Same signature and uncancelled slot: compact=true queues directly into race_slot.box while warm_only awaits ph_joined.
+    match warm_start(w, s, owner3, Map::new(), "", race_spec, false, WarmTurn::{ mar: None, input: rc_in, prompt: user_line("/compact"), warm_only: false }) {
+      Ok(_) => ()
+      Err(e) => panic("race compact enqueue failed: " + e)
+    }
+    debug_assert(owner3.warm["s-f33"].stamp == race_slot.stamp, "race compact queued into blocked warm_only slot")
+    debug_assert(ph_joined.send(true), "release placeholder runner")
+    let mut saw_compact_refusal = false
+    while true {
+      match rc_in.sessions.recv_timeout(5000L) {
+        Ok(Some(Ended(k, t, Some(err), _))) if k == "s-f33" && t == "t-race-compact" && err == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR => {
+          saw_compact_refusal = true
+          break
+        }
+        Ok(Some(RuntimeId(_, _, rid))) => panic("race compact refusal must not emit RuntimeId: " + rid)
+        Ok(Some(Ended(_, _, other, _))) => panic("unexpected race compact end: " + other.unwrap_or("ok"))
+        Ok(Some(_)) => ()
+        _ => panic("missing race compact refusal")
+      }
+    }
+    debug_assert(saw_compact_refusal, "queued compact received CLAUDE_COMPACT_NO_TRANSCRIPT_ERR")
+    debug_assert(race_slot.joined.recv_timeout(5000L) is Ok(Some(true)), "race slot exited cleanly without runner")
+    let _ = owner3.warm.remove("s-f33")
+  })
+  debug_assert(station_sys::stat_raw(race_marker).is_none(), "race must not spawn fake Claude")
+  ph_box.release(w)
+  rw_base.sessions.release(w)
+  rw_base.events.release(w)
+  rc_base.inbox.release(w)
+  rc_base.sessions.release(w)
+  rc_base.events.release(w)
+
+  owner1.box.release(w)
+  owner1.events.release(w)
+  owner2.box.release(w)
+  owner2.events.release(w)
+  owner3.box.release(w)
+  owner3.events.release(w)
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
