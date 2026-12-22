@@ -8,6 +8,8 @@ import "sqlite_ffi"
 
 pub fn has_search_match() -> Bool { sqlite_ffi::has_search_match() }
 
+let NEXT_CONN_SEQ : AtomicInt = AtomicInt::new(1)
+
 pub let KEPT_MOST : Int = 256
 
 /// What a long-lived read connection runs as it opens (`reader_data::Reader::db_now`, the members' read lane's
@@ -333,6 +335,10 @@ pub struct Db {
   mut committing_profile_status : Bool
   mut pending_pending_cards_write : Bool
   mut committing_pending_cards : Bool
+  mut pending_search_threads_write : Bool
+  mut committing_search_threads : Bool
+  mut pending_search_jobs_write : Bool
+  mut committing_search_jobs : Bool
   mut pending_jobs_added_write : Bool
   mut pending_jobs_added_all : Bool
   pending_jobs_added_ids : Array[String]
@@ -381,6 +387,8 @@ pub struct Db {
   table_gens : Map[String, Int64]
   /// Process-level file commit stamp tracking (file_stamp.pion).
   opened_file_key : Option[String]
+  /// Process-unique connection id that never exposes `raw.handle` or sets `conn_has_untrusted_temp`.
+  conn_seq : Int
   mut conn_has_temp : Bool
   mut conn_has_untrusted_temp : Bool
   mut query_only : Bool
@@ -886,6 +894,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
+    pending_search_threads_write: false,
+    committing_search_threads: false,
+    pending_search_jobs_write: false,
+    committing_search_jobs: false,
     pending_jobs_added_write: false,
     pending_jobs_added_all: false,
     pending_jobs_added_ids: [],
@@ -913,6 +925,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: file_stamp_key_for_path(path),
+    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1062,6 +1075,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_profile_status: false,
     pending_pending_cards_write: false,
     committing_pending_cards: false,
+    pending_search_threads_write: false,
+    committing_search_threads: false,
+    pending_search_jobs_write: false,
+    committing_search_jobs: false,
     pending_jobs_added_write: false,
     pending_jobs_added_all: false,
     pending_jobs_added_ids: [],
@@ -1089,6 +1106,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: None,
+    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1123,6 +1141,17 @@ pub fn Db::handle_id(self : Db) -> Int64 {
   // The slot can be used through sqlite_ffi without going through schema_note.
   self.conn_has_untrusted_temp = true
   self.raw.handle
+}
+
+/// Process-unique identifier for this `Db` instance without exposing `raw.handle` or disabling schema caching.
+pub fn Db::conn_token(self : Db) -> Int {
+  self.conn_seq
+}
+
+/// Whether this connection has run an unwhitelisted `PRAGMA`, DDL, or handle exposure that prevents
+/// trusting reserved temp snapshots for the rest of its lifetime.
+pub fn Db::has_untrusted_temp(self : Db) -> Bool {
+  self.conn_has_untrusted_temp
 }
 
 pub fn Db::is_closed(self : Db) -> Bool {
@@ -1162,6 +1191,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_sessions_conv_commit()
   self.end_profile_status_commit()
   self.end_pending_cards_commit()
+  self.end_search_threads_commit()
+  self.end_search_jobs_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
   self.read_snap_outflow_gen = None
@@ -1580,6 +1611,16 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if pending_cards { self.begin_pending_cards_commit() }
+    let search_threads = match sql_write_target_table(sql) {
+      Some(tbl) => search_threads_write_touches(tbl, sql)
+      None => true
+    }
+    if search_threads { self.begin_search_threads_commit() }
+    let search_jobs = match sql_write_target_table(sql) {
+      Some(tbl) => search_jobs_write_touches(tbl, sql)
+      None => true
+    }
+    if search_jobs { self.begin_search_jobs_commit() }
     let jobs_added = match sql_write_target_table(sql) {
       Some(tbl) => jobs_added_write_touches(tbl, sql)
       None => true
@@ -1613,6 +1654,8 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
     if self.pending_profile_status_write { self.begin_profile_status_commit() }
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
+    if self.pending_search_threads_write { self.begin_search_threads_commit() }
+    if self.pending_search_jobs_write { self.begin_search_jobs_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
@@ -1845,11 +1888,19 @@ fn bind_number(stmt : sqlite_ffi::Stmt, at : Int, d : Double, repr : String) -> 
 // `sql_db::parse_json`, `int64_to_json`, or `json_int`/`json_num` (never raw
 // un-normalized `base_codec::json_parse` output, which keeps `repr` on `1.0` and
 // would bind it as REAL).
+fn pragma_taints_untrusted_temp(sql : String) -> Bool {
+  sql_starts(sql, "pragma") &&
+  sql != "PRAGMA schema_version" &&
+  sql != "PRAGMA data_version" &&
+  sql != "PRAGMA page_count" &&
+  sql != "PRAGMA page_size"
+}
+
 fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[KeptStmt, SqlError] {
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  if !self.conn_has_untrusted_temp && sql_starts(sql, "pragma") && sql != "PRAGMA schema_version" && sql != "PRAGMA data_version" { self.conn_has_untrusted_temp = true }
+  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
   // Some PRAGMAs take effect during prepare, even if binding then fails.
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {

@@ -43,20 +43,50 @@ pub fn index_deadline_of(deadline : Int64, now : Int64, wants_files : Bool) -> I
   deadline - (if quarter < FILE_SEARCH_MS { quarter } else { FILE_SEARCH_MS })
 }
 
-pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,v : UpkeepViewer,ask : upkeep_routes_wire::SearchQuery,source : SearchCatalog,archived : Option[Bool] = None,offset : Int = 0,until_ms : Option[Int64] = None) -> Result[upkeep_routes_wire::SearchResult,String] {
+pub fn search_query(
+  db : sql_db::Db,
+  data : String,
+  t : host_runtime::CancelToken,
+  v : UpkeepViewer,
+  ask : upkeep_routes_wire::SearchQuery,
+  source : SearchCatalog,
+  archived : Option[Bool] = None,
+  offset : Int = 0,
+  until_ms : Option[Int64] = None,
+) -> Result[upkeep_routes_wire::SearchResult, String] {
+  let (res, _, _) = search_query_with_meta(db, data, t, v, ask, source, archived=archived, offset=offset, until_ms=until_ms)?
+  Ok(res)
+}
+
+fn search_query_with_meta(
+  db : sql_db::Db,
+  data : String,
+  t : host_runtime::CancelToken,
+  v : UpkeepViewer,
+  ask : upkeep_routes_wire::SearchQuery,
+  source : SearchCatalog,
+  archived : Option[Bool] = None,
+  offset : Int = 0,
+  until_ms : Option[Int64] = None,
+  now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+) -> Result[(upkeep_routes_wire::SearchResult, Bool, Bool), String] {
   let groups : Array[base_codec::Json] = []
   let words = builders_search::terms(ask.query)
   let limit = builders_search::clamp_limit(Some(base_codec::json_int(ask.limit.unwrap_or(5))))
-  if words.length() == 0 { return Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false}) }
+  if words.length() == 0 {
+    return Ok((upkeep_routes_wire::SearchResult::{ groups: groups, building: false }, false, false))
+  }
   let asked = ask.kinds.unwrap_or([])
   let kinds = if asked.length() == 0 { ["chat","message","history","job","skill","memory","profile","file"] } else { asked }
   let wants_files = offset == 0 && kinds.contains("file") && source.files.is_some()
-  let now = host_shim::now_ms()
-  let deadline = until_ms.unwrap_or(now+HOST_SEARCH_MS)
+  let now = now_ms()
+  let deadline = until_ms.unwrap_or(now + HOST_SEARCH_MS)
   let index_deadline = index_deadline_of(deadline, now, wants_files)
   let rest : Array[String] = []
   for k in kinds { if k != "file" { rest.push(k) } }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
+  let mut trunc_threads = false
+  let mut trunc_jobs = false
   if rest.length() > 0 {
     if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
     let asker = upkeep_routes_wire::SearchAsker::{workspace:v.workspace,home:v.home,scopes:v.scopes.to_array()}
@@ -69,11 +99,14 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
       }
       _ => ()
     }
-    let result = scan_index_val(db,t,data,words,ask_val,source,index_deadline)
+    let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms)
     upkeep_search_close()
-    for group in result? { groups.push(group) }
+    let (scanned_groups, t_threads, t_jobs) = result?
+    trunc_threads = t_threads
+    trunc_jobs = t_jobs
+    for group in scanned_groups { groups.push(group) }
   }
-  if wants_files && host_shim::now_ms() < deadline {
+  if wants_files && now_ms() < deadline {
     match source.files {
       Some(read) => match read(v,words,limit,t) { Ok(Some(g)) => groups.push(g); _ => () }
       None => ()
@@ -93,13 +126,22 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
       _ => ()
     }
   }
-  Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false})
+  Ok((upkeep_routes_wire::SearchResult::{ groups: groups, building: false }, trunc_threads, trunc_jobs))
 }
 
-fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,words : Array[String],ask_val : base_codec::Json,source : SearchCatalog,deadline : Int64) -> Result[Array[base_codec::Json],String] {
+fn scan_index_val(
+  db : sql_db::Db,
+  t : host_runtime::CancelToken,
+  data : String,
+  words : Array[String],
+  ask_val : base_codec::Json,
+  source : SearchCatalog,
+  deadline : Int64,
+  now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+) -> Result[(Array[base_codec::Json], Bool, Bool), String] {
   let client = builders_core::ShellClient::new()
   let finder = locate::Finder::new(client,"/")
-  let query = builders_search::ActiveQuery::new(base_codec::json_int(1),data,"/",ask_val,words,until_ms=Some(deadline))
+  let query = builders_search::ActiveQuery::new(base_codec::json_int(1),data,"/",ask_val,words,until_ms=Some(deadline),now_ms=now_ms)
   let cancelled : Map[String,Bool] = Map::new()
   let mut result : Result[Array[base_codec::Json],String] = Err("search cancelled")
   while !host_runtime::cancelled(t) {
@@ -115,6 +157,11 @@ fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,wo
       }
     }
   }
+  let trunc_threads = query.truncated_threads()
+  let trunc_jobs = query.truncated_jobs()
   query.cleanup(client)
-  result
+  match result {
+    Ok(xs) => Ok((xs, trunc_threads, trunc_jobs))
+    Err(e) => Err(e)
+  }
 }
