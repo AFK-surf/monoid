@@ -1539,12 +1539,6 @@ jobs:
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-      # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
-      # made of them)
-      - uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/stillfail-build/station-ts/node
-          key: station-node-dist-${{ hashFiles('.node-version') }}
       - name: Build the stable station's release (each platform its revision's scripts/release.sh names) into a directory
         env:
           GH_TOKEN: ${{ github.token }}

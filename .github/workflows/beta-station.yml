@@ -343,10 +343,6 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
-      - uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/stillfail-build/station-ts/node
-          key: station-node-dist-${{ hashFiles('.node-version') }}
       - name: Get history and verify both handoffs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
