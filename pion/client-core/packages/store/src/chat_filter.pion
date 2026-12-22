@@ -431,6 +431,10 @@ fn visible_prefix(mine : Bool, apart : Bool) -> String {
   (if apart { " AND " + visible_apart } else { "" })
 }
 
+fn visible_prefix_capped(mine : Bool, apart : Bool) -> String {
+  visible_prefix(mine, apart) + " LIMIT " + (if apart { "?5" } else { "?3" })
+}
+
 /// mine is NOT NULL, so even non-boolean values belong to exactly one of the two ordered streams.
 let visible_at : String = "SELECT station, archived, id, pinned_at, last_active, ord FROM chat INDEXED BY chat_visible " +
 "WHERE station = ?1 AND archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 "
@@ -532,72 +536,7 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     }
   }
   if stations.length() > 1 && !db.indexes_later.contains(index) && !sparse_merges(density, stations.length()) {
-    let stmt = visible_prefix(q.mine, apart)
-    // (rows kept apart lead the index, pinned and foldered: the first prefix reads past them, never twice)
-    let apart_n = if apart { q.apart_threads.length() + q.apart_sessions.length() } else { 0 }
-    let first_limit = window_prefix_first_limit(n, apart_n)
-    let args = [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(first_limit.to_int64())]
-    if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
-    let rows : Array[ChatWindowRow] = []
-    match read_window(db, stmt, args, rows) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    // (with rows kept apart, a selection the counts say fits is read whole above; never taken as all here)
-    let all = !apart && complete && rows.length() == total
-    if all && rows.length() == 0 { return sql::SqlResult::Ok(rows) }
-    // (fewer than a quarter of the index rows read were these stations' visible ones: the next pages merge)
-    if !all && rows.length() * 4 < n + 1 { mark_sparse(density) }
-    // A prefix thinned by sub-chats, hidden, kept apart or other workspaces' rows is read once more, as long as its
-    // density says (bounded); one that found none of these stations reads none.
-    let cap = window_prefix_cap(n, rows.length(), sampled=first_limit)
-    if !all && rows.length() > 0 && rows.length() <= n && cap > first_limit && !sparse_merges(density, stations.length()) {
-      rows.clear()
-      args[1] = sql::SqlParam::Int64(cap.to_int64())
-      match read_window(db, stmt, args, rows) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-    if all || rows.length() > n {
-      // The outer SELECT promises no order. Find the oldest key and count its occurrences.
-      let mut last = rows[0]
-      let mut ties = 1
-      let mut ordered = true
-      for i in 1..<rows.length() {
-        let r = rows[i]
-        let time = window_time(r, last)
-        if time > 0 {
-          last = r
-          ties = 1
-        } else if time == 0 {
-          ties += 1
-        }
-        if ordered && (time < 0 || (time == 0 && window_before(r, rows[i-1], place))) {
-          ordered = false
-        }
-      }
-      // (every row newer than the oldest key read is there: n of them are the window)
-      if all || rows.length() - ties >= n {
-        if !ordered { window_heap_sort(place, rows) }
-        if rows.length() <= n { return sql::SqlResult::Ok(rows) }
-        let cut : Array[ChatWindowRow] = []
-        for i in 0..<n { cut.push(rows[i]) }
-        return sql::SqlResult::Ok(cut)
-      }
-      // (`resume_tie` reads the tied key with nothing kept apart)
-      if !apart {
-        let prior : Array[ChatWindowRow] = []
-        for r in rows {
-          if window_time(r, last) < 0 { prior.push(r) }
-        }
-        if !ordered { window_heap_sort(place, prior) }
-        match resume_tie(db, q, stations, last, prior) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
-        }
-      }
-    }
+    return read_visible_prefix(db, q, counts, stations, place, density, apart, complete, total)
   }
   merge_visible(db, q, counts, stations, place, [])
 }
@@ -1177,6 +1116,7 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
   let by_key : Map[String, ChatBucketGroup] = Map::new()
   for row in rows { by_key.set(group_bucket_key(row.station, row.project), row) }
   let seen : Map[String, Bool] = Map::new()
+  let seek_need : Map[String, Bool] = Map::new()
   let seek : Map[String, Array[String]] = Map::new()
   match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
@@ -1191,6 +1131,7 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
         row.done = row.done - c.col_int(6)
         row.alert = row.alert - c.col_int(7)
         row.active = row.active - c.col_int(9)
+        if c.col_int64(8) >= row.latest { seek_need.set(key, true) }
         match seek.get(key) {
           Some(ids) => ids.push(id)
           None => seek.set(key, [id])
@@ -1206,7 +1147,9 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
   let kept : Array[ChatBucketGroup] = []
   for row in rows {
     if row.cn == 0 { continue }
-    match seek.get(group_bucket_key(row.station, row.project)) {
+    let key = group_bucket_key(row.station, row.project)
+    if !seek_need.contains(key) { kept.push(row); continue }
+    match seek.get(key) {
       Some(ids) => {
         let project = match row.project { Some(p) => sql::SqlParam::Text(p); None => sql::SqlParam::Null }
         let ps = [sql::SqlParam::Text(row.station), args[1], args[2], args[3], project, json_array_param(ids), args[6]]

@@ -1020,6 +1020,7 @@ pub fn project_chats(
   }
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
+  let apart_group_rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)] = []
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
   for item in selected {
     let (wr, apart, idx_fp) = item
@@ -1157,8 +1158,7 @@ pub fn project_chats(
         if arc_extra_in(arc_threads, arc_sessions, wr.station, wr.id, entry.thread) { extra_shown += 1 }
         total += 1
         if filter.group_by_project {
-          let (asks, toned) = chat_asks(db, wr)
-          group_totals_add_row(totals, entry.row, entry.last_active, Some(asks), toned=Some(toned))
+          apart_group_rows.push((wr, entry.row, entry.last_active))
         }
       }
       projected.push(ProjectedItem::{
@@ -1171,6 +1171,14 @@ pub fn project_chats(
         place: station_place(stations, wr.station),
         ord: wr.ord,
       })
+    }
+  }
+  if apart_group_rows.length() > 0 {
+    let flags = if apart_group_rows.length() == 1 { [chat_asks(db, apart_group_rows[0].0)] } else { batch_chat_asks(db, apart_group_rows) }
+    for i in 0..<apart_group_rows.length() {
+      let (_, row, last_active) = apart_group_rows[i]
+      let (asks, toned) = flags[i]
+      group_totals_add_row(totals, row, last_active, Some(asks), toned=Some(toned))
     }
   }
   memo.whole = whole_sig

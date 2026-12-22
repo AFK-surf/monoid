@@ -11,9 +11,11 @@ fn w181_probe(ties : Int, gap : Int, apart : Bool, need : Int, bound_expected : 
   let sh = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, args) {
     if op != "sql.all" { return fake.answer(op, args) }
     let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => panic("missing bindings") }
-    let tail = params.length() == (if apart { 6 } else { 4 })
+    let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing SQL") }
+    let tail = stmt.contains("last_active <=")
     // A cold read that cannot fill its prefix pages each station by LIMIT and OFFSET.
-    let page = params.length() == 5
+    let page = stmt.contains("OFFSET ?5")
+    let capped = !page && params.length() == (if apart { 5 } else { 3 })
     if page && param_str(params, 0) != "s" { return shell::AskResult::Ok(base_codec::json_arr([])) }
     let bound = param_int(params, if page { 3 } else { 1 })
     if tail { probes.push(bound) }
@@ -23,7 +25,7 @@ fn w181_probe(ties : Int, gap : Int, apart : Bool, need : Int, bound_expected : 
       if i - start + (if !page && i >= 49 { gap } else { 0 }) >= bound { break }
       let at = if i >= 49 - ties && i < 49 { 951 } else { 1000 - i }
       rows.push(base_codec::json_arr([base_codec::json_str("s"), base_codec::json_int(0), base_codec::json_str(i.to_string()), base_codec::json_null(), base_codec::json_int(at), base_codec::json_int(i)]))
-      if tail && rows.length() == param_int(params, params.length() - 1) { break }
+      if (tail || capped) && rows.length() == param_int(params, params.length() - 1) { break }
     }
     shell::AskResult::Ok(base_codec::json_arr(rows))
   }, fn(n) { Bytes::new(n) })
