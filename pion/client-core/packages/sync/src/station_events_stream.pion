@@ -9,7 +9,7 @@ import "store"
 import "wire"
 
 /// Partition committed SSE `thread` writes of eligible threads into zero-SQL direct Markdown candidates
-/// and threads requiring a merged scan (edits, in-place replacements, or uncoded station notices).
+/// and threads requiring a merged scan (edits and in-place replacements).
 fn collect_sse_md_work(
   eligible_md_threads : Map[Int, Bool],
   replaced : Array[(Int, Int)],
@@ -27,9 +27,7 @@ fn collect_sse_md_work(
   for ev in pending_events {
     match ev {
       CoreEvent::EntryAdded(_, th, entry, _) => {
-        if eligible_md_threads.get(th) == Some(true) &&
-        (entry.kind == "edit" || (entry.kind == "message" && present::is_station_author(Some(entry.author_kind)) && entry.notice.is_none())) &&
-        !scan_set.contains(th) {
+        if eligible_md_threads.get(th) == Some(true) && entry.kind == "edit" && !scan_set.contains(th) {
           scan_set.set(th, true)
           scan_threads.push(th)
         }
@@ -438,10 +436,17 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()
-      if eligible_md_threads.length() > 0 {
-        let (direct_texts, scan_threads) = collect_sse_md_work(eligible_md_threads, replaced, pending_events)
-        if direct_texts.length() > 0 || scan_threads.length() > 0 {
-          (self.on_sse_md)(direct_texts, scan_threads)
+      if eligible_md_threads.length() > 0 || removed_peek_threads.length() > 0 {
+        for th in removed_peek_threads {
+          eligible_md_threads.remove(th)
+        }
+        let (direct_texts, scan_threads) = if eligible_md_threads.length() > 0 {
+          collect_sse_md_work(eligible_md_threads, replaced, pending_events)
+        } else {
+          ([], [])
+        }
+        if direct_texts.length() > 0 || scan_threads.length() > 0 || removed_peek_threads.length() > 0 {
+          (self.on_sse_md)(direct_texts, scan_threads, removed_peek_threads)
         }
       }
       if replaced.length() > 0 { self.replacements_committed(replaced) }
