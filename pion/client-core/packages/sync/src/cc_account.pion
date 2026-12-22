@@ -409,9 +409,13 @@ pub fn ClientCore::rebind_default_station(
   self.local_outbox.transport_for(eff_st).is_some()
   let keep_prev = preserve_attached && preserve_prev &&
   prev_st != eff_st &&
+  !self.default_is_placeholder &&
   prev_events.workspace != "ws-default" &&
   prev_sync.workspace == prev_events.workspace &&
   self.local_outbox.transport_for(prev_st).is_some()
+  if prev_st != eff_st && !keep_prev && self.default_is_placeholder {
+    self.station_links.remove(prev_st)
+  }
   if keep_prev {
     match self.extra_events.get(prev_st) {
       Some(stale_ev) => {
@@ -443,6 +447,7 @@ pub fn ClientCore::rebind_default_station(
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws
   if !keep_same {
+    self.default_is_placeholder = eff_st == "st-local"
     let promoted = if preserve_attached {
       match (self.extra_events.get(eff_st), self.extra_sync.get(eff_st)) {
         (Some(ev), Some(sy)) => {
