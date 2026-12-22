@@ -124,6 +124,15 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   )
 }
 
+let LED_OPENER_REFUSAL : String = "this chat was opened by another agent, and opens none itself: ask its opener (session_send) or a person to open more"
+
+fn check_not_led_for_chat_create(db : sql_db::Db, session : String) -> Result[Unit,sql_db::SqlError] {
+  match db.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0) LIMIT 1",[base_codec::json_str(session)])? {
+    Some(_) => Err(reject(LED_OPENER_REFUSAL))
+    None => Ok(())
+  }
+}
+
 fn create_chat_in_db(
   db : sql_db::Db,
   data : String,
@@ -147,6 +156,7 @@ fn create_chat_in_db(
   console_only~ : Option[Bool] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
+  check_not_led_for_chat_create(db,session)?
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
@@ -179,6 +189,7 @@ fn create_chat_in_db(
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     told.clear()
+    check_not_led_for_chat_create(t,session)?
     let userkey = field(args,"key")
     if userkey != "" {
       match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
