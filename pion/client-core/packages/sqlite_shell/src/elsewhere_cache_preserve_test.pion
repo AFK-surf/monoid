@@ -421,3 +421,161 @@ test "elsewhere session_detail_threads_many coordinates with CACHE_ELSEWHERE_SUR
   db.close()
   s.dispose()
 }
+
+test "elsewhere thread_run_batch invalidates only listed ids on target station" {
+  let (s, db) = ecp_open("ecp-batch")
+  ecp_thread(db, "ws/s", 10, "chat")
+  ecp_thread(db, "ws/s", 20, "chat")
+  ecp_thread(db, "ws/s", 30, "chat")
+  ecp_thread(db, "ws/b", 10, "chat")
+  ecp_session(db, "ws/s", "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, "ws/s", "k20", "{\"threadIds\":[20]}")
+  ecp_session(db, "ws/s", "k30", "{\"threadIds\":[30]}")
+  ecp_session(db, "ws/b", "kb", "{\"threadIds\":[10]}")
+  for pair in [("ws/s", "k10"), ("ws/s", "k20"), ("ws/s", "k30"), ("ws/b", "kb")] {
+    let (p, _, _, _) = ecp_probe(s, db, pair.0, pair.1)
+    ecp_must(p.has_detail && !p.heard, "initial heard=false for " + pair.0 + ":" + pair.1)
+  }
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run_batch(
+    b,
+    "ws/s",
+    [10, 20],
+    "row",
+    "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s' AND id IN (10, 20)",
+  ))
+  ecp_ok(b.commit())
+  let (pb, total_b, mb, tb) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(!pb.heard && total_b == 0 && mb == 0 && tb == 0, "ws/b keeps 0 SQL hit after ws/s batch update")
+  let (p30, _, m30, t30) = ecp_probe(s, db, "ws/s", "k30")
+  ecp_must(!p30.heard && m30 == 1 && t30 == 0, "ws/s id=30 stays cached in CACHE_ELSEWHERE_THREAD")
+  let (p10, _, m10, t10) = ecp_probe(s, db, "ws/s", "k10")
+  ecp_must(p10.heard && m10 == 1 && t10 == 1, "ws/s id=10 invalidates and reads slack")
+  let (p20, _, m20, t20) = ecp_probe(s, db, "ws/s", "k20")
+  ecp_must(p20.heard && m20 == 1 && t20 == 1, "ws/s id=20 invalidates and reads slack")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere read-only handle sees external writes and closed handle fails safely" {
+  let (s, db) = ecp_open("ecp-ro-close")
+  let st = "ws/a"
+  ecp_thread(db, st, 1, "chat")
+  ecp_thread(db, st, 10, "chat")
+  ecp_session(db, st, "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, st, "kj", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kj", 1)
+  let (p10_cold, _, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_cold, _, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(!p10_cold.heard && !pj_cold.heard, "cold reads start as chat")
+  let (_, total10_warm, _, _) = ecp_probe(s, db, st, "k10")
+  let (_, totalj_warm, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(total10_warm == 0 && totalj_warm == 0, "warm reads hit 0 SQL before read-only switch")
+  db.set_read_only(true)
+  let other = ecp_ok(store::open_account_db(s.sh, "ecp-ro-close")).db
+  let _ = ecp_ok(other.run("UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id IN (1, 10)"))
+  let (p10_ro, _, m10_ro, t10_ro) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_ro.heard && m10_ro == 1 && t10_ro == 1, "read-only handle sees external update for unjoined thread 10")
+  let (pj_ro, _, mj_ro, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_ro.heard && mj_ro == 1, "read-only handle sees external update for joined thread 1")
+  other.close()
+  db.close()
+  let closed_sql = db.all("SELECT 1 FROM thread")
+  ecp_must(closed_sql is sql::SqlResult::Err(_), "closed db query returns Err")
+  let closed_probes = store::elsewhere_probes_many(db, st, ["k10", "kj"], true, ecp_is_chat)
+  match (closed_probes.get("k10"), closed_probes.get("kj")) {
+    (Some(c10), Some(cj)) => ecp_must(!c10.has_detail && !c10.heard && !cj.has_detail && !cj.heard, "closed db probes fail safely")
+    _ => panic("closed db probes missing keys")
+  }
+  let closed_threads = store::session_detail_threads_many(db, st, [("kj", [])])
+  ecp_must(closed_threads.get("kj").unwrap_or([]).length() == 0, "closed db detail threads empty")
+  s.dispose()
+}
+
+test "elsewhere NULL surface falls back to json, survives flush_thread_json, and invalidates on json surface edit" {
+  let (s, db) = ecp_open("ecp-null-surface")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let st = "ws/a"
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES (?, ?, 1, NULL, 10, 10, NULL, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Int(10), sql::SqlParam::Text("{\"id\":10,\"surface\":\"slack\"}")],
+  ))
+  ecp_session(db, st, "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, st, "kj", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kj", 10)
+  // Cold reads fall back to json $.surface and warm reads hit 0 SQL.
+  let (p10_cold, _, m10_c, t10_c) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_cold.has_detail && p10_cold.heard && m10_c == 1 && t10_c == 1, "NULL surface falls back to json for k10")
+  let (pj_cold, _, mj_c, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_cold.has_detail && pj_cold.heard && mj_c == 1, "NULL surface falls back to json for kj")
+  let (p10_warm, total10_w, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_warm, totalj_w, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(p10_warm.heard && total10_w == 0 && pj_warm.heard && totalj_w == 0, "NULL surface warm reads hit 0 SQL")
+  // put_thread_json_soon + re-warm + flush_thread_json changing only letters/lettersLast preserves 0 SQL cache.
+  let _ = ecp_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_thread_json_soon(b, st, 10, "{\"id\":10,\"surface\":\"slack\",\"letters\":2,\"lettersLast\":99}")
+  }))
+  let (p10_re, _, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_re, _, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(p10_re.heard && pj_re.heard, "re-warmed after staging put_thread_json_soon")
+  let (_, total10_pre, _, _) = ecp_probe(s, db, st, "k10")
+  let (_, totalj_pre, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(total10_pre == 0 && totalj_pre == 0, "hot right before flush_thread_json")
+  ecp_ok(db.flush_soon())
+  let (p10_fl, total10_fl, m10_fl, t10_fl) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_fl.heard && total10_fl == 0 && m10_fl == 0 && t10_fl == 0, "flush_thread_json preserves 0 SQL for k10")
+  let (pj_fl, totalj_fl, mj_fl, tj_fl) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_fl.heard && totalj_fl == 0 && mj_fl == 0 && tj_fl == 0, "flush_thread_json preserves 0 SQL for kj")
+  let flushed_rows = ecp_ok(db.all("SELECT json FROM thread WHERE station = 'ws/a' AND id = 10"))
+  ecp_must(flushed_rows.length() == 1 && sql::col_text(flushed_rows[0], 0).contains("\"lettersLast\":99"), "flush_thread_json persisted lettersLast")
+  // Changing $.surface in json while surface column stays NULL invalidates via "row" write.
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(
+    b,
+    st,
+    10,
+    "row",
+    "UPDATE thread SET json = ? WHERE station = 'ws/a' AND id = 10",
+    params=[base_codec::json_str("{\"id\":10,\"surface\":\"chat\"}")],
+  ))
+  ecp_ok(b.commit())
+  let (p10_ch, _, m10_ch, t10_ch) = ecp_probe(s, db, st, "k10")
+  ecp_must(!p10_ch.heard && m10_ch == 1 && t10_ch == 1, "json surface change invalidates k10 and flips heard to false")
+  let (pj_ch, _, mj_ch, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(!pj_ch.heard && mj_ch == 1, "json surface change invalidates kj and flips heard to false")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere deleting thread and thread_member invalidates CACHE_ELSEWHERE_SURFACES across all stations" {
+  let (s, db) = ecp_open("ecp-del-seq")
+  ecp_thread(db, "ws/a", 1, "chat")
+  ecp_thread(db, "ws/a", 10, "slack")
+  ecp_thread(db, "ws/b", 1, "chat")
+  ecp_session(db, "ws/a", "ka", "{\"threadIds\":[]}")
+  ecp_session(db, "ws/a", "k_unjoined", "{\"threadIds\":[10]}")
+  ecp_session(db, "ws/b", "kb", "{\"threadIds\":[]}")
+  ecp_member(db, "ws/a", "ka", 1)
+  ecp_member(db, "ws/a", "ka", 10)
+  ecp_member(db, "ws/b", "kb", 1)
+  let (pa0, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  let (pu0, _, _, _) = ecp_probe(s, db, "ws/a", "k_unjoined")
+  let (pb0, _, _, _) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(pa0.heard && pu0.heard && !pb0.heard, "initial probes before delete sequence")
+  for pair in [("ws/a", "ka"), ("ws/a", "k_unjoined"), ("ws/b", "kb")] {
+    let (_, total, _, _) = ecp_probe(s, db, pair.0, pair.1)
+    ecp_must(total == 0, "warm 0 SQL before delete for " + pair.0 + ":" + pair.1)
+  }
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b, "ws/a", 10, "removed", "DELETE FROM thread WHERE station = 'ws/a' AND id = 10"))
+  let _ = ecp_ok(b.run("DELETE FROM thread_member WHERE station = 'ws/a' AND thread = 10"))
+  ecp_ok(b.commit())
+  let (pb1, _, mb1, _) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(!pb1.heard && mb1 == 1, "thread_member delete invalidates ws/b CACHE_ELSEWHERE_SURFACES")
+  let (pa1, _, ma1, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!pa1.heard && ma1 == 1, "deleted thread no longer reports heard=true for ka")
+  let (pu1, _, mu1, tu1) = ecp_probe(s, db, "ws/a", "k_unjoined")
+  ecp_must(!pu1.heard && mu1 == 1 && tu1 == 1, "deleted thread no longer reports heard=true for k_unjoined")
+  db.close()
+  s.dispose()
+}
