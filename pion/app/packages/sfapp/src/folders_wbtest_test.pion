@@ -2417,3 +2417,112 @@ test "folders: bare unclassified crossfades inline hairline and collapsed title+
   sf::set_comma_look(false)
   t.dispose()
 }
+
+///|
+test "folders: expanded bare unclassified keeps hairline without hover pill and keeps 2pt gap" {
+  let cases = [
+    ("projects-arc-bare-compact-mine", false, 1.0),
+    ("projects-arc-bare-compact-mine", true, 1.0),
+    ("projects-arc-bare-compact", false, 1.0),
+    ("projects-arc-bare-compact", true, 1.3),
+  ]
+  for c in cases {
+    let (mode, dark, font_scale) = c
+    let tag = "\{mode} dark=\{dark} fs=\{font_scale}"
+    new_run()
+    let src = fixture_app(mode)
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, dark=dark, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / 60.0)
+    t.set_font_scale(font_scale)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let active = "给设置页加一个深色模式开关"
+    t.click(.Link, label=active)
+    t.run_for(ui::move_most_ms)
+    t.move_to(10.0, 10.0)
+    t.draw()
+    let head = t.get(.Button, has="未归类").rect
+    let has_hairline = fn(frame : ui::Tester, alpha_v : Double) -> Bool {
+      let col = sf::alpha(sf::theme().p.text, alpha_v)
+      collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+        r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+        r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && r.4 == col
+      })
+    }
+    let has_any_hairline = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+        r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+        r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && (r.4 & 0xFFL) > 0L
+      })
+    }
+    let has_title = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.words()).any(fn(w) {
+        w.0 == "未归类" && w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+      })
+    }
+    let has_count = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.words()).any(fn(w) {
+        w.0 != "未归类" && w.0.length() > 0 && w.0.length() <= 3 && w.1 >= head.0 && w.1 <= head.0 + head.2 &&
+        w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+      })
+    }
+    let hover_pill = fn(frame : ui::Tester) -> Option[(Double, Double, Double, Double, Int64)] {
+      let bg = sf::theme().p.hover
+      collections::arr_iter(frame.drawn_rects()).find_first(fn(r) {
+        r.4 == bg && r.0 >= head.0 - 1.0 && r.0 + r.2 <= head.0 + head.2 + 1.0 && (r.1 - head.1).abs() <= 1.0 && r.2 > 100.0
+      })
+    }
+    // 1. Unhovered expanded: faint 0.08 hairline only, no hover pill.
+    if !has_hairline(t, 0.08) || has_title(t) || has_count(t) { panic("\{tag}: expected 0.08 hairline only while unhovered") }
+    if hover_pill(t) is Some(_) { panic("\{tag}: unexpected hover pill while unhovered") }
+    // 2. Hovered expanded: keep hairline (0.16), NO full-row hover pill, NO label/count, and >= 2pt gap above selected chat.
+    let hx = head.0 + 36.0
+    let hy = head.1 + 14.0
+    t.move_to(hx, hy)
+    t.draw()
+    if hover_pill(t) is Some(_) { panic("\{tag}: expanded hairline row must not show a full-row hover pill") }
+    if !has_hairline(t, 0.16) { panic("\{tag}: expected 0.16 hovered hairline") }
+    if has_title(t) || has_count(t) { panic("\{tag}: hovered expanded hairline must not show 未归类 or count") }
+    let next_r = t.get(.Link, label=active).rect
+    let exp_gap = next_r.1 - (head.1 + head.3)
+    if exp_gap < 1.9 { panic("\{tag}: expanded row gap \{exp_gap} < 2.0pt") }
+    // Hovering trailing + button keeps hairline steady and draws no full-row hover pill.
+    let head_cy = head.1 + head.3 / 2.0
+    guard collections::arr_iter(t.all(.Button, label="新建对话")).find_first(fn(b) {
+      ((b.rect.1 + b.rect.3 / 2.0) - head_cy).abs() <= 4.0
+    }) is Some(plus_btn) else { panic("\{tag}: missing unclassified + button") }
+    let plus = plus_btn.rect
+    t.move_to(plus.0 + plus.2 / 2.0, plus.1 + plus.3 / 2.0)
+    t.draw()
+    if hover_pill(t) is Some(_) || !has_hairline(t, 0.16) || has_title(t) || has_count(t) {
+      panic("\{tag}: hovering + must keep hairline without full-row hover pill or label")
+    }
+    // 3. Clicking while hovered collapses cleanly with 未归类+count, hover pill, and >= 2pt gap above retained active chat.
+    let tap_str = "tapxy " + hx.to_int().to_string() + " " + hy.to_int().to_string()
+    let mut blank = false
+    ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+      if !has_any_hairline(f) && !has_title(f) { blank = true }
+    }))
+    if blank { panic("\{tag}: hover collapse flashed blank") }
+    if has_any_hairline(t) || !has_title(t) || !has_count(t) { panic("\{tag}: expected 未归类+count after hover collapse") }
+    guard hover_pill(t) is Some(cpill) else { panic("\{tag}: missing hover pill when collapsed under pointer") }
+    let cret_r = t.get(.Link, label=active).rect
+    let col_gap = cret_r.1 - (cpill.1 + cpill.3)
+    if col_gap < 1.9 { panic("\{tag}: collapsed hover pill gap \{col_gap} < 2.0pt above retained chat") }
+    // 4. Clicking again while hovered expands cleanly back to hovered hairline (no hover pill, no label/count).
+    ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+      if !has_any_hairline(f) && !has_title(f) { blank = true }
+    }))
+    if blank { panic("\{tag}: hover expand flashed blank") }
+    if hover_pill(t) is Some(_) || !has_hairline(t, 0.16) || has_title(t) || has_count(t) {
+      panic("\{tag}: expected 0.16 hovered hairline without hover pill after hover expand")
+    }
+    // 5. Leaving pointer restores 0.08 hairline.
+    t.move_to(10.0, 10.0)
+    t.draw()
+    if !has_hairline(t, 0.08) || has_title(t) || has_count(t) { panic("\{tag}: expected 0.08 hairline after pointer leaves") }
+    let faults = collections::arr_filter(t.corner_faults(), fn(x) { !x.starts_with("「预设 ") })
+    if !faults.is_empty() { panic("\{tag}: corner faults: \{faults.join("; ")}") }
+    sf::set_comma_look(false)
+    t.dispose()
+  }
+}
