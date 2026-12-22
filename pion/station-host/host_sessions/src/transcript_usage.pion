@@ -29,6 +29,7 @@ struct UsageCounter {
   seq : AtomicInt
   dead : AtomicInt
   wake : Channel[Bool]
+  wake_flag : Mutex[UsageWakeFlag]
   done : Channel[UsageCompletion]
   /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
   cache_wake : CacheWake
@@ -36,21 +37,40 @@ struct UsageCounter {
   usage_ready : Mutex[Array[String]]
   /// Pending real-time `usage` SSE notification carrying the earliest recorded call timestamp (`from`), drained on the actor.
   usage_event : Mutex[UsageEventPending]
+  /// Optional trailing-60m booked call tracker (`accountResilience.maxCallsPerHour`), updated off-actor.
+  hourly : Option[HourlyCalls]
 }
 
-fn UsageCounter::new() -> UsageCounter {
+fn UsageCounter::new(hourly~ : Option[HourlyCalls] = None) -> UsageCounter {
+  let uw = match hourly {
+    Some(hc) => hc.wake
+    None => UsageWake::new()
+  }
   UsageCounter::{
     pending:Mutex::new(Map::new()),
     flushed:Mutex::new(Map::new()),
     failed:Mutex::new(Map::new()),
     seq:AtomicInt::new(0),
     dead:AtomicInt::new(0),
-    wake:Channel::new(1),
+    wake:uw.ch,
+    wake_flag:uw.flag,
     done:Channel::new(1),
     cache_wake:CacheWake::new(),
     usage_ready:Mutex::new([]),
     usage_event:Mutex::new(UsageEventPending::{ recorded: false, all: false, from: None }),
+    hourly:hourly,
   }
+}
+
+fn UsageCounter::signal_wake(self : UsageCounter) -> Unit {
+  let send = self.wake_flag.with_lock(fn(f) {
+    if f.sent { false } else { f.sent = true; true }
+  })
+  if send { let _ = self.wake.send(true) }
+}
+
+fn UsageCounter::clear_wake(self : UsageCounter) -> Unit {
+  self.wake_flag.with_lock(fn(f) { f.sent = false })
 }
 
 fn UsageCounter::record_usage_event(self : UsageCounter, from_opt : Option[Int64]) -> Bool {
@@ -114,7 +134,7 @@ fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
     pending.set(key,gen)
     notify
   })
-  if notify { let _ = self.wake.send(true) }
+  if notify { self.signal_wake() }
   gen
 }
 
@@ -492,7 +512,12 @@ fn UsageCounter::sweep_once(
   on_notify : Option[() -> Unit] = None,
 ) -> Result[Int, String] {
   match counter_schema(db, started) {
-    Err(e) => { on_err(e.message); self.mark_failed(batch); return Err(e.message) }
+    Err(e) => {
+      on_err(e.message)
+      self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, e.message) }; _ => () }
+      return Err(e.message)
+    }
     Ok(_) => ()
   }
   let ask = build_usage_counter_ask(data, now_ms, homes, keys, first_sweep)
@@ -500,6 +525,7 @@ fn UsageCounter::sweep_once(
     Err(e) => {
       on_err("usage counter: " + e)
       self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, "usage counter: " + e) }; _ => () }
       Err(e)
     }
     Ok(answer) => {
@@ -534,6 +560,10 @@ fn UsageCounter::sweep_once(
         if pushed { woke = true }
       }
       if woke { wake() }
+      match self.hourly {
+        Some(hc) if hc.is_enabled() => { let _ = refresh_hourly_calls_into(hc, db, data, now_ms) }
+        _ => ()
+      }
       Ok(added)
     }
   }
@@ -567,6 +597,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     )
     trimmed_idle = idle
     if got.is_none() || host_runtime::cancelled(stop) { break }
+    self.clear_wake()
     let (keys, batch) = self.pending.with_lock(fn(pending) {
       let keys = pending.keys()
       let batch : Array[(String, Int64)] = []
@@ -583,6 +614,15 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     }; _ => () }
     let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
+    let hourly_asked = match self.hourly { Some(hc) => hc.take_refresh_needed(); None => false }
+    if keys.length() == 0 && batch.length() == 0 && !use_first && hourly_asked {
+      match self.hourly {
+        Some(hc) => { let _ = refresh_hourly_calls_into(hc, db, data, clock_now_ms(w)) }
+        None => ()
+      }
+      host_runtime::trim_thread_if_due()
+      continue
+    }
     if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
     let state = held[0]
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })

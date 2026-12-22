@@ -1,0 +1,225 @@
+// Tests for `accountResilience.maxCallsPerHour` trailing-60m booked call counting and enforcement.
+
+import "base_codec"
+import "sched_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn hc_set_policy(db : sql_db::Db, ws : String, json_text : String, epoch~ : Int64 = 1L) -> Unit {
+  sched_must(sched_policy_ensure(db).is_ok(), "ensure scheduling_policy")
+  let parsed = match base_codec::json_parse(json_text) { Ok(j) => j; Err(e) => panic("policy json: " + e) }
+  let (text, hash) = match canonical_policy(parsed) { Ok(v) => v; Err(e) => panic("canonical policy: " + base_codec::json_stringify(e)) }
+  let pol = SchedPolicy::{ epoch: epoch, hash: hash, text: text }
+  sched_must(sched_policy_keep(db, ws, pol).is_ok(), "keep policy")
+  sched_policy_kept(ws, pol)
+}
+
+fn hc_insert_usage(db : sql_db::Db, id : String, at : Int64, session : String, profile : String, runtime : String, calls : Int, subagent : Int) -> Unit {
+  let res = db.run(
+    "INSERT INTO usage(id, at, session, runtime, profile, subagent, input, cache_read, cache_write, cache_write_long, output, calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 0, 0, 0, 1, ?7)",
+    [
+      base_codec::json_str(id),
+      sql_db::int64_to_json(at),
+      base_codec::json_str(session),
+      base_codec::json_str(runtime),
+      base_codec::json_str(profile),
+      base_codec::json_int(subagent),
+      base_codec::json_int(calls),
+    ],
+  )
+  sched_must(res.is_ok(), "insert usage " + id)
+}
+
+fn hc_cfg(dir : String) -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"Acct A1\",\"runtime\":\"claude\",\"home\":\"" + dir + "/homes/p1\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
+  "{\"id\":\"p2\",\"name\":\"Acct A2\",\"runtime\":\"claude\",\"home\":\"" + dir + "/homes/p2\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
+  "{\"id\":\"p3\",\"name\":\"Acct B\",\"runtime\":\"claude\",\"home\":\"" + dir + "/homes/p3\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" +
+  "]}"
+}
+
+fn hc_seed_profiles(db : sql_db::Db, now_ms : Int64) -> Unit {
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (now_ms + 3600000L).to_string() + "}]}"
+  for it in [("p1", "acct-a"), ("p2", "acct-a"), ("p3", "acct-b")] {
+    let check = "{\"state\":\"ok\",\"account\":\"" + it.1 + "\",\"checkedAt\":" + now_ms.to_string() + ",\"models\":[\"claude-opus-4-1\"]}"
+    let res = db.run(
+      "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?3)",
+      [base_codec::json_str(it.0), base_codec::json_str(check), sql_db::int64_to_json(now_ms), base_codec::json_str(quota)],
+    )
+    sched_must(res.is_ok(), "seed profile_status " + it.0)
+  }
+}
+
+fn hc_make_cfg_json(dir : String) -> base_codec::Json {
+  let raw = hc_cfg(dir)
+  let _ = station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes(), mode=384)
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("cfg json: " + e) }
+}
+
+test "hourly_calls: unset maxCallsPerHour leaves counter disabled and behavior unchanged" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-unset", "{\"profiles\":[]}")
+  let cfg = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let owner = wt_test_owner(dir)
+  sched_must(sched_hourly_cap(db, "w1") == Ok(None), "no default maxCallsPerHour")
+  let picked = select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), now_ms, "claude", None, Some("w1"), [], [], false)
+  sched_must(picked.is_ok(), "selection succeeds when maxCallsPerHour is unset")
+  sched_must(!owner.failover.hourly_calls.is_enabled(), "counter remains disabled when unset")
+  engine.close()
+}
+
+test "hourly_calls: combines usage_15m full quarters, partial usage edges, subagents, aliases, and fallback" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-count", "{\"profiles\":[]}")
+  let cfg = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  let window_start = now_ms - 3600000L
+  let q_start = hourly_ceil_quarter(window_start)
+  let q_now = hourly_floor_quarter(now_ms)
+  hc_seed_profiles(db, now_ms)
+  sched_must(station_store::install_usage_15m(db, now_ms).is_ok(), "install usage_15m")
+
+  hc_insert_usage(db, "u-old", window_start - 1L, "s1", "p1", "claude", 10, 0)
+  hc_insert_usage(db, "u-low", window_start, "s1", "p1", "claude", 2, 0)
+  hc_insert_usage(db, "u-mid-sub", q_start * 900000L + 1000L, "s1", "p2", "claude", 3, 1)
+  hc_insert_usage(db, "u-high", q_now * 900000L + 1000L, "s1", "p1", "claude", 4, 0)
+  hc_insert_usage(db, "u-other", (q_start + 1L) * 900000L + 1000L, "s2", "p3", "claude", 5, 0)
+
+  let counts_rollup = match compute_hourly_calls(db, cfg, dir, now_ms) { Ok(m) => m; Err(e) => panic(e) }
+  sched_must(counts_rollup.get(account_of("claude", "acct-a")) == Some(9), "acct-a rollup sum includes edge + subagent + alias")
+  sched_must(counts_rollup.get(account_of("claude", "acct-b")) == Some(5), "acct-b rollup sum")
+
+  sched_must(db.run("UPDATE usage_15m_meta SET since = ?1 WHERE id = 1", [sql_db::int64_to_json(window_start + 1000L)]).is_ok(), "bump since")
+  let counts_fallback = match compute_hourly_calls(db, cfg, dir, now_ms) { Ok(m) => m; Err(e) => panic(e) }
+  sched_must(counts_fallback.get(account_of("claude", "acct-a")) == Some(9), "acct-a fallback sum matches rollup")
+  sched_must(counts_fallback.get(account_of("claude", "acct-b")) == Some(5), "acct-b fallback sum matches rollup")
+  engine.close()
+}
+
+test "hourly_calls: selection excludes capped accounts and fails explicitly when unavailable or all capped" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-select", "{\"profiles\":[]}")
+  let cfg = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let owner = wt_test_owner(dir)
+
+  // Before count is ready -> explicit unavailable error (never fake 0).
+  match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), now_ms, "claude", None, Some("w1"), [], [], false) {
+    Err(e) => sched_must(e.contains("RATE_CAP_PROTECTION_UNAVAILABLE"), "expected unavailable: " + e)
+    Ok(p) => panic("must not select while unavailable: " + p.id)
+  }
+  let _ = owner.failover.hourly_calls.set_error(now_ms, "disk read failed")
+  match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), now_ms, "claude", None, Some("w1"), [], [], false) {
+    Err(e) => sched_must(e.contains("RATE_CAP_PROTECTION_UNAVAILABLE") && e.contains("disk read failed"), "expected error reason: " + e)
+    Ok(p) => panic("must not select while errored: " + p.id)
+  }
+
+  // acct-a capped (10 >= 10), acct-b uncapped (3 < 10) -> selects p3.
+  let m1 : Map[String, Int] = Map::new()
+  m1.set(account_of("claude", "acct-a"), 10)
+  m1.set(account_of("claude", "acct-b"), 3)
+  let _ = owner.failover.hourly_calls.set_ready(now_ms, m1)
+  match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), now_ms, "claude", None, Some("w1"), [], [], false) {
+    Ok(p) => sched_must(p.id == "p3", "skips capped acct-a aliases p1/p2 for p3, got " + p.id)
+    Err(e) => panic("expected p3, got err: " + e)
+  }
+
+  // Both accounts capped -> RATE_CAP_REACHED even with allow_unhealthy_fallback=true.
+  let m2 : Map[String, Int] = Map::new()
+  m2.set(account_of("claude", "acct-a"), 10)
+  m2.set(account_of("claude", "acct-b"), 12)
+  let _ = owner.failover.hourly_calls.set_ready(now_ms, m2)
+  match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), now_ms, "claude", None, Some("w1"), [], [], false, allow_unhealthy_fallback=true) {
+    Err(e) => sched_must(e.contains("RATE_CAP_REACHED"), "expected RATE_CAP_REACHED: " + e)
+    Ok(p) => panic("must not bypass cap via fallback: " + p.id)
+  }
+  engine.close()
+}
+
+test "hourly_calls: returning chat waits on original account, new chat spills, manual retry is one-shot" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-cap", "{\"profiles\":[]}")
+  let cfg = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "ret", 1L, "p1", 0)
+  sched_must(db.run("UPDATE sessions SET ws='w1', runtime_session_id='rt-ret', cwd='/work' WHERE key='ret'", []).is_ok(), "set ret context")
+  sched_must(db.run("INSERT INTO runtime_sessions(session_key, id, profile, at, runtime) VALUES ('ret', 'rt-ret', 'p1', 1, 'claude')", []).is_ok(), "seed runtime_session")
+  rpf_insert_session(db, dir, "new", 2L, "p1", 0)
+  sched_must(db.run("UPDATE sessions SET ws='w1' WHERE key='new'", []).is_ok(), "set new ws")
+
+  let counts : Map[String, Int] = Map::new()
+  counts.set(account_of("claude", "acct-a"), 10)
+  counts.set(account_of("claude", "acct-b"), 2)
+  let _ = owner.failover.hourly_calls.set_ready(now_ms, counts)
+
+  // Returning chat pauses on original account without auto-failover.
+  let ret_row = match db.first("SELECT * FROM sessions WHERE key='ret'", []) { Ok(Some(r)) => r; _ => panic("ret row") }
+  sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), ret_row, "ret", "claude", "p1", false, now_ms).is_none(), "ret paused")
+  match db.first("SELECT detail, profile FROM turns WHERE session_key='ret' ORDER BY started_at DESC LIMIT 1", []) {
+    Ok(Some(r)) => sched_must(text_column(r, "detail") == "other: rate_cap" && text_column(r, "profile") == "p1", "ret detail/profile")
+    _ => panic("missing ret turn")
+  }
+  match db.first("SELECT notice FROM entries WHERE thread=1 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => sched_must(text_column(r, "notice").contains("station.notice.accountRateCapPaused"), "ret notice code")
+    _ => panic("missing ret notice")
+  }
+
+  // Manual retry is one-shot and does NOT persist `cap_admitted`.
+  owner.failover.cap_queue.force_jump("ret", profile="p1")
+  sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), ret_row, "ret", "claude", "p1", false, now_ms + 1L) == Some("p1"), "one-shot retry admitted")
+  sched_must(cap_admitted(db, "ret") == "", "must not permanently bypass rate cap via cap_admitted")
+  sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), ret_row, "ret", "claude", "p1", false, now_ms + 2L).is_none(), "next turn is capped again")
+
+  // New non-pinned chat spills to uncapped p3.
+  let new_row = match db.first("SELECT * FROM sessions WHERE key='new'", []) { Ok(Some(r)) => r; _ => panic("new row") }
+  sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), new_row, "new", "claude", "p1", false, now_ms) == Some("p3"), "new chat spills to p3")
+  engine.close()
+}
+
+test "hourly_calls: mid-turn stop checks matching (account, turn) and posts stopped notice" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-stop", "{\"profiles\":[]}")
+  let _ = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "run1", 1L, "p1", 0)
+  rpf_insert_session(db, dir, "run2", 2L, "p3", 0)
+  sched_must(db.run("UPDATE sessions SET ws='w1' WHERE key IN ('run1', 'run2')", []).is_ok(), "set ws")
+
+  let r1 = Running::{ ..nac_fake_running("p1", "run1", 1L), turn: "t-1" }
+  // run2 claims p1 in memory but DB already moved to p3 -> mismatch must NOT be stopped.
+  let r2 = Running::{ ..nac_fake_running("p1", "run2", 2L), turn: "t-2" }
+  owner.active.set("run1", r1)
+  owner.active.set("run2", r2)
+  let _ = owner.failover.hourly_calls.enable_and_request(now_ms)
+  let counts : Map[String, Int] = Map::new()
+  counts.set(account_of("claude", "acct-a"), 10)
+  let _ = owner.failover.hourly_calls.set_ready(now_ms, counts)
+
+  enforce_hourly_cap_running(w, db, owner, now_ms)
+  sched_must(owner.stopping.get("run1") == Some("t-1") && host_runtime::cancelled(r1.stop), "matching run1 stopped")
+  sched_must(owner.failover.rate_cap_stops.get("run1") == Some(("t-1", "p1", 10, 10)), "run1 recorded in rate_cap_stops")
+  sched_must(!owner.stopping.contains("run2") && !host_runtime::cancelled(r2.stop), "mismatched run2 untouched")
+
+  rate_cap_pause_after_stop(w, db, owner, "run1", 1L, "p1", 10, 10, now_ms + 5L)
+  match db.first("SELECT detail FROM turns WHERE session_key='run1' ORDER BY started_at DESC LIMIT 1", []) {
+    Ok(Some(r)) => sched_must(text_column(r, "detail") == "other: rate_cap", "stopped turn detail")
+    _ => panic("missing stopped turn")
+  }
+  match db.first("SELECT notice FROM entries WHERE thread=1 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => sched_must(text_column(r, "notice").contains("station.notice.accountRateCapStopped"), "stopped notice code")
+    _ => panic("missing stopped notice")
+  }
+  engine.close()
+}

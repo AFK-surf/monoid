@@ -1085,3 +1085,27 @@ test "default scheduler uses the ordinary default tier and rule plugins are boun
     }
   }
 }
+
+test "accountResilience.maxCallsPerHour has no default and requires a positive integer" {
+  let plain = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\"}]}"))
+  let nulled = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":null},\"rules\":[{\"id\":\"r\"}]}"))
+  sched_must(jbool(plain, "ok", false) && jbool(nulled, "ok", false), "omitted and null are valid")
+  let plain_json = jfield(plain, "policy")
+  let nulled_json = jfield(nulled, "policy")
+  sched_must(form::json_stringify(plain_json) == form::json_stringify(nulled_json), "null normalizes to the same bytes as omitted")
+  sched_must(jget(jfield(plain_json, "accountResilience"), "maxCallsPerHour") is None, "omitted has no default field")
+  sched_must(policy_of(plain_json).resilience.max_calls_per_hour is None, "omitted parses as None")
+
+  let valid = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":120},\"rules\":[{\"id\":\"r\"}]}"))
+  sched_must(jbool(valid, "ok", false), form::json_stringify(valid))
+  let valid_pol = jfield(valid, "policy")
+  sched_must(path_str(valid, "policy.accountResilience.maxCallsPerHour") == "120", form::json_stringify(valid))
+  sched_must(policy_of(valid_pol).resilience.max_calls_per_hour == Some(120), "parses to Some(120)")
+
+  for bad in ["0", "-5", "1.5", "\"10\"", "true"] {
+    let checked = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":" + bad + "}}"))
+    sched_must(!jbool(checked, "ok", true), "must reject " + bad)
+    let code = path_str(checked, "errors.0.code")
+    sched_must(code == "E_NUMBER" || code == "E_TYPE", bad + ": " + form::json_stringify(checked))
+  }
+}

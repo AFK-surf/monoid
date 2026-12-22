@@ -285,6 +285,20 @@ fn select_profile_with_config(
     Arr(v) => v
     _ => [base_codec::json_obj([("id", base_codec::json_str("default")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("profiles/default"))])]
   }
+  let ws_eff = match ws { Some(id) => id; None => home.unwrap_or("") }
+  let hourly_cap = sched_hourly_cap(db, ws_eff)?
+  let hourly_snap : Option[HourlyCallsSnapshot] = match hourly_cap {
+    Some(_) => {
+      let hs = owner.failover.hourly_calls.enable_and_request(now_ms)
+      if !hs.ready {
+        let why = if hs.error != "" { hs.error } else { "waiting for hourly call count" }
+        return Err("RATE_CAP_PROTECTION_UNAVAILABLE: " + why)
+      }
+      Some(hs)
+    }
+    None => None
+  }
+  let mut rate_capped_any = false
   let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   let candidates : Array[station_drivers::Profile] = []
   let active = collect_active_profile_counts(owner, exclude_key~)
@@ -348,6 +362,15 @@ fn select_profile_with_config(
     let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
     if host_down { down.set(id, true) }
     let acc_key = snap.resolve_account_key(prof_raw)
+    match (hourly_cap, hourly_snap) {
+      (Some(limit), Some(hs)) => {
+        if hs.by_account.get(account_of(runtime, acc_key)).unwrap_or(0) >= limit {
+          rate_capped_any = true
+          continue
+        }
+      }
+      _ => ()
+    }
     if count_caps {
       let of = account_of(runtime, acc_key)
       if station_drivers::is_session_capped(prof_raw, limits.get(of), moving_loads.get(of).unwrap_or(0)) { continue }
@@ -452,6 +475,9 @@ fn select_profile_with_config(
       if health.spent || health.host_unreachable || !station_drivers::room_for_cap_move(quota, load, now_ms) { continue }
       fit.push(p)
     }
+  }
+  if candidates.length() == 0 && rate_capped_any {
+    return Err("RATE_CAP_REACHED: all eligible accounts reached maxCallsPerHour (" + hourly_cap.unwrap_or(0).to_string() + "/h)")
   }
   let loads = fn() -> Map[String, Int] { if moving || count_caps { moving_loads } else { account_loads(snap, cfg, owner.data, active, slots) } }
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
