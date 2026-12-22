@@ -124,6 +124,7 @@ jobs:
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
+      py_java_e2e: ${{ steps.py-java-e2e.outputs.py_java_e2e }}
       host: ${{ steps.plan.outputs.host }}
       host_win: ${{ steps.plan.outputs.host_win }}
       client_core_test: ${{ steps.plan.outputs.client_core_test }}
@@ -209,11 +210,14 @@ jobs:
               exit 0
             fi
             changed_file="$RUNNER_TEMP/changed.z"
+            rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
             if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+              rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
               echo "::warning::git diff failed; failing open to full pion-ui run"
               emit_all | tee -a "$GITHUB_OUTPUT"
               exit 0
             fi
+            : > "$RUNNER_TEMP/changed.z.ok"
             count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
             if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
               ! validate_plan "$plan_out"; then
@@ -261,11 +265,14 @@ jobs:
             exit 0
           fi
           changed_file="$RUNNER_TEMP/changed.z"
+          rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
           if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+            rm -f "$changed_file" "$RUNNER_TEMP/changed.z.ok"
             echo "::warning::git diff failed; failing open to full pion-ui run"
             emit_all | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
+          : > "$RUNNER_TEMP/changed.z.ok"
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
           if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
             ! validate_plan "$plan_out"; then
@@ -274,6 +281,45 @@ jobs:
           fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+
+      - name: Classify whether test_check_android_java E2E needs to run
+        id: py-java-e2e
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "py_java_e2e: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "py_java_e2e: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/check-android-java.py",
+              "pion/app/scripts/test_check_android_java.py",
+              "pion/app/scripts/android-pion.sh",
+              "pion/app/scripts/env.sh",
+              "pion/app/pion.lock",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = ("pion/app/android/",)
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"py_java_e2e: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_java_e2e=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -451,6 +497,7 @@ jobs:
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
+          PY_JAVA_E2E: ${{ needs.plan.outputs.py_java_e2e }}
         run: |
           set -euo pipefail
           # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
@@ -766,7 +813,11 @@ jobs:
 
           (
             t="$(date +%s)"
-            nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            if [ "${PY_JAVA_E2E:-true}" = "false" ]; then
+              nice -n 10 env STILLFAIL_SKIP_ANDROID_JAVA_E2E=1 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            else
+              nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            fi
             echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
           ) &
           PID_PY_JAVA=$!
