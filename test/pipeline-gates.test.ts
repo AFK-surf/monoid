@@ -3682,3 +3682,63 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
   assert.match(linkerScript, /x86_64/);
   assert.match(linkerScript, /Using fast linker:/);
 });
+
+test("pipeline.yml and pion-station-main.yml only write persistent caches on refs/heads/main", () => {
+  const gatedOnMain = (steps: Step[], cond: string, seen = new Set<string>()): boolean => {
+    if (/github\.ref == 'refs\/heads\/main'/.test(cond)) return true;
+    for (const m of cond.matchAll(/steps\.([\w-]+)\.outputs\.[\w-]+\s*==\s*'true'/g)) {
+      const id = m[1]!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const producer = steps.find((step) => (step as { id?: string }).id === id);
+      if (producer && gatedOnMain(steps, producer.if ?? "", seen)) return true;
+    }
+    return false;
+  };
+  for (const wf of [".github/workflows/pipeline.yml", ".github/workflows/pion-station-main.yml"]) {
+    const jobs = docs[wf]!.jobs!;
+    for (const [jobName, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        if (!step.uses?.startsWith("actions/cache/save@")) continue;
+        assert.equal(step.uses, "actions/cache/save@v6", `${wf}::${jobName}`);
+        assert.ok(
+          gatedOnMain(steps, step.if ?? ""),
+          `${wf}::${jobName} save step (${step.with?.key}) must gate on refs/heads/main directly or via its producer step`,
+        );
+      }
+    }
+  }
+  const checkMainRestoreTwin = (wf: string, jobName: string, steps: Step[], save: Step) => {
+    const cond = save.if ?? "";
+    assert.match(cond, /github\.ref == 'refs\/heads\/main'/, `${wf}::${jobName} (${save.with?.key})`);
+    const twinIf = cond.replace("github.ref == 'refs/heads/main'", "github.ref != 'refs/heads/main'");
+    const restore = steps.find(
+      (step) => step.uses === "actions/cache/restore@v6" && step.if === twinIf && step.with?.key === save.with?.key,
+    );
+    assert.deepEqual(restore?.with, save.with, `${wf}::${jobName} (${save.with?.key}) must keep restore-only twin`);
+  };
+  let psmBoth = 0;
+  for (const [jobName, job] of Object.entries(docs[".github/workflows/pion-station-main.yml"]!.jobs!)) {
+    const steps = job.steps ?? [];
+    for (const save of steps.filter((step) => step.uses === "actions/cache@v6")) {
+      psmBoth++;
+      checkMainRestoreTwin(".github/workflows/pion-station-main.yml", jobName, steps, save);
+    }
+  }
+  assert.equal(psmBoth, 8, "expected 8 split actions/cache@v6 steps in pion-station-main.yml");
+  const mainOnlyPipelineJobs = [
+    "natives-mac-reader",
+    "natives-mac-station-pion",
+    "station-host-sessions",
+    "station-host-macos",
+    "station-host-macos-sessions",
+    "station-host-macos-build",
+  ];
+  for (const jobName of mainOnlyPipelineJobs) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+    assert.equal(saves.length, 1, `pipeline.yml::${jobName}`);
+    checkMainRestoreTwin(".github/workflows/pipeline.yml", jobName, steps, saves[0]!);
+  }
+});
