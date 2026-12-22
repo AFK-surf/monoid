@@ -1263,6 +1263,9 @@ pub fn VaultDoor::finish_handover(self : VaultDoor, w : World, boot : String = "
   self.actor.mark_previous_gone()
   // (what was carried is in `held` by now: imported before the handover is finished, `Launcher::attach_vault`)
   self.actor.mark_settled()
+  if self.actor.handover.has_pending_start() {
+    self.actor.flush_pending_start()
+  }
   match opened {
     Ok(db) => {
       let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) }

@@ -9,16 +9,32 @@ enum StartupCause {
   StationCold
 }
 
+struct PendingStart {
+  boot : String
+  need_boot : Bool
+  audit_name : String
+  audit_at : Int64
+  need_audit : Bool
+}
+
 struct Attribution {
   mut startup_cause : StartupCause
   mut started_at : Int64
+  mut pending_start : Option[PendingStart]
   ended : Map[String, (String, String)]
   fifo : Array[String]
   mut next : Int
 }
 
 fn Attribution::new() -> Attribution {
-  Attribution::{ startup_cause: StationCold, started_at: 0L, ended: Map::new(), fifo: [], next: 0 }
+  Attribution::{
+    startup_cause: StationCold,
+    started_at: 0L,
+    pending_start: None,
+    ended: Map::new(),
+    fifo: [],
+    next: 0,
+  }
 }
 
 fn same_boot(old : String, boot : String) -> Bool {
@@ -41,20 +57,86 @@ fn classify_start(old : String, boot : String, carried : Bool) -> StartupCause {
   HostReboot
 }
 
-fn VaultHandover::record_start(self : VaultHandover, db : sql_db::Db, boot : String, carried : Bool, now : Int64) -> Unit {
-  let old = match db.first("SELECT v FROM vault_meta WHERE k='last_boot'", []) {
+fn read_last_boot(db : sql_db::Db) -> String {
+  match db.first("SELECT v FROM vault_meta WHERE k='last_boot'", []) {
     Ok(Some(row)) => {
-      let raw = row_text(row,"v")
+      let raw = row_text(row, "v")
       if raw.starts_with("{") {
         match base_codec::json_parse(raw) {
-          Ok(v) => field(v,"boot")
+          Ok(v) => field(v, "boot")
           _ => ""
         }
       } else { raw }
     }
     _ => ""
   }
-  let cause = classify_start(old,boot,carried)
+}
+
+fn write_start_rows(db : sql_db::Db, pending : PendingStart) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if pending.need_boot {
+      let old = read_last_boot(t)
+      if !same_boot(old, pending.boot) {
+        let _ = t.run("INSERT OR REPLACE INTO vault_meta(k,v) VALUES ('last_boot',?)", [text(pending.boot)])?
+      }
+    }
+    if pending.need_audit {
+      let _ = t.run(
+        "INSERT INTO vault_audit(ws,at,request,vault,item,session,kind,detail) SELECT ws,?,'','','','','cold_start',? FROM (SELECT DISTINCT ws FROM vaults LIMIT 64)",
+        [base_codec::json_int64(pending.audit_at), text(pending.audit_name)],
+      )?
+    }
+    Ok(())
+  })
+}
+
+fn pending_start_same(a : PendingStart, b : PendingStart) -> Bool {
+  a.boot == b.boot &&
+  a.need_boot == b.need_boot &&
+  a.audit_name == b.audit_name &&
+  a.audit_at == b.audit_at &&
+  a.need_audit == b.need_audit
+}
+
+fn VaultHandover::has_pending_start(self : VaultHandover) -> Bool {
+  self.attribution.with_lock(fn(a) { a.pending_start.is_some() })
+}
+
+fn VaultHandover::flush_pending_start(self : VaultHandover, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let pending = match self.attribution.with_lock(fn(a) {
+    match a.pending_start {
+      Some(p) => Some(PendingStart::{
+        boot: p.boot,
+        need_boot: p.need_boot,
+        audit_name: p.audit_name,
+        audit_at: p.audit_at,
+        need_audit: p.need_audit,
+      })
+      None => None
+    }
+  }) {
+    Some(p) => p
+    None => return Ok(())
+  }
+  let res = write_start_rows(db, pending)
+  let drop = match res {
+    Ok(()) => true
+    Err(e) => !sql_db::is_busy(e)
+  }
+  if drop {
+    self.attribution.with_lock(fn(a) {
+      match a.pending_start {
+        Some(cur) if pending_start_same(cur, pending) => a.pending_start = None
+        _ => ()
+      }
+    })
+  }
+  res
+}
+
+fn VaultHandover::record_start(self : VaultHandover, db : sql_db::Db, boot : String, carried : Bool, now : Int64) -> Unit {
+  let old = read_last_boot(db)
+  let cause = classify_start(old, boot, carried)
   self.attribution.with_lock(fn(a) {
     a.startup_cause = cause
     a.started_at = now
@@ -66,19 +148,24 @@ fn VaultHandover::record_start(self : VaultHandover, db : sql_db::Db, boot : Str
     StationCold => "station_cold"
   }
   // Anchor clock drift to the first observation of this boot.
-  let need_boot = boot != "" && !same_boot(old,boot)
+  let need_boot = boot != "" && !same_boot(old, boot)
   let need_audit = (name == "host_reboot" || name == "process_cold") && (db.first("SELECT 1 FROM vaults LIMIT 1", []) is Ok(Some(_)))
-  if need_boot || need_audit {
-    // Never stall startup or handover behind another connection's write lock (as try_legacy_copy).
-    let _ = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-      if need_boot {
-        let _ = db.run("INSERT OR REPLACE INTO vault_meta(k,v) VALUES ('last_boot',?)", [text(boot)])
+  if !need_boot && !need_audit {
+    self.attribution.with_lock(fn(a) { a.pending_start = None })
+    return
+  }
+  let pending = PendingStart::{ boot, need_boot, audit_name: name, audit_at: now, need_audit }
+  // Never stall startup or handover behind another connection's write lock (as try_legacy_copy);
+  // keep the pending write on SQLITE_BUSY so the background writer persists it once free.
+  match station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    write_start_rows(db, pending)
+  }) {
+    Ok(()) => self.attribution.with_lock(fn(a) { a.pending_start = None })
+    Err(e) => {
+      if sql_db::is_busy(e) {
+        self.attribution.with_lock(fn(a) { a.pending_start = Some(pending) })
       }
-      if need_audit {
-        let _ = db.run("INSERT INTO vault_audit(ws,at,request,vault,item,session,kind,detail) SELECT ws,?,'','','','','cold_start',? FROM (SELECT DISTINCT ws FROM vaults LIMIT 64)", [base_codec::json_int64(now),text(name)])
-      }
-      Ok(())
-    })
+    }
   }
 }
 
