@@ -141,15 +141,17 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
 /// Lines to type in in `parent` (textarea's look: a one-line field grown taller, round as its ends are, or `corner`
 /// round where said; 16 in and 8 under its top, a hairline of the line, on the surface; its words 14 on lines 1.6 of
 /// them), editing `field`: at least `rows` lines high, growing to `most`, its words scrolling in it past them;
-/// `placeholder` while empty (`placeholder_by`: as it is now, followed; `label`: as input_node's); Enter a new line;
-/// `edited`: as input_node's.
+/// `placeholder` while empty (`placeholder_by`: as it is now, followed; `label`: as input_node's); Enter a new line
+/// unless the caller overrides with `ui::field_sends_by`; `command_sends`: ⌘Enter (Ctrl+Enter elsewhere) gives its
+/// words up to `submitted`; `submitted` and `edited`: as input_node's.
 /// While `disabled()`, as input_node's. `solid`, `card_words`, `inset`: as input_node's. The field's node.
-pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? : Int, placeholder? : String, label? : String, corner? : Double, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, edited? : (String) -> Unit, solid? : Bool, card_words? : Bool, inset? : Double) -> view::View {
+pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? : Int, placeholder? : String, label? : String, corner? : Double, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, command_sends? : Bool, submitted? : (String) -> Unit, edited? : (String) -> Unit, solid? : Bool, card_words? : Bool, inset? : Double) -> view::View {
   let rows = match rows { Some(v) => v, None => 3 }
   let most = match most { Some(v) => v, None => 16 }
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let command_sends = match command_sends { Some(v) => v, None => false }
   let solid = match solid { Some(v) => v, None => false }
   let card_words = match card_words { Some(v) => v, None => false }
 
@@ -163,7 +165,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
     .padding(.Is((x, ui::Space::px(.S2), x, ui::Space::px(.S2))), loc="src/controls/field_node.pion@ui")
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
     |> ignore
-    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, edited?=edited, colors_by=fn() {
+    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, command_sends=command_sends, submitted?=submitted, edited?=edited, colors_by=fn() {
       let th = ui::tree_theme()
       (th.fg, field_placeholder_ink(solid=solid), th.accent)
     })
