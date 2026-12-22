@@ -865,13 +865,20 @@ fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec
   if cache.get(st) is Some(e) {
     if trusted && e.db == db.id && e.losses == losses && (e.generation == generation || store::session_listed_owners_valid(db, st, e.generation)) { return e.owners }
   }
-  match store::sessions_listed_owners(db, st) {
+  if trusted {
+    if store::session_listed_owners_cached(db, generation, st) is Some((rev_tag, owners)) {
+      if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
+      cache.set(st, ListedOwners::{ db: db.id, generation: rev_tag, losses, owners })
+      return owners
+    }
+  }
+  match store::sessions_listed_owners_entries(db, st) {
     sql::SqlResult::Err(_) => store::sessions_listed(db, st)
-    sql::SqlResult::Ok(owners) => {
+    sql::SqlResult::Ok((entries, owners)) => {
       if trusted && !db.is_read_only() && !db.is_closed() && generation == db.table_generation("session") && losses == db.soon_rollback_count() {
         if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
         cache.set(st, ListedOwners::{ db: db.id, generation, losses, owners })
-        store::session_listed_owners_note(db, generation, st)
+        store::session_listed_owners_store(db, generation, st, entries)
       }
       owners
     }
