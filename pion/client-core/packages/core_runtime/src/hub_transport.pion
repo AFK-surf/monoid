@@ -61,6 +61,11 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
           }
         }
       }))
+      pool.set_on_online_station(Some(fn(ws : String, station : String) -> Unit {
+        if !sess.stopped && sess.core.db_account_sub == Some(account) {
+          note_hub_online_station(sess, ws, station)
+        }
+      }))
       pool.configure(linked_hub_routes(sess))
       sess.hub_pool = Some(pool)
       sess.core.local_outbox.station_sleeping = fn(st : String) -> Bool {
@@ -91,6 +96,7 @@ fn take_hub_pool(sess : RuntimeSession) -> Option[sync::HubClientPool] {
   if pool is Some(value) {
     value.set_connector_changed(fn(_ : String, _ : Bool) -> Unit {})
     value.set_on_rtt(None)
+    value.set_on_online_station(None)
   }
   pool
 }
