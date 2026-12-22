@@ -354,15 +354,15 @@ pub fn remote_live_close_tab(src : sfbase::Source, rows : () -> Array[RemoteRow]
 
 ///|
 /// Watches `remote_space_all()` screens against confirmed non-outdated `screens` topics, evicting only screens that were
-/// previously observed live (not `opening`) and have since disappeared. An Android screen keeps its tab: its view
-/// waits for the device.
+/// previously observed live (not `opening`) and have since disappeared. An Android screen or iOS Simulator keeps its
+/// tab: its view waits for the device.
 pub fn watch_remote_screens_gone(v : view::View, src : sfbase::Source) -> Unit {
   let seen_live : Map[String, Bool] = Map::new()
   v.reacts(fn() {
     let gone : Array[(String, String)] = []
     let keep : Map[String, Bool] = Map::new()
     for x in sfbase::remote_space_all() {
-      if x.1.page is sfbase::Page::Screen(at) && at.screen != "desktop" && !at.screen.starts_with("android:") {
+      if x.1.page is sfbase::Page::Screen(at) && at.screen != "desktop" && !at.screen.starts_with("android:") && !at.screen.starts_with("simulator:") {
         let key = at.station + "\n" + at.screen
         keep.set(key, true)
         let sr = src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(at.station))])).get()

@@ -59,9 +59,10 @@ fn ClientCore::screen_item_now(self : ClientCore, r : ScreenRun) -> Option[base_
 }
 
 /// Whether a view waits for its screen to come back once it goes: a host's Android screen (an emulator or a phone, its
-/// id the same as it returns), not a preview of one (its card asks again). A closed tab is gone for good.
+/// id the same as it returns) or an iOS Simulator (same UDID on reboot), not a preview of one (its card asks again).
+/// A closed tab is gone for good.
 fn screen_returns(p : ScreenViewParams) -> Bool {
-  p.screen.starts_with("android:") && !p.ask.peek
+  (p.screen.starts_with("android:") || p.screen.starts_with("simulator:")) && !p.ask.peek
 }
 
 /// The station's screens read; `k` told its status, only while this view stands as it was.
@@ -195,6 +196,7 @@ fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex
   let control = sent.control
   let s = ScreenStream::{ d, sent, my: r.turn[0], done: false, reopening: false, readers: [] }
   let my = s.my
+  r.from_away = false
   r.holding.push(fn() -> Unit { screen_stream_close(s) })
   r.w.set(Some(d))
   // A new stream frames the whole screen: the part looked at, asked of it at once.
@@ -424,24 +426,37 @@ fn ClientCore::screen_run(self : ClientCore, r : ScreenRun, o : ScreenOutcome) -
         (r.finish)("ended", said)
       }
     }
-    ScreenOutcome::Failed(f) =>
-    match screen_verdict(lang, f, self.screen_outdated_now(r)) {
-      Some((phase, message)) => {
-        match f {
-          DuplexOpen::Refused(_, _, _, said) =>
-          match views::screen_access_of(base_codec::json_get(said, "access")) {
-            Some(a) => run_set(r, "access", a)
-            None => ()
-          }
-          _ => ()
+    ScreenOutcome::Failed(f) => {
+      let retry_503 = r.from_away && screen_returns(r.p) && match f {
+        DuplexOpen::Refused(503, _, _, _) => true
+        _ => false
+      }
+      if retry_503 {
+        let msg = match f {
+          DuplexOpen::Refused(_, e, _, _) => if e.message.length() > 0 { Some(e.message) } else { None }
+          _ => None
         }
-        if phase == "gone" {
-          self.screen_went(r, message)
-        } else {
-          (r.finish)(phase, message)
+        self.screen_retry(r, msg)
+      } else {
+        match screen_verdict(lang, f, self.screen_outdated_now(r)) {
+          Some((phase, message)) => {
+            match f {
+              DuplexOpen::Refused(_, _, _, said) =>
+              match views::screen_access_of(base_codec::json_get(said, "access")) {
+                Some(a) => run_set(r, "access", a)
+                None => ()
+              }
+              _ => ()
+            }
+            if phase == "gone" {
+              self.screen_went(r, message)
+            } else {
+              (r.finish)(phase, message)
+            }
+          }
+          None => self.screen_retry(r, Some(match f { DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message; DuplexOpen::Open(_) => "" }))
         }
       }
-      None => self.screen_retry(r, Some(match f { DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message; DuplexOpen::Open(_) => "" }))
     }
     ScreenOutcome::Dropped(seen) => {
       if seen {
@@ -506,8 +521,14 @@ fn ClientCore::screen_away(self : ClientCore, r : ScreenRun) -> Unit {
   r.ready = None
   r.relisted[0] = false
   r.away = true
+  r.from_away = false
   run_set(r, "phase", base_codec::json_str("away"))
-  run_set(r, "message", base_codec::json_str(i18n::tr(r.lang, "core-views.screen.away")))
+  let away_words = if r.p.screen.starts_with("simulator:") {
+    i18n::tr(r.lang, "core-views.screen.awaySimulator")
+  } else {
+    i18n::tr(r.lang, "core-views.screen.away")
+  }
+  run_set(r, "message", base_codec::json_str(away_words))
   obj_del(r.state, "cursor")
   let _ = (r.tell)()
 }
@@ -519,6 +540,7 @@ fn ClientCore::screen_back(self : ClientCore, r : ScreenRun) -> Unit {
     return
   }
   screen_forget(r)
+  r.from_away = true
   if !(r.tell)() {
     return
   }

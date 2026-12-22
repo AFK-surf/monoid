@@ -413,7 +413,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["reason", opt("String"), { doc: "Why it is down: `escape` (Esc twice on the Mac), `ended` (its helper's end) or `refused` (asked up, its\nhelper would not)." }],
   ], { doc: "A Mac's privacy curtain, while driving it (`ScreenViewState.curtain`)." }),
   ScreenViewState: struct([
-    ["phase", "String", { doc: "`connecting`, `live`, `reconnecting`, `ended` (the station ended it, or the screen went), `outdated` (the\nstation is from before screens), `gone` (no such screen), `away` (an Android\nscreen whose device is disconnected: the view stays open and is opened again as it is listed), `denied` (it cannot be seen now: no permission to\ncapture, no display) or `failed`." }],
+    ["phase", "String", { doc: "`connecting`, `live`, `reconnecting`, `ended` (the station ended it, or the screen went), `outdated` (the\nstation is from before screens), `gone` (no such screen), `away` (an Android\nscreen or iOS Simulator whose device is disconnected or stopped: the view stays open and is opened again as it is listed), `denied` (it cannot be seen now: no permission to\ncapture, no display) or `failed`." }],
     ["message", opt("String"), { doc: "Why, in the viewer's words, for a phase that is not `connecting` or `live`." }],
     ["title", "String"],
     ["kind", opt("String")],

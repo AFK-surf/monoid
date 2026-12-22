@@ -216,7 +216,7 @@ fn screen_ui(key : String) -> ScreenUi {
 
 ///|
 /// The phases a view is over in (said in the screen's place, on the page's ground); `here`: this machine's own display,
-/// never opened; `away`: its Android device gone, its call kept for the core to open it as the device returns.
+/// never opened; `away`: its Android device or iOS Simulator gone, its call kept for the core to open it as the device returns.
 fn phase_over(p : String) -> Bool {
   p == "ended" || p == "outdated" || p == "gone" || p == "away" || p == "denied" || p == "failed" || p == "here"
 }

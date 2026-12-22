@@ -7,8 +7,8 @@
 // dropping opens the view again after `REOPEN_MS`; another mode or size asked opens the next stream before the one it
 // takes the place of is let go of. Before each open the station must have said its screens in this authorization and the
 // screen be among them (`checkConfirmedTarget`), and the viewer drives only where their role lets them (`mayDrive`). An
-// Android screen that goes (`screen_returns`) leaves the view open and `away`, opened again as the station lists it, as
-// a view opened then but for what its person chose; while such a view is open the list is followed. The
+// Android screen or simulator that goes (`screen_returns`) leaves the view open and `away`, opened again as the station
+// lists it, as a view opened then but for what its person chose; while such a view is open the list is followed. The
 // view is held open as `cc_calls_open.pion` says, ended `auth_stale` the moment what it was asked under moves.
 // Its picture and sound are read by the shell and said to the app itself where it can (`socket.tap`, the shell's
 // `istream.tap`, for the page's call; `cursor`: the pointer too, for a page that takes it alone): what it leaves here is
@@ -481,6 +481,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     mine,
     chosen: None,
     away: false,
+    from_away: false,
     misses: 0,
     ready: None,
   }
@@ -678,6 +679,8 @@ struct ScreenRun {
   mut chosen : Option[Bool]
   /// Its device gone, waited for (`screen_away`): no stream, and none asked till it is listed.
   mut away : Bool
+  /// Reopening after `away` (`screen_back`), cleared once a stream opens or the view goes `away` again.
+  mut from_away : Bool
   /// Streams dropped or not opened in a row (`REOPEN_MS`'s step).
   mut misses : Int
   /// The next stream, opened before the one it takes the place of was let go of: its stream and what it asked.

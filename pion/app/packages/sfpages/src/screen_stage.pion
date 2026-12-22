@@ -623,7 +623,14 @@ fn ScreenSess::shown_seen(self : ScreenSess) -> Bool {
 /// The way out is the bar's ×, not a second button here.
 fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
-  let headline = fn() { sf::t("android-misc.screen." + s.phase_now()) }
+  let headline = fn() {
+    let phase = s.phase_now()
+    if phase == "away" && s.screen.starts_with("simulator:") {
+      sf::t("android-misc.screen.awaySimulator")
+    } else {
+      sf::t("android-misc.screen." + phase)
+    }
+  }
   let note = fn() {
     let said = headline()
     let st = s.state_now()
