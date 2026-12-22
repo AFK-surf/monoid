@@ -742,7 +742,7 @@ fn window_next_label(t : ui::Tester, wid : Int) -> Option[String] {
 }
 
 ///|
-test "attention_inbox: 下一条 N in a chat's window goes through every waiting chat, one still waiting never keeping the rest from their turn, the system's rows last" {
+test "attention_inbox: 下一条 N in a chat's window goes through every waiting chat, one still waiting never keeping the rest from their turn, and to none of the system's rows" {
   new_run()
   let src = sffixture::fixture("triage-phase2")
   let t = wsw_tester(src, 60.0)
@@ -760,7 +760,8 @@ test "attention_inbox: 下一条 N in a chat's window goes through every waiting
     went.push(now.session)
   }
   if went != ["s-c5", "s-w1", "s-c4"] { panic("went to " + went.join(", ")) }
-  if sfdesk::side_place() == "attention" { panic("a row of the system's came before a chat") }
+  if window_next_label(t, wid) is Some(label) { panic("goes on to a row that is no chat: " + label) }
+  if sfdesk::side_place() == "attention" { panic("the first window was sent to 待处理") }
 }
 
 ///|
@@ -1131,4 +1132,74 @@ test "attention_inbox: Comma rail bell count badge stays inside rail width and r
   }
   if !(t.fixed_outgrown() == []) { panic("expected zero fixed_outgrown for 99+ rail badge: " + t.fixed_outgrown().join(", ")) }
   sf::set_comma_look(false)
+}
+
+///|
+/// triage-phase2 with s-c1 in a notice's window, by a press of its notice: the tester, the source, the window's id.
+fn window_inbox_round() -> (ui::Tester, sfbase::Source, Int) {
+  new_run()
+  let src = sffixture::fixture("triage-phase2")
+  let t = wsw_tester(src, 60.0)
+  let r = sfbase::chat_ref("ws1/st1", "s-c1")
+  let opened = signals::ref_new(false)
+  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
+  t.run_for(ui::move_most_ms)
+  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
+  (t, src, wid)
+}
+
+///|
+test "attention_inbox: 下一条 N counts down what this round has not seen yet, chats still waiting not counted again, then says 看完了, which closes the window" {
+  let (t, _, wid) = window_inbox_round()
+  let counts : Array[String] = []
+  let mut done = false
+  for _ in 0..<20 {
+    match window_next_label(t, wid) {
+      Some(label) => {
+        counts.push(label)
+        if !cw_press(t, wid, label) { panic("cannot press " + label) }
+        t.run_for(ui::move_most_ms)
+      }
+      None => { done = true; break }
+    }
+  }
+  let n = counts.length()
+  if !done || n < 3 { panic("no end to it: " + counts.join(", ")) }
+  for i in 0..<n {
+    if counts[i] != sf::t("web-pages.chatWindow.next", args=[("n", (n - i).to_string())]) { panic("not one less with each press: " + counts.join(", ")) }
+  }
+  if !cw_finds(t, wid, sf::t("web-pages.chatWindow.allSeen")) { panic("does not say all are seen: " + cw_listed(cw_words(t, wid))) }
+  if !cw_press_able(t, wid, sf::t("web-pages.chatWindow.inInbox")) { panic("no way to those still waiting") }
+  if !cw_press(t, wid, sf::t("web-pages.chatWindow.allSeenClose")) { panic("cannot press 看完了") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("看完了 did not close the window") }
+}
+
+///|
+test "attention_inbox: a round gone through begins again with the chat the next notice puts in the window" {
+  let (t, src, wid) = window_inbox_round()
+  for _ in 0..<20 {
+    guard window_next_label(t, wid) is Some(label) else { break }
+    cw_press(t, wid, label) |> ignore
+    t.run_for(ui::move_most_ms)
+  }
+  if window_next_label(t, wid) is Some(_) { panic("setup: the round has no end") }
+  let r = sfbase::chat_ref("ws1/st1", "s-c2")
+  ui::as_window(0, fn() { sfbase::chat_window_open(src, r, notice=true) |> ignore })
+  t.run_for(ui::move_most_ms)
+  if sfbase::window_showing(.Chat(r)) != Some(wid) { panic("setup: the notice did not take the window") }
+  if window_next_label(t, wid) is None { panic("nothing to go on to after a new notice: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "attention_inbox: a chat 下一条 puts in the window stands at what it waits with, not lit" {
+  let (t, _, wid) = window_inbox_round()
+  for _ in 0..<3 {
+    guard window_next_label(t, wid) is Some(label) else { break }
+    cw_press(t, wid, label) |> ignore
+    for _ in 0..<40 {
+      t.run_for(16.0)
+      t.in_window(wid, fn() { if grounds_in(t, sf::theme().flash_bg()).length() > 0 { panic("the message lights the window") } })
+    }
+  }
 }

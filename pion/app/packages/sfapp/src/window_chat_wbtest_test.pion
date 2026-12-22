@@ -615,7 +615,7 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
     let calls : Array[Made] = []
     let t = wide_tester(calls, mode="chat-station-screen", w=1280.0, h=800.0, platform=platform, window_inset=true, windows_beside=true)
     t.set_window_level_supported(true)
-    t.set_window_beside_size(1, 440.0, 640.0)
+    t.set_window_beside_size(1, 480.0, 640.0)
     t.run_for(ui::move_most_ms)
     // Open standalone chat window via more menu, then open attention place in main window to verify it never leaks
     if !cw_open_in_window(t, 0) { panic("\{platform}: could not open standalone chat window") }
